@@ -60,11 +60,11 @@ class DNSValidator:
           _acme-challenge.<domain>  →  _acme-challenge.<challenge_alias>
 
         Example:
-          domain = "gg.alok.rtmake.com"
-          challenge_alias = "alok.rt.gw"
+          domain = "site.test-host-2.example"
+          challenge_alias = "test-host-2"
 
           Expected CNAME:
-            _acme-challenge.gg.alok.rtmake.com  →  _acme-challenge.alok.rt.gw
+            _acme-challenge.site.test-host-2.example  →  _acme-challenge.test-host-2
 
         Args:
             domain: The domain to issue certificate for
@@ -278,23 +278,3 @@ class DNSValidator:
             checks_total=max_checks,
             message=f"CNAME did not propagate within {timeout} seconds",
         )
-
-    def get_nameservers(self, domain: str) -> list[str]:
-        """
-        Get authoritative nameservers for a domain.
-
-        Useful for checking propagation across multiple nameservers.
-
-        Args:
-            domain: Domain to query
-
-        Returns:
-            List of nameserver hostnames
-        """
-        try:
-            result = subprocess.run(["dig", "+short", domain, "NS"], capture_output=True, text=True, timeout=10)
-
-            nameservers = [ns.strip() for ns in result.stdout.strip().split("\n") if ns.strip()]
-            return nameservers
-        except Exception:
-            return []
