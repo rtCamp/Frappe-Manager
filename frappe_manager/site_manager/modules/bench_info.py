@@ -497,6 +497,11 @@ class BenchInfo:
         deployments = config.deployments if config.runtime == BenchRuntime.image else None
         image = deployments.current.app_image if deployments and deployments.current else None
         previous_image = deployments.previous.app_image if deployments and deployments.previous else None
+        # Read with getattr: `in_progress`/`hook_failed` land on the Deployment(s) models from the
+        # deploy-record side of this work; both models are extra="allow", so this degrades to None
+        # on a config saved before those fields existed, rather than raising.
+        in_progress = getattr(deployments, "in_progress", None) if deployments else None
+        unfinished_switch = in_progress.model_dump() if in_progress else None
 
         deploys = []
         if deployments and deployments.history:
@@ -514,6 +519,7 @@ class BenchInfo:
                         "migrate_status": entry.migrate_status,
                         "backup_count": len(entry.backups),
                         "current": is_current,
+                        "hook_failed": list(getattr(entry, "hook_failed", []) or []),
                     }
                 )
 
@@ -639,6 +645,7 @@ class BenchInfo:
             "base_image": config.base_image,
             "apps_from": config.apps_from,
             "deploys": deploys,
+            "unfinished_switch": unfinished_switch,
             "admin_credentials": admin_credentials,
             "database_credentials": database_credentials,
             "admin_tools": admin_tools,
@@ -700,6 +707,12 @@ class BenchInfo:
 
         admin_pass = self._shown_admin_password(self._admin_password_for(primary, config))
 
+        # Read once, reused by the headline's `parked` token below and by the `unfinished switch`
+        # section further down: a switch's `in_progress` record outlives the process that left it.
+        in_progress = (
+            getattr(config.deployments, "in_progress", None) if config.runtime == BenchRuntime.image else None
+        )
+
         # The bench NAME titles the card, because that is what every command takes. Every URL below
         # is a site's DOMAIN, because that is what nginx routes and what a browser can open: a bench
         # `shop` printed `http://shop`, which resolves nowhere, while the site it serves is at
@@ -712,6 +725,7 @@ class BenchInfo:
                 config.environment_type.value,
                 config.restart_policy.value,
                 maintenance=bool(in_maintenance),
+                parked=bool(in_progress),
             ),
             active,
             link=public_url(domain, protocol, http_port, https_port),
@@ -898,6 +912,27 @@ class BenchInfo:
                 card.fact("base", config.base_image)
             if config.apps_from:
                 card.fact("apps from", config.apps_from)
+        if in_progress:
+            card.section("unfinished switch")
+            when = self._short_ts(in_progress.started_at)
+            card.fact("target", f"{in_progress.app_image} · stopped at {in_progress.phase} · {when}")
+            # A custom `[switch].migrate_command` runs once for the whole bench (not per site), so
+            # its one "*" entry in `sites` stands in for every site the bench serves.
+            all_sites = getattr(in_progress, "all_sites", False)
+            ip_sites = getattr(in_progress, "sites", {}) or {}
+            wildcard = ip_sites.get("*") if all_sites else None
+            for i, site in enumerate(sites):
+                site_migration = wildcard if all_sites else ip_sites.get(site)
+                if site_migration is None:
+                    status_word = "not started"
+                elif site_migration.status == "done":
+                    status_word = "migrated"
+                else:
+                    status_word = "migrating"
+                card.fact("sites" if i == 0 else "", f"{site}  {status_word}")
+            backup_dir = getattr(in_progress, "backup_dir", None)
+            if backup_dir:
+                card.fact("backups", backup_dir)
 
         deployments = config.deployments if config.runtime == BenchRuntime.image else None
         if deployments and deployments.history:
@@ -914,12 +949,22 @@ class BenchInfo:
                 # whether every site was covered, which is the question a rollback turns on.
                 n = len(entry.backups)
                 dump = f"  [fm.muted]·[/fm.muted] {n} db-dump{'s' if n > 1 else ''}" if n else ""
+                # B18: a committed deploy can succeed its migration and then fail a post-switch hook
+                # (e.g. after_restart); that outcome is otherwise indistinguishable from a clean deploy.
+                hooks_failed = list(getattr(entry, "hook_failed", []) or [])
+                hook_part = (
+                    f" · {', '.join(hooks_failed)} {'hook' if len(hooks_failed) == 1 else 'hooks'} failed"
+                    if hooks_failed
+                    else ""
+                )
                 marker = ""
                 if not current_marked and entry.deployed_at == current_at:
                     marker = "  [fm.ok]● current[/fm.ok]"
                     current_marked = True
                 when = self._short_ts(entry.deployed_at)
-                card.fact(label, f"{entry.app_image}  [fm.muted]{when} · {status_markup}{dump}[/fm.muted]{marker}")
+                card.fact(
+                    label, f"{entry.app_image}  [fm.muted]{when} · {status_markup}{hook_part}{dump}[/fm.muted]{marker}"
+                )
 
         card.section("access")
         # `frappe`/`db` are ONE site's credentials; one row per site, with the site in the VALUE rather

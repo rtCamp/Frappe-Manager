@@ -24,6 +24,7 @@ $ fmx switch BENCH IMAGE [OPTIONS]
 * `-y, --yes`: Accept the --restore-db overwrite without being asked. The only way to restore a dump unattended, and the only thing this flag skips.  [default: false]
 * `--keep INTEGER`: After a successful deploy, prune old releases keeping the newest N (minimum 1; see fmx prune).
 * `--rolling/--no-rolling`: Force or disable the rolling web swap; the default is automatic whenever the overlap is safe. Forcing it is only safe when both versions run against the same database schema. A rolling swap drains the old replica before removing it and minimises the request-drop window, it does not close it (about one request per swap under continuous load) -- for zero loss, use --no-rolling with a maintenance window.
+* `--dismiss`: Accept a parked (unfinished) switch as final: clears the mark, drops the maintenance page, and resumes job processing. Decides what happens rather than confirming it, so it is its own flag, not --yes; takes no image and no --previous.  [default: false]
 
 ## Examples
 

@@ -429,22 +429,21 @@ def test_no_mariadb_secret_or_endpoint_reaches_an_external_create(tmp_path):
         assert flag not in new_site_command[0]
 
 
-def test_external_create_pairs_no_setup_db_with_force_even_when_forced(tmp_path):
-    """The image runtime reaches `create_bench_site(force=True)`; the pairing must still hold.
-
-    `--force` alone is inert, because `force` reaches only `setup_database` and `--no-setup-db`
-    turns that off. The two together are what drops a schema, and this is the one call site that
-    asks for `--force` explicitly rather than getting it from the external branch.
+def test_external_create_pairs_no_setup_db_with_force(tmp_path):
+    """The external branch adds `--force` unconditionally (the create pipeline already wrote
+    `site_config.json`, so the site dir exists); `--force` alone is inert because `force` reaches
+    only `setup_database`, and `--no-setup-db` turns that off. The two together are what drops a
+    schema.
     """
     captured: list[tuple[str, dict]] = []
     config = _config(tmp_path, name=EXTERNAL_SITE, external_site=EXTERNAL_SITE)  # the site, per the note above
 
-    _site_manager(captured, config).create_bench_site(force=True)
+    _site_manager(captured, config).create_bench_site()
 
     new_site_command = captured[0][0]
     assert "--force" in new_site_command
     assert "--no-setup-db" in new_site_command
-    assert new_site_command.count("--force") == 1  # the external branch must not force twice over
+    assert new_site_command.count("--force") == 1
 
 
 # ------------------------------- a recorded site with no site config

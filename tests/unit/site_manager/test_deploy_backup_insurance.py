@@ -1,16 +1,18 @@
 """The deploy's two data-loss guards: the insurance backup, and the restore confirmation.
 
-**A failed backup is not a warning when a rollback was promised.** `_backup_site` gives up in four
-different ways (frappe container stopped, DB name unresolvable, `mariadb-dump` refused, dump file
-never appeared) and every one of them returns `None` after a single warning inside a spinner, which
-leaves that site OUT of the `{site: dump}` mapping `_backup_all` hands back. The migrate-failure
-path is guarded `if self.switch_config.rollback_db and db_dumps:`, so a site with no dump turns the
-whole safety net into a no-op silently for that site: `bench migrate` runs anyway, blows up, and
-there is nothing to restore. A bench configured `backup_db = true, rollback_db = true` asked for
-exactly two things and got neither. So when the dump was EXPLICITLY requested and `rollback_db` is
-on, the deploy aborts at the backup step, where the abort is still free: maintenance is dropped, the
-workers resume, the compose is reverted and the old stack keeps serving.
-`backup_db = 'auto'` is a probe, not a promise, and is deliberately left as warn-and-continue.
+**A failed backup is not a warning when this switch migrates.** `_backup_site` gives up in three
+different ways (DB name unresolvable, `mariadb-dump` refused, dump file never appeared) and every
+one of them returns `None` after a single warning inside a spinner, which leaves that site OUT of
+the `{site: dump}` mapping `_backup_all` hands back. A missing dump used to surface only much
+later, on the migrate-failure path guarded `if self.switch_config.rollback_db and db_dumps:` -- a
+site with no dump turned the whole safety net into a silent no-op for that site: `bench migrate`
+ran anyway, blew up, and there was nothing to restore. So whenever a dump was asked for
+(`backup_db = true`, or `'auto'` once it decides a real schema change is happening) AND this switch
+will actually run `bench migrate`, the deploy aborts at the backup step instead, where the abort is
+still free: maintenance is dropped, the workers resume, the compose is reverted and the old stack
+keeps serving. `rollback_db` plays no part in this anymore -- the gap is fatal independent of
+whether anything would have restored from it. Only `backup_db = false` (no dump promised at all) or
+`migrate` staying off (nothing for a dump to protect) skip the check.
 
 **Every site, or none.** A bench serves N sites and each one is its own schema on its own database,
 so a switch takes N dumps and the guard counts them against the site list. A partial set is a failed
@@ -45,6 +47,7 @@ import pytest
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.services_manager.services_exceptions import DatabaseServiceDBExportFailed
 from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     DeployError,
@@ -96,6 +99,8 @@ class FakeConfig:
     def __init__(self, root_path, switch, sites):
         self.runtime = BenchRuntime.image
         self.image = NEW_TAG
+        # The halt/park messages hand back runnable recovery commands, so they need a name.
+        self.name = "mybench"
         self.switch = switch
         self.workers = None
         self.root_path = str(root_path)
@@ -155,6 +160,11 @@ def _rig(tmp_path, switch=None, running=True, backups=None, external=False, site
     orch.drain_workers.return_value = True
     orch._health_check.return_value = True
     orch._frappe_running = MagicMock(return_value=running)
+    # Real `_resolve_nginx_image` would read a docker label off `orch.docker` (a MagicMock),
+    # handing `InProgressDeploy`/`Deployment` a MagicMock instead of a string -- this file is
+    # about the backup/restore guards, not nginx pairing, so it is stubbed like every other
+    # collaborator above rather than exercised for real.
+    orch._resolve_nginx_image = MagicMock(return_value=f"{NEW_TAG}-nginx")
     if backups is not None:
         orch._backup_all = backups
     return orch
@@ -236,48 +246,54 @@ class TestFailedBackupAborts:
         orch = _rig(tmp_path, switch=PROMISED, backups=MagicMock(return_value={}))
         with pytest.raises(DeployError) as exc:
             orch.deploy(NEW_TAG)
-        assert "rollback_db" in str(exc.value)
-        assert "nothing to restore" in str(exc.value)
+        assert "this switch migrates" in str(exc.value)
+        assert "backup_db" in str(exc.value)
 
     def test_a_successful_backup_deploys_normally(self, tmp_path):
         orch = _rig(tmp_path, switch=PROMISED, backups=MagicMock(return_value={SITE: tmp_path / "db.sql"}))
         orch.deploy(NEW_TAG)
         orch._migrate.assert_called_once_with(NEW_TAG)
 
-    def test_rollback_db_off_still_tolerates_a_failed_backup(self, tmp_path):
-        """Without rollback_db nothing was promised about restoring, so the dump is a
-        convenience and its loss stays a warning."""
+    def test_rollback_db_no_longer_matters_a_failed_backup_still_aborts(self, tmp_path):
+        """``rollback_db`` used to be what made a failed dump fatal; it isn't anymore. A dump that
+        was promised (``backup_db = true``) and never taken is the same gap whether or not
+        anything would have restored from it, so the abort no longer reads ``rollback_db`` at
+        all -- only whether this switch migrates."""
         orch = _rig(
             tmp_path,
             switch=SwitchConfig(migrate=True, backup_db=True, rollback_db=False),
             backups=MagicMock(return_value={}),
         )
-        orch.deploy(NEW_TAG)
-        orch._migrate.assert_called_once_with(NEW_TAG)
+        with pytest.raises(DeployError, match="this switch migrates"):
+            orch.deploy(NEW_TAG)
+        orch._migrate.assert_not_called()
 
-    def test_backup_db_auto_is_a_probe_not_a_promise(self, tmp_path):
-        """'auto' means "dump if this looks like a schema change"; it is not the operator
-        asserting a dump exists, so a failure there is not an abort. Only `migrate`'s auto
-        was removed; `backup_db = 'auto'` still means exactly this."""
+    def test_backup_db_auto_with_a_real_schema_change_is_also_a_promise(self, tmp_path):
+        """'auto' means "dump if this looks like a schema change"; once it decides to (a migrate
+        is happening here), the dump is asked for exactly like ``backup_db = true``, so an empty
+        result aborts the same way."""
         orch = _rig(
             tmp_path,
             switch=SwitchConfig(migrate=True, backup_db="auto", rollback_db=True),
             backups=MagicMock(return_value={}),
         )
-        orch.deploy(NEW_TAG)
-        orch._migrate.assert_called_once_with(NEW_TAG)
+        with pytest.raises(DeployError, match="this switch migrates"):
+            orch.deploy(NEW_TAG)
+        orch._migrate.assert_not_called()
 
     def test_the_migrate_failure_path_can_no_longer_reach_a_missing_dump(self, tmp_path):
         """The bug this guard closes: migrate fails, rollback_db is on, and `and db_dumps`
-        quietly skips the restore. With the guard the deploy never gets that far."""
+        quietly skips the restore. The deploy never gets that far now -- it aborts at the
+        backup step itself, before ``_migrate`` is ever called."""
         orch = _rig(
             tmp_path,
             switch=PROMISED,
             backups=MagicMock(return_value={}),
         )
         orch._migrate.side_effect = _docker_error("patch blew up")
-        with pytest.raises(DeployError, match="nothing to restore"):
+        with pytest.raises(DeployError, match="this switch migrates"):
             orch.deploy(NEW_TAG)
+        orch._migrate.assert_not_called()
         orch._restore_db.assert_not_called()
         orch._notify_after_migrate.assert_not_called()
 
@@ -300,7 +316,7 @@ class TestAPartialDumpSetIsAFailedBackup:
     def test_one_missing_dump_aborts_even_though_the_other_landed(self, tmp_path):
         orch = _rig(tmp_path, switch=PROMISED, sites=(SITE, OTHER))
         orch._backup_all = _dumped(orch, SITE)
-        with pytest.raises(DeployError, match="nothing to restore"):
+        with pytest.raises(DeployError, match="this switch migrates"):
             orch.deploy(NEW_TAG)
         orch._migrate.assert_not_called()
         orch._rolling_swap.assert_not_called()
@@ -312,7 +328,7 @@ class TestAPartialDumpSetIsAFailedBackup:
         secondary that dumped does not cover a primary that did not."""
         orch = _rig(tmp_path, switch=PROMISED, sites=(SITE, OTHER))
         orch._backup_all = _dumped(orch, OTHER)
-        with pytest.raises(DeployError, match="nothing to restore"):
+        with pytest.raises(DeployError, match="this switch migrates"):
             orch.deploy(NEW_TAG)
         orch._migrate.assert_not_called()
 
@@ -336,44 +352,66 @@ class TestAPartialDumpSetIsAFailedBackup:
         assert THIRD in str(exc.value)
         assert SITE not in str(exc.value)
 
-    def test_rollback_db_off_tolerates_a_partial_dump_set(self, tmp_path):
-        """The insurance is what makes a gap fatal. Without rollback_db no restore was
-        promised for any site, so a site that could not dump stays a warning."""
+    def test_rollback_db_no_longer_matters_a_partial_dump_set_still_aborts(self, tmp_path):
+        """``rollback_db`` no longer gates this at all (see TestFailedBackupAborts): a partial set
+        aborts purely because ``backup_db`` asked for one and this switch migrates."""
         orch = _rig(
             tmp_path,
             switch=SwitchConfig(migrate=True, backup_db=True, rollback_db=False),
             sites=(SITE, OTHER),
         )
         orch._backup_all = _dumped(orch, SITE)
-        orch.deploy(NEW_TAG)
-        orch._migrate.assert_called_once_with(NEW_TAG)
+        with pytest.raises(DeployError, match="this switch migrates"):
+            orch.deploy(NEW_TAG)
+        orch._migrate.assert_not_called()
 
-    def test_backup_db_auto_tolerates_a_partial_dump_set(self, tmp_path):
+    def test_backup_db_auto_with_a_real_schema_change_also_aborts_on_a_partial_set(self, tmp_path):
         orch = _rig(
             tmp_path,
             switch=SwitchConfig(migrate=True, backup_db="auto", rollback_db=True),
             sites=(SITE, OTHER),
         )
         orch._backup_all = _dumped(orch, SITE)
-        orch.deploy(NEW_TAG)
-        orch._migrate.assert_called_once_with(NEW_TAG)
+        with pytest.raises(DeployError, match="this switch migrates"):
+            orch.deploy(NEW_TAG)
+        orch._migrate.assert_not_called()
+
+    def test_a_partial_dump_set_is_tolerated_when_nothing_will_migrate(self, tmp_path):
+        """The gate reads ``migrate``, not ``backup_db``: a restore-only switch (``--restore-db``,
+        no ``bench migrate`` this run) can still ask for an insurance dump via ``backup_db``, and
+        a gap in it stays a warning because there is no migrate for the gap to matter to."""
+        orch = _rig(
+            tmp_path,
+            switch=SwitchConfig(migrate=False, backup_db=True, rollback_db=False),
+            sites=(SITE, OTHER),
+        )
+        orch._backup_all = _dumped(orch, SITE)
+        orch.deploy(NEW_TAG, restore_db_dumps={SITE: tmp_path / "old.sql"})
+        orch._migrate.assert_not_called()
+        orch._restore_db.assert_called_once()
 
 
 class TestEveryWayTheBackupGivesUp:
-    """The real ``_backup_all``: all four give-up arms abort identically."""
+    """The real ``_backup_all``: every remaining give-up arm aborts identically.
+
+    "Frappe container stopped" used to be a fourth arm here: `_backup_all` short-circuited on
+    `_frappe_running()` and returned `{}` without ever asking a manager to export. That gate is
+    gone -- `db_export`'s own `_compose_exec_or_run` already falls back to a one-shot `compose
+    run` when the service is down, so a stopped container is no longer a backup failure at all
+    (see `test_a_stopped_frappe_still_attempts_every_dump` below).
+    """
 
     @pytest.mark.parametrize(
         ("label", "kwargs"),
         [
-            ("frappe container stopped", {"running": False}),
             ("db name unresolvable", {"db_names": {SITE: None}}),
-            ("mariadb-dump refused", {"exports": {SITE: _docker_error()}}),
+            ("mariadb-dump refused", {"exports": {SITE: DatabaseServiceDBExportFailed("frappe", DB)}}),
             ("dump file never appeared", {}),
         ],
     )
     def test_every_give_up_arm_aborts_the_deploy(self, tmp_path, label, kwargs):
         orch, _managers = _real_backup_rig(tmp_path, **kwargs)
-        with pytest.raises(DeployError, match="nothing to restore"):
+        with pytest.raises(DeployError, match="this switch migrates"):
             orch.deploy(NEW_TAG)
         assert orch._migrate.call_count == 0, label
 
@@ -383,6 +421,17 @@ class TestEveryWayTheBackupGivesUp:
         orch._migrate.assert_called_once_with(NEW_TAG)
         recorded = orch._record.call_args.kwargs["backups"]
         assert {site: path.name for site, path in recorded.items()} == {SITE: f"db-{DB}.sql"}
+
+    def test_a_stopped_frappe_still_attempts_every_dump(self, tmp_path):
+        """``_backup_all`` no longer checks ``_frappe_running`` at all: picking exec vs. a
+        one-shot ``compose run`` is each manager's own job (`_compose_exec_or_run`), not this
+        caller's. A stopped container used to make the whole bench skip its backup; now the
+        manager is still asked. Non-migrating, since a migrating switch on a stopped bench refuses."""
+        orch, managers = _real_backup_rig(tmp_path, sites=(SITE, OTHER), running=False, dumps=(SITE, OTHER))
+        orch.deploy(NEW_TAG, migrate_override=False)
+        managers[SITE].db_export.assert_called_once()
+        managers[OTHER].db_export.assert_called_once()
+        orch._migrate.assert_not_called()
 
 
 class TestTheRealBackupCoversEverySite:
@@ -407,7 +456,7 @@ class TestTheRealBackupCoversEverySite:
         ("label", "kwargs"),
         [
             ("db name unresolvable", {"db_names": {OTHER: None}}),
-            ("mariadb-dump refused", {"exports": {OTHER: _docker_error()}}),
+            ("mariadb-dump refused", {"exports": {OTHER: DatabaseServiceDBExportFailed("frappe", DB_NAMES[OTHER])}}),
             ("dump file never appeared", {}),
         ],
     )
@@ -595,18 +644,20 @@ class TestRequestedRestoreThroughDeploy:
             call(OTHER, dumps[OTHER], requested=True, confirmed=False),
         ]
 
-    def test_a_declined_restore_aborts_the_deploy_before_the_swap(self, tmp_path):
-        """Unlike the insurance restore, this one is not caught: refusing the import means
-        refusing the deploy, and the old stack keeps serving."""
+    def test_a_declined_restore_parks_the_bench_instead_of_unwinding(self, tmp_path):
+        """A site restored by ``--restore-db`` counts as a schema move for parking purposes (the
+        site is marked 'started' before the import runs): a decline must park the bench -- page up,
+        workers suspended -- rather than unwind maintenance and resume as if nothing had changed,
+        because the import may have run on an EARLIER site in the same set before this one declined."""
         dump = tmp_path / "old.sql"
         orch = _rig(tmp_path, switch=SwitchConfig(migrate=False), backups=MagicMock(return_value={}))
         orch._restore_db.side_effect = RestoreNotConfirmed("not typed")
-        with pytest.raises(RestoreNotConfirmed):
+        with pytest.raises(DeployError, match="parked"):
             orch.deploy(NEW_TAG, restore_db_dumps={SITE: dump})
         orch._rolling_swap.assert_not_called()
         orch.docker.compose.up.assert_not_called()
         orch._restore_compose.assert_called_once()
-        orch._unwind_maintenance.assert_called_once()
+        orch._unwind_maintenance.assert_not_called()
 
 
 # ============================================================== the CLI surface
@@ -645,8 +696,13 @@ def test_a_site_that_could_not_dump_is_absent_not_none(tmp_path):
     assert inspect.signature(orch._backup_site).return_annotation in (Path | None, "Path | None")
 
 
-def test_a_stopped_frappe_dumps_nothing_at_all(tmp_path):
-    """The container-wide give-up is empty, not one entry per site: there is no client to
-    export through, so every site is missing and the guard names all of them."""
-    orch, _managers = _real_backup_rig(tmp_path, sites=(SITE, OTHER), running=False)
-    assert orch._backup_all(tmp_path / "out") == {}
+def test_a_stopped_frappe_no_longer_short_circuits_the_backup(tmp_path):
+    """``_backup_all`` used to check ``_frappe_running()`` itself and return ``{}`` before
+    asking any manager to export. That gate is gone: `db_export`'s own
+    `_compose_exec_or_run` already falls back to a one-shot `compose run` when the service is
+    down, so each site's manager is still asked, and a dump that lands is still reported."""
+    orch, managers = _real_backup_rig(tmp_path, sites=(SITE, OTHER), running=False, dumps=(SITE, OTHER))
+    dumps = orch._backup_all(tmp_path / "out")
+    assert set(dumps) == {SITE, OTHER}
+    managers[SITE].db_export.assert_called_once()
+    managers[OTHER].db_export.assert_called_once()

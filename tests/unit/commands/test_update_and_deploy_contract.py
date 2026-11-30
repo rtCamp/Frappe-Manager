@@ -977,14 +977,15 @@ class TestMountRuntimeIsRefused:
 SHOP = "shop.mybench.localhost"
 
 
-def _deploy_state(current="local/mybench:t2", previous="local/mybench:t1", backups=None):
+def _deploy_state(current="local/mybench:t2", previous="local/mybench:t1", backups=None, in_progress=None):
     if backups is None:
         backups = {BENCH: "/b/db.sql"}
-    current_record = SimpleNamespace(app_image=current, backups=backups)
+    current_record = SimpleNamespace(app_image=current, nginx_image=None, backups=backups)
     return SimpleNamespace(
         current=current_record,
         previous=SimpleNamespace(app_image=previous, nginx_image=f"{previous}-nginx" if previous else None, backups={}),
         history=[current_record],
+        in_progress=in_progress,
     )
 
 
@@ -1104,6 +1105,114 @@ class TestSwitchTargetImageResolution:
 
         assert exc.value.exit_code == 1
         assert exc.value.suggestions == ["fmx logs mybench"]
+
+
+def _in_progress(app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir=None):
+    return SimpleNamespace(app_image=app_image, from_image=from_image, backup_dir=backup_dir)
+
+
+class TestParkedBench:
+    """`fm switch` when `deployments.in_progress` is not None (the bench is PARKED): refuse a
+    DIFFERENT image, finish the SAME one, redirect `--previous` to `in_progress.from_image`
+    (never `deployments.previous`, which still names the release the parked switch itself
+    interrupted), and `--dismiss`."""
+
+    def test_a_different_image_is_refused_naming_the_three_ways_out(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+        ship.orchestrator.unfinished_switch_suggestions.return_value = ["Finish it:  fmx switch mybench t9"]
+
+        with pytest.raises(DeployError) as exc:
+            ship.switch(image="local/mybench:OTHER")
+
+        assert str(exc.value) == (
+            f"{BENCH} has an unfinished switch to local/mybench:t9. Finish it, go back, or "
+            "accept it before deploying anything else."
+        )
+        assert exc.value.suggestions == ["Finish it:  fmx switch mybench t9"]
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_the_same_image_proceeds_and_finishes(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress(app_image="local/mybench:t9"))
+
+        ship.switch(image="local/mybench:t9")
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t9",)
+
+    def test_previous_without_restore_db_refuses_naming_the_fix(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True)
+
+        assert exc.value.exit_code == 1
+        assert ship.errors == [
+            f"{BENCH} has an unfinished switch to local/mybench:t9; its schema may have moved, "
+            f"so going back needs the database too. Run: fmx switch {BENCH} --previous --restore-db"
+        ]
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_previous_with_restore_db_targets_from_image_not_deployments_previous(self, ship):
+        ship.config.deployments = _deploy_state(
+            current="local/mybench:t9",
+            previous="local/mybench:t0",
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir="/b/deploy-x"
+            ),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/b/deploy-x/db-mybench.sql")}
+
+        ship.switch(previous=True, restore_db=True)
+
+        # local/mybench:t2 (from_image), NOT local/mybench:t0 (deployments.previous).
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t2",)
+        ship.orchestrator.backups_from.assert_called_once_with("/b/deploy-x")
+        assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
+            BENCH: Path("/b/deploy-x/db-mybench.sql")
+        }
+
+    def test_previous_with_restore_db_refuses_when_no_backup_dir_was_recorded(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress(backup_dir=None))
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, restore_db=True)
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_alone_clears_the_mark_and_exits_0(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True)
+
+        assert exc.value.exit_code == 0
+        ship.orchestrator.dismiss_unfinished_switch.assert_called_once()
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_dismiss_on_a_bench_that_is_not_parked_is_a_no_op(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=None)
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True)
+
+        assert exc.value.exit_code == 0
+        assert ship.effects == [f"{BENCH} has no unfinished switch; nothing to dismiss."]
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_with_an_image_is_refused_as_a_usage_error(self, ship):
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True, image="local/mybench:t9")
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_with_previous_is_refused_as_a_usage_error(self, ship):
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True, previous=True)
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
 
 
 class TestPrune:

@@ -206,6 +206,15 @@ def restart(
 
     bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
+    from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
+
+    warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
+    if warning:
+        output.warning(warning)
+    # Parked: jobs must stay suspended after this restart too, same as before it -- a restart is
+    # not one of the three ways out (finish/go back/dismiss), so it must not undo the parking.
+    parked = getattr(bench.bench_config.deployments, "in_progress", None) is not None
+
     from frappe_manager.site_manager.modules.deploy_orchestrator import (
         DeployError,
         DeployOrchestrator,
@@ -280,12 +289,10 @@ def restart(
                 output.change_head("Restarting nginx to pick up the new container addresses")
                 bench.restart_nginx_service(force=force)
 
-            if {"frappe", "nginx"} & set(service):
+            # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+            if {"frappe", "nginx"} & set(service) and not parked:
                 try:
-                    bench.orchestrator.verify_bench_server_responding()
-                    # Through the proxy as well: the check above asks the app about itself and
-                    # cannot see an nginx that is down or pointed at the wrong addresses.
-                    bench.orchestrator.verify_site_reachable_through_nginx()
+                    bench.orchestrator.verify_site_serving()
                 except Exception as e:
                     output.display_error(f"Restart completed but the site is not being served: {e}")
                     raise typer.Exit(1) from e
@@ -301,7 +308,11 @@ def restart(
             raise typer.Exit(code=1)
         # `rq_suspended` owns the resume, signals included: `rq:suspended` is a redis key that
         # outlives this process, so a leaked one leaves workers alive and consuming nothing.
-        suspend = rq_suspended(orchestrator, output, action="restart") if (workers and drain) else nullcontext()
+        suspend = (
+            rq_suspended(orchestrator, output, action="restart", resume=not parked)
+            if (workers and drain)
+            else nullcontext()
+        )
         with suspend:
             try:
                 orchestrator.rolling_restart()
@@ -318,7 +329,11 @@ def restart(
     with spinner(output, f"Restarting {benchname}"):
         # Gate first: on drain timeout the restart aborts before ANY leg
         # (web included) is touched.
-        suspend = rq_suspended(orchestrator, output, action="restart") if (workers and drain) else nullcontext()
+        suspend = (
+            rq_suspended(orchestrator, output, action="restart", resume=not parked)
+            if (workers and drain)
+            else nullcontext()
+        )
         with suspend:
             if web:
                 bench.restart_web_containers_services(use_container_restart=use_container_restart, force=force)
@@ -338,11 +353,10 @@ def restart(
         # A restart that leaves the site dead must not exit 0. Both halves are needed for that to
         # be true: the first asks the app, the second asks the proxy that actually serves it, and
         # only the second can see an nginx that is down or holding its upstreams' old addresses.
-        if web or nginx:
+        # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+        if (web or nginx) and not parked:
             try:
-                if web:
-                    bench.orchestrator.verify_bench_server_responding()
-                bench.orchestrator.verify_site_reachable_through_nginx()
+                bench.orchestrator.verify_site_serving(check_bench_server=web)
             except Exception as e:
                 output.display_error(f"Restart completed but the site is not being served: {e}")
                 raise typer.Exit(1) from e

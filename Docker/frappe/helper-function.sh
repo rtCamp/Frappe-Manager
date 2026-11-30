@@ -63,8 +63,11 @@ update_uid_gid() {
 	# Hand over the baked tree ONLY when /workspace is not a bind mount, i.e. the image runtime,
 	# where the workspace ships inside the image owned by the build uid. Under the mount runtime
 	# the host already owns every file here and this would be a no-op costing seconds per start.
+	# Only files whose owner differs: on overlayfs a chown copies the file up into the container's
+	# own layer even when the owner does not change, so a blanket `chown -R` duplicated the whole
+	# baked workspace (~4 GB) into every container and took minutes before supervisor started.
 	if ! grep -qE '^[^ ]+ /workspace ' /proc/self/mounts 2>/dev/null; then
-		chown -R "$uid:$gid" /workspace 2>/dev/null || true
+		find /workspace \( ! -user "$uid" -o ! -group "$gid" \) -exec chown -h "$uid:$gid" {} + 2>/dev/null || true
 	fi
 
 	echo "UID and GID updated successfully."

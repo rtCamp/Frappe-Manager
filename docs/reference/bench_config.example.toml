@@ -65,11 +65,11 @@
 # Dump the DB (+ site-config snapshot) before the switch: true, false, or 'auto' (dump only when
 # the deploy will run bench migrate). [default: True]
 # backup_db = ...
-# On failure: re-pin the previous image tag and recreate (code only, never touches the DB).
-# [default: True]
+# On a failed health gate: re-pin the previous image IF this deploy never migrated a schema; once
+# a schema has moved, the bench parks instead (code only, never touches the DB). [default: True]
 # rollback_image = ...
-# On failure: also restore the DB dump (requires backup_db; default off -- migrate is resumable).
-# [default: False]
+# On failure: restore every touched site's DB dump (requires backup_db); the image rolls back only
+# when every one of them was restored, otherwise the bench parks. [default: False]
 # rollback_db = ...
 # Install new apps to the site during finalize. [default: True]
 # install_apps = ...

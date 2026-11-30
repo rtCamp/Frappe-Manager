@@ -229,7 +229,7 @@ class BenchDockerOps:
             # so every writer produces the identical shape (create/update/deploy).
             from frappe_manager.site_manager.modules.compose_shape import apply_specs, bench_service_specs
 
-            apply_specs(self.compose_file_manager, bench_service_specs(self.config), self.config.site_names)
+            apply_specs(self.compose_file_manager, bench_service_specs(self.config))
 
     def render_image_compose(self, deploy_image: str, nginx_image: str, rolling: bool = False) -> str:
         """Re-pin the bench compose to ``deploy_image`` + its companion ``nginx_image``
@@ -259,7 +259,7 @@ class BenchDockerOps:
                 self.config,
                 RenderContext(deploy_image=deploy_image, deploy_nginx_image=nginx_image, rolling=rolling),
             )
-            apply_specs(self.compose_file_manager, specs, self.config.site_names)
+            apply_specs(self.compose_file_manager, specs)
 
             # Rolling swap: shed container_name on the scaled web
             # services so `compose up --scale <svc>=2` is accepted; the canonical
@@ -348,6 +348,16 @@ class BenchDockerOps:
         common_site_config = frappe_bench_dir / "sites" / COMMON_SITE_CONFIG_FILE
         if not common_site_config.exists():
             common_site_config.write_text("{}")
+
+        if self.config.runtime == BenchRuntime.image:
+            # Baked assets live at `<CONTAINER_BENCH_DIR>/assets`, OUTSIDE the whole-sites bind
+            # (see compose_shape.data_binds), so this symlink is how a container's mounted
+            # `sites/assets` still resolves to them -- the target path exists only inside the
+            # container, never on the host, so `is_symlink()` (not `exists()`) is the idempotency
+            # check: a dangling link still reports `exists() is False`.
+            sites_assets = frappe_bench_dir / "sites" / "assets"
+            if not sites_assets.is_symlink():
+                sites_assets.symlink_to(f"{CONTAINER_BENCH_DIR}/assets")
 
         configs_path = self.path / "configs"
         configs_path.mkdir(parents=True, exist_ok=True)

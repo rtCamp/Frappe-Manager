@@ -74,15 +74,22 @@ def make_manager(
     *,
     running: bool = True,
     container_names: dict | None = None,
+    bench_path: Path | None = None,
     **kwargs,
 ) -> MariaDBManager:
     """A MariaDBManager whose docker client and compose file are mocks.
 
     `running` drives `_is_service_running` through the real code path: the compose file reports a
     container name for the service and the docker client reports a matching status row.
+
+    `bench_path`, when given, becomes the compose file's real directory on disk: `db_import`
+    stages its dump under `<bench_path>/workspace/...`, a real filesystem write that a bare
+    `MagicMock` `compose_path` cannot satisfy.
     """
     info = info or make_info()
     compose_file_manager = mock.MagicMock()
+    if bench_path is not None:
+        compose_file_manager.compose_path = bench_path / "docker-compose.yml"
     names = container_names if container_names is not None else {"mariadb": "fm-mariadb", "frappe": "fm-frappe"}
     compose_file_manager.get_container_names.return_value = names
     docker_client = mock.MagicMock()
@@ -686,8 +693,9 @@ def test_a_failed_engine_wide_export_names_all_databases_as_the_subject(tmp_path
     assert "--all-databases" in str(excinfo.value)
 
 
-def test_importing_into_a_missing_database_is_refused_before_the_file_is_copied(tmp_path):
-    manager = make_manager(running=True)
+def test_importing_into_a_missing_database_is_refused_before_anything_is_staged(tmp_path):
+    bench_path = tmp_path / "bench"
+    manager = make_manager(running=True, bench_path=bench_path)
     dump = tmp_path / "dump.sql"
     dump.write_text("-- sql")
     with (
@@ -696,11 +704,13 @@ def test_importing_into_a_missing_database_is_refused_before_the_file_is_copied(
     ):
         manager.db_import("bench_db", dump)
 
-    manager.docker_client.compose.cp.assert_not_called()
+    manager.docker_client.compose.exec.assert_not_called()
+    assert not (bench_path / "workspace").exists()
 
 
 def test_forcing_an_import_creates_the_missing_database_first(tmp_path):
-    manager = make_manager(running=True)
+    bench_path = tmp_path / "bench"
+    manager = make_manager(running=True, bench_path=bench_path)
     dump = tmp_path / "dump.sql"
     dump.write_text("-- sql")
     with (
@@ -712,26 +722,44 @@ def test_forcing_an_import_creates_the_missing_database_first(tmp_path):
     create.assert_called_once_with("bench_db")
 
 
-def test_an_import_copies_the_dump_into_the_container_tmp_then_sources_it(tmp_path):
-    manager = make_manager(running=True)
+def test_an_import_stages_the_dump_under_the_transit_dir_then_sources_it_and_cleans_up(tmp_path):
+    bench_path = tmp_path / "bench"
+    manager = make_manager(running=True, bench_path=bench_path)
     dump = tmp_path / "dump.sql"
     dump.write_text("-- sql")
+
+    # `compose cp` into a stopped service's container never reaches the brand-new container
+    # `compose run` starts for the import, so the sourced path is checked for real, while the
+    # exec is in flight, rather than from a recorded call arg.
+    seen: dict = {}
+
+    def exec_side_effect(*_args, **kwargs):
+        command = kwargs["command"]
+        container_path = command.split("source ")[1].rstrip("'")
+        host_path = bench_path / "workspace" / Path(container_path).relative_to("/workspace")
+        seen["command"] = command
+        seen["existed_during_exec"] = host_path.exists()
+        seen["content_during_exec"] = host_path.read_text() if host_path.exists() else None
+        seen["host_path"] = host_path
+        return make_output()
+
+    manager.docker_client.compose.exec.side_effect = exec_side_effect
+
     with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
         manager.db_import("bench_db", dump)
 
-    manager.docker_client.compose.cp.assert_called_once_with(
-        str(dump.absolute()),
-        "mariadb:/tmp/dump.sql",
-        stream=False,
-    )
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
-        f"{manager.base_command} bench_db -e 'source /tmp/dump.sql'"
-    )
+    manager.docker_client.compose.cp.assert_not_called()
+    assert seen["existed_during_exec"] is True
+    assert seen["content_during_exec"] == "-- sql"
+    assert seen["command"].startswith(f"{manager.base_command} bench_db -e 'source /workspace/frappe-bench/logs/")
+    assert seen["command"].endswith("dump.sql'")
+    assert not seen["host_path"].exists()  # cleaned up after a successful import
 
 
-def test_a_failed_import_is_reported_as_an_import_failure(tmp_path):
-    manager = make_manager(running=True)
-    manager.docker_client.compose.cp.side_effect = docker_error(stderr=["nope"])
+def test_a_failed_import_is_reported_as_an_import_failure_and_still_cleans_up(tmp_path):
+    bench_path = tmp_path / "bench"
+    manager = make_manager(running=True, bench_path=bench_path)
+    manager.docker_client.compose.exec.side_effect = docker_error(stderr=["nope"])
     dump = tmp_path / "dump.sql"
     dump.write_text("-- sql")
     with (
@@ -739,3 +767,6 @@ def test_a_failed_import_is_reported_as_an_import_failure(tmp_path):
         pytest.raises(DatabaseServiceDBImportFailed),
     ):
         manager.db_import("bench_db", dump)
+
+    logs_dir = bench_path / "workspace" / "frappe-bench" / "logs"
+    assert list(logs_dir.iterdir()) == []  # staged dump removed despite the failed import

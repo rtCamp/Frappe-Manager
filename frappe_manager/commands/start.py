@@ -93,6 +93,13 @@ def start(
 
     bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
+    from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
+
+    warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
+    parked = warning is not None
+    if warning:
+        output.warning(warning)
+
     with spinner(output, f"Starting {benchname}"):
         bench.start(
             force=force,
@@ -103,3 +110,11 @@ def start(
             reconfigure_supervisor=reconfigure_supervisor,
             sync_dev_packages=sync_dev_packages,
         )
+
+        # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+        if bench.bench_config.sites and not parked:
+            try:
+                bench.orchestrator.verify_site_serving()
+            except Exception as e:
+                output.display_error(f"Start completed but the site is not being served: {e}")
+                raise typer.Exit(1) from e

@@ -70,9 +70,9 @@ def stub(monkeypatch):
 def test_extracts_all_seed_paths_into_empty_tree(tmp_path, stub):
     fb = tmp_path / "frappe-bench"
     extracted = materialize_workspace_from_image(stub, "r:t", fb)
-    assert extracted == list(SEED_PATHS)
+    assert extracted == [dest for _source, dest in SEED_PATHS]
     assert (fb / "apps" / ".seeded").exists()
-    assert stub.owned == [fb / rel for rel in SEED_PATHS]  # ownership normalized
+    assert stub.owned == [fb / dest for _source, dest in SEED_PATHS]  # ownership normalized
 
 
 def test_non_empty_destination_is_never_clobbered(tmp_path, stub):
@@ -112,10 +112,10 @@ def test_seeds_into_a_bench_whose_workspace_does_not_exist_yet(tmp_path, stub):
     """
     fb = tmp_path / "benches" / "fm.localhost" / "workspace" / "frappe-bench"
 
-    assert materialize_workspace_from_image(stub, "r:t", fb) == list(SEED_PATHS)
+    assert materialize_workspace_from_image(stub, "r:t", fb) == [dest for _source, dest in SEED_PATHS]
 
     assert fb.is_dir()
-    assert [fb / rel for rel in SEED_PATHS] == stub.owned
+    assert [fb / dest for _source, dest in SEED_PATHS] == stub.owned
 
 
 def _cp_with_app_dir(docker, git: bool):

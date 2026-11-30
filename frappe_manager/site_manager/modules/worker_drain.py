@@ -155,8 +155,11 @@ def frappe_maintenance_mode(orchestrator, output) -> Iterator[None]:
 
 
 @contextmanager
-def rq_suspended(orchestrator, output, *, action: str) -> Iterator[None]:
-    """Hold RQ's suspend flag for the block, and always clear it if we set it.
+def rq_suspended(orchestrator, output, *, action: str, resume: bool = True) -> Iterator[None]:
+    """Hold RQ's suspend flag for the block, and always clear it if we set it -- unless ``resume``
+    is False, in which case workers stay suspended at the end even though they were drained here
+    (a parked bench: the caller checks `deployments.in_progress` and passes that through, rather
+    than this module reading bench config itself).
 
     Named after the flag itself (`rq:suspended`, a redis key) rather than a vague worker state,
     because the key outliving the process is the whole hazard: workers alive and consuming
@@ -168,7 +171,7 @@ def rq_suspended(orchestrator, output, *, action: str) -> Iterator[None]:
     drained = drain_gate(orchestrator, output, action=action)
 
     def undo() -> None:
-        if drained:
+        if drained and resume:
             orchestrator.resume_workers()
 
     with _signal_scoped(output, undo, "resuming RQ workers"):

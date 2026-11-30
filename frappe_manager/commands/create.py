@@ -50,7 +50,7 @@ from frappe_manager.utils.callbacks import (
 )
 from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
-from frappe_manager.utils.site import host_bench_dir, validate_sitename
+from frappe_manager.utils.site import validate_sitename
 
 # Help-panel rules for `fm create --help`:
 # 1. A title's FIRST word names the `BENCH/SITE` address segment the flags act on; scope is where
@@ -639,26 +639,9 @@ def _add_site_to_bench(
         schema = mint_mariadb_schema_name(site)
 
     try:
-        if bench.bench_config.runtime == BenchRuntime.image:
-            # Image runtime binds one directory per site (compose_shape.data_binds), generated
-            # from `bench_config.sites` at compose-render time. `record_site` above only updated
-            # that list in memory; the compose on disk -- and the running frappe/nginx/socketio/
-            # schedule containers -- still predate this site, so `new-site` below would write
-            # into the container's own image filesystem (never seen by the host) instead of a
-            # bound directory. Pre-create it frappe-owned, so the bind-mount `compose up` is
-            # about to create isn't root-owned, then regenerate compose and recreate the code
-            # services (and workers) so the new bind exists before `new-site` touches it.
-            (host_bench_dir(bench.path) / "sites" / site).mkdir(parents=True, exist_ok=True)
-            bench.generate_compose(bench.bench_config.export_to_compose_inputs())
-            bench.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
-            # Re-pin BEFORE compose up: the workers compose on disk still names whatever image
-            # it was last written with, which can disagree with `deployments.current` (a failed
-            # rolling swap, a pin-only `fm ssl add`) even though the web tier above just
-            # converged correctly via `generate_compose`.
-            from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
-
-            pin_workers_to_current_deployment(bench.workers, bench.bench_config.site_names)
-            bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
+        # No compose regen or re-up here: the bench's whole `sites/` directory is already
+        # bind-mounted (compose_shape.data_binds), so a site `new-site` creates below lands
+        # straight into the host directory without any container needing to come up first.
 
         # Same funnel the bench-create pipeline's phase 3 uses before it ever reaches for `site`'s
         # database: brings this engine's container up (this bench may have only ever needed
@@ -680,9 +663,6 @@ def _add_site_to_bench(
             site=site,
             db_name=database.name if database.external else schema,
             admin_pass=site_admin_pass,
-            # Image runtime pre-bound an empty sites/<site> above; --force lets new-site
-            # populate it instead of refusing a directory that already exists.
-            force=bench.bench_config.runtime == BenchRuntime.image,
             # Added sites never claim the bench default on their own; `--default-site` is the ask.
             set_default=set_default_site,
         )

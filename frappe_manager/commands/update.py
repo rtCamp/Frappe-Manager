@@ -621,7 +621,7 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
         if bench.workers.compose_file_manager.compose_path.exists():
             from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
 
-            pin_workers_to_current_deployment(bench.workers, bench.bench_config.site_names)
+            pin_workers_to_current_deployment(bench.workers)
             bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
 
     if plan.run_runtime_setup:

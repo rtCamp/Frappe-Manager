@@ -34,7 +34,7 @@ jobs:
           - { os: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64 }
         # Buildx builds the LAST stage in a Dockerfile, and Docker/nginx/Dockerfile ends with
         # `app-assets`, a stage that exists only for `fm bake` (bake.py passes it a provisioned
-        # bench as context). Building that here fails on `COPY sites/assets`, absent from this repo.
+        # bench's staged context). Building that here fails on `COPY assets`, absent from this repo.
         include:
           - service_name: frappe
             build_target: frappe

@@ -407,6 +407,27 @@ class BakeManager:
                     else:
                         item.unlink(missing_ok=True)
 
+    def _relocate_assets(self, frappe_bench_dir: Path) -> None:
+        """Move built assets from ``sites/assets`` to bench-root ``assets/``, leaving
+        ``sites/assets`` a symlink to it.
+
+        Frappe's atomic config writer (temp file + ``os.replace``) needs an image bench's
+        ``sites/`` to be a plain directory a mount bind can cover wholesale; real asset files
+        baked INSIDE it would be masked by that bind. Moving them to the bench root and
+        symlinking back keeps the app image self-consistent when run without binds too (the
+        symlink resolves to the image's own copy). The per-app symlink farm inside stays valid
+        untouched: it targets ``apps/<app>/...``, which does not move.
+        """
+        sites_assets = frappe_bench_dir / "sites" / "assets"
+        assets_dir = frappe_bench_dir / "assets"
+        if sites_assets.is_dir() and not sites_assets.is_symlink():
+            shutil.move(str(sites_assets), str(assets_dir))
+        else:
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            if sites_assets.exists() or sites_assets.is_symlink():
+                sites_assets.unlink()
+        sites_assets.symlink_to(f"{CONTAINER_BENCH_DIR}/assets")
+
     def _apply_includes(self, frappe_bench_dir: Path, includes: list[str]) -> None:
         """Copy extra host paths into the build context (``[build].include``).
 
@@ -566,6 +587,9 @@ class BakeManager:
                     use_run=True,
                 )
 
+            self.output.change_head("Relocating built assets")
+            self._relocate_assets(frappe_bench_dir)
+
             includes = (self.bench_config.build.include if self.bench_config.build else None) or []
             if includes:
                 self.output.change_head("Applying extra includes")
@@ -695,31 +719,35 @@ class BakeManager:
         never sees a "no such image" failure to catch, because that throws before the
         gate runs). A bench with no built assets at all (``--bench-only``, or a
         ``[build].source = "workspace"`` snapshot that never ran ``bench build``) still
-        gets a real companion; the Dockerfile's ``COPY sites/assets ...`` just resolves
+        gets a real companion; the Dockerfile's ``COPY assets ...`` just resolves
         an empty staged directory, and nginx serves nothing under ``/assets`` rather
         than the image not existing.
 
-        The nginx Dockerfile's ``app-assets`` target COPYs the built
-        ``sites/assets`` into the image at nginx's configured root. We build with
-        the provisioned ``frappe-bench`` tree as the context and stage the small
-        nginx build files (template.conf/502.html/entrypoint.sh) into it so the
-        base-stage COPYs resolve from the same single context.
+        The nginx Dockerfile's ``app-assets`` target COPYs the built ``assets/`` tree (bench
+        root, NOT ``sites/assets``: the app image keeps real asset files there and only a
+        symlink at ``sites/assets``) into the image at ``/workspace/frappe-bench/assets``.
+        nginx's doc root stays ``sites/``; a mount's or the app image's own
+        ``sites/assets -> .../assets`` symlink resolves the request once the whole ``sites/``
+        directory is bind-mounted in. We build with the provisioned ``frappe-bench`` tree as
+        the context and stage the small nginx build files
+        (template.conf/502.html/entrypoint.sh) into it so the base-stage COPYs resolve from
+        the same single context.
         """
-        assets_dir = frappe_bench_dir / "sites" / "assets"
+        assets_dir = frappe_bench_dir / "assets"
         nginx_dockerfile = self._nginx_dockerfile()
         # Build from a staging context with app assets resolved to REAL files. Each
-        # `sites/assets/<app>` symlinks into `apps/<app>/.../public`, but the nginx image
+        # `assets/<app>` symlinks into `apps/<app>/.../public`, but the nginx image
         # has no `apps/`, so the symlink would dangle at runtime (assets 404).
         staging = Path(tempfile.mkdtemp(prefix="fm-bake-nginx-", dir=_bake_tempdir_base()))
         try:
             if assets_dir.is_dir():
-                self._materialize_assets(assets_dir, frappe_bench_dir, staging / "sites" / "assets")
+                self._materialize_assets(assets_dir, frappe_bench_dir, staging / "assets")
             else:
                 # No built assets at all: stage an empty dir anyway so the Dockerfile's
-                # `COPY sites/assets ...` has something to resolve. nginx's `try_files` under
+                # `COPY assets ...` has something to resolve. nginx's `try_files` under
                 # `/assets` falls through to the webserver per-request either way, so an empty
                 # root at boot is harmless.
-                (staging / "sites" / "assets").mkdir(parents=True, exist_ok=True)
+                (staging / "assets").mkdir(parents=True, exist_ok=True)
             for fname in ("template.conf", "502.html", "entrypoint.sh"):
                 src = nginx_dockerfile.parent / fname
                 if not src.exists():
@@ -740,9 +768,9 @@ class BakeManager:
         return nginx_tag
 
     def _materialize_assets(self, assets_dir: Path, frappe_bench_dir: Path, dest: Path) -> None:
-        """Copy ``sites/assets`` into ``dest`` with app symlinks resolved to real files.
+        """Copy bench-root ``assets/`` into ``dest`` with app symlinks resolved to real files.
 
-        Each ``sites/assets/<app>`` is a symlink to an absolute *container* path
+        Each ``assets/<app>`` is a symlink to an absolute *container* path
         (``/workspace/frappe-bench/apps/<app>/.../public``) that does not exist on the
         host, so a naive dereference yields nothing. Remap that container path back to the
         provisioned host tree so the built bundles land as real files (the nginx image has

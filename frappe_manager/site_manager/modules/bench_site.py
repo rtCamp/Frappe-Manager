@@ -286,7 +286,6 @@ class BenchSiteManager:
     def create_bench_site(
         self,
         admin_pass: str | None = None,
-        force: bool = False,
         site: str | None = None,
         db_name: str | None = None,
         set_default: bool = True,
@@ -306,8 +305,6 @@ class BenchSiteManager:
 
         Args:
             admin_pass: Administrator password. Defaults to bench_config.admin_pass.
-            force: Pass --force to new-site. Implied on the external path, where the site
-                directory always exists by the time this runs.
 
         Raises:
             BenchOperationBenchSiteCreateFailed: If site creation fails
@@ -371,10 +368,6 @@ class BenchSiteManager:
             if engine is DatabaseEngine.mariadb:
                 # A MariaDB grant scope; postgres roles are not scoped to a client host.
                 new_site_command += ["--mariadb-user-host-login-scope", "%"]
-            if force:
-                # Image runtime pre-binds sites/<site>, so `compose up` created an empty dir;
-                # --force lets new-site populate that existing (empty) dir instead of aborting.
-                new_site_command += ["--force"]
         new_site_command += [site]
 
         # The guard, asserted on the argv rather than trusted to the branch above: never --force
