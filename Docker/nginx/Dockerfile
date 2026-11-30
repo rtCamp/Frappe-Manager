@@ -18,7 +18,10 @@ ENTRYPOINT ["/bin/bash","/entrypoint.sh"]
 # app-nginx image serves /assets in image mode. The build context for this
 # target is the provisioned frappe-bench tree (see BakeManager.bake), so the
 # base-stage COPYs (template.conf/502.html/entrypoint.sh) are staged there too.
-# Assets land at nginx's configured root (/workspace/frappe-bench/sites, see
-# template.conf `root`), NOT /usr/share/nginx/html.
+# Assets land at /workspace/frappe-bench/assets (bench root, NOT sites/assets:
+# the app image keeps real files there and only a symlink at sites/assets, so
+# the bake sources this stage from the same place). nginx's configured root
+# stays /workspace/frappe-bench/sites (see template.conf `root`); the request
+# resolves through that symlink once sites/ is bind-mounted in.
 FROM base AS app-assets
-COPY sites/assets /workspace/frappe-bench/sites/assets
+COPY assets /workspace/frappe-bench/assets

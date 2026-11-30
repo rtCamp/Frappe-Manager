@@ -959,7 +959,7 @@ def test_the_transit_path_is_one_both_runtimes_mount(backup_migration, backed_up
     from frappe_manager.site_manager.modules.compose_shape import container_transit_path, data_binds
 
     container_path, _ = container_transit_path("db-x.sql")
-    mounted = {b.container for b in data_binds(["alpha"])}
+    mounted = {b.container for b in data_binds()}
     assert str(container_path.parent) in mounted
 
 

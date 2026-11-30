@@ -282,6 +282,11 @@ class BenchService:
                                 deployments.previous.app_image if deployments and deployments.previous else None
                             ),
                             "base_image": config.base_image,
+                            # A switch left half-done: workers suspended, maintenance page up, only
+                            # `fmx switch` (finish/go back/--dismiss) clears it. Read with getattr:
+                            # `in_progress` is extra="allow" territory until the deploy-record side
+                            # of this work lands.
+                            "parked": getattr(deployments, "in_progress", None) is not None,
                             "apps_from": config.apps_from,
                             # The certificate check backing the printed URL's scheme (see
                             # `list_benches_view`); `public_scheme` also needs whether a trusted
@@ -354,7 +359,9 @@ class BenchService:
             scheme = public_scheme(row.get("has_certificate", False), has_trusted_front)
             card = railcard.Card(
                 row["name"],
-                railcard.bench_meta(active, row["runtime"], row["environment"], row["restart_policy"]),
+                railcard.bench_meta(
+                    active, row["runtime"], row["environment"], row["restart_policy"], parked=row.get("parked", False)
+                ),
                 active,
                 link=public_url(row["name"], scheme, http_port, https_port),
             )

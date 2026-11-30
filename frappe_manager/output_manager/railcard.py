@@ -197,21 +197,23 @@ def status_dot(state: str) -> str:
 
 
 def bench_meta(
-    active: bool, runtime: str, environment: str, restart_policy: str, maintenance: bool = False
+    active: bool, runtime: str, environment: str, restart_policy: str, maintenance: bool = False, parked: bool = False
 ) -> str:
     """Standard bench headline meta. Status is a WORD first (text carries state;
     tokens only enhance -- mono-theme safe).
 
     Maintenance sits beside the status word because it CONTRADICTS it: the containers are up, so
     `running` is true, while every visitor gets a 503. Reported anywhere lower in the card it would
-    be read after the conclusion it refutes.
+    be read after the conclusion it refutes. Parked sits right beside it for the same reason: a
+    parked bench can still be `running`, with the page up and the workers suspended.
     """
     status_token = "fm.status.running" if active else "fm.status.stopped"
     status_word = "running" if active else "stopped"
     env_token = "fm.env.prod" if environment == "prod" else "fm.env.dev"
     maintenance_part = "[fm.status.stopped] · maintenance[/fm.status.stopped]" if maintenance else ""
+    parked_part = "[fm.status.stopped] · parked[/fm.status.stopped]" if parked else ""
     return (
-        f"[{status_token}]{status_word}[/{status_token}]{maintenance_part}"
+        f"[{status_token}]{status_word}[/{status_token}]{maintenance_part}{parked_part}"
         f" [fm.muted]· {runtime} ·[/fm.muted] [{env_token}]{environment}[/{env_token}]"
         f"[fm.muted] · restart:{restart_policy}[/fm.muted]"
     )

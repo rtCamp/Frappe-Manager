@@ -23,6 +23,7 @@ from frappe_manager.services_manager.database_service_manager import DatabaseSer
 from frappe_manager.services_manager.postgres_service_manager import PostgresManager
 from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBExportFailed,
+    DatabaseServiceDBImportFailed,
     DatabaseServiceDBNotFoundError,
     DatabaseServiceStartTimeout,
     DatabaseServiceUserRemoveFailError,
@@ -36,17 +37,20 @@ def _output(*lines: str) -> SubprocessOutput:
 
 
 @pytest.fixture
-def manager():
-    """A manager whose docker seam records commands and replays canned answers."""
+def manager(tmp_path):
+    """A manager whose docker seam records commands and replays canned answers.
+
+    `compose_path` is a real path under `tmp_path`: `db_import` stages its dump on disk under
+    its directory, which a bare `MagicMock` path cannot satisfy.
+    """
     docker = MagicMock()
     docker.compose.get_all_services_status.return_value = [{"Name": SERVICE, "State": "running"}]
     docker.compose.exec.return_value = _output()
     compose = MagicMock()
+    compose.compose_path = tmp_path / "bench" / "docker-compose.yml"
     compose.get_container_names.return_value = {SERVICE: SERVICE}
     return PostgresManager(
-        DatabaseServerServiceInfo(
-            host="pg.example", port=5432, user="postgres", password="s3cret", external=True
-        ),
+        DatabaseServerServiceInfo(host="pg.example", port=5432, user="postgres", password="s3cret", external=True),
         compose,
         docker,
         run_on_compose_service=SERVICE,
@@ -264,12 +268,47 @@ class TestDumps:
         with pytest.raises(DatabaseServiceDBNotFoundError):
             manager.db_import("shop_app", Path("/tmp/shop.sql"))
 
-    def test_a_forced_import_creates_the_database_first(self, manager):
+    def test_a_forced_import_creates_the_database_first(self, manager, tmp_path):
         manager.docker_client.compose.exec.return_value = _output("postgres")
+        dump = tmp_path / "shop.sql"
+        dump.write_text("-- sql")
 
-        manager.db_import("shop_app", Path("/tmp/shop.sql"), force=True)
+        manager.db_import("shop_app", dump, force=True)
 
         issued = commands(manager)
         created = next(i for i, c in enumerate(issued) if "CREATE DATABASE" in c)
         imported = next(i for i, c in enumerate(issued) if "--file=" in c and "psql" in c)
         assert created < imported
+
+    def test_an_import_sources_a_path_under_the_transit_dir_not_tmp(self, manager, tmp_path):
+        """`compose cp` into a stopped service's container never reaches the brand-new
+        container `compose run` starts for the import -- the same trap MariaDBManager works
+        around, so the dump has to be staged where every runtime mode bind-mounts it instead."""
+        manager.docker_client.compose.exec.return_value = _output("shop_app")
+        dump = tmp_path / "shop.sql"
+        dump.write_text("-- sql")
+
+        manager.db_import("shop_app", dump)
+
+        manager.docker_client.compose.cp.assert_not_called()
+        imported = next(c for c in commands(manager) if "--file=" in c and "psql" in c)
+        container_path = imported.split("--file=")[1]
+        assert container_path.startswith("/workspace/frappe-bench/logs/")
+        assert container_path.endswith("shop.sql")
+
+    def test_a_failed_import_still_removes_the_staged_file(self, manager, tmp_path):
+        def answer(*_args, **kwargs):
+            command = kwargs.get("command", "")
+            if "psql" in command and "--file=" in command:
+                raise DockerException(["psql"], _output("relation already exists"))
+            return _output("shop_app")
+
+        manager.docker_client.compose.exec.side_effect = answer
+        dump = tmp_path / "shop.sql"
+        dump.write_text("-- sql")
+
+        with pytest.raises(DatabaseServiceDBImportFailed):
+            manager.db_import("shop_app", dump)
+
+        logs_dir = tmp_path / "bench" / "workspace" / "frappe-bench" / "logs"
+        assert list(logs_dir.iterdir()) == []  # staged dump removed despite the failed import

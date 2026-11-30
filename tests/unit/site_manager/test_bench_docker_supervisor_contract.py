@@ -104,11 +104,10 @@ def _ops(
     ops.compose_file_manager.yml = yml or {
         "services": {"nginx": {"image": "nginx:pinned"}, "frappe": {"image": "frappe:pinned"}}
     }
-    # A stand-in for `BenchConfig`. `generate_compose` reads `domains` for routing and
-    # `site_names` for the mode projection's per-site binds: aliases are no longer a bench-level
-    # list, they belong to a site, and `domains` is each site's own name followed by that site's
-    # aliases. This bench has one site, `site or name`, and `alias_domains` here are ITS aliases.
-    # `site_names` is the sites, never the bench name, which is why it follows `site or name` too.
+    # A stand-in for `BenchConfig`. `generate_compose` reads `domains` for routing; `site_names`
+    # no longer affects the mode projection's binds (image mode is one whole-dir bind now), but
+    # stays here because other call sites still read it. This bench has one site, `site or name`,
+    # and `alias_domains` here are ITS aliases.
     ops.config = SimpleNamespace(
         name=name,
         runtime=runtime,
@@ -253,6 +252,50 @@ class TestCreateComposeDirs:
         bench = tmp_path / "workspace" / "frappe-bench"
         assert not (bench / "apps").exists()
         assert (bench / "sites").is_dir()
+
+    @pytest.mark.timeout(15)
+    def test_image_runtime_gets_a_host_sites_assets_symlink(self, tmp_path, monkeypatch):
+        """Baked assets live outside `sites/` in the app image; this symlink is how a
+        container's whole-dir `sites/` bind still resolves `sites/assets` to them."""
+        from frappe_manager import CONTAINER_BENCH_DIR
+
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        self._seed_recorder(ops)
+        monkeypatch.setattr(f"{DOCKER_MODULE}.host_run_cp", MagicMock())
+
+        ops.create_compose_dirs(copy_runtimes=False)
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+        assert assets.readlink() == Path(f"{CONTAINER_BENCH_DIR}/assets")
+
+    @pytest.mark.timeout(15)
+    def test_image_runtime_sites_assets_symlink_is_idempotent(self, tmp_path, monkeypatch):
+        """A dangling symlink (the target only exists inside the container) still reports
+        `exists() is False`; a naive `exists()` guard would recreate it on every run."""
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        self._seed_recorder(ops)
+        monkeypatch.setattr(f"{DOCKER_MODULE}.host_run_cp", MagicMock())
+
+        ops.create_compose_dirs(copy_runtimes=False)
+        ops.create_compose_dirs(copy_runtimes=False)
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+
+    @pytest.mark.timeout(15)
+    def test_mount_runtime_gets_no_sites_assets_symlink(self, tmp_path, monkeypatch):
+        """Mount runtime builds real assets straight into `sites/assets`; the symlink is an
+        image-runtime-only concern."""
+        ops = _ops(tmp_path, runtime=BenchRuntime.mount)
+        self._seed_recorder(ops)
+        monkeypatch.setattr(f"{DOCKER_MODULE}.host_run_cp", MagicMock())
+
+        ops.create_compose_dirs(copy_runtimes=False)
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert not assets.exists()
+        assert not assets.is_symlink()
 
     @pytest.mark.timeout(15)
     def test_skeleton_files_are_seeded_with_the_minimum_bench_expects(self, tmp_path, monkeypatch):
@@ -676,9 +719,7 @@ class TestGenerateCompose:
 
         ops.generate_compose({})
 
-        # The third argument is the bench's SITES, one bind per site: a list, never a bare
-        # site string, which the projection would iterate character by character.
-        apply_specs.assert_called_once_with(ops.compose_file_manager, specs, ["proj.localhost"])
+        apply_specs.assert_called_once_with(ops.compose_file_manager, specs)
 
 
 class TestCaTrustIdempotency:

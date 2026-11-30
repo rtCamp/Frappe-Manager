@@ -36,7 +36,7 @@ This page covers the image lifecycle: **bake** an image, **deploy** it, **roll b
 
     `--app-image` names the app image the bake produces. Give it a full ref and that's the ref you switch to. Give it a bare repo, or leave it off and let the bench's `image` repo stand, and the bake generates `local/mybench:<timestamp>-<git sha>` and prints it for you to pass along. `--base-image REF` is the other direction: the image this one is built *from*.
 
-    The switch then runs the full pipeline, and you'll see its steps in order: fetch, a pre-flight boot check, the compose re-pin, the migrate decision, the worker drain, the DB dump, the migrate, the swap, a health gate, and finalize. If anything fails before the swap, the old stack never stopped serving.
+    The switch then runs the full pipeline, and you'll see its steps in order: fetch, a pre-flight boot check, the compose re-pin, the migrate decision, the worker drain, the DB dump, the migrate, the swap, a health gate, and finalize. A failure before any site's schema has moved unwinds cleanly and the old stack never stopped serving; once a site starts migrating, a failure instead parks the bench (see [Key properties](#the-switch-pipeline) below).
 
 4. **Verify it:**
 
@@ -85,19 +85,21 @@ flowchart TD
     BK -->|migrate on| MIG[bench migrate\none-shot new-image container]
     BK -->|migrate off| SWAP
     MIG -->|ok| SWAP{swap}
-    MIG -->|fail| KEEP[no swap: old stack still live,\ncompose reverted, optional rollback_db]
+    MIG -->|fail| PARKED[bench PARKED: maintenance stays on,\nworkers stay suspended, switch\nrecorded in deployments.in_progress]
     SWAP -->|rolling eligible| ROLL[rolling web swap\nminimises dropped requests]
     SWAP -->|else| REC[recreate swap\nbrief blip]
     ROLL --> GATE{health gate}
     REC --> GATE
     GATE -->|healthy| FIN[finalize: resume workers, install new apps,\nclear cache, maintenance OFF, record release]
-    GATE -->|unhealthy| RB[auto-rollback to previous image\nrollback_image, optional rollback_db]
+    GATE -->|unhealthy, migrated| PARKED
+    GATE -->|unhealthy, not migrated| RB[auto-rollback to previous image\nrollback_image, optional rollback_db]
+    PARKED -->|three ways out, see Key properties| EXIT[finish it, go back, or dismiss]
 ```
 
 Key properties:
 
-- **Aborts are safe.** Any failure before the swap restores the compose snapshot, clears the maintenance page and resumes the RQ workers. The old stack never stopped serving, a later plain `compose up` can't jump images, and the bench is never left silently processing no background jobs. A failure *in* the swap unwinds the page and the workers the same way; the swap paths restore their own compose.
-- **A failed migrate never swaps.** `bench migrate` is transactional and resumable, so the default is keep-old and re-run after fixing.
+- **Aborts are safe before any site migrates.** Any failure before a site's schema has moved, including one *in* the swap (the swap paths restore their own compose), restores the compose snapshot, clears the maintenance page and resumes the RQ workers. The old stack never stopped serving, a later plain `compose up` can't jump images, and the bench is never left silently processing no background jobs.
+- **A failed migrate parks the bench.** Once any site's `bench migrate` has started, a failure or a Ctrl-C leaves the bench **parked**: the maintenance page stays up, RQ workers stay suspended (jobs wait in redis), and `[deployments.in_progress]` records the target image, the image the switch started from, the phase, and each site's migrate status. Three ways out: re-run the same switch (`fmx switch mybench <image>`), go back (`fmx switch mybench --previous --restore-db`), or accept it (`fmx switch mybench --dismiss`). The one exception is `[switch].rollback_db` restoring every touched site's dump: that still unwinds and clears the park like a pre-migrate abort.
 - **The DB dump is exact.** It's taken after the workers have drained, and, when a schema step put it up, with requests already on the maintenance page, so restoring it loses nothing that happened before the migrate.
 - **Drain and dump aren't migrate-only.** By default workers are drained and the DB dump is taken on every deploy, even with `--no-migrate`. If in-flight jobs don't finish within `[workers].drain_timeout`, the deploy aborts before backup, migrate and swap (workers resumed, old stack still serving), so the dump is never taken while a worker is mid-write. Raise the timeout, or set `[workers].drain = false` to deploy without waiting at all, accepting that in-flight jobs die when the worker containers are replaced. The drain is tuned in the [`[workers]` table](../reference/configuration.md#workers), and `backup_db` (including its `"auto"` mode) in the [`[switch]` table](../reference/configuration.md#deploy-tables).
 
@@ -165,7 +167,7 @@ There are two kinds. **Phase hooks** bracket a step and run only if that step ru
 |---|---|---|
 | `succeeded` | new image live and recorded | none |
 | `rolled_back` | reverted to the previous image | `ROLLBACK_REASON` (`migrate_failed`/`health_check_failed`), `FAILED_IMAGE`, `ROLLBACK_TO_IMAGE` |
-| `halted` | health gate failed with no previous image; the bench is stuck in maintenance | `FAILED_IMAGE` |
+| `halted` | the bench parked: any failure or Ctrl-C after a site started migrating, with the new web tier kept if the swap had happened, maintenance on and jobs waiting in redis (see [If a switch is parked](rollback.md#if-a-switch-is-parked)); or, on a deploy that did not migrate, a health gate that failed with nothing to roll back to | `FAILED_IMAGE` |
 | `aborted` | failed before anything changed; the old stack never stopped serving | `FAILED_IMAGE` |
 
 Every hook also gets `SITE_NAME`, `BENCH_PATH` and `DEPLOY_IMAGE` (the image being deployed). Only `before_migrate` is a gate; the rest are best-effort at the tail, so a broken `after_migrate`/`after_switch` is warned and the deploy's own result stands.

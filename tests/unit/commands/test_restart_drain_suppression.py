@@ -52,6 +52,9 @@ def wired():
     """Stub out everything past the flag guards: bench, orchestrator, gate."""
     bench = MagicMock()
     bench.running = True
+    # Explicitly clean (not parked): a bare MagicMock auto-vivifies `.in_progress` as a truthy
+    # mock, which would make restart.py think every one of these benches is parked.
+    bench.bench_config.deployments.in_progress = None
     bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
     bench.workers.compose_file_manager.exists.return_value = True
     bench.workers.compose_file_manager.get_services_list.return_value = ["worker-short"]

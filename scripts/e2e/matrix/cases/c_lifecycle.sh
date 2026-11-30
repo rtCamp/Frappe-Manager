@@ -180,13 +180,23 @@ case_D2() {
     cleanup_bench "$bench"
 
     # ImageShape.binds() (compose_shape.py) drops the workspace bind for CODE -- the image
-    # carries apps/ and env/, so neither exists on the host -- but data_binds() still binds
-    # each site's own directory under workspace/frappe-bench/sites, so the site's data IS
-    # on the host even though the code tree never is.
+    # carries apps/ and env/, so neither exists on the host -- but data_binds() binds the
+    # WHOLE host sites/ directory as one unit (not a per-site bind), so Frappe's own atomic
+    # config writes (temp file + os.replace, e.g. set-config) land on the host like any other
+    # write into a mounted directory.
     local workspace="$HOME/frappe/sites/$bench/workspace/frappe-bench"
     expect_dir "$workspace/sites/${bench}.localhost"
     expect_absent "$workspace/apps"
     expect_absent "$workspace/env"
+
+    # Built assets live outside sites/ in the app image (/workspace/frappe-bench/assets); the
+    # host sites/ only carries the symlink the image itself ships, resolved through the bind.
+    local assets_link="$workspace/sites/assets"
+    [[ -L "$assets_link" ]] || fail "sites/assets is not a symlink on an image bench"
+    [[ "$(readlink "$assets_link")" == "/workspace/frappe-bench/assets" ]] ||
+        fail "sites/assets points at $(readlink "$assets_link"), wanted /workspace/frappe-bench/assets"
+    expect_file "$workspace/sites/apps.txt"
+    expect_file "$workspace/sites/common_site_config.json"
     expect_http "${bench}.localhost" 200
 
     fmx stop "$bench"

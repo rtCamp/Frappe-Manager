@@ -416,7 +416,7 @@ class BenchWorkerCoordinator:
                         pin_workers_to_current_deployment,
                     )
 
-                    pin_workers_to_current_deployment(self.workers, self.workers.bench.bench_config.site_names)
+                    pin_workers_to_current_deployment(self.workers)
                     self.workers.docker_client.compose.up(
                         services=[],
                         detach=True,

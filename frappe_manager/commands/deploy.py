@@ -7,7 +7,7 @@ from typer_examples import example
 from frappe_manager.commands.arguments import RequiredBenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import BenchRuntime
-from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
+from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
@@ -209,6 +209,13 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    dismiss: Annotated[
+        bool,
+        typer.Option(
+            "--dismiss",
+            help="Accept a parked (unfinished) switch as final: clears the mark, drops the maintenance page, and resumes job processing. Decides what happens rather than confirming it, so it is its own flag, not --yes; takes no image and no --previous.",
+        ),
+    ] = False,
 ):
     """
     Switch a bench to an already-built image, or roll back.
@@ -221,10 +228,58 @@ def switch(
     bench = _load_image_bench(ctx, benchname)
 
     state = bench.bench_config.deployments
-    target, target_nginx_image, error = _resolve_switch_image(state, image, previous, nginx_image)
-    if error:
-        output.display_error(error)
+    in_progress = state.in_progress if state else None
+
+    # Lazy: a plain resolution failure (bad target, no --previous history, ...) must never
+    # construct the orchestrator -- only the parked-specific branches below need it before the
+    # final `.deploy()` call, which is where it was always built.
+    orchestrator: DeployOrchestrator | None = None
+
+    def orch() -> DeployOrchestrator:
+        nonlocal orchestrator
+        if orchestrator is None:
+            orchestrator = DeployOrchestrator(bench, output_handler=output)
+        return orchestrator
+
+    if dismiss:
+        if image is not None or previous:
+            output.display_error("--dismiss takes no image and no --previous: it decides on its own what happens.")
+            raise typer.Exit(1)
+        if in_progress is None:
+            output.effect(f"{benchname} has no unfinished switch; nothing to dismiss.", changed=False)
+            raise typer.Exit(0)
+        orch().dismiss_unfinished_switch()
+        raise typer.Exit(0)
+
+    if in_progress is not None and image and image != in_progress.app_image:
+        raise DeployError(
+            f"{benchname} has an unfinished switch to {in_progress.app_image}. Finish it, go back, or "
+            "accept it before deploying anything else.",
+            suggestions=orch().unfinished_switch_suggestions(),
+        )
+
+    if in_progress is not None and previous and not restore_db:
+        # Going back while parked without the DB would run the ORIGIN code against whatever the
+        # migrate stopped at, which is exactly the mismatch Parking exists to prevent.
+        output.display_error(
+            f"{benchname} has an unfinished switch to {in_progress.app_image}; its schema may have moved, "
+            f"so going back needs the database too. Run: fmx switch {benchname} --previous --restore-db"
+        )
         raise typer.Exit(1)
+
+    if in_progress is not None and previous:
+        # The rollback target is what the switch stopped from, not `deployments.previous`: the
+        # parked switch never reached `_record`, so `previous` still names an OLDER release.
+        target = in_progress.from_image
+        target_nginx_image = nginx_image or (state.current.nginx_image if state and state.current else None)
+        if target is None:
+            output.display_error(f"{benchname}'s unfinished switch recorded no previous image to go back to.")
+            raise typer.Exit(1)
+    else:
+        target, target_nginx_image, error = _resolve_switch_image(state, image, previous, nginx_image)
+        if error:
+            output.display_error(error)
+            raise typer.Exit(1)
 
     # Rollback safety default: old code must never migrate a newer schema.
     if previous and migrate is None:
@@ -233,24 +288,39 @@ def switch(
 
     dumps: dict[str, Path] = {}
     if restore_db:
-        recorded, error = _find_current_deploy_backups(state)
-        if error:
-            output.display_error(error)
-            raise typer.Exit(1)
-        missing = [p for p in recorded.values() if not Path(p).exists()]
-        if missing:
-            # All or nothing: restoring the sites whose dumps survive would leave the bench
-            # split across two points in time, which is harder to reason about than not starting.
-            output.display_error(f"Recorded DB backup(s) missing on disk: {', '.join(sorted(missing))}")
-            raise typer.Exit(1)
-        dumps = {site: Path(p) for site, p in recorded.items()}
+        if in_progress is not None and previous:
+            # A parked switch's dumps live under its OWN backup_dir, not `current.backups`:
+            # `current` is still the record of the switch BEFORE this one.
+            if not in_progress.backup_dir:
+                output.display_error(
+                    f"No DB backup recorded for the unfinished switch to {in_progress.app_image}. Dumps "
+                    "live under <bench>/backups/deploy-*/ -- restore manually if one exists."
+                )
+                raise typer.Exit(1)
+            recorded = orch().backups_from(in_progress.backup_dir)
+            missing = [site for site in orch().sites if site not in recorded]
+            if missing:
+                output.display_error(f"Recorded DB backup(s) missing on disk for: {', '.join(sorted(missing))}")
+                raise typer.Exit(1)
+            dumps = recorded
+        else:
+            recorded_paths, error = _find_current_deploy_backups(state)
+            if error:
+                output.display_error(error)
+                raise typer.Exit(1)
+            missing = [p for p in recorded_paths.values() if not Path(p).exists()]
+            if missing:
+                # All or nothing: restoring the sites whose dumps survive would leave the bench
+                # split across two points in time, which is harder to reason about than not starting.
+                output.display_error(f"Recorded DB backup(s) missing on disk: {', '.join(sorted(missing))}")
+                raise typer.Exit(1)
+            dumps = {site: Path(p) for site, p in recorded_paths.items()}
 
     # No local `except DeployError`: it caught the error, printed only `str(e)` and re-raised
     # typer.Exit(1), which swallowed the `suggestions` main.py's handler exists to render -- so a
     # halted deploy named its symptom and not the command that recovers from it. DeployError's
     # exit_code is already 1, so the global handler produces the same status.
-    orchestrator = DeployOrchestrator(bench, output_handler=output)
-    orchestrator.deploy(
+    orch().deploy(
         target,
         nginx_image=target_nginx_image,
         rolling=rolling,

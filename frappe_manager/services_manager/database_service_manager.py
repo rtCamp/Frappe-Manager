@@ -1,5 +1,7 @@
 import json
+import shutil
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,6 +26,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.exceptions import BenchException
+from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 from frappe_manager.utils.site import host_bench_dir
 
 
@@ -438,15 +441,26 @@ class MariaDBManager(DatabaseServiceManager):
             else:
                 raise DatabaseServiceDBNotFoundError(db_name, self.run_on_compose_service)
 
-        container_db_file_name = host_db_file_path.name
         source = str(host_db_file_path.absolute())
 
-        destination = f"{self.run_on_compose_service}:/tmp/{container_db_file_name}"
-        db_import_command = self.base_command + f" {db_name} -e 'source /tmp/{container_db_file_name}'"
+        # `compose cp` writes into whatever container exists right now, but a STOPPED
+        # service is imported through `compose run` -- a brand-new container that never
+        # saw that copy, so `source /tmp/...` fails with "Failed to open file". Staging
+        # through the transit dir instead (the one path every runtime mode bind-mounts,
+        # same as db_export) means the host write lands wherever the container actually
+        # runs. Keyed by a uuid, not the dump's own name: two imports running at once
+        # must not race through the same staged path.
+        transit_name = f"import-{uuid.uuid4().hex}-{host_db_file_path.name}"
+        container_db_file_path, transit_rel = container_transit_path(transit_name)
+        bench_path = self.compose_file_manager.compose_path.parent
+        host_staged_path = bench_path / "workspace" / transit_rel
+        host_staged_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, host_staged_path)
+
+        db_import_command = self.base_command + f" {db_name} -e 'source {container_db_file_path}'"
 
         try:
-            output = self.docker_client.compose.cp(source, destination, stream=False)
-            output = self._compose_exec_or_run(
+            self._compose_exec_or_run(
                 db_import_command,
                 stream=False,
                 user=self._run_user,
@@ -456,3 +470,5 @@ class MariaDBManager(DatabaseServiceManager):
         except DockerException as e:
             self.logger.debug(f"db import failed from {source}: {e}")
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e
+        finally:
+            host_staged_path.unlink(missing_ok=True)

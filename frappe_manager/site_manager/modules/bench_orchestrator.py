@@ -317,9 +317,8 @@ class BenchOrchestrator:
         `bench_only` honours the same predicate `_run_creation` uses for the mount runtime,
         stopping before SITE creation rather than before bench preparation: there is no clone
         or venv to build here, but there IS an image to fetch and containers to bring up, so
-        those still run. Skipped: the external-database gate and the site directory pre-create
-        (both site-scoped -- there is no site yet to gate or make room for), phase 4, and phase
-        6.
+        those still run. Skipped: the external-database gate (site-scoped -- there is no site yet
+        to gate), phase 4, and phase 6.
         """
         from frappe_manager.site_manager.bench_config import AppConfig
         from frappe_manager.site_manager.modules.transport import fetch_image
@@ -365,18 +364,11 @@ class BenchOrchestrator:
             # and `apps_list` is already the baked set the attach parity check compares against.
             self._external_database_gate()
 
-            # Pre-create the site dir (frappe-owned) so the per-site bind isn't auto-created
-            # root-owned by `compose up`; new-site --force then populates that existing empty
-            # dir. (The compose was already projected to the image shape in phase 1.)
-            (host_bench_dir(bench.path) / "sites" / bench.site_name).mkdir(
-                parents=True, exist_ok=True
-            )
-
         self._phase3_start_and_verify_bench()
 
         apps_installed: bool | None = None
         if not bench_only:
-            self._phase4_create_site(force=True)
+            self._phase4_create_site()
             apps_installed = self._skip_phase6_for_attach() if self._attaching else self._phase6_install_apps()
 
         self._phase5_finalize(bench_only=bench_only)
@@ -584,7 +576,8 @@ class BenchOrchestrator:
             try:
                 result = bench.docker_client.compose.exec(
                     service="frappe",
-                    command='curl -s -o /dev/null -w "%{http_code}" http://localhost:80',
+                    # --max-time: a server that accepts and never answers (deadlocked, frozen) is a failure, not a hang.
+                    command='curl -s -o /dev/null --max-time 5 -w "%{http_code}" http://localhost:80',
                     user="frappe",
                     stream=False,
                 )
@@ -656,7 +649,15 @@ class BenchOrchestrator:
             f"running while nothing in front of it is"
         )
 
-    def _phase4_create_site(self, force: bool = False) -> None:
+    def verify_site_serving(self, *, check_bench_server: bool = True) -> None:
+        """The app answering inside its own container cannot see an nginx that is down or holds
+        old addresses, so the site is also asked for through the bench nginx. `check_bench_server`
+        is False for a caller that never touched the web containers."""
+        if check_bench_server:
+            self.verify_bench_server_responding()
+        self.verify_site_reachable_through_nginx()
+
+    def _phase4_create_site(self) -> None:
         """Phase 4: Create empty site (no apps installed yet)
 
         Provisioning an external schema happens HERE and not at probe time. Phases 2 and 3 take
@@ -679,7 +680,7 @@ class BenchOrchestrator:
             self._provision_external_schema()
 
         self.output.change_head(f"Creating bench site {bench.site_name}")
-        bench.site_manager.create_bench_site(force=force)
+        bench.site_manager.create_bench_site()
 
         bench.set_bench_site_config(bench.site_name, {"admin_password": bench.bench_config.admin_pass})
         bench.sync_bench_config_configuration()
@@ -1572,7 +1573,7 @@ class BenchOrchestrator:
             # silently move the workers off the image the web tier is running.
             from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
 
-            pin_workers_to_current_deployment(bench.workers, bench.bench_config.site_names)
+            pin_workers_to_current_deployment(bench.workers)
             bench.workers.docker_client.compose.up(
                 services=[],
                 detach=True,

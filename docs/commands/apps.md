@@ -75,7 +75,7 @@ fmx apps add mybench/all erpnext:version-15 --no-drain
 
 List the apps a bench has recorded, and what is actually on disk.
 
-Recorded apps come from bench_config.toml, with their pinned refs. Installed apps come from sites/apps.txt, which is bind-mounted into every bench -- mount OR image -- so this reads it the same way on both; "installed" is left out, not guessed, only when that file genuinely isn't there.
+Recorded apps come from bench_config.toml, with their pinned refs. Installed apps come from sites/apps.txt, which lives inside the bench's own data directory -- mount OR image -- so this reads it the same way on both; "installed" is left out, not guessed, only when that file genuinely isn't there.
 
 **Usage**:
 

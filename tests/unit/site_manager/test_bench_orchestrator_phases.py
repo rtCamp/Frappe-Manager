@@ -236,9 +236,7 @@ class _Harness:
 
         bench.site_manager.wait_for_required_services.side_effect = events.hook("wait_for_services")
         bench.site_manager.check_redis_identity_collision.side_effect = events.hook("check_redis_identity")
-        bench.site_manager.create_bench_site.side_effect = events.hook(
-            "new-site", formatter=lambda **kw: f"new-site(force={kw.get('force')})"
-        )
+        bench.site_manager.create_bench_site.side_effect = events.hook("new-site")
         bench.site_manager.create_site_dirs.side_effect = events.hook("create_site_dirs")
         bench.site_manager.provision_external_schema.side_effect = events.hook(
             "provision_external_schema",
@@ -332,7 +330,7 @@ class _Harness:
                 continue
             formatter = None
             if name == "_phase4_create_site":
-                formatter = lambda *_a, **kw: f"phase4_create_site(force={kw.get('force', bool(_a and _a[0]))})"  # noqa: E731
+                formatter = lambda *_a, **_kw: "phase4_create_site"  # noqa: E731
             if name == "_phase3_start_and_verify_bench":
                 formatter = lambda *_a, **_k: (  # noqa: E731
                     f"phase3_start_and_verify_bench(site_dir_exists={(self.sites_dir / SITE).is_dir()})"
@@ -442,7 +440,7 @@ def test_a_mount_create_runs_the_phases_in_this_exact_order(tmp_path):
         "external_database_gate",
         "phase2_initialize_bench",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
-        "phase4_create_site(force=False)",
+        "phase4_create_site",
         "phase5_finalize",
         "phase6_install_apps",
         "info",
@@ -1003,7 +1001,7 @@ def test_the_site_file_is_written_before_new_site_runs(tmp_path, monkeypatch):
 
     harness.reraising_orchestrator(real=("_external_database_gate", "_phase4_create_site")).create_bench()
 
-    harness.events.before("write_site_config", "new-site(force=False)")
+    harness.events.before("write_site_config", "new-site")
 
 
 def test_the_gate_marks_the_provisioning_path_in_the_site_file(tmp_path, monkeypatch):
@@ -1269,7 +1267,7 @@ def test_provisioning_happens_in_phase_four_after_a_fresh_recheck(tmp_path, monk
         "probe_stage_one",
         "probe_stage_one",
         f"provision_external_schema(admin_user={ADMIN_USER},site={SITE})",
-        "new-site(force=False)",
+        "new-site",
     ]
     harness.events.before("phase3_start_and_verify_bench", "provision_external_schema")
 
@@ -1443,7 +1441,7 @@ def test_a_mariadb_create_neither_rechecks_nor_provisions(tmp_path):
     harness.reraising_orchestrator(real=("_phase4_create_site",)).create_bench()
 
     assert harness.events.only("recheck_external_schema", "provision_external_schema", "new-site") == [
-        "new-site(force=False)"
+        "new-site"
     ]
 
 
@@ -1452,7 +1450,7 @@ def test_phase_four_writes_the_admin_password_and_syncs_after_creating_the_site(
 
     harness.reraising_orchestrator(real=("_phase4_create_site",)).create_bench()
 
-    harness.events.before("new-site(force=False)", "set_bench_site_config")
+    harness.events.before("new-site", "set_bench_site_config")
     harness.events.before("set_bench_site_config", "sync_bench_config_configuration")
     # The write names the site it is for: `set_bench_site_config` no longer assumes the
     # bench's primary, because a bench holds N sites and each has its own site_config.json.
@@ -1760,18 +1758,18 @@ def test_no_bench_directory_at_all_is_not_an_error(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- the image runtime path
 
 
-def test_the_image_path_copies_apps_txt_before_it_creates_the_site_directory(tmp_path, monkeypatch):
-    """The other bug this pins. `host_run_cp` writes into `sites/`, and `sites/<site>` is
-    pre-created afterwards so the per-site bind is frappe-owned rather than auto-created
-    root-owned by `compose up` -- which means the copy has to come first."""
+def test_the_image_path_copies_apps_txt_without_pre_creating_a_site_directory(tmp_path, monkeypatch):
+    """`sites/` is a whole-directory bind now (compose_shape.data_binds), so there is no
+    per-site bind to birth: `_create_image_bench` copies the image's apps.txt but never
+    touches `sites/<site>` itself -- `new-site` (phase 4) is the only thing that creates it."""
     harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
     transport = _fake_image_transport(monkeypatch)
 
     harness.reraising_orchestrator(real=("_create_image_bench",)).create_bench()
 
     assert transport == ["fetch_image", "host_run_cp(site_dir_exists=False)"]
-    assert (harness.sites_dir / SITE).is_dir()
-    harness.events.before("external_database_gate", "phase3_start_and_verify_bench(site_dir_exists=True)")
+    assert (harness.sites_dir / SITE).is_dir() is False
+    harness.events.before("external_database_gate", "phase3_start_and_verify_bench(site_dir_exists=False)")
 
 
 def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_container(tmp_path, monkeypatch):
@@ -1789,24 +1787,14 @@ def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_co
         "common_site_config",
         "setup_supervisor",
         "external_database_gate",
-        "phase3_start_and_verify_bench(site_dir_exists=True)",
-        "phase4_create_site(force=True)",
+        "phase3_start_and_verify_bench(site_dir_exists=False)",
+        "phase4_create_site",
         "phase6_install_apps",
         "phase5_finalize",
         "workers_up",
         "info",
     ]
     assert transport[0] == "fetch_image"
-
-
-def test_the_image_path_forces_new_site_over_the_directory_it_pre_created(tmp_path, monkeypatch):
-    """`new-site` refuses a non-empty site directory, and this path deliberately made one."""
-    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
-    _fake_image_transport(monkeypatch)
-
-    harness.reraising_orchestrator(real=("_create_image_bench", "_phase4_create_site")).create_bench()
-
-    assert harness.events.only("new-site") == ["new-site(force=True)"]
 
 
 def test_the_image_paths_app_set_comes_from_the_baked_apps_txt(tmp_path, monkeypatch):
@@ -1869,8 +1857,8 @@ def test_a_kept_image_bench_is_described_instead(tmp_path, monkeypatch):
 
 def test_an_image_bench_only_create_fetches_the_image_but_stops_before_the_site(tmp_path, monkeypatch):
     """Image runtime has no clone or venv to build, but there IS an image to fetch and containers
-    to bring up, so bench-only still runs them. The external-database gate, the site-dir
-    pre-create, phase 4 and phase 6 are all site-scoped and skipped."""
+    to bring up, so bench-only still runs them. The external-database gate, phase 4 and phase 6
+    are all site-scoped and skipped."""
     harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
     transport = _fake_image_transport(monkeypatch)
 
