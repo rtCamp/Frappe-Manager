@@ -573,13 +573,17 @@ class DockerComposeWrapper:
         # Appended last so no positional caller shifts; `docker compose run` takes --workdir
         # exactly like `exec` does.
         workdir: str | None = None,
+        extra_args: list[str] | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         run_cmd: list = ["run"]
 
-        remove_parameters = ["stream", "command", "service", "use_shlex_split", "self", "env"]
+        remove_parameters = ["stream", "command", "service", "use_shlex_split", "self", "env", "extra_args"]
 
         run_cmd += parameters_to_options(parameters, exclude=remove_parameters)
+
+        if extra_args:
+            run_cmd += extra_args
 
         # One --env per KEY=VALUE, before the service name, exactly as exec does. Visible in the
         # container's process listing, so nothing secret travels this way: fm sends MYSQL_HOME,

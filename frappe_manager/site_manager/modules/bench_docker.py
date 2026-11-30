@@ -460,6 +460,7 @@ class BenchDockerOps:
         shell_path: str | None = None,
         use_run: bool = False,
         site: str | None = None,
+        extra_run_args: list[str] | None = None,
     ) -> None:
         """
         Spawn a shell for the specified service.
@@ -501,6 +502,8 @@ class BenchDockerOps:
             # the bench, so the frappe service needs the same --workdir exec gets.
             if compose_service == "frappe":
                 run_cmd += ["--workdir", CONTAINER_BENCH_DIR]
+            if extra_run_args:
+                run_cmd += extra_run_args
             run_cmd += [compose_service, shell_path]
 
             import os
@@ -534,6 +537,7 @@ class BenchDockerOps:
         shell_path: str | None = None,
         use_run: bool = False,
         site: str | None = None,
+        extra_run_args: list[str] | None = None,
     ) -> int:
         """
         Execute a single command in the specified service and return exit code.
@@ -580,6 +584,9 @@ class BenchDockerOps:
 
             if site:
                 run_args["env"] = [f"FRAPPE_SITE={site}"]
+
+            if extra_run_args:
+                run_args["extra_args"] = extra_run_args
 
             try:
                 result = cast("SubprocessOutput", self.docker_client.compose.run(**run_args))

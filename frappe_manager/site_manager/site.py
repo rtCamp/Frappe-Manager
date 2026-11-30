@@ -1119,6 +1119,7 @@ class Bench:
         shell_path: str | None = None,
         use_run: bool = False,
         site: str | None = None,
+        extra_run_args: list[str] | None = None,
     ):
         """
         Spawns a shell for the specified service and user.
@@ -1133,7 +1134,7 @@ class Bench:
 
         """
         return self._docker_ops_for_service(compose_service).shell(
-            compose_service, user, shell_path=shell_path, use_run=use_run, site=site
+            compose_service, user, shell_path=shell_path, use_run=use_run, site=site, extra_run_args=extra_run_args
         )
 
     def execute_command(
@@ -1144,6 +1145,7 @@ class Bench:
         shell_path: str | None = None,
         use_run: bool = False,
         site: str | None = None,
+        extra_run_args: list[str] | None = None,
     ) -> int:
         """
         Execute a single command in the specified service and return exit code.
@@ -1161,7 +1163,13 @@ class Bench:
             Exit code of the executed command
         """
         return self._docker_ops_for_service(compose_service).execute_command(
-            compose_service, command, user, shell_path=shell_path, use_run=use_run, site=site
+            compose_service,
+            command,
+            user,
+            shell_path=shell_path,
+            use_run=use_run,
+            site=site,
+            extra_run_args=extra_run_args,
         )
 
     def get_log_file_paths(self):
