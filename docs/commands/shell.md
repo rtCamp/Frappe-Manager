@@ -23,6 +23,7 @@ $ fmx shell BENCH(/SITE) [OPTIONS]
 * `--service TEXT`: Container to enter.  [default: frappe]
 * `--shell-path TEXT`: Shell to spawn. Defaults to /bin/bash, or sh on images without bash.
 * `--run`: Use a throwaway 'docker compose run --rm' container instead of the bench's.  [default: false]
+* `--ssh-agent`: Forward this machine's ssh agent into the shell, so git over SSH works inside it. Implies --run.  [default: false]
 * `--bench-console`: Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin.  [default: false]
 
 ## Examples
@@ -74,4 +75,12 @@ fmx shell mybench --bench-console
 
 ```bash
 fmx shell mybench --run -- bench migrate
+```
+
+### Use your own ssh keys inside the bench
+
+Forwards the agent already running on your machine for the length of this shell, so git over SSH works without a key ever entering the container. Implies --run.
+
+```bash
+fmx shell mybench --ssh-agent
 ```

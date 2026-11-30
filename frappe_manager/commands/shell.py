@@ -12,6 +12,7 @@ from frappe_manager.commands.arguments import BenchSiteArgument
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager import NON_BASH_SUPPORTED_SERVICES
 from frappe_manager.site_manager.bench_config import BenchRuntime
+from frappe_manager.site_manager.modules.ssh_agent import SSHAgentUnavailableError, ssh_agent_run_args
 from frappe_manager.site_manager.site import Bench
 
 
@@ -35,6 +36,7 @@ def _handle_bench_console(
     user: str | None,
     run: bool,
     output,
+    extra_run_args: list[str] | None = None,
 ) -> None:
     if not site:
         # The bench's own default site, NOT its name. A bench `lc1` serves `lc1.localhost`, so
@@ -58,6 +60,8 @@ def _handle_bench_console(
                 "/exec-entrypoint.sh",
             ]
             # Use lightweight exec-entrypoint.sh that only handles UID/GID mismatch
+            if extra_run_args:
+                exec_cmd += extra_run_args
             exec_cmd += ["frappe", "/bin/bash", "-c", f"cd {CONTAINER_BENCH_DIR} && bench --site {site} console"]
         else:
             exec_cmd = bench.docker_client.compose.docker_compose_cmd + ["exec"]
@@ -85,7 +89,7 @@ frappe.connect()
         f"FM_EXEC_CODE='{encoded_code}' && echo $FM_EXEC_CODE | base64 -d | {BENCH_PYTHON}"
     )
 
-    exit_code = bench.execute_command("frappe", bench_console_cmd, user, use_run=run)
+    exit_code = bench.execute_command("frappe", bench_console_cmd, user, use_run=run, extra_run_args=extra_run_args)
     if exit_code != 0:
         raise typer.Exit(exit_code)
 
@@ -125,6 +129,12 @@ frappe.connect()
     detail="--run goes through 'docker compose run --rm' rather than the bench's own container.",
     benchname="mybench",
 )
+@example(
+    "Use your own ssh keys inside the bench",
+    "{benchname} --ssh-agent",
+    detail="Forwards the agent already running on your machine for the length of this shell, so git over SSH works without a key ever entering the container. Implies --run.",
+    benchname="mybench",
+)
 def shell(
     ctx: typer.Context,
     address: BenchSiteArgument = None,
@@ -143,6 +153,13 @@ def shell(
     ] = None,
     run: Annotated[
         bool, typer.Option(help="Use a throwaway 'docker compose run --rm' container instead of the bench's.")
+    ] = False,
+    ssh_agent: Annotated[
+        bool,
+        typer.Option(
+            "--ssh-agent",
+            help="Forward this machine's ssh agent into the shell, so git over SSH works inside it. Implies --run.",
+        ),
     ] = False,
     bench_console: Annotated[
         bool,
@@ -216,6 +233,23 @@ def shell(
             "host UID. Drop --run to choose the user."
         )
 
+    extra_run_args: list[str] | None = None
+    if ssh_agent:
+        if service != "frappe":
+            output.error(
+                f"--ssh-agent only works on the frappe service, not {service}",
+                exception=typer.Exit(code=2),
+            )
+        try:
+            extra_run_args = ssh_agent_run_args()
+        except SSHAgentUnavailableError as agent_error:
+            output.error(f"--ssh-agent: {agent_error}", exception=typer.Exit(code=2))
+        # A mount only exists from a container's birth, so the bench's running container can
+        # never gain one: the agent is only reachable through a fresh `run` container.
+        if not run:
+            run = True
+            output.info("Forwarding your ssh agent into a throwaway container; the bench keeps running")
+
     if bench_console:
         if service != "frappe":
             output.display_error("--bench-console only works with the frappe service")
@@ -223,7 +257,7 @@ def shell(
 
         user = _get_default_user(service, user)
         output.stop()
-        _handle_bench_console(bench, address, command, site, user, run, output)
+        _handle_bench_console(bench, address, command, site, user, run, output, extra_run_args=extra_run_args)
         return
 
     output.stop()
@@ -237,7 +271,9 @@ def shell(
 
     if has_stdin_data and not command and not passthrough_args:
         stdin_commands = sys.stdin.read()
-        exit_code = bench.execute_command(service, stdin_commands, user, shell_path=shell_path, use_run=run, site=site)
+        exit_code = bench.execute_command(
+            service, stdin_commands, user, shell_path=shell_path, use_run=run, site=site, extra_run_args=extra_run_args
+        )
         if exit_code != 0:
             raise typer.Exit(exit_code)
         return
@@ -256,6 +292,8 @@ def shell(
                 exec_cmd += ["--workdir", CONTAINER_BENCH_DIR]
             if site:
                 exec_cmd += ["--env", f"FRAPPE_SITE={site}"]
+            if extra_run_args:
+                exec_cmd += extra_run_args
             exec_cmd += [service, shell_path, "-c", " ".join(passthrough_args)]
         else:
             exec_cmd = bench.docker_client.compose.docker_compose_cmd + ["exec"]
@@ -273,16 +311,24 @@ def shell(
         else:
             command_str = " ".join(passthrough_args)
             exit_code = bench.execute_command(
-                service, command_str, user, shell_path=shell_path, use_run=run, site=site
+                service,
+                command_str,
+                user,
+                shell_path=shell_path,
+                use_run=run,
+                site=site,
+                extra_run_args=extra_run_args,
             )
             if exit_code != 0:
                 raise typer.Exit(exit_code)
         return
 
     if command:
-        exit_code = bench.execute_command(service, command, user, shell_path=shell_path, use_run=run, site=site)
+        exit_code = bench.execute_command(
+            service, command, user, shell_path=shell_path, use_run=run, site=site, extra_run_args=extra_run_args
+        )
         if exit_code != 0:
             raise typer.Exit(exit_code)
         return
 
-    bench.shell(service, user, shell_path=shell_path, use_run=run, site=site)
+    bench.shell(service, user, shell_path=shell_path, use_run=run, site=site, extra_run_args=extra_run_args)

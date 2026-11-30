@@ -34,6 +34,12 @@ fi
 	exit 1
 }
 
+# ssh refuses to start for a uid with no account ("No user exists for uid 501") and resolves ~
+# from this entry rather than $HOME, so host keys must land in the workspace.
+if ! getent passwd "${USERID}" >/dev/null 2>&1; then
+	echo "frappe:x:${USERID}:${USERGROUP}::/workspace:/bin/bash" >>/etc/passwd
+fi
+
 # Execute command using numeric UID:GID via gosu (NO usermod needed!)
 # gosu supports numeric UIDs without requiring /etc/passwd entries
 # Pass all critical environment variables explicitly since gosu may reset them
