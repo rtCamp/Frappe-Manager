@@ -1366,7 +1366,7 @@ def test_bench_console_with_a_command_runs_frappe_initialised_python_instead_of_
     assert user is None
     # No FRAPPE_SITE here, deliberately: the console embeds `frappe.init(site=...)` in the
     # payload (asserted below), which is explicit and outranks any environment variable.
-    assert bench.execute_command.call_args.kwargs == {"use_run": False}
+    assert bench.execute_command.call_args.kwargs == {"use_run": False, "extra_run_args": None}
     encoded = payload.split("FM_EXEC_CODE='", 1)[1].split("'", 1)[0]
     code = base64.b64decode(encoded).decode()
     assert "frappe.init(site='site.localhost')" in code
@@ -1473,7 +1473,7 @@ def test_a_bare_shell_delegates_to_bench_shell_with_the_resolved_defaults(tmp_pa
     bench = _shell_bench(tmp_path)
     r = _run_shell(bench)
     assert r.exit is None
-    bench.shell.assert_called_once_with("frappe", "frappe", shell_path="/bin/bash", use_run=False, site=None)
+    bench.shell.assert_called_once_with("frappe", "frappe", shell_path="/bin/bash", use_run=False, site=None, extra_run_args=None)
     r.execvp.assert_not_called()
 
 
@@ -1481,7 +1481,7 @@ def test_a_bare_shell_delegates_to_bench_shell_with_the_resolved_defaults(tmp_pa
 def test_a_bare_shell_on_a_non_bash_service_uses_sh_and_no_default_user(tmp_path):
     bench = _shell_bench(tmp_path)
     _run_shell(bench, service="mailpit")
-    bench.shell.assert_called_once_with("mailpit", None, shell_path="sh", use_run=False, site=None)
+    bench.shell.assert_called_once_with("mailpit", None, shell_path="sh", use_run=False, site=None, extra_run_args=None)
 
 
 @pytest.mark.usefixtures("out")
@@ -1490,7 +1490,7 @@ def test_piped_stdin_without_a_command_is_executed_verbatim(tmp_path):
     r = _run_shell(bench, isatty=False, stdin_data="ls -la\nbench --version\n")
     assert r.exit is None
     bench.execute_command.assert_called_once_with(
-        "frappe", "ls -la\nbench --version\n", "frappe", shell_path="/bin/bash", use_run=False, site=None
+        "frappe", "ls -la\nbench --version\n", "frappe", shell_path="/bin/bash", use_run=False, site=None, extra_run_args=None
     )
     r.execvp.assert_not_called()
     bench.shell.assert_not_called()
@@ -1574,6 +1574,41 @@ def test_an_explicit_user_with_run_is_refused_out_loud_not_dropped_in_silence(ou
     assert "--user root is ignored with --run" in joined(out.warning)
 
 
+def test_ssh_agent_forces_the_throwaway_container_and_says_so(out, tmp_path):
+    """A mount only exists from a container's birth, so the agent cannot reach the bench's
+    running container: the flag turns --run on by itself rather than failing inside ssh."""
+    bench = _shell_bench(tmp_path)
+    with patch.object(shell_mod, "ssh_agent_run_args", return_value=["--volume", "a:b"]):
+        _run_shell(bench, ssh_agent=True)
+    bench.shell.assert_called_once_with(
+        "frappe", "frappe", shell_path="/bin/bash", use_run=True, site=None, extra_run_args=["--volume", "a:b"]
+    )
+    assert "throwaway container" in joined(out.info)
+
+
+def test_ssh_agent_is_refused_for_any_service_but_frappe(out, tmp_path):
+    """Nothing else in a bench runs git, and a worker that can sign with the operator's key is a
+    wider surface than the flag asks for."""
+    bench = _shell_bench(tmp_path)
+    r = _run_shell(bench, ssh_agent=True, service="nginx")
+    assert r.exit.exit_code == 2
+    assert "only works on the frappe service" in joined(out.display_error)
+    bench.shell.assert_not_called()
+
+
+def test_no_agent_to_forward_is_refused_before_any_container_starts(out, tmp_path):
+    """The reason reaches the operator verbatim; a missing agent must not become a silent
+    docker mount of a directory where a socket was expected."""
+    bench = _shell_bench(tmp_path)
+    with patch.object(
+        shell_mod, "ssh_agent_run_args", side_effect=shell_mod.SSHAgentUnavailableError("SSH_AUTH_SOCK is unset")
+    ):
+        r = _run_shell(bench, ssh_agent=True)
+    assert r.exit.exit_code == 2
+    assert "SSH_AUTH_SOCK is unset" in joined(out.display_error)
+    bench.shell.assert_not_called()
+
+
 @pytest.mark.usefixtures("out")
 def test_the_default_frappe_user_does_not_trigger_the_run_warning(tmp_path):
     """Only a user the operator actually typed is worth a warning."""
@@ -1589,7 +1624,7 @@ def test_non_interactive_passthrough_runs_the_command_instead_of_exec(tmp_path):
     r = _run_shell(bench, args=["bench", "migrate"], interactive=False)
     r.execvp.assert_not_called()
     bench.execute_command.assert_called_once_with(
-        "frappe", "bench migrate", "frappe", shell_path="/bin/bash", use_run=False, site=None
+        "frappe", "bench migrate", "frappe", shell_path="/bin/bash", use_run=False, site=None, extra_run_args=None
     )
     assert r.exit is None
 
@@ -1617,7 +1652,7 @@ def test_dash_c_command_is_executed_without_exec(tmp_path):
     r = _run_shell(bench, command="bench --version")
     r.execvp.assert_not_called()
     bench.execute_command.assert_called_once_with(
-        "frappe", "bench --version", "frappe", shell_path="/bin/bash", use_run=False, site=None
+        "frappe", "bench --version", "frappe", shell_path="/bin/bash", use_run=False, site=None, extra_run_args=None
     )
     bench.shell.assert_not_called()
     assert r.exit is None
