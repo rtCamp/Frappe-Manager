@@ -947,6 +947,7 @@ class Bench:
                     service="frappe",
                     command=check_command,
                     stream=False,
+                    expected_failure=True,
                 )
                 for line in result.stdout:
                     if "HTTP/1.1 200 OK" in line:

@@ -105,17 +105,19 @@ Eleven event types, named after what fmx did rather than what it drew. The first
 | `step.started` / `step.finished` | fmx opens or closes a unit of work | `step`, and `ok` on finish |
 | `command.started` | fmx runs a child process | `cmd`, `argv` |
 | `command.output` | that process writes a line | `cmd`, `stream` (`out`/`err`), `text` |
-| `command.finished` | that process exits | `cmd`, `exit` |
+| `command.finished` | that process exits | `cmd`, `exit`, and `expected` when fmx asked for a failure |
 | `effect` | fmx changed something | `text`, `changed` |
 | `result` | the command's own answer | `data` or `text` |
 | `warning`, `error` | as they occur | `text`, or `error` and `exception` |
 | `run.finished` | last line of every run | `ok`, `code` |
 
-A command line fmx refuses is an `error` event like any other: the reason, click's own exception class in `exception`, and the `--help` that explains it in `next`; the stream is then sealed with exit 2.
+A command line fmx refuses is an `error` event like any other: the reason, click's own exception class in `exception`, and the `--help` that explains it in `next`; the stream is then sealed with exit 2. An `error` event carries whatever the `--json` envelope carries about the same failure — the two differ in shape and timing, never in which facts exist.
+
+`expected: true` on a `command.finished` means fmx ran that child knowing it might fail and does not mind: a readiness poll's `curl` exits 7 while the container is still booting, and a database probe's non-zero IS the answer it reads. A watcher looking for trouble should ignore those and react to the rest. A poll fmx has not marked still reads as a failure, which is the safe direction to be wrong in.
 
 `effect` is the one to read if you want to know what a run did to the host: a container restarted, a certificate issued, a schema dropped. `changed` is `false` on the deliberate non-changes a program still needs: a database left in place, a backup skipped because nothing changed, a `--test-ca` rehearsal that issues a real certificate and deploys nothing. Absence can't say those things, since absence is also what a crash looks like.
 
-Every event carries `level` (`info`, `warn` or `error`), so finding what went wrong is one field rather than three shapes read together. Text fields are plain: the terminal's styling is stripped before an event is written.
+Every event carries `level` (`info`, `warn` or `error`), so finding what went wrong is one field rather than three shapes read together, and `ts`, the moment it was written, in UTC. Live, `ts` tells you nothing your own clock does not; in a stream saved to a file it is the only way to see where a six-minute run spent its time, since `duration_ms` on the last line is the total. Text fields are plain: the terminal's styling is stripped before an event is written.
 
 Every event also carries `run`, the same correlation id fmx stamps on each line of `~/frappe/logs/fm.log`, and every `command.*` event carries `cmd`, the same four characters that tag that command's lines in the log. A run's stream and its log file can be read against each other:
 

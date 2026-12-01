@@ -1,6 +1,7 @@
 """The destinations a record goes to. Each decides what the record means for its own medium."""
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, ClassVar, Protocol
 
 from frappe_manager.output_manager.record import MASK, OutputRecord, is_secret_label, mask_value
@@ -186,6 +187,10 @@ class EventSink:
         run = current_context().correlation_id
         payload = {
             "event": event,
+            # When, not just what: a saved stream carried one clock, `duration_ms` on the last
+            # line, so a six-minute create could not be read afterwards for where the time went.
+            # UTC with an explicit offset, since a run and the log it joins can cross hosts.
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "run": run[:8] if run else None,
             "level": self._LEVELS.get(event, "info"),
             **{k: v for k, v in fields.items() if v is not None},

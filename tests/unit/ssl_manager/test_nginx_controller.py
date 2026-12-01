@@ -83,6 +83,7 @@ class TestNginxControllerReload:
             "service": "nginx-proxy",
             "command": "nginx -s reload",
             "stream": False,
+            "expected_failure": True,
         }
 
     def test_reload_retries_when_nginx_reload_races_dockergen(
@@ -114,6 +115,33 @@ class TestNginxControllerReload:
         assert mock_docker_client.compose.exec.call_count == 3
         mock_output.warning.assert_not_called()
         mock_output.effect.assert_called_once_with("Reloaded the global proxy")
+
+    def test_the_last_reload_attempt_is_not_marked_expected(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        """`expected` tells a stream reader fm does not mind this failing. The retries race
+        docker-gen and do not matter; the final attempt's failure IS the outcome reported, so
+        marking it would hide the one reload failure anybody needs to see."""
+        from frappe_manager.docker import DockerException
+        from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+        mocker.patch("frappe_manager.ssl_manager.nginx_controller.time.sleep")
+        raced = DockerException(
+            ["docker", "compose", "exec"],
+            SubprocessOutput(stdout=[], stderr=["pread() returned only 2195 bytes"], combined=[], exit_code=1),
+        )
+        mock_docker_client.compose.exec.side_effect = [None, raced, raced, raced]
+
+        controller = NginxController(
+            "nginx-proxy",
+            mock_compose_file_manager,
+            mock_docker_client,
+            output_handler=mocker.Mock(),
+        )
+        controller.reload()
+
+        reloads = [call for call in mock_docker_client.compose.exec.call_args_list if "reload" in str(call)]
+        assert [call.kwargs["expected_failure"] for call in reloads] == [True, True, False]
 
     def test_reload_does_not_execute_when_not_running(self, mocker, mock_compose_file_manager, mock_docker_client):
         """Test that reload does not execute docker command when compose is not running."""

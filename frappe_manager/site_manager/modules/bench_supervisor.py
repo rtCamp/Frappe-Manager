@@ -122,7 +122,9 @@ class BenchSupervisor:
         for i in range(timeout):
             try:
                 status_command = "supervisorctl -c /opt/user/supervisord.conf status all"
-                docker_client_obj.compose.exec(service, status_command, user="frappe", stream=False)
+                docker_client_obj.compose.exec(
+                    service, status_command, user="frappe", stream=False, expected_failure=True
+                )
                 return True
             except DockerException as e:
                 if any("frappe-bench" in s for s in e.output.combined):
@@ -223,6 +225,7 @@ class BenchSupervisor:
                     user="frappe",
                     command=f"test -e {socket_path}",
                     stream=False,
+                    expected_failure=True,
                 )
                 return True
             except DockerException:
