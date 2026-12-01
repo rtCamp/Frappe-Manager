@@ -20,12 +20,15 @@ from frappe_manager.utils.uninstall import (
 class FakeDocker:
     """Realistic-shaped stand-in for DockerClient: no MagicMock auto-attributes."""
 
-    def __init__(self, containers=(), networks=(), images=(), volumes=(), container_images=None):
+    def __init__(self, containers=(), networks=(), images=(), volumes=(), container_images=None, network_containers=None):
         self._containers = list(containers)
         self._networks = list(networks)
         self._images = list(images)
         self._volumes = list(volumes)
         self._container_images = dict(container_images or {})
+        # {network name: [attached container names]}; a network absent here has nothing plugged
+        # into it, matching a fresh `docker network inspect` on an unused network.
+        self._network_containers = dict(network_containers or {})
 
     def container_names(self, name_prefix: str) -> list[str]:
         return [name for name in self._containers if name.startswith(name_prefix)]
@@ -46,6 +49,12 @@ class FakeDocker:
 
     def container_images(self) -> dict[str, str]:
         return dict(self._container_images)
+
+    def network_inspect(self, network_name: str, format: str = "{{json .IPAM.Config}}", stream: bool = False):  # noqa: A002
+        if format == "{{json .Containers}}":
+            names = self._network_containers.get(network_name, [])
+            return {f"id-{i}": {"Name": name} for i, name in enumerate(names)}
+        return []
 
 
 def make_bench(base, name, complete=True):
@@ -177,6 +186,56 @@ class TestScopeFiltering:
         ):
             plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
         assert plan.volumes == ["fm-mariadb-data", "fm-postgres-data"]
+
+    def test_services_only_keeps_a_network_a_running_benchs_container_is_still_on(self, tmp_path):
+        """J5: `--only services` must not hand docker a network removal it cannot do. A bench
+        container still attached blocks `network rm`; the plan must skip that network rather than
+        let the command discover the refusal mid-run and exit 1."""
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            containers=["fm_mariadb", "fm_nginx-proxy"],
+            networks=["fm-frontend-network", "fm-backend-network"],
+            network_containers={
+                "fm-frontend-network": ["fm__erp__frappe", "fm_nginx-proxy"],
+                "fm-backend-network": ["fm__erp__frappe", "fm_mariadb"],
+            },
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert plan.networks == []
+        assert plan.networks_in_use == [
+            ("fm-frontend-network", ["erp"]),
+            ("fm-backend-network", ["erp"]),
+        ]
+        # The rest of the services tier still goes: a blocked network must not swallow it.
+        assert set(plan.containers) == {"fm_mariadb", "fm_nginx-proxy"}
+
+    def test_services_and_benches_together_remove_the_shared_network(self, tmp_path):
+        """Tearing both tiers down in one run removes the bench's container first in the same
+        plan, so by the time the shared network is considered nothing is left on it."""
+        benches_dir = tmp_path / "sites"
+        benches_dir.mkdir()
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        make_bench(benches_dir, "erp", complete=True)
+        docker = FakeDocker(
+            containers=["fm__erp__frappe", "fm_mariadb"],
+            networks=["fm-frontend-network"],
+            network_containers={"fm-frontend-network": ["fm__erp__frappe", "fm_mariadb"]},
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", benches_dir),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.benches, Scope.services}, keep_backups=False, include_images=False)
+        assert plan.networks == ["fm-frontend-network"]
+        assert plan.networks_in_use == []
 
 
 @pytest.mark.unit

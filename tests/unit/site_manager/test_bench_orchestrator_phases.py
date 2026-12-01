@@ -34,12 +34,13 @@ from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     Deployment,
     Deployments,
+    InProgressDeploy,
     SiteConfig,
     SwitchConfig,
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_tls
-from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator
+from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator, missing_web_containers
 from frappe_manager.site_manager.site import Bench
 
 SITE = "app.example.com"
@@ -266,6 +267,9 @@ class _Harness:
         bench.docker_ops.start.side_effect = events.hook(
             "docker_ops_start",
             formatter=lambda **kw: f"docker_ops_start(services={kw['services']},force_recreate={kw['force_recreate']})",
+        )
+        bench.docker_ops.render_image_compose.side_effect = events.hook(
+            "render_image_compose", formatter=lambda *a, **_k: f"render_image_compose({a[0]!r})"
         )
         bench.admin_tools.compose_file_manager.compose_path.exists.return_value = False
         bench.admin_tools.is_running.return_value = True
@@ -2568,6 +2572,91 @@ def test_a_stopped_bench_reports_what_came_up(tmp_path):
 
     harness.output.effect.assert_not_called()
     harness.output.print.assert_called_once_with("0 container(s) up: ")
+
+
+def test_a_main_compose_matching_the_record_is_left_alone(tmp_path):
+    """B7: a main compose pinned to a different image than the deploy record must be re-rendered
+    from the record before start brings anything up (same rule as workers' own re-pin) -- here
+    it already matches, so nothing happens."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": IMAGE_TAG}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def test_a_main_compose_pinned_to_a_different_image_is_rerendered_from_the_record_before_start(tmp_path):
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": "ghcr.io/fm/app:stale"}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_called_once_with(IMAGE_TAG, IMAGE_NGINX_TAG)
+    harness.events.before("render_image_compose", "docker_ops_start")
+
+
+def test_a_mismatched_main_compose_is_left_alone_while_parked(tmp_path):
+    """A mid-switch bench is the operator's to resolve (fmx switch --previous / dismiss) -- a
+    plain start must not re-pin the compose out from under them."""
+    config = _config(tmp_path, runtime="image")
+    config.deployments.in_progress = InProgressDeploy(app_image=IMAGE_TAG, started_at="t0", phase="swap")
+    harness = _Harness(config, tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": "ghcr.io/fm/app:stale"}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def test_a_mount_bench_never_reads_or_re_renders_the_compose_from_a_record(tmp_path):
+    """The record comparison is image-mode only: a mount bench has no `deployments.current` to
+    compare against, and `render_image_compose` itself refuses a non-image bench."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.compose_file_manager.get_all_images.assert_not_called()
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def _web_bench(*, up: tuple[str, ...] = ("frappe", "nginx", "socketio")) -> MagicMock:
+    bench = MagicMock()
+    names = {"frappe": "fm-x-frappe", "nginx": "fm-x-nginx", "socketio": "fm-x-socketio"}
+    bench.compose_file_manager.get_container_names.return_value = names
+    bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": service, "Name": name, "State": "running" if service in up else "exited"}
+        for service, name in names.items()
+    ]
+    return bench
+
+
+def test_missing_web_containers_is_empty_when_all_three_are_up():
+    assert missing_web_containers(_web_bench()) == []
+
+
+def test_missing_web_containers_names_a_service_whose_canonical_container_is_not_running():
+    assert missing_web_containers(_web_bench(up=("nginx", "socketio"))) == ["frappe"]
+
+
+def test_missing_web_containers_catches_a_container_running_under_the_wrong_name():
+    """A rolling swap interrupted mid-scale can leave a replica up under docker compose's own
+    auto-generated name instead of the canonical one -- matched by NAME, not service state."""
+    bench = _web_bench()
+    bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": "frappe", "Name": "x_frappe_1", "State": "running"},
+        {"Service": "nginx", "Name": "fm-x-nginx", "State": "running"},
+        {"Service": "socketio", "Name": "fm-x-socketio", "State": "running"},
+    ]
+    assert missing_web_containers(bench) == ["frappe"]
+
+
+def test_missing_web_containers_reports_nothing_when_the_probe_has_no_information():
+    """Empty is "no information", not "everything is missing" -- an uninitialised bench or a
+    probe failure must not be reported as every web container being down."""
+    bench = MagicMock()
+    bench.compose_file_manager.get_container_names.return_value = {}
+    assert missing_web_containers(bench) == []
 
 
 # --------------------------------------------------------------------------- alias domains

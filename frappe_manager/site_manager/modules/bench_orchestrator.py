@@ -69,6 +69,39 @@ def _strip_compose_noise(lines: list[str]) -> str:
     return "\n".join(line for line in lines if not _COMPOSE_LIFECYCLE_NOISE.match(line))
 
 
+# The three services that together serve a site: nginx proxies to frappe (the app) and socketio
+# (websockets). schedule and the workers compose are not part of this -- a worker outage degrades
+# background jobs, not the site itself.
+WEB_CONTAINER_SERVICES: tuple[str, ...] = ("frappe", "nginx", "socketio")
+
+
+def missing_web_containers(bench) -> list[str]:
+    """Web-tier services with no RUNNING container under fmx's own canonical name.
+
+    Matched by NAME, not just by compose's service state: a rolling swap interrupted mid-scale
+    can leave a service's container up under docker compose's own auto-generated name (the
+    canonical ``container_name`` was shed for the scale-up and never restored), which `compose
+    ps`/`get_all_services_status` still reports against the right Service key even though nothing
+    answers under the name everything else (the bench's own nginx upstream, `fmx shell`) expects.
+    Never raises: any failure in the probe itself is not evidence of a missing container.
+    """
+    try:
+        statuses = list(bench.docker_ops.docker_client.compose.get_all_services_status())
+        container_names = dict(bench.compose_file_manager.get_container_names())
+    except Exception:
+        return []
+    # Empty is "no information", not "everything is missing" -- a compose file that does not
+    # exist yet (or a probe that returned nothing) is not evidence a web container is down.
+    if not container_names:
+        return []
+    running_names = {status.get("Name") for status in statuses if status.get("State") == "running"}
+    return [
+        service
+        for service in WEB_CONTAINER_SERVICES
+        if service in container_names and container_names[service] not in running_names
+    ]
+
+
 class BenchOrchestrator:
     """
     Orchestrator for complex multi-step bench workflows.
@@ -1497,6 +1530,32 @@ class BenchOrchestrator:
         bench.docker_ops.check_required_docker_images_available()
 
         was_running = bench.running
+
+        # The main compose must agree with the deploy record BEFORE anything comes up: the
+        # workers' own re-pin below (`pin_workers_to_current_deployment`) always re-affirms
+        # `deployments.current`, regardless of what the main compose currently says. Left alone,
+        # a main compose stuck on a different image (a switch interrupted between rendering it
+        # and recording, or a stale pin left by an earlier partial operation) would bring the web
+        # tier up on ONE image while the workers land on ANOTHER -- one bench silently split
+        # across two images. Skipped while parked: a mid-switch bench is the operator's to
+        # resolve (`fmx switch --previous` / dismiss), not something a plain start re-pins out
+        # from under them. Whatever mismatch this creates between the (now corrected) compose
+        # file and whatever image the containers are still actually running is exactly what
+        # `mismatched_containers` already reports after start, naming `fmx restart --recreate`.
+        deployments = bench.bench_config.deployments
+        if (
+            bench.bench_config.runtime == BenchRuntime.image
+            and deployments is not None
+            and deployments.in_progress is None
+            and deployments.current is not None
+        ):
+            current = deployments.current
+            try:
+                compose_image = bench.compose_file_manager.get_all_images().get("frappe", {}).get("image")
+            except Exception:
+                compose_image = None
+            if compose_image and compose_image != current.app_image:
+                bench.docker_ops.render_image_compose(current.app_image, current.nginx_image)
 
         self.output.change_head("Starting bench services")
         bench.docker_ops.start(services=[], force_recreate=False, pull="never")

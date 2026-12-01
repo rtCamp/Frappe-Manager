@@ -4,6 +4,7 @@ from typer_examples import example
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.site_manager.modules.bench_orchestrator import missing_web_containers
 from frappe_manager.site_manager.modules.leftovers import mismatched_containers
 from frappe_manager.site_manager.site import Bench
 
@@ -53,6 +54,14 @@ def start(
                 f"{len(mismatched)} {scope}container(s) do not match their compose file.\n"
                 f"  Run 'fmx restart {benchname} --recreate' to apply it; it waits for running jobs first."
             )
+
+        missing_web = missing_web_containers(bench)
+        if missing_web:
+            output.warning(
+                f"No web container under fmx's name for {benchname}; the site cannot be served. "
+                f"Run fmx restart {benchname} --recreate."
+            )
+            raise typer.Exit(1)
 
         # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
         if bench.bench_config.sites and not parked:
