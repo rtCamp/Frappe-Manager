@@ -105,6 +105,7 @@ class SinkOutputHandler(OutputHandler):
             self.terminal.info(text, emoji_code=emoji_code, **kwargs)
 
     def display_error(self, text: str, emoji_code: str = ":no_entry:") -> None:
+        self.note_refusal(text)
         self._emit("display_error", text, emoji_code=emoji_code)
         if self.terminal is not None:
             self.terminal.display_error(text, emoji_code=emoji_code)
@@ -211,6 +212,7 @@ class SinkOutputHandler(OutputHandler):
         return self._scope_open
 
     def print_data(self, data: Any, **kwargs) -> None:
+        self.note_result_emitted()
         record = OutputRecord(kind="data", data=data)
         for sink in self.sinks:
             sink.emit(record)

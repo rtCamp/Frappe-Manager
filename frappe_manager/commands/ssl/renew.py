@@ -3,7 +3,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.commands.arguments import BenchDomainAllArgument
+from frappe_manager.commands.arguments import BenchDomainAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import spinner
 from frappe_manager.site_manager.exceptions import BenchSSLCertificateNotIssued
 from frappe_manager.site_manager.site import Bench
@@ -14,8 +14,75 @@ from frappe_manager.ssl_manager.certificate_exceptions import (
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection, resolve_bench_targets
 from frappe_manager.utils.site import resolve_known_name
 
-from .external_helpers import _renew_all_external_certificates, _renew_external_certificate
+from .external_helpers import _external_certificate_rows, _renew_all_external_certificates, _renew_external_certificate
 from .helpers import get_output_handler
+
+
+def _issuer(certificate_type: str, test_ca: bool) -> str:
+    """The CA that actually renewed the certificate: Let's Encrypt staging under --test-ca,
+    production otherwise, and the type itself for dev/custom, which never touch an ACME server.
+    """
+    if certificate_type == "letsencrypt" and test_ca:
+        return "letsencrypt_staging"
+    return certificate_type
+
+
+def _bench_renew_result(bench: Bench, benchname: str, domain: str | None, *, test_ca: bool, outcome: str) -> dict:
+    """The certificate(s) `--json` reports for one bench's renewal pass: every domain-specific
+    certificate when `domain` is None (the bench's whole estate was renewed), one row otherwise.
+    Read back from `bench.certificate_manager` (already updated in place by the renewal call
+    this result follows), the same source `fmx ssl list` reads.
+    """
+    certificates = []
+    for cert_row in bench.certificate_manager.list_certificates():
+        if domain is not None and cert_row["domain"] != domain:
+            continue
+        certificate_type = cert_row["ssl_type"]
+        certificates.append(
+            {
+                "domain": cert_row["domain"],
+                "certificate_type": certificate_type,
+                "issuer": _issuer(certificate_type, test_ca),
+                "status": "issued" if cert_row["exists"] else "not_issued",
+                "expiry": cert_row["expiry_date"].isoformat() if cert_row["expiry_date"] else None,
+                "days_until_expiry": cert_row["days_until_expiry"],
+            }
+        )
+    return {
+        "bench": benchname,
+        "domain": domain,
+        "outcome": outcome,
+        "test_ca": test_ca,
+        "certificates": certificates,
+    }
+
+
+def _external_renew_outcome(after: dict, before: dict | None, *, test_ca: bool) -> dict:
+    """One external domain's renewal result, built from two already-public certificate snapshots
+    (taken before and after the attempt): the per-domain loop inside `_renew_all_external_certificates`
+    only prints, so comparing its own before/after state is the only way to see what it did.
+    """
+    if test_ca:
+        outcome = "rehearsed"
+    elif before is None:
+        outcome = "unknown"
+    elif after["expiry"] != before["expiry"]:
+        outcome = "renewed"
+    elif before.get("renewal") != "due":
+        outcome = "skipped"
+    else:
+        outcome = "failed"
+
+    return {
+        "domain": after["domain"],
+        "certificate_type": after["certificate_type"],
+        "issuer": _issuer(after["certificate_type"], test_ca),
+        "status": after["status"],
+        "expiry": after["expiry"],
+        "days_until_expiry": after["days_until_expiry"],
+        "test_ca": test_ca,
+        "outcome": outcome,
+    }
 
 
 @example(
@@ -54,6 +121,8 @@ def renew(
     standalone: Annotated[bool, typer.Option("--standalone", help="Renew an external (non-bench) domain.")] = False,
     test_ca: Annotated[bool, typer.Option("--test-ca", help="Renew against Let's Encrypt's test CA (staging): real challenges and issuance, no production rate-limit cost; the live certificate and system stay untouched.")] = False,
     force: Annotated[bool, typer.Option("--force", help="Renew even when the certificate is not due.")] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Renew SSL certificates before they expire.
@@ -64,6 +133,10 @@ def renew(
 
     A failing bench does not stop the run: the failure is reported, the remaining benches still renew, and the command exits nonzero naming every bench that failed, which is what a scheduled run should check. 'all' with --standalone reports and exits the same way across the external domains.
     """
+
+    if json_result:
+        get_output_handler(ctx).set_json_results()
+        _apply_fields(fields)
 
     # The address's second segment, put there by `bench_domain_callback`.
     domain = ctx.obj.get("domain") if ctx.obj else None
@@ -77,7 +150,29 @@ def renew(
             )
             raise typer.Exit(2)
         if address == RESERVED_BENCH_NAME:
-            _renew_all_external_certificates(ctx, test_ca, force)
+            output = get_output_handler(ctx)
+            wants_data = output.wants_structured_data
+            services_manager = ctx.obj["services"]
+            before = (
+                {row["domain"]: row for row in _external_certificate_rows(services_manager, output)}
+                if wants_data
+                else {}
+            )
+            exit_error: typer.Exit | None = None
+            try:
+                _renew_all_external_certificates(ctx, test_ca, force)
+            except typer.Exit as e:
+                exit_error = e
+            if wants_data:
+                after = _external_certificate_rows(services_manager, output)
+                output.print_data(
+                    [
+                        _external_renew_outcome(row, before.get(row["domain"]), test_ca=test_ca)
+                        for row in after
+                    ]
+                )
+            if exit_error is not None:
+                raise exit_error
             return
         if not address:
             output = get_output_handler(ctx)
@@ -85,6 +180,26 @@ def renew(
             output.data_raw(ctx.get_help())
             raise typer.Exit(2)
         _renew_external_certificate(ctx, address, test_ca, force)
+
+        output = get_output_handler(ctx)
+        if output.wants_structured_data:
+            services_manager = ctx.obj["services"]
+            row = next(
+                (r for r in _external_certificate_rows(services_manager, output) if r["domain"] == address),
+                None,
+            )
+            if row:
+                output.print_data(
+                    {
+                        "domain": row["domain"],
+                        "certificate_type": row["certificate_type"],
+                        "issuer": _issuer(row["certificate_type"], test_ca),
+                        "status": row["status"],
+                        "expiry": row["expiry"],
+                        "days_until_expiry": row["days_until_expiry"],
+                        "test_ca": test_ca,
+                    }
+                )
         return
 
     services_manager = ctx.obj["services"]
@@ -100,6 +215,7 @@ def renew(
     targets = resolve_bench_targets(address)
     output = get_output_handler(ctx)
     failed: list[str] = []
+    results: list[dict] = []
 
     for address in targets:
         # Inside the loop, and inside the try below, because a bench whose config will not load used
@@ -110,6 +226,9 @@ def renew(
         except Exception as e:
             output.display_error(f"Could not load bench {address}: {e}")
             failed.append(address)
+            results.append(
+                {"bench": address, "domain": domain or None, "outcome": "failed", "error": str(e), "test_ca": test_ca}
+            )
             continue
 
         output.change_head(f"Renew certificate for {address}")
@@ -125,24 +244,29 @@ def renew(
                         f"Configured certificates: {', '.join(cert_domains) if cert_domains else 'None'}\n"
                         f"To add a certificate, use: fmx ssl add {address}/{domain}",
                     )
-                    raise typer.Exit(2)
+                    raise typer.Exit(2)  # noqa: TRY301 -- a refusal, not an outcome this loop records
                 domain = target
 
                 with spinner(output, f"Renewing certificate for {domain}"):
                     bench.ssl.renew_certificate(domain, test_ca=test_ca, force=force)
                 if not test_ca:
                     output.effect(f"Certificate renewed for {domain}", emoji_code=":white_check_mark:")
+                results.append(_bench_renew_result(bench, address, domain, test_ca=test_ca, outcome="renewed"))
             else:
                 # No domain, or `BENCH/all`: every certificate the bench holds. The two mean the
                 # same thing, because a bench's certificates ARE its domains' certificates.
                 with spinner(output, f"Renewing certificates for {address}"):
                     bench.ssl.renew_all_certificates(test_ca=test_ca, force=force)
+                results.append(_bench_renew_result(bench, address, None, test_ca=test_ca, outcome="renewed"))
         except (
             BenchSSLCertificateNotIssued,
             SSLCertificateNotDueForRenewalError,
             SSLCertificateManualRenewalRequired,
         ) as e:
             output.warning(e.message)
+            results.append(
+                {"bench": address, "domain": domain or None, "outcome": "skipped", "reason": e.message, "test_ca": test_ca}
+            )
         except typer.Exit:
             raise
         except Exception as e:
@@ -153,6 +277,12 @@ def renew(
                 "current certificate until it expires."
             )
             failed.append(address)
+            results.append(
+                {"bench": address, "domain": domain or None, "outcome": "failed", "error": str(e), "test_ca": test_ca}
+            )
+
+    if output.wants_structured_data:
+        output.print_data(results)
 
     if failed:
         output.display_error(

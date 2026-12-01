@@ -194,6 +194,41 @@ def _emit_event_error(message: str, hint: str, kind: str) -> None:
     handler.print(f"  • {hint}", emoji_code="")
 
 
+def _emit_refusal_envelope(code: int) -> None:
+    """A command that refuses with `display_error` plus a bare exit still answers a `--json` run.
+
+    That path reaches neither the usage-error branch nor the exception handlers, so stdout was
+    empty and the caller had an exit code and no reason -- measured on `fmx domain remove` with a
+    bad address and on a `fmx restart` whose site check failed.
+    """
+    if code == 0:
+        return
+    try:
+        import json
+
+        handler = get_global_output_handler()
+        if not getattr(handler, "wants_structured_data", False) or handler.result_emitted:
+            return
+        reason = handler.last_refusal
+        if not reason:
+            return
+
+        from rich.text import Text
+
+        from frappe_manager.output_manager.envelope import json_error_envelope
+
+        envelope = json_error_envelope(
+            error=Text.from_markup(reason.strip()).plain,
+            error_type="CommandRefused",
+            exit_code=code,
+        )
+        print(json.dumps(envelope, indent=2, default=str))  # noqa: T201 -- stdout is the caller's here
+        handler.note_result_emitted()
+    except Exception:
+        # The envelope must never mask the refusal it describes.
+        return
+
+
 def cli_entrypoint():
     """
     Main CLI entry point.
@@ -253,6 +288,7 @@ def cli_entrypoint():
         # typer.Exit / click abort paths: SystemExit is not an Exception, so it
         # bypasses the handlers below; the --events stream still gets its terminal event.
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        _emit_refusal_envelope(code)
         _emit_json_exit(ok=code == 0, code=code)
         raise
     except FrappeManagerException as e:

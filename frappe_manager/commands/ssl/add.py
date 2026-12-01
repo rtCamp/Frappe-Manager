@@ -5,14 +5,24 @@ import typer
 from typer._click.core import ParameterSource
 from typer_examples import example
 
-from frappe_manager.commands.arguments import BenchDomainArgument
+from frappe_manager.commands.arguments import BenchDomainArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
+from frappe_manager.site_manager.site import Bench
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection
 
 from .bench_helpers import _add_bench_certificate, _prompt_for_domain, _resolve_domains
-from .external_helpers import _add_external_certificate
+from .external_helpers import _add_external_certificate, _external_certificate_rows
 from .helpers import get_output_handler
+
+
+def _issuer(certificate_type: str, test_ca: bool) -> str:
+    """The CA that actually minted the certificate: Let's Encrypt staging under --test-ca,
+    production otherwise, and the type itself for dev/custom, which never touch an ACME server.
+    """
+    if certificate_type == "letsencrypt" and test_ca:
+        return "letsencrypt_staging"
+    return certificate_type
 
 
 def _refuse_http01_on_a_moved_proxy(ctx, challenge, dev: bool, custom: bool) -> None:
@@ -166,12 +176,18 @@ def add_certificate(
         bool,
         typer.Option("--yes", "-y", help="Replace an existing custom certificate without asking for confirmation."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Issue or import an SSL certificate for a domain and point nginx at it.
 
     Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from. --standalone issues for an external Docker project instead.
     """
+
+    if json_result:
+        get_output_handler(ctx).set_json_results()
+        _apply_fields(fields)
 
     if dev and standalone:
         output = get_output_handler(ctx)
@@ -288,6 +304,29 @@ def add_certificate(
 
         _refuse_http01_on_a_moved_proxy(ctx, challenge, dev, custom)
         _add_external_certificate(ctx, address, challenge, cname, test_ca, skip_dns_check, wait_for_dns)
+
+        output = get_output_handler(ctx)
+        # json_result is this command's own --json flag; a plain run must never re-read the
+        # certificate just to decide not to print it.
+        if json_result and output.wants_structured_data:
+            certificate_type = "letsencrypt"
+            services_manager = ctx.obj["services"]
+            row = next(
+                (r for r in _external_certificate_rows(services_manager, output) if r["domain"] == address),
+                None,
+            )
+            output.print_data(
+                {
+                    "domain": address,
+                    "certificate_type": certificate_type,
+                    "issuer": _issuer(certificate_type, test_ca),
+                    "status": row["status"] if row else "not_issued",
+                    "expiry": row["expiry"] if row else None,
+                    "days_until_expiry": row["days_until_expiry"] if row else None,
+                    "test_ca": test_ca,
+                    "issued": not test_ca,
+                }
+            )
         return
 
     address = prompt_for_bench_selection(address)
@@ -306,7 +345,8 @@ def add_certificate(
 
     _refuse_http01_on_a_moved_proxy(ctx, challenge, dev, custom)
 
-    for target in _resolve_domains(ctx, address, domain):
+    targets = _resolve_domains(ctx, address, domain)
+    for target in targets:
         _add_bench_certificate(
             ctx,
             address,
@@ -322,3 +362,37 @@ def add_certificate(
             ca_path=ca,
             yes=yes,
         )
+
+    output = get_output_handler(ctx)
+    # json_result is this command's own --json flag; a plain run must never resolve the bench or
+    # read its certificates just to decide not to print them.
+    if json_result and output.wants_structured_data:
+        certificate_type = "dev" if dev else "custom" if custom else "letsencrypt"
+        services_manager = ctx.obj["services"]
+        bench = Bench.get_object(address, services_manager, output_handler=output)
+        cert_rows = {row["domain"]: row for row in bench.certificate_manager.list_certificates()}
+
+        results = []
+        for target in targets:
+            cert_row = cert_rows.get(target)
+            if cert_row and cert_row["exists"]:
+                status = "issued"
+                expiry = cert_row["expiry_date"].isoformat() if cert_row["expiry_date"] else None
+                days_until_expiry = cert_row["days_until_expiry"]
+            else:
+                status = "not_issued"
+                expiry = None
+                days_until_expiry = None
+            results.append(
+                {
+                    "domain": target,
+                    "certificate_type": certificate_type,
+                    "issuer": _issuer(certificate_type, test_ca),
+                    "status": status,
+                    "expiry": expiry,
+                    "days_until_expiry": days_until_expiry,
+                    "test_ca": test_ca,
+                    "issued": not test_ca,
+                }
+            )
+        output.print_data(results)
