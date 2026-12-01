@@ -7,14 +7,14 @@
 # this file is data.
 services:
   mariadb:
-    image: mariadb:11.8@sha256:d36f18d65a0459510b8b0f643b226a6d299e3206486e2b64ff20754a6d291707
+    image: mariadb:11.8@sha256:73c35e8483b56390cc98f8d6d9840244bd03c929aea7109490641b9389a18088
   postgres:
-    image: postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
   redis:
-    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
   proxy:
-    image: jwilder/nginx-proxy:1.11@sha256:dd78565eca9742624655bb743723e0aeeab552153c4eea01095e4266c59150d5
+    image: jwilder/nginx-proxy:1.11@sha256:6beb526d2ade3ade6581a7e0718369bb875a92379c182bf87d3556e7d268f39b
   adminer:
     image: adminer:5
   mailpit:
-    image: axllent/mailpit:v1.22
+    image: axllent/mailpit:v1.34
