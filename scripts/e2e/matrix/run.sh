@@ -63,6 +63,18 @@ else
     fi
 fi
 
+# A run outside a lane is how 1 December's false failures happened: the wrong fmx copy, a
+# shared bench name, four uncapped builds at once. $E2E_ALLOW_NO_LANE opts a solo box out.
+if [[ -z "${LANE:-}" && -z "${E2E_ALLOW_NO_LANE:-}" ]]; then
+    echo "no lane: run  eval \"\$(scripts/e2e/lane.sh claim 'matrix')\"  first," >&2
+    echo "or set E2E_ALLOW_NO_LANE=1 if this box is yours alone." >&2
+    exit 2
+fi
+if [[ -n "${LANE:-}" && "${E2E_RUN_DIR:-}" != *"-l${LANE}" ]]; then
+    echo "lane $LANE but E2E_RUN_DIR is $E2E_RUN_DIR -- eval the claim's output, do not set it by hand" >&2
+    exit 2
+fi
+
 if [[ ! -x "$FM_BIN" ]]; then
     echo "FM_BIN is not executable: $FM_BIN" >&2
     exit 2
