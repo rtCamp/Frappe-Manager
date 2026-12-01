@@ -75,7 +75,10 @@ def _run_app(app) -> None:
         # argument were indistinguishable in the one field that is safe to branch on.
         kind = type(e).__name__
         if streams_events:
-            _emit_event_error(message, hint, kind)
+            handler = get_global_output_handler()
+            if not _emit_event_failure(message, [hint], kind):
+                handler.display_error(message)
+                handler.print(f"  • {hint}", emoji_code="")
         else:
             wrapped = MissingArgumentError(message, [hint])
             wrapped.error_type = kind
@@ -179,19 +182,17 @@ def _render_help_on_stderr() -> None:
     decorators.echo = _stderr_echo
 
 
-def _emit_event_error(message: str, hint: str, kind: str) -> None:
-    """A usage error as one `error` event, since click no longer renders it itself.
+def _emit_event_failure(message: str, next_commands: list[str], kind: str) -> bool:
+    """A failure as one `error` event carrying the reason, the class and what to run.
 
-    Falls back to stderr when the stream was never opened: a bad ROOT option fails inside
-    `make_context`, before the callback that attaches the sink has run.
+    False when the stream was never opened -- a bad ROOT option fails inside `make_context`,
+    before the callback that attaches the sink has run -- so the caller renders it for a person.
     """
-    handler = get_global_output_handler()
-    emit = getattr(handler, "emit_usage_error", None)
-    if emit is not None:
-        emit(message, hint, kind)
-        return
-    handler.display_error(message)
-    handler.print(f"  • {hint}", emoji_code="")
+    emit = getattr(get_global_output_handler(), "emit_failure", None)
+    if emit is None:
+        return False
+    emit(message, next_commands, kind)
+    return True
 
 
 def _emit_refusal_envelope(code: int) -> None:
@@ -309,7 +310,14 @@ def cli_entrypoint():
         # never recorded, which is the opposite of what the file is for.
         rendered_as_json = _emit_json_error(e, output)
 
-        if not rendered_as_json:
+        # The stream carried only the reason, so the same failure was actionable as a `--json`
+        # result and a dead end as an event -- which is the reader `--events json` exists for.
+        suggestions = list(getattr(e, "suggestions", None) or [])
+        # `_argv_streams_events`, not the presence of the method: a human run holds the same
+        # handler, and emitting there would swallow the rendering a person is waiting for.
+        streamed = _argv_streams_events() and _emit_event_failure(str(e).strip(), suggestions, type(e).__name__)
+
+        if not rendered_as_json and not streamed:
             # No "Error Occurred" prefix: the ⛔ glyph and the red style already say that, and the
             # words pushed the part that matters -- what went wrong -- further right on every error.
             output.display_error(str(e).strip())
