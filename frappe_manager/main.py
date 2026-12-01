@@ -210,7 +210,11 @@ def _emit_refusal_envelope(code: int) -> None:
         import json
 
         handler = get_global_output_handler()
-        if not getattr(handler, "wants_structured_data", False) or handler.result_emitted:
+        # Same guard as `_emit_json_error`: under `--events json` stdout is the JSONL stream, and
+        # the refusal already reached it as an `error` event through `display_error`'s sink.
+        if _argv_streams_events() or not getattr(handler, "wants_structured_data", False):
+            return
+        if handler.result_emitted:
             return
         reason = handler.last_refusal
         if not reason:
