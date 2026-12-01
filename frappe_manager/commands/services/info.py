@@ -99,9 +99,9 @@ def build_services_info_data(services_manager: ServicesManager, statuses: dict, 
 
 def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Show the global services' card: live container state, the root database credentials, the ports the proxy publishes on and which proxies in front of it are trusted.
+    Show the status card for the global services every bench shares.
 
-    The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
+    The card shows live container state, the root database credentials, the ports the proxy publishes on, and which proxies in front of it are trusted. The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
     """
     from frappe_manager.output_manager import railcard
 
