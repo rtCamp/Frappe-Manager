@@ -867,6 +867,25 @@ def test_display_info_headline_gains_the_leftovers_token_and_section(tmp_path, m
     assert card.facts["containers"] == "1 do not match their compose file (worker image)"
 
 
+def test_display_info_shows_a_python_runtime_split(tmp_path, monkeypatch, card_spy):
+    """The measured bug: killed between the web restart and the worker restart, some workers
+    keep the old interpreter in memory while the rest run the new one -- `fmx info` must say so."""
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(
+        bench_info,
+        "check_leftovers",
+        lambda info, lock_held_by_caller=False: BenchLeftovers(python_split=("3.14.2", "3.12.14")),
+    )
+    info = _displayable(tmp_path)
+    info.display_info()
+
+    (card,) = card_spy.made
+    assert "· leftovers" in card.meta
+    assert card.facts["python split"] == "web 3.14.2 / workers 3.12.14 -- restart to reconcile"
+
+
 def test_display_info_has_no_leftovers_section_on_a_clean_bench(tmp_path, monkeypatch, card_spy):
     from frappe_manager.site_manager.modules import bench_info
     from frappe_manager.site_manager.modules.leftovers import BenchLeftovers

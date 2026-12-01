@@ -324,6 +324,45 @@ def test_warn_names_the_recreate_command_for_mismatched_containers(tmp_path):
     assert "(worker image)" in message
 
 
+def test_warn_maintenance_fix_reloads_prod_web_via_signal_hup(tmp_path):
+    """The config write alone leaves Frappe's 60s per-worker cache serving the OLD value
+    (measured 58-59s) -- the fix line must also reload the web process, built from the SAME
+    constants `deploy_orchestrator._reload_frappe_web` uses so the two cannot drift."""
+    from frappe_manager.site_manager.bench_config import FMBenchEnvType
+    from frappe_manager.site_manager.modules.leftovers import warn
+
+    output = MagicMock()
+    bench = _bench(tmp_path)
+    bench.bench_config.environment_type = FMBenchEnvType.prod
+
+    warn(bench, output, BenchLeftovers(maintenance_on=True))
+
+    message = output.warning.call_args.args[0]
+    assert (
+        f"fmx shell {BENCH} -c 'bench --site {BENCH} set-config -g maintenance_mode 0 "
+        "&& supervisorctl -c /opt/user/supervisord.conf signal HUP frappe-bench-frappe-web'"
+    ) in message
+
+
+def test_warn_maintenance_fix_reloads_dev_web_via_restart(tmp_path):
+    """Dev's werkzeug server does not survive a HUP, so it gets a plain supervisor restart of
+    its group:program instead of prod's signal."""
+    from frappe_manager.site_manager.bench_config import FMBenchEnvType
+    from frappe_manager.site_manager.modules.leftovers import warn
+
+    output = MagicMock()
+    bench = _bench(tmp_path)
+    bench.bench_config.environment_type = FMBenchEnvType.dev
+
+    warn(bench, output, BenchLeftovers(maintenance_on=True))
+
+    message = output.warning.call_args.args[0]
+    assert (
+        f"fmx shell {BENCH} -c 'bench --site {BENCH} set-config -g maintenance_mode 0 "
+        "&& supervisorctl -c /opt/user/supervisord.conf restart frappe-bench-dev:frappe-bench-frappe-dev'"
+    ) in message
+
+
 def test_warn_names_the_fix_for_a_stray_pause_scheduler(tmp_path):
     output = MagicMock()
     warn_leftovers = BenchLeftovers(scheduler_paused=True)
@@ -341,3 +380,116 @@ def test_warn_prints_nothing_when_nothing_was_found(tmp_path):
 
     warn(_bench(tmp_path), output, BenchLeftovers())
     output.warning.assert_not_called()
+
+
+# --------------------------------------------------------------------------- python runtime split
+
+
+def _python_exec(versions: dict) -> MagicMock:
+    """A ``compose.exec`` stand-in keyed by ``service=`` -- ``frappe`` and ``schedule`` share
+    ONE docker client (``schedule`` lives in the bench's own compose project, not the separate
+    ``workers`` one), so a single ``.return_value`` cannot tell them apart."""
+
+    def _exec(*, service, **kwargs):
+        if service not in versions:
+            raise RuntimeError(f"no stub for service {service!r}")
+        return SimpleNamespace(exit_code=0, combined=[f"Python {versions[service]}"])
+
+    return MagicMock(side_effect=_exec)
+
+
+def test_python_split_is_none_when_nothing_is_pinned(tmp_path):
+    """No ``python_version`` configured means there is nothing to diverge FROM."""
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, compose=compose)
+    bench.docker_client.compose.exec = _python_exec({"frappe": "3.14.2", "schedule": "3.14.2"})
+    assert check_leftovers(bench, lock_held_by_caller=True).python_split is None
+
+
+def test_python_split_is_none_when_web_and_workers_agree(tmp_path):
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, compose=compose)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec = _python_exec({"frappe": "3.14.2", "schedule": "3.14.5"})
+
+    assert check_leftovers(bench, lock_held_by_caller=True).python_split is None
+
+
+def test_python_split_is_reported_when_web_and_workers_disagree(tmp_path):
+    """The measured bug: killed between the web restart and the worker restart, some workers
+    keep the old interpreter while the rest run the new one."""
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, compose=compose)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec = _python_exec({"frappe": "3.14.2", "schedule": "3.12.14"})
+
+    leftovers = check_leftovers(bench, lock_held_by_caller=True)
+
+    assert leftovers.python_split == ("3.14.2", "3.12.14")
+    assert leftovers.any is True
+
+
+def test_the_python_check_can_be_skipped_so_list_pays_no_container_execs_for_it(tmp_path):
+    """`fmx list` runs this once per bench; the two execs the split check costs are skipped there."""
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, compose=compose)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec = _python_exec({"frappe": "3.14.2", "schedule": "3.12.14"})
+
+    leftovers = check_leftovers(bench, lock_held_by_caller=True, check_python=False)
+
+    assert leftovers.python_split is None
+    assert not any(c.kwargs.get("service") == "schedule" for c in bench.docker_client.compose.exec.call_args_list)
+
+
+def test_python_split_is_skipped_when_the_probe_errors(tmp_path):
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, compose=compose)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec.side_effect = Exception("boom")
+
+    assert check_leftovers(bench, lock_held_by_caller=True).python_split is None
+
+
+def test_python_split_is_skipped_when_there_is_no_worker_tier(tmp_path):
+    bench = _bench(tmp_path)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec.return_value = SimpleNamespace(exit_code=0, combined=["Python 3.14.2"])
+
+    assert check_leftovers(bench, lock_held_by_caller=True).python_split is None
+
+
+def test_python_split_is_skipped_on_a_parked_bench(tmp_path):
+    compose = _compose(container_names={"frappe": "fm__mybench__frappe", "schedule": "fm__mybench__schedule"})
+    bench = _bench(tmp_path, deployments=SimpleNamespace(in_progress=object()), compose=compose)
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec = _python_exec({"frappe": "3.14.2", "schedule": "3.12.14"})
+
+    assert check_leftovers(bench, lock_held_by_caller=True).python_split is None
+
+
+def test_python_split_falls_back_to_the_separate_workers_project_when_theres_no_schedule(tmp_path):
+    """A bench whose own compose project has no ``schedule`` (none configured) still has its
+    separate ``workers`` project checked."""
+    workers_cfm = MagicMock()
+    workers_cfm.get_container_names.return_value = {"long-worker": "fm__mybench__long-worker"}
+    workers_dc = MagicMock()
+    workers_dc.compose.exec.return_value = SimpleNamespace(exit_code=0, combined=["Python 3.12.14"])
+    bench = _bench(tmp_path, workers=SimpleNamespace(compose_file_manager=workers_cfm, docker_client=workers_dc))
+    bench.bench_config.python_version = "3.14"
+    bench.docker_client.compose.exec.return_value = SimpleNamespace(exit_code=0, combined=["Python 3.14.2"])
+
+    leftovers = check_leftovers(bench, lock_held_by_caller=True)
+
+    assert leftovers.python_split == ("3.14.2", "3.12.14")
+
+
+def test_warn_names_the_restart_command_for_a_python_runtime_split(tmp_path):
+    output = MagicMock()
+    warn_leftovers = BenchLeftovers(python_split=("3.14.2", "3.12.14"))
+    from frappe_manager.site_manager.modules.leftovers import warn
+
+    warn(_bench(tmp_path), output, warn_leftovers)
+    message = output.warning.call_args.args[0]
+    assert f"fmx restart {BENCH}" in message
+    assert "web 3.14.2, workers 3.12.14" in message

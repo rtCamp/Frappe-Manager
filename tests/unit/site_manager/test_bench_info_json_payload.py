@@ -261,6 +261,7 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted
         "maintenance_on": True,
         "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
+        "python_split": None,
     }
 
 
@@ -275,6 +276,7 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
         "maintenance_on": False,
         "scheduler_paused": False,
         "mismatched_containers": [],
+        "python_split": None,
     }
 
 

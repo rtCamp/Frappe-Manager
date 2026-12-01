@@ -656,6 +656,7 @@ class BenchInfo:
                 "maintenance_on": leftovers.maintenance_on,
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
+                "python_split": leftovers.python_split,
             },
         }
 
@@ -750,6 +751,9 @@ class BenchInfo:
             if leftovers.mismatched:
                 count = len(leftovers.mismatched_services)
                 card.fact("containers", f"{count} do not match their compose file{mismatch_label(leftovers.mismatched)}")
+            if leftovers.python_split:
+                web_version, workers_version = leftovers.python_split
+                card.fact("python split", f"web {web_version} / workers {workers_version} -- restart to reconcile")
 
         card.section("site")
         if not sites:

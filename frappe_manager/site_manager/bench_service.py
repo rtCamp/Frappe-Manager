@@ -260,7 +260,7 @@ class BenchService:
                         apps = [a.name for a in config.apps_list]
 
                     deployments = config.deployments
-                    bench_has_leftovers = check_leftovers(bench).any
+                    bench_has_leftovers = check_leftovers(bench, check_python=False).any
                     rows.append(
                         {
                             "name": bench.name,
