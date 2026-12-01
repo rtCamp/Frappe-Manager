@@ -57,6 +57,8 @@ CONCEPTS: dict[str, Any] = {
         "BENCH(/DOMAIN)": "bare bench = primary site; BENCH/DOMAIN = one hostname (4 commands)",
         "BENCH(/SITE|all)": "BENCH/SITE = one site; BENCH/all = every site (3 commands)",
         "BENCH|all": "a bench, or 'all' for every bench fmx manages (2 commands)",
+        "BENCH(/DOMAIN)|all": "one bench's domain, one bench, or every bench (fmx ssl renew)",
+        "PROVIDER": "a DNS provider's credential set (fmx ssl dns-config)",
         "APP:REF...": "appname:ref or org/repo:ref[#subdir], repeatable",
         "DOMAIN...": "alias domains, repeatable",
         "note": "'all' is an address value, never a flag",

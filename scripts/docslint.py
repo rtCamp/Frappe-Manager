@@ -204,9 +204,13 @@ def check_concepts(real_flags: set[str]) -> list[str]:
         for param in cmd.params
         if getattr(param, "metavar", None)
     }
-    for shape in CONCEPTS["addresses"]:
-        if shape != "note" and shape not in real_metavars:
-            problems.append(f"CONCEPTS names address shape {shape!r}, no command declares that metavar")
+    named_shapes = {shape for shape in CONCEPTS["addresses"] if shape != "note"}
+    for shape in sorted(named_shapes - real_metavars):
+        problems.append(f"CONCEPTS names address shape {shape!r}, no command declares that metavar")
+    # Both directions: a shape the CLI gained and the block never learned is the failure an agent
+    # actually hits -- it reads the grammar, types an address outside it, and is refused.
+    for shape in sorted(real_metavars - named_shapes):
+        problems.append(f"CONCEPTS omits address shape {shape!r}, which a command declares")
 
     return problems
 
@@ -1020,7 +1024,7 @@ def main() -> int:
         print(f"  {line}")
 
     bad_concepts = check_concepts(fm)
-    print(f"CONCEPTS naming a flag or address shape the live CLI does not have: {len(bad_concepts)}")
+    print(f"CONCEPTS disagreeing with the live CLI's flags or address shapes: {len(bad_concepts)}")
     for line in bad_concepts[:12]:
         print(f"  {line}")
 
