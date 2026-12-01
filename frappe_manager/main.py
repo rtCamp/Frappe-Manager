@@ -182,8 +182,10 @@ def _render_help_on_stderr() -> None:
     decorators.echo = _stderr_echo
 
 
-def _emit_event_failure(message: str, next_commands: list[str], kind: str) -> bool:
-    """A failure as one `error` event carrying the reason, the class and what to run.
+def _emit_event_failure(
+    message: str, next_commands: list[str], kind: str, subject: str | None = None, path: str | None = None
+) -> bool:
+    """A failure as one `error` event carrying everything the `--json` envelope carries.
 
     False when the stream was never opened -- a bad ROOT option fails inside `make_context`,
     before the callback that attaches the sink has run -- so the caller renders it for a person.
@@ -191,7 +193,7 @@ def _emit_event_failure(message: str, next_commands: list[str], kind: str) -> bo
     emit = getattr(get_global_output_handler(), "emit_failure", None)
     if emit is None:
         return False
-    emit(message, next_commands, kind)
+    emit(message, next_commands, kind, subject=subject, path=path)
     return True
 
 
@@ -315,7 +317,13 @@ def cli_entrypoint():
         suggestions = list(getattr(e, "suggestions", None) or [])
         # `_argv_streams_events`, not the presence of the method: a human run holds the same
         # handler, and emitting there would swallow the rendering a person is waiting for.
-        streamed = _argv_streams_events() and _emit_event_failure(str(e).strip(), suggestions, type(e).__name__)
+        streamed = _argv_streams_events() and _emit_event_failure(
+            str(e).strip(),
+            suggestions,
+            type(e).__name__,
+            subject=getattr(e, "subject", None),
+            path=str(getattr(e, "path", "")) or None,
+        )
 
         if not rendered_as_json and not streamed:
             # No "Error Occurred" prefix: the ⛔ glyph and the red style already say that, and the

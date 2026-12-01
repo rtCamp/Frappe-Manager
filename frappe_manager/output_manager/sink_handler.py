@@ -110,14 +110,20 @@ class SinkOutputHandler(OutputHandler):
         if self.terminal is not None:
             self.terminal.display_error(text, emoji_code=emoji_code)
 
-    def emit_failure(self, text: str, next_commands: list[str], kind: str) -> None:
-        """A failure with everything a reader acts on: the reason, the class, and what to run.
+    def emit_failure(
+        self, text: str, next_commands: list[str], kind: str, subject: str | None = None, path: str | None = None
+    ) -> None:
+        """A failure with everything a reader acts on: the reason, the class, what it was about,
+        where, and what to run.
 
-        The `--json` envelope has carried all three for a while; the stream carried only the
-        reason, so one failure was actionable as a result and a dead end as a stream. The terminal
-        is detached in a machine-readable run, which is why there is no second render here.
+        The `--json` envelope has carried all of it for a while; the stream carried only the
+        reason, so one failure was actionable as a result and a dead end as a stream. The two
+        differ in shape and timing, never in which facts exist. The terminal is detached in a
+        machine-readable run, which is why there is no second render here.
         """
-        self._emit("display_error", text, next=next_commands or None, exception=kind)
+        self._emit(
+            "display_error", text, next=next_commands or None, exception=kind, subject=subject, path=path
+        )
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
         self._emit("error", text, exception=f"{type(exception).__name__}: {exception}")

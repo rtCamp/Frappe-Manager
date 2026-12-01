@@ -254,6 +254,8 @@ class EventSink:
                 error=record.text,
                 exception=record.fields.get("exception"),
                 next=record.fields.get("next"),
+                subject=record.fields.get("subject"),
+                path=record.fields.get("path"),
             )
         elif record.kind.startswith("command."):
             self._write(record.kind, **record.fields)
