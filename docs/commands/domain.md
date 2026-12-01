@@ -38,6 +38,8 @@ $ fmx domain add BENCH(/SITE) DOMAIN... [OPTIONS]
 **Options**:
 
 * `--allow-domain-conflicts`: Skip the uniqueness check against every other bench's domains.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -76,12 +78,17 @@ Takes the DOMAIN you are removing, not the site it belongs to: fmx looks up whic
 **Usage**:
 
 ```console
-$ fmx domain remove BENCH(/DOMAIN)
+$ fmx domain remove BENCH(/DOMAIN) [OPTIONS]
 ```
 
 **Arguments**:
 
 * `BENCH(/DOMAIN)`: Bench, or BENCH/DOMAIN to reach one hostname it serves. Without a domain part, the bench's primary site is used.
+
+**Options**:
+
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 

@@ -340,7 +340,8 @@ class TestCaptureOutputForwarding:
             wrapper.exec("mariadb", command="/bin/bash", capture_output=False)
 
         args, kwargs = mock_run.call_args
-        assert kwargs == {"stream": False, "capture_output": False}
+        assert kwargs["stream"] is False
+        assert kwargs["capture_output"] is False
         # ...and it still is not a compose option.
         assert "--capture-output" not in args[0]
         assert args[0][-3:] == ["exec", "mariadb", "/bin/bash"]
@@ -360,7 +361,9 @@ class TestCaptureOutputForwarding:
             mock_run.return_value = SubprocessOutput([], [], [], 0)
             wrapper.down(stream=False)
 
-        assert mock_run.call_args[1] == {"stream": False}
+        kwargs = mock_run.call_args[1]
+        assert "capture_output" not in kwargs
+        assert kwargs["stream"] is False
 
 
 class TestDecoratorIntegrationWithDockerCompose:

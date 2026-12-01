@@ -110,6 +110,7 @@ def stream_command_output(
     env: dict[str, str] | None = None,
     cwd: str | None = None,
     input_data: bytes | None = None,
+    expected_failure: bool = False,
 ) -> Iterator[tuple[str, bytes]]:
     """
     Execute a command and stream stdout/stderr output in real-time.
@@ -242,6 +243,9 @@ def stream_command_output(
     exit_code = process.wait()
 
     logger.debug(f"RETURN CODE: {exit_code}", extra_fields=cmd_tag)
-    _command_event("command.finished", cmd=cmd_id, exit=exit_code)
+    # `expected` says fm asked for this and does not mind it failing -- a readiness poll's curl
+    # exiting 7 while a container boots is not a fault, and a watcher scanning the stream for
+    # trouble otherwise reports one in a run that goes on to succeed.
+    _command_event("command.finished", cmd=cmd_id, exit=exit_code, expected=expected_failure or None)
 
     yield ("exit_code", str(exit_code).encode())

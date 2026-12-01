@@ -613,6 +613,7 @@ class BenchOrchestrator:
                     command='curl -s -o /dev/null --max-time 5 -w "%{http_code}" http://localhost:80',
                     user="frappe",
                     stream=False,
+                    expected_failure=True,
                 )
                 status_code = "".join(result.stdout).strip()
 
@@ -667,6 +668,7 @@ class BenchOrchestrator:
                     ),
                     user="frappe",
                     stream=False,
+                    expected_failure=True,
                 )
                 code = "".join(result.stdout).strip()
                 if code in ("200", "404", "401"):
@@ -927,6 +929,7 @@ class BenchOrchestrator:
                             rm=True,
                             entrypoint="/exec-entrypoint.sh",
                             stream=False,
+                            expected_failure=True,
                         ),
                     )
                 else:
@@ -938,6 +941,7 @@ class BenchOrchestrator:
                             user="frappe",
                             workdir=CONTAINER_BENCH_DIR,
                             stream=False,
+                            expected_failure=True,
                         ),
                     )
             except DockerException as e:

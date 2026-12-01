@@ -37,6 +37,8 @@ def logs(
     Show a bench's web server log, or a container's log with --service.
 
     Without --service this reads the bench's log files on the host, so it works whether or not the bench is up. With --service the logs come from docker and that container has to be running.
+
+    This command only shows a BENCH's logs. fmx's own log lives at CLI_DIR/logs/fm.log, which is ~/frappe/logs/fm.log by default and moves with FRAPPE_MANAGER_HOME; no fmx command renders it, so read the file directly.
     """
 
     check_bench_migration_required(benchname)

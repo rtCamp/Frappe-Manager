@@ -20,12 +20,12 @@ $ fmx switch BENCH IMAGE [OPTIONS]
 * `--nginx-image TEXT`: The companion assets image for this deploy, as an image reference. Recorded beside the app image, never worked out from its name. Omitted, fmx reads the 'fm.nginx.image' label the bake stamped on the app image.
 * `--previous`: Roll back to the previously deployed image, with migrate disabled.  [default: false]
 * `--migrate/--no-migrate`: Force or skip bench migrate for this run, overriding the bench config.
-* `--allow-backward-migrate`: Accept a migrate that reverts the schema and deletes doctypes the target image does not define, past fmx's warning. A decision about what happens, so it is its own flag, never --yes.  [default: false]
 * `--restore-db`: Also restore the DB dump taken during the deploy you are undoing. This REPLACES the current database: the dump drops and recreates every table, so everything written since that deploy is lost. fmx asks you to confirm before importing.  [default: false]
 * `-y, --yes`: Accept the --restore-db overwrite without being asked. The only way to restore a dump unattended, and the only thing this flag skips.  [default: false]
 * `--keep INTEGER`: After a successful deploy, prune old releases keeping the newest N (minimum 1; see fmx prune).
 * `--rolling/--no-rolling`: Force or disable the rolling web swap; the default is automatic whenever the overlap is safe. Forcing it is only safe when both versions run against the same database schema. A rolling swap drains the old replica before removing it and minimises the request-drop window, it does not close it (about one request per swap under continuous load) -- for zero loss, use --no-rolling with a maintenance window.
-* `--dismiss`: Accept a parked (unfinished) switch as final: clears the mark, drops the maintenance page, and resumes job processing. Decides what happens rather than confirming it, so it is its own flag, not --yes; takes no image and no --previous.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 
@@ -65,14 +65,6 @@ Without --yes fmx asks you to type the schema name, and refuses when there is no
 
 ```bash
 fmx switch mybench --previous --restore-db --yes
-```
-
-### Finish a parked switch that must migrate with older code
-
-fmx warns and asks first either way; this answers that question up front for an unattended run.
-
-```bash
-fmx switch mybench --previous --migrate --allow-backward-migrate
 ```
 
 ### Roll back more than one release

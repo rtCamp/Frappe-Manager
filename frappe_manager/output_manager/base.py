@@ -352,6 +352,26 @@ class OutputHandler(ABC):
 
     _json_results: bool = False
 
+    # What a `--json` run must answer with when a command refuses through `display_error` plus a
+    # bare exit: that path never reaches the envelope, so stdout was empty and the caller got an
+    # exit code with no reason. Measured on `fmx domain remove` and on a failed `fmx restart`.
+    _last_refusal: str | None = None
+    _result_emitted: bool = False
+
+    def note_refusal(self, text: str) -> None:
+        self._last_refusal = text
+
+    def note_result_emitted(self) -> None:
+        self._result_emitted = True
+
+    @property
+    def last_refusal(self) -> str | None:
+        return self._last_refusal
+
+    @property
+    def result_emitted(self) -> bool:
+        return self._result_emitted
+
     def set_json_results(self, enabled: bool = True) -> None:
         """Ask this handler for a command's RESULT as JSON on stdout (a command's own `--json`).
 

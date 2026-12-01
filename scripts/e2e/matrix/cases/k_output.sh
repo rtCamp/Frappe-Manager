@@ -66,6 +66,26 @@ case_K2() {
 
     # Rich markup must never reach a parser.
     expect_not_out '\[/?(bold|fm\.[a-z]+)\]'
+
+    # The path a program hits most: a command line fm refuses. Measured before this held, a
+    # missing argument put 26 unparseable lines of 28 on this stream and never said what was
+    # wrong, because the help page is rendered to stdout and nothing emitted an error event.
+    fmx --events json services restart
+    expect_rc 2 "fmx --events json with a missing argument"
+
+    bad="$(grep -vcE '^\{' <<<"$FM_STDOUT")"
+    [[ "$bad" -eq 0 ]] || fail "$bad non-JSON line(s) on the event stream of a usage error"
+
+    local events
+    events="$(while IFS= read -r line; do json_get 'event' <<<"$line"; done <<<"$FM_STDOUT")"
+    grep -qx 'error' <<<"$events" || fail "a usage error emitted no error event"
+
+    # A help page asked for ON PURPOSE is still printed -- just not onto the stream.
+    fmx --events json list --help
+    expect_rc 0 "fmx --events json list --help"
+    bad="$(grep -vcE '^\{' <<<"$FM_STDOUT")"
+    [[ "$bad" -eq 0 ]] || fail "$bad non-JSON line(s) on the event stream of a help page"
+    grep -q 'Usage' <<<"$FM_STDERR" || fail "the help page reached neither stream"
 }
 
 describe K3 "0 for success, 1 for an operational failure, 2 for a wrong command line"

@@ -150,6 +150,22 @@ class DockerClient:
             labels[name.lstrip("/")] = parsed
         return labels
 
+    def container_states(self, name_prefix: str) -> dict[str, str]:
+        """``{container name: state}`` for every container, running or not, whose name starts
+        with ``name_prefix`` -- one ``docker ps`` call for every fm container on the host, not
+        one per bench: a caller counting how many of N benches are up must stay O(1) in docker
+        calls, not O(N), or the first command of a session becomes the slowest."""
+        result = subprocess.run(  # noqa: S603
+            [*self.docker_cmd, "ps", "-a", "--filter", f"name={name_prefix}", "--format", "{{.Names}}\t{{.State}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return {}
+        pairs = (line.split("\t", 1) for line in result.stdout.splitlines() if "\t" in line)
+        return {name.strip(): state.strip() for name, state in pairs if name.strip().startswith(name_prefix)}
+
     def container_image_digest(self, container: str) -> tuple[str | None, str | None]:
         """``(image reference, registry digest)`` of what ``container`` is actually running.
 
@@ -465,7 +481,12 @@ class DockerClient:
         """
         cmd: list[str] = ["image", "inspect", image, "--format", "{{.Id}}"]
         try:
-            output: SubprocessOutput = run_command_with_exit_code(self.docker_cmd + cmd, stream=False)
+            # Every caller uses this purely as a presence check: a miss here is docker answering
+            # "not pulled yet", not a fault, so the exit is expected rather than left for a watcher
+            # to flag.
+            output: SubprocessOutput = run_command_with_exit_code(
+                self.docker_cmd + cmd, stream=False, expected_failure=True
+            )
         except DockerException:
             return False
         return bool(output.stdout)

@@ -84,8 +84,14 @@ class NginxController:
                 # notify reloads it), so retry briefly and then let it go.
                 for attempt in range(3):
                     try:
+                        # Only the retried attempts are routine (docker-gen may still be
+                        # writing the config); the last attempt's failure is the real
+                        # outcome reported below, so it is not marked expected.
                         self.docker_client.compose.exec(
-                            service=self.service_name, command="nginx -s reload", stream=False
+                            service=self.service_name,
+                            command="nginx -s reload",
+                            stream=False,
+                            expected_failure=attempt < 2,
                         )
                         break
                     except DockerException:

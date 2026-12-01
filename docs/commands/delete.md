@@ -25,6 +25,8 @@ $ fmx delete BENCH(/SITE) [OPTIONS]
 * `--delete-fm-managed-db/--no-delete-fm-managed-db`: Drop the schema and user from the database server fmx manages, or keep them. A schema on a server fmx does not own is never dropped, with or without this flag. fmx asks when neither is passed.
 * `--delete-backups`: Also delete the removed site's recorded database dumps. Off by default: a dump is the last copy of something, and once its history row is gone fmx can no longer offer to prune it, so the paths are printed instead.  [default: false]
 * `--dry-run`: Print the deletion plan and exit without deleting anything; never prompts.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 
