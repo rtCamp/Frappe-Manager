@@ -132,6 +132,17 @@ class BenchAppManager:
         return versions
 
     VENV_BACKUP = "env.bak"
+    # `.uv/python-default` and fnm's `.fnm/aliases/default` are the symlinks every container's
+    # PATH actually resolves through (see the PATH/FNM_DIR env this class builds further down) --
+    # not `env/`, which only the venv itself reads. A rebuild that restores `env/` on failure but
+    # leaves these pointing at the NEW interpreter strands three different answers on one bench:
+    # `fmx info` reads the link, already-running processes keep whatever they loaded before the
+    # kill, and the restored `env/` was built for the OLD one. They get the same backup-before-
+    # mutate/restore-together treatment as `env/`, below.
+    PYTHON_DEFAULT_LINK = ".uv/python-default"
+    PYTHON_DEFAULT_BACKUP = ".uv/python-default.bak"
+    NODE_DEFAULT_LINK = ".fnm/aliases/default"
+    NODE_DEFAULT_BACKUP = ".fnm/aliases/default.bak"
 
     def recreate_venv(self, python_spec: str, use_run: bool) -> None:
         """Rebuild ``env/`` at ``python_spec``, keeping the previous one aside as ``env.bak``.
@@ -155,14 +166,45 @@ class BenchAppManager:
             use_run=use_run,
         )
 
+    def _backup_runtime_link(self, link: str, backup: str, use_run: bool) -> None:
+        """Snapshot ``link`` as ``backup`` right before something is about to switch it --
+        the same one-shot rename `recreate_venv` uses for ``env``/``env.bak``, so
+        `restore_venv_backup` can always put back exactly what was there before, including
+        nothing (``backup`` stays absent when ``link`` was not yet a symlink)."""
+        self._container_run(
+            f"cd {CONTAINER_BENCH_DIR} && rm -f {backup} && "
+            f"{{ [ -L {link} ] && cp -P {link} {backup} || true; }}",
+            use_run=use_run,
+        )
+
+    def backup_python_default_link(self, use_run: bool) -> None:
+        """Snapshot ``.uv/python-default`` -- call this BEFORE pointing it at a newly selected
+        interpreter."""
+        self._backup_runtime_link(self.PYTHON_DEFAULT_LINK, self.PYTHON_DEFAULT_BACKUP, use_run)
+
+    def backup_node_default_link(self, use_run: bool) -> None:
+        """Snapshot fnm's ``.fnm/aliases/default`` -- call this BEFORE ``fnm default`` repoints it."""
+        self._backup_runtime_link(self.NODE_DEFAULT_LINK, self.NODE_DEFAULT_BACKUP, use_run)
+
     def commit_venv_backup(self, use_run: bool) -> None:
-        """Drop the pre-repair venv once the new one is proven (built, and apps installed into it)."""
-        self._container_run(f"cd {CONTAINER_BENCH_DIR} && rm -rf {self.VENV_BACKUP}", use_run=use_run)
+        """Drop the pre-repair venv, and any runtime-link snapshots taken alongside it, once the
+        new environment is proven (built, and apps installed into it)."""
+        self._container_run(
+            f"cd {CONTAINER_BENCH_DIR} && rm -rf {self.VENV_BACKUP} {self.PYTHON_DEFAULT_BACKUP} {self.NODE_DEFAULT_BACKUP}",
+            use_run=use_run,
+        )
 
     def restore_venv_backup(self, use_run: bool) -> None:
-        """Put the pre-repair venv back, discarding the half-built one."""
+        """Put the pre-repair venv back, discarding the half-built one -- and with it, whichever
+        default-interpreter links (``.uv/python-default``, fnm's ``.fnm/aliases/default``) this
+        rebuild pointed at the new runtime before failing or being interrupted, so ``env/``, the
+        links and the bench config this same failure reverts (see `_setup_runtime`) all name the
+        SAME python/node again."""
         self._container_run(
-            f"cd {CONTAINER_BENCH_DIR} && if [ -d {self.VENV_BACKUP} ]; then rm -rf env && mv {self.VENV_BACKUP} env; fi",
+            f"cd {CONTAINER_BENCH_DIR} && "
+            f"if [ -d {self.VENV_BACKUP} ]; then rm -rf env && mv {self.VENV_BACKUP} env; fi && "
+            f"if [ -L {self.PYTHON_DEFAULT_BACKUP} ]; then rm -f {self.PYTHON_DEFAULT_LINK} && mv {self.PYTHON_DEFAULT_BACKUP} {self.PYTHON_DEFAULT_LINK}; fi && "
+            f"if [ -L {self.NODE_DEFAULT_BACKUP} ]; then rm -f {self.NODE_DEFAULT_LINK} && mv {self.NODE_DEFAULT_BACKUP} {self.NODE_DEFAULT_LINK}; fi",
             use_run=use_run,
         )
 
@@ -318,6 +360,7 @@ fi
                         self.output.info(f"Installed Python {python_version} via uv")
 
                     if selected_python_full:
+                        self.backup_python_default_link(use_run=use_run)
                         update_symlink_cmd = f"""
                         cd {CONTAINER_BENCH_DIR}/.uv
                         rm -f python-default
@@ -424,6 +467,7 @@ fi
                                 f"fnm install {node_version} failed with exit code {install_result.exit_code if install_result else 'unknown'}",
                             )
 
+                    self.backup_node_default_link(use_run=use_run)
                     set_default_cmd = f"fnm default {node_version}"
                     default_result = self._container_capture(set_default_cmd, use_run=use_run)
                     if default_result and default_result.exit_code == 0:
