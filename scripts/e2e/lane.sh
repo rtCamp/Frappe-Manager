@@ -261,13 +261,16 @@ cmd_release() {
     [[ -f "$LANE_ROOT/$n.lease" ]] || die "lane $n is not leased"
     lane_vars "$n"
     if [[ -x "$LANE_FM_BIN" ]]; then
-        local b
+        local b owned=()
+        # The matrix names its benches e2e*, not l1-*, so take the ledger it wrote as well.
+        [[ -r "$LANE_RUN/benches" ]] && mapfile -t owned <"$LANE_RUN/benches"
         while read -r b; do
-            [[ "$b" == "$LANE_PREFIX"* ]] || continue
+            [[ "$b" == "$LANE_PREFIX"* ]] || printf '%s\n' "${owned[@]}" | grep -qx "$b" || continue
             echo "lane: deleting $b" >&2
             "$LANE_FM_BIN" --non-interactive delete "$b" --yes --all-sites --delete-fm-managed-db ||
                 echo "lane: could not delete $b -- left for you" >&2
         done < <("$LANE_FM_BIN" --non-interactive list 2>/dev/null | awk '{print $1}')
+        rm -f "$LANE_RUN/benches"
     fi
     rm -f "$LANE_ROOT/$n.lease"
     echo "lane $n released" >&2
