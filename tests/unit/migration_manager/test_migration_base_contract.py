@@ -24,7 +24,6 @@ import pytest
 import tomlkit
 from ruamel.yaml import YAML
 
-from frappe_manager import MARIADB_IMAGE as GLOBAL_DB_IMAGE
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
@@ -32,6 +31,7 @@ from frappe_manager.migration_manager.migration_exceptions import MigrationExcep
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import ADMINER_VOLUMES, MigrationV100
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo
+from frappe_manager.utils.helpers import upstream_images
 
 BASE = "frappe_manager.migration_manager.migration_base"
 V100 = "frappe_manager.migration_manager.migrations.migrate_1_0_0"
@@ -1362,7 +1362,7 @@ def test_the_engine_upgrade_is_skipped_when_there_is_no_global_db_image(v100, se
 
 
 def test_an_engine_already_on_the_pinned_image_is_left_alone(v100, services):
-    services.compose_file_manager.yml["services"]["global-db"]["image"] = GLOBAL_DB_IMAGE
+    services.compose_file_manager.yml["services"]["global-db"]["image"] = upstream_images()["mariadb"]
 
     v100._admin_tools_and_config_services()
 
@@ -1407,7 +1407,7 @@ def test_the_upgraded_compose_service_is_rewritten_in_place(v100, services):
         v100._admin_tools_and_config_services()
 
     engine = services.compose_file_manager.yml["services"]["global-db"]
-    assert engine["image"] == GLOBAL_DB_IMAGE
+    assert engine["image"] == upstream_images()["mariadb"]
     assert "--skip-innodb-read-only-compressed" not in engine["command"]
     assert engine["environment"]["MARIADB_AUTO_UPGRADE"] == 1
     assert engine["environment"]["MYSQL_ROOT_PASSWORD"] == "root"

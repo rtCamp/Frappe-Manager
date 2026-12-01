@@ -1034,6 +1034,107 @@ class TestRenderImageCompose:
         ops.compose_file_manager.__exit__.assert_called_once()
 
 
+class TestEnsureSitesAssetsSymlink:
+    """The shared healer `create_compose_dirs`, `generate_compose` and `render_image_compose`
+    all call: a pre-existing image bench's host `sites/` predates the whole-sites layout and so
+    never got this link from `create_compose_dirs` alone (which runs only at create)."""
+
+    @pytest.mark.timeout(15)
+    def test_image_runtime_creates_the_symlink(self, tmp_path):
+        from frappe_manager import CONTAINER_BENCH_DIR
+
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+
+        ops.ensure_sites_assets_symlink()
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+        assert assets.readlink() == Path(f"{CONTAINER_BENCH_DIR}/assets")
+
+    @pytest.mark.timeout(15)
+    def test_is_idempotent(self, tmp_path):
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+
+        ops.ensure_sites_assets_symlink()
+        ops.ensure_sites_assets_symlink()
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+
+    @pytest.mark.timeout(15)
+    def test_mount_runtime_is_a_no_op(self, tmp_path):
+        """The whole `./workspace` bind already carries the host's real assets; nothing to link."""
+        ops = _ops(tmp_path, runtime=BenchRuntime.mount)
+
+        ops.ensure_sites_assets_symlink()
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert not assets.exists()
+        assert not assets.is_symlink()
+
+    @pytest.mark.timeout(15)
+    def test_a_real_directory_at_the_host_path_is_left_untouched_and_warned_once(self, tmp_path):
+        """Never delete host data to make room for the link -- warn instead."""
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        real_assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        real_assets.mkdir(parents=True)
+        (real_assets / "keep.txt").write_text("user data")
+
+        ops.ensure_sites_assets_symlink()
+
+        assert not real_assets.is_symlink()
+        assert (real_assets / "keep.txt").read_text() == "user data"
+        ops.output.warning.assert_called_once()
+
+    @pytest.mark.timeout(15)
+    def test_a_real_file_at_the_host_path_is_left_untouched_and_warned_once(self, tmp_path):
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        sites = tmp_path / "workspace" / "frappe-bench" / "sites"
+        sites.mkdir(parents=True)
+        real_assets = sites / "assets"
+        real_assets.write_text("not a symlink")
+
+        ops.ensure_sites_assets_symlink()
+
+        assert real_assets.read_text() == "not a symlink"
+        ops.output.warning.assert_called_once()
+
+    @pytest.mark.timeout(15)
+    def test_generate_compose_ensures_the_symlink_on_an_image_bench(self, tmp_path, monkeypatch):
+        """A pre-commit image bench's compose has not been regenerated since the whole-sites
+        layout landed, so this must run on every regen, not only at create."""
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        TestGenerateCompose._patch_shape(monkeypatch)
+        monkeypatch.setattr(f"{DOCKER_MODULE}.get_proxy_ip_on_frontend", lambda: None)
+
+        ops.generate_compose({})
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+
+    @pytest.mark.timeout(15)
+    def test_generate_compose_on_a_mount_bench_creates_no_symlink(self, tmp_path, monkeypatch):
+        ops = _ops(tmp_path, runtime=BenchRuntime.mount)
+        TestGenerateCompose._patch_shape(monkeypatch)
+        monkeypatch.setattr(f"{DOCKER_MODULE}.get_proxy_ip_on_frontend", lambda: None)
+
+        ops.generate_compose({})
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert not assets.exists()
+
+    @pytest.mark.timeout(15)
+    def test_render_image_compose_ensures_the_symlink(self, tmp_path, monkeypatch):
+        ops = _ops(tmp_path, runtime=BenchRuntime.image)
+        TestRenderImageCompose._patch_shape(monkeypatch, ())
+        ops.compose_file_manager.get_services_list.return_value = []
+
+        ops.render_image_compose("repo/app:v1", "repo/app-nginx:v1")
+
+        assets = tmp_path / "workspace" / "frappe-bench" / "sites" / "assets"
+        assert assets.is_symlink()
+
+
 class TestConstruction:
     @pytest.mark.timeout(15)
     def test_an_explicit_output_handler_is_kept(self, tmp_path):

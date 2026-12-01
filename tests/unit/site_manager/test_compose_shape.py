@@ -301,6 +301,55 @@ def test_switch_image_to_mount_strips_the_whole_sites_bind(tmp_path):
     assert "fm-sockets:/fm-sockets" in fr  # unmanaged mounts still pass through
 
 
+OLD_SHAPE_COMPOSE = """\
+services:
+  frappe:
+    image: base:1
+    volumes:
+      - fm-sockets:/fm-sockets
+      - ./workspace/frappe-bench/sites/mysite.localhost:/workspace/frappe-bench/sites/mysite.localhost
+      - ./workspace/frappe-bench/sites/common_site_config.json:/workspace/frappe-bench/sites/common_site_config.json
+      - ./workspace/frappe-bench/sites/apps.txt:/workspace/frappe-bench/sites/apps.txt
+      - ./custom-data:/opt/custom-data
+  nginx:
+    image: nginx:1
+    volumes:
+      - ./configs/nginx/conf:/etc/nginx
+      - ./workspace/frappe-bench/sites/mysite.localhost:/workspace/frappe-bench/sites/mysite.localhost
+  redis-cache:
+    image: redis:alpine
+  redis-queue:
+    image: redis:alpine
+volumes:
+  fm-sockets:
+"""
+
+
+def _old_shape_cfm(tmp_path):
+    p = tmp_path / "docker-compose.yml"
+    p.write_text(OLD_SHAPE_COMPOSE)
+    return ComposeFile(p)
+
+
+def test_apply_specs_image_mode_converges_old_per_site_and_file_binds_to_one_sites_bind(tmp_path):
+    """A compose written before the whole-sites layout still carries per-site directory binds
+    and file binds for common_site_config.json/apps.txt; the next render converges those to
+    exactly one `sites/` directory bind, never leaving them beside it -- a directory bind cannot
+    coexist with a bind on one of its own children (EBUSY) -- while a bind outside fm's managed
+    container paths passes through untouched.
+    """
+    cfm = _old_shape_cfm(tmp_path)
+    cfg = _cfg(BenchRuntime.image, tag="ghcr.io/acme/erp:jun01", nginx_tag="ghcr.io/acme/erp-nginx:jun01")
+    apply_specs(cfm, bench_service_specs(cfg))
+
+    fr = [str(v) for v in cfm.get_service_volumes("frappe")]
+    assert fr.count("./workspace/frappe-bench/sites:/workspace/frappe-bench/sites") == 1
+    assert not any("/workspace/frappe-bench/sites/" in v for v in fr)  # legacy per-site/file binds gone
+    assert "./custom-data:/opt/custom-data" in fr  # user bind outside fm's managed paths survives
+    ng = [str(v) for v in cfm.get_service_volumes("nginx")]
+    assert not any("/workspace/frappe-bench/sites/" in v for v in ng)
+
+
 def test_external_redis_disables_both_redis_services_and_dropping_it_re_enables(tmp_path):
     cfm = _cfm(tmp_path)
     cfg = _cfg(BenchRuntime.mount, redis=EXTERNAL_REDIS)

@@ -133,7 +133,7 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from frappe_manager.utils import toml_document
 from frappe_manager.utils.docker import run_command_with_exit_code
-from frappe_manager.utils.helpers import get_template_path
+from frappe_manager.utils.helpers import get_template_path, upstream_images
 from frappe_manager.utils.site import host_bench_dir
 
 
@@ -2160,12 +2160,13 @@ class MigrationV100(MigrationBase):
             return
 
         current_image = str(engine["image"])
+        target_image = upstream_images()["mariadb"]
 
-        if current_image == MARIADB_IMAGE:
-            self.logger.debug(f"[_upgrade_global_db_engine] already on {MARIADB_IMAGE}")
+        if current_image == target_image:
+            self.logger.debug(f"[_upgrade_global_db_engine] already on {target_image}")
             return
 
-        self.output.info(f"Upgrading global database engine: {current_image} -> {MARIADB_IMAGE}")
+        self.output.info(f"Upgrading global database engine: {current_image} -> {target_image}")
 
         database_manager = MariaDBManager(
             DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
@@ -2199,11 +2200,11 @@ class MigrationV100(MigrationBase):
         with spinner(self.output, "Stopping global-db for the engine upgrade"):  # type: ignore[arg-type]
             self.services_manager.compose.stop(services=["global-db"], timeout=120)
 
-        rewrite_global_db_service(engine)
+        rewrite_global_db_service(engine, image=target_image)
 
         compose_file_manager.write_to_file()
 
-        with spinner(self.output, f"Starting global-db on {MARIADB_IMAGE}"):  # type: ignore[arg-type]
+        with spinner(self.output, f"Starting global-db on {target_image}"):  # type: ignore[arg-type]
             self.services_manager.compose.up(
                 services=["global-db"],
                 force_recreate=True,
@@ -2212,11 +2213,11 @@ class MigrationV100(MigrationBase):
             )
             database_manager.wait_till_db_start()
 
-        self.output.effect(f"Global database engine is now {MARIADB_IMAGE}")
+        self.output.effect(f"Global database engine is now {target_image}")
         if dump_path is not None:
             self.output.effect(f"Pre-upgrade dump of every database kept at {dump_path}")
         self.output.info(
-            f"{MARIADB_IMAGE} is the engine frappe v16 tests against. Benches still on frappe v15 will print a "
+            f"{target_image} is the engine frappe v16 tests against. Benches still on frappe v15 will print a "
             "MariaDB version warning when creating or restoring a site, because v15 is tested on 10.6 and warns from "
             "10.9 up. Nothing else changes for them, and a v15 bench that needs an older engine can be pointed at its "
             "own database server instead of the shared one.",

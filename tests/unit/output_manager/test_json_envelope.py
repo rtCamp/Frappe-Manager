@@ -28,6 +28,13 @@ class TestBothAnswersShareAShape:
         assert success["ok"] is True
         assert failure["ok"] is False
 
+    def test_failure_defaults_error_type_and_exit_code_when_not_given(self):
+        """Every failure carries both fields even when the caller names neither."""
+        failure = json_error_envelope("it broke")
+
+        assert failure["error_type"] == "Exception"
+        assert failure["exit_code"] == 1
+
     def test_a_result_is_emitted_inside_the_envelope(self, capsys):
         handler = RichOutputHandler()
         handler.set_json_results()
@@ -45,13 +52,13 @@ class TestBothAnswersShareAShape:
 
 @pytest.mark.unit
 class TestTheFailureIsMachineReadable:
-    def _emitted(self, error: Exception) -> dict:
+    def _emitted(self, error: Exception, exit_code: int = 1) -> dict:
         handler = SinkOutputHandler(terminal=RichOutputHandler())
         handler.set_json_results()
         printed: list[str] = []
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr("builtins.print", lambda *a, **k: printed.append(a[0]))
-            assert _emit_json_error(error, handler) is True
+            assert _emit_json_error(error, handler, exit_code=exit_code) is True
         return json.loads(printed[0])
 
     def test_the_reason_and_the_next_command_are_fields(self):
@@ -63,6 +70,13 @@ class TestTheFailureIsMachineReadable:
         assert envelope["ok"] is False
         assert envelope["error"] == "Bench not found"
         assert envelope["next"] == ["Run 'fmx list' to see the benches on this host"]
+
+    def test_error_type_and_exit_code_name_what_crashed_and_how_it_exited(self):
+        """An unexpected crash's envelope says what raised it, not just that something did."""
+        envelope = self._emitted(RuntimeError("disk full"), exit_code=3)
+
+        assert envelope["error_type"] == "RuntimeError"
+        assert envelope["exit_code"] == 3
 
     def test_markup_never_reaches_the_parser(self):
         """The message was written for a terminal; `[bold]` is not part of the reason."""
