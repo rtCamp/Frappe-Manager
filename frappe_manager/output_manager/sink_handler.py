@@ -110,15 +110,14 @@ class SinkOutputHandler(OutputHandler):
         if self.terminal is not None:
             self.terminal.display_error(text, emoji_code=emoji_code)
 
-    def emit_usage_error(self, text: str, hint: str, kind: str) -> None:
-        """A wrong command line, carried by the sinks alone.
+    def emit_failure(self, text: str, next_commands: list[str], kind: str) -> None:
+        """A failure with everything a reader acts on: the reason, the class, and what to run.
 
-        A machine-readable run gives up click's standalone mode (`main.py`), so click no longer
-        renders this itself and nothing else would say what was wrong. The terminal is detached in
-        that mode, which is why there is no second render here. `kind` is click's own exception
-        class, which is what a reader branches on when the wording changes.
+        The `--json` envelope has carried all three for a while; the stream carried only the
+        reason, so one failure was actionable as a result and a dead end as a stream. The terminal
+        is detached in a machine-readable run, which is why there is no second render here.
         """
-        self._emit("display_error", text, next=[hint], exception=kind)
+        self._emit("display_error", text, next=next_commands or None, exception=kind)
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
         self._emit("error", text, exception=f"{type(exception).__name__}: {exception}")

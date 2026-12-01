@@ -29,6 +29,13 @@ def _probe_app() -> typer.Typer:
     return app
 
 
+def _raise(error: Exception):
+    def _run(_app):
+        raise error
+
+    return _run
+
+
 @pytest.fixture
 def stream(monkeypatch):
     """The JSONL stream a caller reads, with the global handler writing to it."""
@@ -134,10 +141,29 @@ class TestTheErrorEvent:
         buffer = io.StringIO()
         handler = SinkOutputHandler(terminal=None, sinks=[EventSink(buffer)])
 
-        handler.emit_usage_error("Missing argument 'BENCH'.", "Run 'fmx info --help'", "MissingParameter")
+        handler.emit_failure("Missing argument 'BENCH'.", ["Run 'fmx info --help'"], "MissingParameter")
         handler.display_error("Something else failed")
 
         with_hint, without_hint = (json.loads(line) for line in buffer.getvalue().splitlines())
         assert with_hint["next"] == ["Run 'fmx info --help'"]
         assert with_hint["exception"] == "MissingParameter"
         assert "next" not in without_hint
+
+    def test_fms_own_failure_carries_its_recovery_onto_the_stream(self, monkeypatch, stream):
+        """It carried only the reason, so one failure was actionable as a `--json` result and a
+        dead end as an event -- the reader `--events json` exists for."""
+        from frappe_manager.exceptions import FrappeManagerException
+
+        monkeypatch.setattr("sys.argv", ["fmx", "--events", "json", "info", "nosuch"])
+        failure = FrappeManagerException("nosuch : Bench not found", suggestions=["Run 'fmx list'"])
+        monkeypatch.setattr(main_module, "_run_app", _raise(failure))
+        monkeypatch.setattr(main_module.atexit, "register", lambda *a, **k: None)
+
+        with pytest.raises(SystemExit):
+            main_module.cli_entrypoint()
+
+        error = next(
+            json.loads(line) for line in stream.getvalue().splitlines() if json.loads(line)["event"] == "error"
+        )
+        assert error["next"] == ["Run 'fmx list'"]
+        assert error["exception"] == "FrappeManagerException"
