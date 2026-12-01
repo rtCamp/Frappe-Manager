@@ -8,6 +8,7 @@ sizes as ints, booleans as booleans -- never a rendered display string, and neve
 through `json.dumps(default=str)`.
 """
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -18,6 +19,7 @@ from frappe_manager.site_manager.bench_config import (
     resolve_primary_site,
 )
 from frappe_manager.site_manager.modules.bench_info import BenchInfo
+from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 
 BENCH = "bench.localhost"
 SITE = "web.example.com"
@@ -86,6 +88,7 @@ def _info(tmp_path, **over):
         "bench_path": tmp_path,
         "bench_config": _config(),
         "services": MagicMock(),
+        "compose_file_manager": MagicMock(),
         "workers": MagicMock(),
         "admin_tools": MagicMock(),
         "certificate_manager": MagicMock(),
@@ -99,6 +102,7 @@ def _info(tmp_path, **over):
     }
     kwargs.update(over)
     info = BenchInfo(**kwargs)
+    info.compose_file_manager.get_container_names.return_value = {}
     info.workers.compose_file_manager.get_container_names.return_value = {}
     info.workers.docker_client.compose.get_all_services_status.return_value = []
     info.admin_tools.compose_file_manager.exists.return_value = False
@@ -161,6 +165,46 @@ def test_site_row_with_its_own_limit_reports_it_as_its_own(tmp_path):
 def test_https_disabled_is_a_boolean_not_the_not_enabled_string(tmp_path):
     data = _info(tmp_path).build_bench_info_data()
     assert data["https"] == {"enabled": False, "type": None, "challenge_type": None, "expires_at": None}
+
+
+def test_https_certificates_carry_each_domains_own_expiry_not_just_the_primarys(tmp_path):
+    """A bench serving two domains with separately issued certificates must report each
+    domain's own expiry, not collapse both into the single `expires_at` field."""
+    second_site = "api.example.com"
+    expiry_a = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    expiry_b = datetime(2026, 1, 1, 0, 0, 2, tzinfo=UTC)
+    config = _config(domains=[SITE, second_site], ssl_certificates=[])
+    config.get_primary_certificate = MagicMock(return_value=SimpleNamespace(ssl_type=SUPPORTED_SSL_TYPES.dev))
+    info = _info(tmp_path, bench_config=config, has_certificate_fn=MagicMock(return_value=True))
+    info.certificate_manager.get_certificate_expiry.return_value = expiry_a
+    info.certificate_manager.list_certificates.return_value = [
+        {
+            "domain": SITE,
+            "ssl_type": "dev",
+            "challenge_type": None,
+            "exists": True,
+            "expiry_date": expiry_a,
+            "days_until_expiry": 10,
+            "needs_renewal": False,
+        },
+        {
+            "domain": second_site,
+            "ssl_type": "dev",
+            "challenge_type": None,
+            "exists": True,
+            "expiry_date": expiry_b,
+            "days_until_expiry": 10,
+            "needs_renewal": False,
+        },
+    ]
+
+    data = info.build_bench_info_data()
+
+    assert data["https"]["expires_at"] == expiry_a.isoformat()
+    assert data["https"]["certificates"] == [
+        {"domain": SITE, "expires_at": expiry_a.isoformat()},
+        {"domain": second_site, "expires_at": expiry_b.isoformat()},
+    ]
 
 
 def test_apps_carry_name_ref_and_commit_as_a_structured_row(tmp_path):
@@ -240,3 +284,46 @@ def test_display_info_hands_the_card_itself_to_a_handler_that_does_not_want_data
     printed = info.output.print_data.call_args.args[0]
     assert printed in made
     assert printed != "<rendered card>"
+
+
+def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted_containers(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(
+        bench_info,
+        "check_leftovers",
+        lambda info, lock_held_by_caller=False: BenchLeftovers(
+            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+        ),
+    )
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["leftovers"] == {
+        "jobs_paused": True,
+        "maintenance_on": True,
+        "scheduler_paused": True,
+        "mismatched_containers": ["long-worker"],
+        "python_split": None,
+    }
+
+
+def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["leftovers"] == {
+        "jobs_paused": False,
+        "maintenance_on": False,
+        "scheduler_paused": False,
+        "mismatched_containers": [],
+        "python_split": None,
+    }
+
+
+def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp_path):
+    assert _info(tmp_path).build_bench_info_data()["jobs_paused_at"] is None
+
+    info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
+    assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"

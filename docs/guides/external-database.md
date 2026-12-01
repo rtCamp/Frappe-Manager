@@ -172,12 +172,15 @@ fmx's own deploy safety net ([`[switch] backup_db` and `rollback_db`](../deploy/
 fmx cannot take or restore a provider snapshot for you: a snapshot restore spins up a *new* endpoint, which is outside anything fmx models. But the [switch hooks](../deploy/index.md#switch-hooks) give you the two exact moments.
 
 - **Snapshot before the schema changes**, in `before_migrate`. It runs after the workers have drained and, when a maintenance page is up, after requests are already 503'd, so the database is quiesced. It is a **gate**: a non-zero exit aborts the deploy before `bench migrate`, so a failed snapshot means no schema change.
-- **Restore after a rollback**, in `after_switch` when `DEPLOY_OUTCOME=rolled_back`. That is the only outcome where the running code is now older than the schema: a health-gate rollback put old code back over a fully-migrated schema, and a `migrate_failed` left a partly-changed one. `succeeded` and `halted` both leave code and schema matched, so do **not** restore there.
+- **Restore after a rollback**, in `after_switch` when `DEPLOY_OUTCOME=rolled_back`. fmx only reaches that outcome once the schema is already back in step with the old code: either no site actually migrated, or every touched site's dump was restored (`rollback_db = true`). `succeeded` leaves code and schema matched too, so do **not** restore on either.
+- **A migrate or health-gate failure that leaves the schema only partly changed does not roll back: it parks the bench instead** (maintenance page stays up, job processing stays suspended; see [Deployment](../deploy/index.md)). `after_switch` still fires, carrying `DEPLOY_OUTCOME=halted`, a Ctrl-C included; parking gets no outcome value of its own. With `rollback_db = false`, as below, that is what every migrating failure produces once any site has moved: fmx never restores the schema for you, so recovering it from your own snapshot is a manual step against the parked bench, not something `after_switch` can key off.
 
 ```toml
 [switch]
 backup_db = false          # skip fmx's logical dump; the provider snapshot is the backup
-rollback_db = false        # required when backup_db = false
+rollback_db = false        # the only valid value when backup_db = false: fmx never restores
+                           # the DB itself, so a migrate/health-gate failure parks instead of
+                           # rolling back
 
 [switch.hooks.host]
 before_migrate = """
@@ -186,8 +189,14 @@ aws rds create-db-snapshot --db-instance-identifier my-rds \
 aws rds wait db-snapshot-completed --db-instance-identifier my-rds
 """
 after_switch = """
-[ "$DEPLOY_OUTCOME" = rolled_back ] && [ "$ROLLBACK_REASON" = health_check_failed ] \
-  && restore-rds-and-repoint.sh "$SITE_NAME"
+case "$DEPLOY_OUTCOME" in
+  rolled_back)
+    [ "$ROLLBACK_REASON" = health_check_failed ] && restore-rds-and-repoint.sh "$SITE_NAME"
+    ;;
+  halted)
+    echo "$SITE_NAME parked mid-switch: schema may be ahead of the running code; restore the RDS snapshot by hand once you've decided how to resolve the park." >&2
+    ;;
+esac
 exit 0
 """
 ```

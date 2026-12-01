@@ -63,7 +63,7 @@ def _workers(tmp_path, app_image=CURRENT_IMAGE, nginx_image=CURRENT_NGINX_IMAGE)
 class TestPinWorkersToCurrentDeployment:
     def test_a_stale_file_pin_is_overridden_by_the_recorded_deployment(self, tmp_path):
         workers, cfm = _workers(tmp_path)
-        pinned = pin_workers_to_current_deployment(workers, ["s.localhost"])
+        pinned = pin_workers_to_current_deployment(workers)
         assert set(pinned) == {"short-worker", "long-worker"}
         assert cfm.yml["services"]["short-worker"]["image"] == CURRENT_IMAGE
         assert cfm.yml["services"]["long-worker"]["image"] == CURRENT_IMAGE
@@ -72,7 +72,7 @@ class TestPinWorkersToCurrentDeployment:
         """The literal bug: a bring-up `compose up` reads the FILE, not the in-memory object.
         Re-read a fresh `ComposeFile` off disk, exactly as a later process would."""
         workers, _ = _workers(tmp_path)
-        pin_workers_to_current_deployment(workers, ["s.localhost"])
+        pin_workers_to_current_deployment(workers)
         reread = ComposeFile(workers.compose_path)
         assert reread.yml["services"]["short-worker"]["image"] == CURRENT_IMAGE
         assert reread.yml["services"]["long-worker"]["image"] == CURRENT_IMAGE
@@ -80,7 +80,7 @@ class TestPinWorkersToCurrentDeployment:
     def test_no_workers_compose_is_a_noop(self, tmp_path):
         workers, _ = _workers(tmp_path)
         workers.compose_path.unlink()
-        assert pin_workers_to_current_deployment(workers, ["s.localhost"]) == []
+        assert pin_workers_to_current_deployment(workers) == []
 
     def test_no_worker_services_is_a_noop(self, tmp_path):
         path = tmp_path / "docker-compose.workers.yml"
@@ -100,7 +100,7 @@ class TestPinWorkersToCurrentDeployment:
                 )
             ),
         )
-        assert pin_workers_to_current_deployment(workers, ["s.localhost"]) == []
+        assert pin_workers_to_current_deployment(workers) == []
 
     def test_an_explicit_candidate_still_wins_over_the_recorded_deployment(self, tmp_path):
         """`pin_workers_to_image` (the deploy/switch/rollback path) must keep pinning its OWN
@@ -109,7 +109,6 @@ class TestPinWorkersToCurrentDeployment:
         workers, cfm = _workers(tmp_path)
         pin_workers_to_image(
             workers,
-            ["s.localhost"],
             "registry.example/app:candidate",
             "registry.example/app-nginx:candidate",
         )

@@ -53,6 +53,10 @@ DYNAMIC_OR_INDIRECT: dict[str, str] = {
     "SwitchHookScripts.before_migrate": "getattr(hooks, name)",
     "SwitchHookScripts.after_migrate": "getattr(hooks, name)",
     "SwitchHookScripts.after_switch": "getattr(hooks, name)",
+    # Read via getattr with a default, by bench_info.py's deploy-history row builder: a saved
+    # config (or a duck-typed test double) from before this field existed must still render,
+    # not raise AttributeError.
+    "Deployment.hook_failed": "getattr(entry, 'hook_failed', []) -- bench_info.py deploy rows",
     # `SchemaState.version`/`last_migration_date` used to be exempted here (raw-TOML read
     # in bench_migration_state.py, never a `.field` access) -- now mutated via plain attribute
     # assignment (`config.schema_state.version = ...`) in bench_migration_state.py and

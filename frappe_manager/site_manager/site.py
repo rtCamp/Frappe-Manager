@@ -314,6 +314,7 @@ class Bench:
             bench_path=path,
             bench_config=bench_config,
             services=services,
+            compose_file_manager=compose_file_manager,
             workers=self.workers,
             admin_tools=self.admin_tools,
             certificate_manager=self.certificate_manager,
@@ -715,28 +716,39 @@ class Bench:
                 "configs/nginx/conf/nginx.conf"
             )
 
-    def start(
-        self,
-        force: bool = False,
-        reconfigure_workers: bool = False,
-        include_default_workers=False,
-        include_custom_workers=False,
-        reconfigure_supervisor: bool = False,
-        reconfigure_common_site_config: bool = False,
-        sync_dev_packages: bool = False,
-    ):
+    def ensure_sites_assets_symlink(self) -> None:
+        """Re-heal the image bench's `sites/assets -> CONTAINER_BENCH_DIR/assets` symlink on the
+        way into a start.
+
+        `generate_compose`/`render_image_compose` already ensure this symlink on every write of
+        the image compose, but a bench whose compose has not been regenerated since the
+        whole-sites layout landed never reaches either path on a plain `fmx start` -- this is the
+        same healer slot `ensure_nginx_conf_seeded` uses, for the asset link instead of the base
+        nginx config. No-op on mount runtime (`BenchDockerOps.ensure_sites_assets_symlink`).
+
+        Best effort: a start must still proceed if the link cannot be made, with the failure
+        surfaced as a warning rather than swallowed.
         """
-        Starts the bench with various configuration options.
+        extra = {"operation": "sites_assets_symlink", "bench_name": self.name}
+        try:
+            self.docker_ops.ensure_sites_assets_symlink()
+        except Exception as e:
+            extra["error"] = str(e)
+            self.logger.warning(f"Failed to ensure sites/assets symlink for bench: {self.name}", extra_fields=extra)
+            self.output.warning(
+                f"Could not ensure the sites/assets symlink ({e!s}); the desk may serve with no "
+                "CSS/JS until this is fixed"
+            )
+
+    def start(self):
         """
-        extra = {
-            "operation": "bench_start",
-            "bench_name": self.name,
-            "force": force,
-            "reconfigure_workers": reconfigure_workers,
-        }
+        Start what is stopped, from the files as they are, and nothing else.
+        """
+        extra = {"operation": "bench_start", "bench_name": self.name}
         self.logger.debug(f"Starting bench: {self.name}", extra_fields=extra)
         try:
             self.ensure_nginx_conf_seeded()
+            self.ensure_sites_assets_symlink()
             # The fm-managed overlay (real-ip, auth) is written by generate_compose, so a
             # bench whose compose has not been regenerated since that landed never receives
             # it. Without real-ip.conf every request reaches the app carrying the global
@@ -768,15 +780,7 @@ class Bench:
                     f"Could not refresh bench nginx config ({e!s}); real-client-IP restoration, "
                     "upload limit and HSTS may be stale until the next start"
                 )
-            self.orchestrator.start_bench(
-                force=force,
-                reconfigure_workers=reconfigure_workers,
-                include_default_workers=include_default_workers,
-                include_custom_workers=include_custom_workers,
-                reconfigure_supervisor=reconfigure_supervisor,
-                reconfigure_common_site_config=reconfigure_common_site_config,
-                sync_dev_packages=sync_dev_packages,
-            )
+            self.orchestrator.start_bench()
             self.logger.info(f"Bench started successfully: {self.name}", extra_fields=extra)
         except Exception as e:
             extra["error"] = str(e)
@@ -947,6 +951,7 @@ class Bench:
                     service="frappe",
                     command=check_command,
                     stream=False,
+                    expected_failure=True,
                 )
                 for line in result.stdout:
                     if "HTTP/1.1 200 OK" in line:
@@ -1886,21 +1891,31 @@ class Bench:
     ):
         return self.supervisor.restart_supervisor_service(service, docker_client_obj, timeout, interval, force)
 
-    def restart_web_containers_services(self, use_container_restart: bool = False, force: bool = False):
+    def restart_web_containers_services(
+        self, use_container_restart: bool = False, force: bool = False, recreate: bool = False
+    ):
         """
         Restarts frappe server and socketio containers.
 
         Args:
-            use_container_restart: If True, restart entire containers. If False, restart supervisor processes.
+            use_container_restart: If True, restart the existing containers in place (`docker restart`).
+                If False, restart supervisor processes.
             force: If True, use aggressive restart (timeout=0 for container, stop+start for supervisor).
+            recreate: If True, REPLACE the containers (`compose up --force-recreate`) rather than
+                restarting them -- the only way a new image pulled under the same tag, or a compose/env
+                change, actually takes effect; `use_container_restart` reuses the same container and
+                cannot apply either. Takes priority over `use_container_restart`.
         """
         web_services = [
             SiteServicesEnum.frappe.value,
             SiteServicesEnum.socketio.value,
         ]
 
-        if use_container_restart:
-            self.docker_ops.restart_services(web_services, force=force)
+        if recreate or use_container_restart:
+            if recreate:
+                self.docker_client.compose.up(services=web_services, detach=True, pull="never", force_recreate=True)
+            else:
+                self.docker_ops.restart_services(web_services, force=force)
             # nginx resolves `frappe` and `socketio` ONCE, at config parse, and caches the addresses
             # for the life of the process (the same property the compose template notes at its
             # `depends_on`). A container restart gives both new addresses, so nginx keeps proxying to
@@ -1953,11 +1968,14 @@ class Bench:
         action = "Force restarted" if force else "Restarted"
         self.output.effect(f"{action} nginx service")
 
-    def restart_workers_containers_services(self, use_container_restart: bool = False, force: bool = False):
+    def restart_workers_containers_services(
+        self, use_container_restart: bool = False, force: bool = False, recreate: bool = False
+    ):
         """Restarts workers and schedule containers"""
         self.worker_coordinator.restart_workers_containers_services(
             use_container_restart=use_container_restart,
             force=force,
+            recreate=recreate,
         )
 
     def apply_upload_limit(self) -> bool:

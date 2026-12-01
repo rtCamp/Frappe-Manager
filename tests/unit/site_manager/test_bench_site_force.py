@@ -1,14 +1,11 @@
-"""Regression guard for image-runtime site creation, and for the external-database argv.
+"""Regression guard for the external-database new-site argv.
 
-Image runtime pre-binds `sites/<site>`, so `compose up` creates that dir before
-`bench new-site` runs. `create_bench_site(force=True)` must add `--force` so
-new-site populates the existing (empty) dir instead of aborting with
-"Site ... already exists". Mount runtime must NOT force.
-
-A bench with a `[database]` entry takes the other branch entirely: it always forces
-(the create pipeline wrote `site_config.json`, so the site dir exists) and always pairs
-that with `--no-setup-db`, which is what makes `--force` inert. It never sends the
-mariadb root password to a host fm does not own.
+A bench with a `[database]` entry always forces (the create pipeline wrote
+`site_config.json`, so the site dir exists) and always pairs that with
+`--no-setup-db`, which is what makes `--force` inert. It never sends the
+mariadb root password to a host fm does not own. The bench's own mariadb server
+never forces at all: `sites/` is a whole-directory bind now (compose_shape.data_binds),
+so there is no pre-created site directory for `--force` to populate.
 """
 
 from types import SimpleNamespace
@@ -67,15 +64,9 @@ class _DropsNoSetupDb(list):
     __iadd__ = __add__
 
 
-def test_force_adds_flag_to_new_site():
-    captured: list[str] = []
-    _manager(captured).create_bench_site(force=True)
-    new_site_cmd = captured[0]
-    assert "new-site" in new_site_cmd
-    assert "--force" in new_site_cmd
-
-
-def test_default_does_not_force():
+def test_the_bench_own_server_never_forces_new_site():
+    """No whole-dir bind to populate, no pre-created site directory: `--force` has no
+    reason to exist on this path at all anymore."""
     captured: list[str] = []
     _manager(captured).create_bench_site()
     assert "new-site" in captured[0]

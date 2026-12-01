@@ -14,7 +14,7 @@ Many benches share one host, fmx's database servers and one proxy.
 Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](configuration.md#runtime) in `bench_config.toml`):
 
 - **`mount`** (default): app code lives on the host in `workspace/frappe-bench/` and is live-mounted into the containers. Editable; built for development.
-- **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`). Only mutable data is bound in from the workspace: the site directory, `common_site_config.json`, `apps.txt`, `logs` and `config`.
+- **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`). Only the whole `sites/` directory is bound in from the workspace, plus `logs` and `config`; built assets and installed apps live in the image itself.
 
 The topology below is identical in both runtimes; only where the app code comes from differs. See the [Deployment guide](../deploy/index.md).
 
@@ -85,7 +85,7 @@ client (or CDN edge)
     `/assets` is `try_files $uri @webserver`, so a bundle nginx cannot find is retried against the web process. That recovers the file only in `dev`: frappe wraps its app in `application_with_statics()` inside `serve()`, whereas prod runs `gunicorn frappe.app:application`, the bare module-level app with no static middleware. In prod the miss is a hard 404, and where nginx was looking depends on the runtime:
 
     - **`mount`:** the stock `-nginx` image plus the single `./workspace:/workspace` bind, so nginx reads `/workspace/frappe-bench/sites/assets` live off the host. A missing bundle means the bench has not built it; rebuild it in the bench.
-    - **`image`:** the baked `<repo>-nginx:<tag>` image (`Docker/nginx/Dockerfile`, the `app-assets` stage), and the image-mode binds deliberately cover only `sites/<site>`, `common_site_config.json`, `apps.txt`, `logs` and `config`, never `sites/assets`, so nothing masks the baked bundles. A missing bundle needs a rebake.
+    - **`image`:** the baked `<repo>-nginx:<tag>` image (`Docker/nginx/Dockerfile`, the `app-assets` stage) carries its own copy of the built bundles at that same path; the image-mode bind only covers the whole `sites/` directory, whose own `sites/assets` is a symlink to `/workspace/frappe-bench/assets` (where the app image keeps the real files), so nothing on the host masks what was baked. A missing bundle needs a rebake.
 
 ### The frontend network is the only way in {#frontend-network}
 
@@ -201,6 +201,7 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
     │           │   └── custom_app/
     │           ├── sites/               # (23)
     │           │   ├── apps.txt
+    │           │   ├── assets → /workspace/frappe-bench/assets
     │           │   ├── common_site_config.json
     │           │   ├── currentsite.txt
     │           │   └── mybench.localhost/
@@ -242,7 +243,7 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 20. **Bench nginx logs**: the structured JSON access log and the error log.
 21. **Frappe workspace**: the standard bench directory layout.
 22. **Installed apps**: frappe, erpnext and your own. Live-mounted in `mount` runtime, baked into the image in `image` runtime.
-23. **Site files**: frappe site configuration and data.
+23. **Site files and assets**: frappe site configuration and data; `assets` is a real built directory in `mount` runtime, a symlink to the image's own `/workspace/frappe-bench/assets` in `image` runtime.
 24. **Application logs**: web, worker and scheduler output. See [Logs and debugging](logs.md).
 25. **Process config**: the split `*.fm.supervisor.conf` files fmx generates, plus the `fm-web-server.sh` gunicorn wrapper.
 26. **Python virtualenv**: this bench's packages.
@@ -340,7 +341,7 @@ fmx compose mybench ps
 - `fm__<bench>__redis-cache-data`, `fm__<bench>__redis-queue-data`: Redis persistence.
 - `fm__<bench>__mailpit-data`: the mailpit message database.
 
-How the workspace reaches the containers is the other thing the runtime decides. A `mount` bench binds the whole directory as `./workspace:/workspace` into `frappe`, `nginx`, `socketio`, `schedule` and every worker: one filesystem, so a code change is visible to all of them at once, and in `dev` `bench watch` rebuilds assets without a restart. An `image` bench carries the code in its image instead, binding in only the site directory, `common_site_config.json`, `apps.txt`, `logs` and `config`, so nothing on the host can mask what was baked. Either way it is a bind mount, not a Docker volume.
+How the workspace reaches the containers is the other thing the runtime decides. A `mount` bench binds the whole directory as `./workspace:/workspace` into `frappe`, `nginx`, `socketio`, `schedule` and every worker: one filesystem, so a code change is visible to all of them at once, and in `dev` `bench watch` rebuilds assets without a restart. An `image` bench carries the code and built assets in its image instead, binding in only the whole `sites/` directory, `logs` and `config`, so nothing on the host can mask what was baked; `sites/assets` there is a symlink into the image's own asset directory, kept so the bench looks the same with or without the bind. Either way it is a bind mount, not a Docker volume.
 
 ---
 

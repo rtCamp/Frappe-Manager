@@ -425,7 +425,7 @@ class TestInstallPythonDeps:
         manager._install_python_deps_with_uv([AppConfig.from_string("frappe")])
 
         probe, install = manager._container_run.call_args_list
-        assert probe.kwargs == {"capture_output": True, "use_run": False}
+        assert probe.kwargs == {"capture_output": True, "use_run": False, "expected_failure": False}
         assert install.kwargs == {"use_run": False}
 
     def test_use_run_is_forwarded_to_every_call(self, tmp_path):
@@ -1318,7 +1318,7 @@ class TestGetCurrentRuntimeVersions:
         manager.get_current_runtime_versions(use_run=True)
 
         for call in manager._container_run.call_args_list:
-            assert call.kwargs == {"capture_output": True, "use_run": True}
+            assert call.kwargs == {"capture_output": True, "use_run": True, "expected_failure": False}
 
     def test_a_nonzero_exit_leaves_that_version_unknown(self, tmp_path):
         manager = _manager(tmp_path)
@@ -1380,6 +1380,8 @@ class TestGetCurrentRuntimeVersions:
 SCAN_MARKER = "/workspace/frappe-bench/.uv/python/cpython-*"
 SYMLINK_MARKER = "ln -sf python/"
 VENV_MARKER = "uv venv env"
+PYTHON_LINK_BACKUP_MARKER = "rm -f .uv/python-default.bak"
+NODE_LINK_BACKUP_MARKER = "rm -f .fnm/aliases/default.bak"
 
 
 def _find(commands, needle):
@@ -1508,6 +1510,29 @@ class TestSetupEnvironmentsPython:
 
         assert "ln -sf python/cpython-3.11 python-default" in _find(_commands(manager), SYMLINK_MARKER)[0]
 
+    def test_the_python_default_link_is_backed_up_before_being_repointed(self, tmp_path):
+        """The measured bug: a killed/failed rebuild restores `env/` but left `.uv/python-
+        default` pointing at the interpreter it was never finished switching to -- `fmx info`,
+        the live processes and the config then each name a different Python."""
+        manager = _manager(tmp_path)
+        manager.bench_config.python_version = "3.11"
+        _script(
+            manager,
+            [
+                (PY_VERSION_CMD, _output([], exit_code=1)),
+                (SCAN_MARKER, _output([])),
+                ("ls -1", _output(["cpython-3.11.9-linux-aarch64-gnu"])),
+            ],
+        )
+
+        manager.setup_python_and_node_environments()
+
+        commands = _commands(manager)
+        backup = _find(commands, PYTHON_LINK_BACKUP_MARKER)[0]
+        symlink = _find(commands, SYMLINK_MARKER)[0]
+        assert commands.index(backup) < commands.index(symlink)
+        assert "[ -L .uv/python-default ]" in backup
+
     def test_recreate_moves_the_old_env_aside_and_reports_a_recreated_venv(self, tmp_path):
         manager = _manager(tmp_path)
         manager.bench_config.python_version = "3.11"
@@ -1570,6 +1595,32 @@ class TestSetupEnvironmentsPython:
         restore = _find(commands, f"mv {manager.VENV_BACKUP} env")[0]
         assert commands.index(restore) < commands.index(_find(commands, VENV_MARKER)[0])
         assert _said(manager.output.warning, "previous environment rebuild was interrupted")
+
+    def test_restore_venv_backup_also_restores_both_runtime_links(self, tmp_path):
+        """The measured bug's exact fix: a failed/interrupted rebuild's `restore_venv_backup`
+        call must put `.uv/python-default` and fnm's `.fnm/aliases/default` back too, not just
+        `env/` -- otherwise `fmx info`, the live processes and the config each end up naming a
+        different Python/Node."""
+        manager = _manager(tmp_path)
+        manager._container_run = MagicMock()
+
+        manager.restore_venv_backup(use_run=True)
+
+        command = manager._container_run.call_args.args[0]
+        assert f"mv {manager.VENV_BACKUP} env" in command
+        assert f"mv {manager.PYTHON_DEFAULT_BACKUP} {manager.PYTHON_DEFAULT_LINK}" in command
+        assert f"mv {manager.NODE_DEFAULT_BACKUP} {manager.NODE_DEFAULT_LINK}" in command
+
+    def test_commit_venv_backup_drops_both_runtime_link_backups_too(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager._container_run = MagicMock()
+
+        manager.commit_venv_backup(use_run=True)
+
+        command = manager._container_run.call_args.args[0]
+        assert manager.VENV_BACKUP in command
+        assert manager.PYTHON_DEFAULT_BACKUP in command
+        assert manager.NODE_DEFAULT_BACKUP in command
 
     def test_recreate_reports_the_scanned_version_when_one_was_reused(self, tmp_path):
         manager = _manager(tmp_path)
@@ -1697,6 +1748,8 @@ class TestSetupEnvironmentsNode:
         assert commands == [
             "node --version",
             "fnm list | grep 'v18' || true",
+            "cd /workspace/frappe-bench && rm -f .fnm/aliases/default.bak && "
+            "{ [ -L .fnm/aliases/default ] && cp -P .fnm/aliases/default .fnm/aliases/default.bak || true; }",
             "fnm default 18",
             "yarn --version",
         ]
@@ -1724,6 +1777,8 @@ class TestSetupEnvironmentsNode:
             "node --version",
             "fnm list | grep 'v18' || true",
             "fnm install 18",
+            "cd /workspace/frappe-bench && rm -f .fnm/aliases/default.bak && "
+            "{ [ -L .fnm/aliases/default ] && cp -P .fnm/aliases/default .fnm/aliases/default.bak || true; }",
             "fnm default 18",
             "yarn --version",
         ]

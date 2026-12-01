@@ -35,7 +35,6 @@ from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     DatabaseConfig,
     DatabaseEngine,
-    FMBenchEnvType,
     SwitchConfig,
     read_default_site,
 )
@@ -68,6 +67,39 @@ _COMPOSE_LIFECYCLE_NOISE = re.compile(
 def _strip_compose_noise(lines: list[str]) -> str:
     """Drop compose's lifecycle narration, keeping the command's real output."""
     return "\n".join(line for line in lines if not _COMPOSE_LIFECYCLE_NOISE.match(line))
+
+
+# The three services that together serve a site: nginx proxies to frappe (the app) and socketio
+# (websockets). schedule and the workers compose are not part of this -- a worker outage degrades
+# background jobs, not the site itself.
+WEB_CONTAINER_SERVICES: tuple[str, ...] = ("frappe", "nginx", "socketio")
+
+
+def missing_web_containers(bench) -> list[str]:
+    """Web-tier services with no RUNNING container under fmx's own canonical name.
+
+    Matched by NAME, not just by compose's service state: a rolling swap interrupted mid-scale
+    can leave a service's container up under docker compose's own auto-generated name (the
+    canonical ``container_name`` was shed for the scale-up and never restored), which `compose
+    ps`/`get_all_services_status` still reports against the right Service key even though nothing
+    answers under the name everything else (the bench's own nginx upstream, `fmx shell`) expects.
+    Never raises: any failure in the probe itself is not evidence of a missing container.
+    """
+    try:
+        statuses = list(bench.docker_ops.docker_client.compose.get_all_services_status())
+        container_names = dict(bench.compose_file_manager.get_container_names())
+    except Exception:
+        return []
+    # Empty is "no information", not "everything is missing" -- a compose file that does not
+    # exist yet (or a probe that returned nothing) is not evidence a web container is down.
+    if not container_names:
+        return []
+    running_names = {status.get("Name") for status in statuses if status.get("State") == "running"}
+    return [
+        service
+        for service in WEB_CONTAINER_SERVICES
+        if service in container_names and container_names[service] not in running_names
+    ]
 
 
 class BenchOrchestrator:
@@ -152,8 +184,9 @@ class BenchOrchestrator:
             - Verify infrastructure
 
         Phase 6: Install Apps
-            - Install all apps to site
-            - Run bench migrate
+            - Install all apps to site (fresh site: `install-app` already applies every patch,
+              fixture, customization and after_install hook a `migrate` would -- see
+              `_phase6_install_apps`)
             - Graceful failure (bench remains functional if app installation fails)
 
         Args:
@@ -317,9 +350,8 @@ class BenchOrchestrator:
         `bench_only` honours the same predicate `_run_creation` uses for the mount runtime,
         stopping before SITE creation rather than before bench preparation: there is no clone
         or venv to build here, but there IS an image to fetch and containers to bring up, so
-        those still run. Skipped: the external-database gate and the site directory pre-create
-        (both site-scoped -- there is no site yet to gate or make room for), phase 4, and phase
-        6.
+        those still run. Skipped: the external-database gate (site-scoped -- there is no site yet
+        to gate), phase 4, and phase 6.
         """
         from frappe_manager.site_manager.bench_config import AppConfig
         from frappe_manager.site_manager.modules.transport import fetch_image
@@ -365,18 +397,11 @@ class BenchOrchestrator:
             # and `apps_list` is already the baked set the attach parity check compares against.
             self._external_database_gate()
 
-            # Pre-create the site dir (frappe-owned) so the per-site bind isn't auto-created
-            # root-owned by `compose up`; new-site --force then populates that existing empty
-            # dir. (The compose was already projected to the image shape in phase 1.)
-            (host_bench_dir(bench.path) / "sites" / bench.site_name).mkdir(
-                parents=True, exist_ok=True
-            )
-
         self._phase3_start_and_verify_bench()
 
         apps_installed: bool | None = None
         if not bench_only:
-            self._phase4_create_site(force=True)
+            self._phase4_create_site()
             apps_installed = self._skip_phase6_for_attach() if self._attaching else self._phase6_install_apps()
 
         self._phase5_finalize(bench_only=bench_only)
@@ -584,9 +609,11 @@ class BenchOrchestrator:
             try:
                 result = bench.docker_client.compose.exec(
                     service="frappe",
-                    command='curl -s -o /dev/null -w "%{http_code}" http://localhost:80',
+                    # --max-time: a server that accepts and never answers (deadlocked, frozen) is a failure, not a hang.
+                    command='curl -s -o /dev/null --max-time 5 -w "%{http_code}" http://localhost:80',
                     user="frappe",
                     stream=False,
+                    expected_failure=True,
                 )
                 status_code = "".join(result.stdout).strip()
 
@@ -641,6 +668,7 @@ class BenchOrchestrator:
                     ),
                     user="frappe",
                     stream=False,
+                    expected_failure=True,
                 )
                 code = "".join(result.stdout).strip()
                 if code in ("200", "404", "401"):
@@ -656,7 +684,15 @@ class BenchOrchestrator:
             f"running while nothing in front of it is"
         )
 
-    def _phase4_create_site(self, force: bool = False) -> None:
+    def verify_site_serving(self, *, check_bench_server: bool = True) -> None:
+        """The app answering inside its own container cannot see an nginx that is down or holds
+        old addresses, so the site is also asked for through the bench nginx. `check_bench_server`
+        is False for a caller that never touched the web containers."""
+        if check_bench_server:
+            self.verify_bench_server_responding()
+        self.verify_site_reachable_through_nginx()
+
+    def _phase4_create_site(self) -> None:
         """Phase 4: Create empty site (no apps installed yet)
 
         Provisioning an external schema happens HERE and not at probe time. Phases 2 and 3 take
@@ -679,7 +715,7 @@ class BenchOrchestrator:
             self._provision_external_schema()
 
         self.output.change_head(f"Creating bench site {bench.site_name}")
-        bench.site_manager.create_bench_site(force=force)
+        bench.site_manager.create_bench_site()
 
         bench.set_bench_site_config(bench.site_name, {"admin_password": bench.bench_config.admin_pass})
         bench.sync_bench_config_configuration()
@@ -893,6 +929,7 @@ class BenchOrchestrator:
                             rm=True,
                             entrypoint="/exec-entrypoint.sh",
                             stream=False,
+                            expected_failure=True,
                         ),
                     )
                 else:
@@ -904,6 +941,7 @@ class BenchOrchestrator:
                             user="frappe",
                             workdir=CONTAINER_BENCH_DIR,
                             stream=False,
+                            expected_failure=True,
                         ),
                     )
             except DockerException as e:
@@ -1158,8 +1196,8 @@ class BenchOrchestrator:
     def _skip_phase6_for_attach(self) -> bool:
         """Phase 6 does not run on attach.
 
-        `_phase6_install_apps` and the `_run_bench_migrate` it calls both write to the database,
-        which is the one thing attach promises not to do, so neither is called. Returns True in
+        `_phase6_install_apps` writes to the database (`bench install-app`, one call per app),
+        which is the one thing attach promises not to do, so it is never called. Returns True in
         place of phase 6's success flag: nothing ran, so nothing failed, and the bench is
         complete. Supervisor, the nginx site map and the workers are unaffected.
         """
@@ -1325,7 +1363,22 @@ class BenchOrchestrator:
         self.logger.info(f"{bench.name}: bench infrastructure verified and ready")
 
     def _phase6_install_apps(self) -> bool:
-        """Phase 6: Install apps to site with graceful failure handling
+        """Phase 6: Install apps to site with graceful failure handling.
+
+        No `bench migrate` after the loop: on a fresh site `install-app` already applies every
+        patch for that app (Frappe stamps a freshly installed app's patches as already-run
+        instead of replaying them), syncs its doctypes/fixtures/customizations/dashboards/jobs,
+        and runs its `after_install` hook. `migrate`'s extra work past that -- `before_migrate`/
+        `after_migrate` hooks, the search-index rebuild, `touched_tables.json` -- is written for
+        an UPGRADE, where those hooks check for stale state that a brand-new site never has,
+        so it is a same-result rerun here, not a second correctness step. Measured: dropping it
+        leaves `list-apps`, `tabPatch Log`/`tabDocType`/`tabDefaultValue`/
+        `tabInstalled Application` row counts and login identical between a create that ran it
+        and one that didn't, on both Frappe v15 and v16. The one real difference on v15 --
+        `sites/<site>/indexes/web_routes` does not exist until something builds it -- is not a
+        gap either: `frappe.website.website_generator.WebsiteGenerator.on_change` queues an
+        incremental index update on every save of a published page, unconditionally, so the first
+        web page an operator publishes builds the index without ever running `migrate`.
 
         Returns:
             True if apps installed successfully, False if failed
@@ -1336,13 +1389,6 @@ class BenchOrchestrator:
 
         try:
             bench.app_manager.install_apps_to_site()
-
-            self.output.change_head("Running bench migrate")
-            if not self._run_bench_migrate():
-                # The site schema is unmigrated, so the bench is not usable. Printing
-                # "Database migrations completed" and returning True here reported a
-                # successful create and exited 0 on an unmigrated schema.
-                return False
         except Exception as e:
             from frappe_manager import CLI_DIR
             from frappe_manager.utils.helpers import capture_and_format_exception
@@ -1373,37 +1419,7 @@ class BenchOrchestrator:
             )
             return False
         else:
-            self.output.info("Database migrations completed")
-            return True
-
-    def _run_bench_migrate(self) -> bool:
-        """Run bench migrate after app installation.
-
-        Returns True when the migration ran, False when it failed, so the caller can fail the
-        phase instead of announcing migrations that never completed.
-        """
-        bench = self.bench
-
-        migrate_cmd = " ".join(bench.app_manager.bench_cli_cmd + ["--site", bench.site_name, "migrate"])
-
-        try:
-            bench.app_manager._container_run(
-                migrate_cmd,
-                on_failure=lambda: BenchOperationException(bench.name, "bench migrate failed"),
-            )
-        except Exception as e:
-            self.logger.warning(f"{bench.name}: bench migrate failed: {e}")
-            self.output.stop()
-            self.output.warning(
-                "⚠️  Database migration failed. The site schema is NOT migrated. You may need to run:\n"
-                # This line used the same expression twice, once as the `fm shell` address (the
-                # BENCH) and once as the `--site` argument (the SITE). The address form says both
-                # at once, and `fm shell BENCH/SITE` exports FRAPPE_SITE so the bare `bench`
-                # command inside targets that site with no second name to keep in step.
-                f"  fmx shell {bench.name}/{bench.site_name} -- bench migrate",
-            )
-            return False
-        else:
+            self.output.info("Apps installed")
             return True
 
     def _report_bench_only_created(self) -> None:
@@ -1483,45 +1499,49 @@ class BenchOrchestrator:
         # finished.
         raise exception
 
-    def start_bench(
-        self,
-        force: bool = False,
-        reconfigure_workers: bool = False,
-        include_default_workers: bool = False,
-        include_custom_workers: bool = False,
-        reconfigure_supervisor: bool = False,
-        reconfigure_common_site_config: bool = False,
-        sync_dev_packages: bool = False,
-    ):
+    def start_bench(self) -> None:
         """
-        Orchestrate the bench startup workflow.
+        Start what is stopped, from the files as they are, and nothing else.
 
-        This method coordinates starting a bench with various configuration options:
-        - Starting Docker containers
-        - Reconfiguring services if requested
-        - Starting admin tools
-        - Starting workers
-        - Syncing configuration changes
-
-        Args:
-            force: Force recreate containers
-            reconfigure_workers: Regenerate worker configuration
-            include_default_workers: Include default workers in reconfiguration
-            include_custom_workers: Include custom workers in reconfiguration
-            reconfigure_supervisor: Regenerate supervisord configuration
-            reconfigure_common_site_config: Reconfigure common_site_config.json
-            sync_dev_packages: Install/remove dev packages based on environment
+        No flags: a container whose compose file has drifted from it is never recreated here,
+        not even a stopped one -- it starts from its existing image/config, same as any other
+        stopped container. Rewriting config and recreating a running container live elsewhere
+        now: `fmx update` and `fmx restart --recreate`.
         """
         bench = self.bench
 
         bench.docker_ops.check_required_docker_images_available()
 
-        if reconfigure_common_site_config:
-            self.output.debug("Reconfiguring common_site_config with defaults")
-            bench.sync_bench_common_site_config()
+        was_running = bench.running
+
+        # The main compose must agree with the deploy record BEFORE anything comes up: the
+        # workers' own re-pin below (`pin_workers_to_current_deployment`) always re-affirms
+        # `deployments.current`, regardless of what the main compose currently says. Left alone,
+        # a main compose stuck on a different image (a switch interrupted between rendering it
+        # and recording, or a stale pin left by an earlier partial operation) would bring the web
+        # tier up on ONE image while the workers land on ANOTHER -- one bench silently split
+        # across two images. Skipped while parked: a mid-switch bench is the operator's to
+        # resolve (`fmx switch --previous` / dismiss), not something a plain start re-pins out
+        # from under them. Whatever mismatch this creates between the (now corrected) compose
+        # file and whatever image the containers are still actually running is exactly what
+        # `mismatched_containers` already reports after start, naming `fmx restart --recreate`.
+        deployments = bench.bench_config.deployments
+        if (
+            bench.bench_config.runtime == BenchRuntime.image
+            and deployments is not None
+            and deployments.in_progress is None
+            and deployments.current is not None
+        ):
+            current = deployments.current
+            try:
+                compose_image = bench.compose_file_manager.get_all_images().get("frappe", {}).get("image")
+            except Exception:
+                compose_image = None
+            if compose_image and compose_image != current.app_image:
+                bench.docker_ops.render_image_compose(current.app_image, current.nginx_image)
 
         self.output.change_head("Starting bench services")
-        bench.docker_ops.start(services=[], force_recreate=force, pull="never")
+        bench.docker_ops.start(services=[], force_recreate=False, pull="never")
         # Read back from docker AFTER the start, not from the compose file's planned service
         # list, and worded as STATE rather than an action: `fm start` on an already-running
         # bench starts nothing, and "Started 6 container(s)" would be the same false claim as
@@ -1537,32 +1557,14 @@ class BenchOrchestrator:
             self.output.change_head("Starting admin tools services")
             # Inside the guard: the line used to print on every `fm start`, including the common
             # case where the tools were already up and `enable()` was never called.
-            if force or not bench.admin_tools.is_running():
-                bench.admin_tools.enable(force_recreate_container=force)
+            if not bench.admin_tools.is_running():
+                bench.admin_tools.enable(force_recreate_container=False)
                 self.output.info("Started admin tools services")
 
             if not bench._is_service_running("nginx"):
                 bench.docker_ops.start(services=["nginx"], force_recreate=False, pull="never")
 
         bench.site_manager.wait_for_required_services()
-
-        if reconfigure_supervisor:
-            self.output.debug("Reconfiguring supervisord")
-            bench.supervisor.setup_supervisor(bench.path, force=True)
-
-        if reconfigure_workers:
-            self.output.debug("Reconfiguring workers")
-            bench.sync_workers_compose(
-                include_default_workers=include_default_workers,
-                include_custom_workers=include_custom_workers,
-            )
-
-        if sync_dev_packages:
-            self.output.debug("Syncing dev packages")
-            if bench.bench_config.environment_type == FMBenchEnvType.dev:
-                bench.install_dev_packages()
-            else:
-                bench.remove_dev_packages()
 
         if bench.workers.compose_file_manager.exists():
             self.output.change_head("Starting bench workers services")
@@ -1572,12 +1574,12 @@ class BenchOrchestrator:
             # silently move the workers off the image the web tier is running.
             from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
 
-            pin_workers_to_current_deployment(bench.workers, bench.bench_config.site_names)
+            pin_workers_to_current_deployment(bench.workers)
             bench.workers.docker_client.compose.up(
                 services=[],
                 detach=True,
                 pull="never",
-                force_recreate=force,
+                force_recreate=False,
             )
 
         bench.save_bench_config()
@@ -1586,7 +1588,15 @@ class BenchOrchestrator:
             for status in bench.docker_ops.docker_client.compose.get_all_services_status()
             if status.get("State") == "running"
         ]
-        self.output.print(f"{len(running_now)} container(s) up: {', '.join(sorted(s for s in running_now if s))}")
+        if was_running:
+            self.output.effect(
+                f"{bench.name} is already running: {len(running_now)} container(s) up",
+                emoji_code=":white_check_mark:",
+            )
+        else:
+            self.output.print(
+                f"{len(running_now)} container(s) up: {', '.join(sorted(s for s in running_now if s))}"
+            )
 
     def update_alias_domains(
         self,

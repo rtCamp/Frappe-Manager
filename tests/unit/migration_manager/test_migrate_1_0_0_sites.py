@@ -28,14 +28,13 @@ from unittest.mock import MagicMock
 import pytest
 import tomlkit
 
-from frappe_manager import MARIADB_IMAGE as GLOBAL_DB_IMAGE
 from frappe_manager.docker import DockerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
 from frappe_manager.site_manager.bench_config import BenchConfig
 from frappe_manager.site_manager.exceptions import BenchException
-from frappe_manager.utils.helpers import get_template_path
+from frappe_manager.utils.helpers import get_template_path, upstream_images
 
 SITE = "shop.localhost"
 
@@ -1345,13 +1344,14 @@ def test_the_rewritten_compose_is_written_before_the_container_comes_back(step, 
     assert events.index("write") < events.index("up")
 
 
-def test_the_engine_image_actually_reaches_the_file(step, tmp_path, monkeypatch):
-    """The helper's own tests prove the rewrite; nothing proved the step saved it."""
+def test_the_upgraded_image_matches_what_a_fresh_install_renders(step, tmp_path, monkeypatch):
+    """An upgraded host's compose must name the same digest-pinned mariadb reference
+    `upstream_images()["mariadb"]` that a fresh install renders, not the bare tag."""
     _, cfm = _engine_step(step, tmp_path, monkeypatch)
 
     step._upgrade_global_db_engine()
 
-    assert cfm.yml["services"]["global-db"]["image"] == GLOBAL_DB_IMAGE
+    assert cfm.yml["services"]["global-db"]["image"] == upstream_images()["mariadb"]
     cfm.write_to_file.assert_called_once()
 
 
@@ -1367,7 +1367,7 @@ def test_the_container_is_recreated_rather_than_restarted(step, tmp_path, monkey
 def test_a_bench_already_on_the_target_engine_is_left_completely_alone(step, tmp_path, monkeypatch):
     """`0.21.0.dev0` sorts below `1.0.0`, so this re-runs on every dev-build host. A second pass
     that dumped and bounced the shared database would be an outage per migration."""
-    events, cfm = _engine_step(step, tmp_path, monkeypatch, image=GLOBAL_DB_IMAGE)
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, image=upstream_images()["mariadb"])
 
     step._upgrade_global_db_engine()
 

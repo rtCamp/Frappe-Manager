@@ -10,13 +10,13 @@ $ fmx maintenance COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx maintenance enable`](#fmx-maintenance-enable) | Put a bench's domains, aliases included, behind a maintenance page. |
+| [`fmx maintenance enable`](#fmx-maintenance-enable) | Put a bench's domains, aliases included, behind a maintenance page. Confirms before taking the domains down; a non-interactive run (no terminal attached, e.g. a script) refuses with "Cannot prompt in non-interactive mode" unless --yes is passed. |
 | [`fmx maintenance disable`](#fmx-maintenance-disable) | Take the addressed domains out of maintenance and serve them again. |
 | [`fmx maintenance status`](#fmx-maintenance-status) | Report maintenance state per domain, with the bypass URL. |
 
 ## `fmx maintenance enable`
 
-Put a bench's domains, aliases included, behind a maintenance page.
+Put a bench's domains, aliases included, behind a maintenance page. Confirms before taking the domains down; a non-interactive run (no terminal attached, e.g. a script) refuses with "Cannot prompt in non-interactive mode" unless --yes is passed.
 
 fmx maintenance enable BENCH covers every hostname the bench serves. fmx maintenance enable BENCH/SITE covers that one site's own name and its aliases, leaving the bench's other sites serving: the page is written per domain in the shared proxy, so one site can be down while its neighbours are up.
 

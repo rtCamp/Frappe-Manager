@@ -62,10 +62,16 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
 
     output.print(f"Ingress established at: {tunnel_url}")
 
+    # 130 on both interrupt paths, not 0: the tunnel was asked to run until stopped, so a stop is
+    # the command not finishing, and at 0 a script cannot tell a tunnel that served traffic from
+    # one killed a second in.
     def signal_handler(sig, frame):
         output.print("Shutting down ngrok tunnel...")
         listener.close()
-        sys.exit(0)
+        # 130 is the shell's own convention for "killed by SIGINT" (128 + signal number); a
+        # script driving `fmx ngrok` must see an interrupted tunnel as something other than a
+        # clean exit.
+        sys.exit(130)
 
     signal.signal(signal.SIGINT, signal_handler)
 
@@ -74,7 +80,7 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
             time.sleep(1)
     except KeyboardInterrupt:
         listener.close()
-        sys.exit(0)
+        sys.exit(130)
     except Exception as e:
         # Same echo risk as the setup path: an ngrok-side failure mid-tunnel can repeat the token.
         output.display_error(f"Error in tunnel: {_scrub(str(e), auth_token)}")

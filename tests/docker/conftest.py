@@ -20,14 +20,15 @@ FIXTURE_IMAGE = "fm-test-fixture:local"
 # `--entrypoint bash`, so an image without bash cannot be copied out of at all.
 FIXTURE_DOCKERFILE = """\
 FROM bash:5
-RUN mkdir -p /workspace/frappe-bench/sites/assets/css \\
+RUN mkdir -p /workspace/frappe-bench/sites \\
+ && mkdir -p /workspace/frappe-bench/assets/css \\
  && mkdir -p /workspace/frappe-bench/apps/frappe/.git \\
  && mkdir -p /workspace/frappe-bench/env/bin \\
  && mkdir -p /workspace/frappe-bench/.uv \\
  && mkdir -p /workspace/frappe-bench/.fnm/aliases \\
  && printf 'frappe\\nerpnext\\n' > /workspace/frappe-bench/sites/apps.txt \\
  && printf '{}' > /workspace/frappe-bench/sites/common_site_config.json \\
- && printf 'body{}' > /workspace/frappe-bench/sites/assets/css/app.css \\
+ && printf 'body{}' > /workspace/frappe-bench/assets/css/app.css \\
  && printf 'ref: refs/heads/main' > /workspace/frappe-bench/apps/frappe/.git/HEAD \\
  && printf 'setup' > /workspace/frappe-bench/apps/frappe/setup.py \\
  && printf '#!/bin/sh' > /workspace/frappe-bench/env/bin/python \\

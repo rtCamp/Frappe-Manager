@@ -34,13 +34,13 @@ from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     Deployment,
     Deployments,
-    FMBenchEnvType,
+    InProgressDeploy,
     SiteConfig,
     SwitchConfig,
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_tls
-from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator
+from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator, missing_web_containers
 from frappe_manager.site_manager.site import Bench
 
 SITE = "app.example.com"
@@ -236,9 +236,7 @@ class _Harness:
 
         bench.site_manager.wait_for_required_services.side_effect = events.hook("wait_for_services")
         bench.site_manager.check_redis_identity_collision.side_effect = events.hook("check_redis_identity")
-        bench.site_manager.create_bench_site.side_effect = events.hook(
-            "new-site", formatter=lambda **kw: f"new-site(force={kw.get('force')})"
-        )
+        bench.site_manager.create_bench_site.side_effect = events.hook("new-site")
         bench.site_manager.create_site_dirs.side_effect = events.hook("create_site_dirs")
         bench.site_manager.provision_external_schema.side_effect = events.hook(
             "provision_external_schema",
@@ -269,6 +267,9 @@ class _Harness:
         bench.docker_ops.start.side_effect = events.hook(
             "docker_ops_start",
             formatter=lambda **kw: f"docker_ops_start(services={kw['services']},force_recreate={kw['force_recreate']})",
+        )
+        bench.docker_ops.render_image_compose.side_effect = events.hook(
+            "render_image_compose", formatter=lambda *a, **_k: f"render_image_compose({a[0]!r})"
         )
         bench.admin_tools.compose_file_manager.compose_path.exists.return_value = False
         bench.admin_tools.is_running.return_value = True
@@ -332,7 +333,7 @@ class _Harness:
                 continue
             formatter = None
             if name == "_phase4_create_site":
-                formatter = lambda *_a, **kw: f"phase4_create_site(force={kw.get('force', bool(_a and _a[0]))})"  # noqa: E731
+                formatter = lambda *_a, **_kw: "phase4_create_site"  # noqa: E731
             if name == "_phase3_start_and_verify_bench":
                 formatter = lambda *_a, **_k: (  # noqa: E731
                     f"phase3_start_and_verify_bench(site_dir_exists={(self.sites_dir / SITE).is_dir()})"
@@ -442,7 +443,7 @@ def test_a_mount_create_runs_the_phases_in_this_exact_order(tmp_path):
         "external_database_gate",
         "phase2_initialize_bench",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
-        "phase4_create_site(force=False)",
+        "phase4_create_site",
         "phase5_finalize",
         "phase6_install_apps",
         "info",
@@ -1003,7 +1004,7 @@ def test_the_site_file_is_written_before_new_site_runs(tmp_path, monkeypatch):
 
     harness.reraising_orchestrator(real=("_external_database_gate", "_phase4_create_site")).create_bench()
 
-    harness.events.before("write_site_config", "new-site(force=False)")
+    harness.events.before("write_site_config", "new-site")
 
 
 def test_the_gate_marks_the_provisioning_path_in_the_site_file(tmp_path, monkeypatch):
@@ -1269,7 +1270,7 @@ def test_provisioning_happens_in_phase_four_after_a_fresh_recheck(tmp_path, monk
         "probe_stage_one",
         "probe_stage_one",
         f"provision_external_schema(admin_user={ADMIN_USER},site={SITE})",
-        "new-site(force=False)",
+        "new-site",
     ]
     harness.events.before("phase3_start_and_verify_bench", "provision_external_schema")
 
@@ -1443,7 +1444,7 @@ def test_a_mariadb_create_neither_rechecks_nor_provisions(tmp_path):
     harness.reraising_orchestrator(real=("_phase4_create_site",)).create_bench()
 
     assert harness.events.only("recheck_external_schema", "provision_external_schema", "new-site") == [
-        "new-site(force=False)"
+        "new-site"
     ]
 
 
@@ -1452,7 +1453,7 @@ def test_phase_four_writes_the_admin_password_and_syncs_after_creating_the_site(
 
     harness.reraising_orchestrator(real=("_phase4_create_site",)).create_bench()
 
-    harness.events.before("new-site(force=False)", "set_bench_site_config")
+    harness.events.before("new-site", "set_bench_site_config")
     harness.events.before("set_bench_site_config", "sync_bench_config_configuration")
     # The write names the site it is for: `set_bench_site_config` no longer assumes the
     # bench's primary, because a bench holds N sites and each has its own site_config.json.
@@ -1760,18 +1761,18 @@ def test_no_bench_directory_at_all_is_not_an_error(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- the image runtime path
 
 
-def test_the_image_path_copies_apps_txt_before_it_creates_the_site_directory(tmp_path, monkeypatch):
-    """The other bug this pins. `host_run_cp` writes into `sites/`, and `sites/<site>` is
-    pre-created afterwards so the per-site bind is frappe-owned rather than auto-created
-    root-owned by `compose up` -- which means the copy has to come first."""
+def test_the_image_path_copies_apps_txt_without_pre_creating_a_site_directory(tmp_path, monkeypatch):
+    """`sites/` is a whole-directory bind now (compose_shape.data_binds), so there is no
+    per-site bind to birth: `_create_image_bench` copies the image's apps.txt but never
+    touches `sites/<site>` itself -- `new-site` (phase 4) is the only thing that creates it."""
     harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
     transport = _fake_image_transport(monkeypatch)
 
     harness.reraising_orchestrator(real=("_create_image_bench",)).create_bench()
 
     assert transport == ["fetch_image", "host_run_cp(site_dir_exists=False)"]
-    assert (harness.sites_dir / SITE).is_dir()
-    harness.events.before("external_database_gate", "phase3_start_and_verify_bench(site_dir_exists=True)")
+    assert (harness.sites_dir / SITE).is_dir() is False
+    harness.events.before("external_database_gate", "phase3_start_and_verify_bench(site_dir_exists=False)")
 
 
 def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_container(tmp_path, monkeypatch):
@@ -1789,24 +1790,14 @@ def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_co
         "common_site_config",
         "setup_supervisor",
         "external_database_gate",
-        "phase3_start_and_verify_bench(site_dir_exists=True)",
-        "phase4_create_site(force=True)",
+        "phase3_start_and_verify_bench(site_dir_exists=False)",
+        "phase4_create_site",
         "phase6_install_apps",
         "phase5_finalize",
         "workers_up",
         "info",
     ]
     assert transport[0] == "fetch_image"
-
-
-def test_the_image_path_forces_new_site_over_the_directory_it_pre_created(tmp_path, monkeypatch):
-    """`new-site` refuses a non-empty site directory, and this path deliberately made one."""
-    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
-    _fake_image_transport(monkeypatch)
-
-    harness.reraising_orchestrator(real=("_create_image_bench", "_phase4_create_site")).create_bench()
-
-    assert harness.events.only("new-site") == ["new-site(force=True)"]
 
 
 def test_the_image_paths_app_set_comes_from_the_baked_apps_txt(tmp_path, monkeypatch):
@@ -1869,8 +1860,8 @@ def test_a_kept_image_bench_is_described_instead(tmp_path, monkeypatch):
 
 def test_an_image_bench_only_create_fetches_the_image_but_stops_before_the_site(tmp_path, monkeypatch):
     """Image runtime has no clone or venv to build, but there IS an image to fetch and containers
-    to bring up, so bench-only still runs them. The external-database gate, the site-dir
-    pre-create, phase 4 and phase 6 are all site-scoped and skipped."""
+    to bring up, so bench-only still runs them. The external-database gate, phase 4 and phase 6
+    are all site-scoped and skipped."""
     harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
     transport = _fake_image_transport(monkeypatch)
 
@@ -2051,15 +2042,16 @@ def test_phase_five_preserves_a_stray_key_inside_schema_state_across_the_stamp(t
     assert reloaded.schema_state.last_migration_date != "2020-01-01T00:00:00"
 
 
-def test_phase_six_installs_the_apps_then_migrates(tmp_path):
+def test_phase_six_installs_the_apps_and_never_runs_a_migrate(tmp_path):
+    """Redundant on a fresh site: `install-app` already applies every patch, fixture and
+    after_install hook for the app it just installed, so create no longer replays them through
+    `bench migrate` (see `_phase6_install_apps`'s docstring)."""
     harness = _Harness(_config(tmp_path), tmp_path)
 
-    harness.reraising_orchestrator(real=("_phase6_install_apps", "_run_bench_migrate")).create_bench()
+    harness.reraising_orchestrator(real=("_phase6_install_apps",)).create_bench()
 
-    assert harness.events.only("install_apps_to_site", "container_run") == [
-        "install_apps_to_site",
-        f"container_run(bench --site {SITE} migrate)",
-    ]
+    assert harness.events.only("install_apps_to_site", "container_run") == ["install_apps_to_site"]
+    assert harness.bench.app_manager._container_run.called is False
 
 
 def test_a_failed_app_install_reports_guidance_offers_removal_and_fails(tmp_path):
@@ -2078,62 +2070,6 @@ def test_a_failed_app_install_reports_guidance_offers_removal_and_fails(tmp_path
     assert "dependency conflict" in warned
     assert harness.events.only("remove_bench") == ["remove_bench"]
     orchestrator._handle_creation_failure.assert_not_called()
-
-
-def test_a_failing_migrate_fails_the_create(tmp_path):
-    """The apps ARE installed but the schema is not migrated, so the site does not work. This used
-    to print "Database migrations completed" and exit 0 regardless, handing the operator a bench
-    that looked ready. The warning still names the command to re-run."""
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager._container_run.side_effect = RuntimeError("migrate exploded")
-    orchestrator = harness.orchestrator(real=("_phase6_install_apps", "_run_bench_migrate"))
-
-    with pytest.raises(BenchException):
-        orchestrator.create_bench()
-
-    warned = " ".join(str(call) for call in harness.output.warning.call_args_list)
-    assert "Database migration failed" in warned
-    assert "migrate" in warned
-    printed = " ".join(str(call) for call in harness.output.print.call_args_list)
-    assert "Database migrations completed" not in printed
-
-
-def test_the_migrate_remedy_addresses_the_site_instead_of_naming_it_twice(tmp_path):
-    """This remedy line used the same expression twice in one string, once as the `fm shell`
-    address (the BENCH) and once as the `--site` argument (the SITE), which is the canonical
-    example of the two identities being conflated. Once a bench named `shop` serves
-    `shop.localhost` the old form told the operator to migrate a site that does not exist.
-
-    The address form says both at once, and `fm shell BENCH/SITE` exports FRAPPE_SITE so the bare
-    `bench` command inside targets that site with no second name to keep in step. Nothing asserted
-    this message before, so the old form could be reintroduced silently.
-    """
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager._container_run.side_effect = RuntimeError("migrate exploded")
-    orchestrator = harness.orchestrator(real=("_phase6_install_apps", "_run_bench_migrate"))
-
-    with pytest.raises(BenchException):
-        orchestrator.create_bench()
-
-    warned = " ".join(str(call) for call in harness.output.warning.call_args_list)
-    assert f"fmx shell {SITE}/{SITE} -- bench migrate" in warned
-    # The `--site` flag is what needed a second copy of the name kept in step with the first.
-    assert "--site" not in warned
-
-
-def test_the_migrate_command_is_built_from_the_benchs_own_cli_prefix(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager.bench_cli_cmd = ["/workspace/frappe-bench/env/bin/bench"]
-
-    harness.orchestrator()._run_bench_migrate()
-
-    assert harness.events.only("container_run") == [
-        f"container_run(/workspace/frappe-bench/env/bin/bench --site {SITE} migrate)"
-    ]
-    assert isinstance(
-        harness.bench.app_manager._container_run.call_args.kwargs["on_failure"](),
-        BenchOperationException,
-    )
 
 
 # --------------------------------------------------------------------------- failure handling
@@ -2487,27 +2423,8 @@ def test_starting_a_bench_checks_its_images_then_starts_then_waits_then_saves(tm
     ]
 
 
-def test_force_reaches_the_containers_and_the_workers(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.workers.compose_file_manager.exists.return_value = True
-
-    harness.orchestrator().start_bench(force=True)
-
-    assert harness.events.has("docker_ops_start(services=[],force_recreate=True)") is True
-    assert harness.bench.workers.docker_client.compose.up.call_args.kwargs["force_recreate"] is True
-
-
-def test_the_common_site_config_is_reconfigured_before_anything_starts(tmp_path):
-    """It is what the containers read on boot, so it cannot be written after they are up."""
-    harness = _Harness(_config(tmp_path), tmp_path)
-
-    harness.orchestrator().start_bench(reconfigure_common_site_config=True)
-
-    harness.events.before("sync_common_site_config", "docker_ops_start")
-
-
 def test_admin_tools_are_left_alone_when_they_are_already_running(tmp_path):
-    """Without `force`, a running admin-tools stack is not recreated."""
+    """A running admin-tools stack is not recreated."""
     harness = _Harness(_config(tmp_path), tmp_path)
     harness.bench.admin_tools.compose_file_manager.compose_path.exists.return_value = True
 
@@ -2524,15 +2441,6 @@ def test_admin_tools_that_are_down_get_enabled(tmp_path):
     harness.orchestrator().start_bench()
 
     assert harness.events.has("admin_tools_enable(force_recreate_container=False)") is True
-
-
-def test_force_recreates_admin_tools_even_when_they_are_running(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.admin_tools.compose_file_manager.compose_path.exists.return_value = True
-
-    harness.orchestrator().start_bench(force=True)
-
-    assert harness.events.has("admin_tools_enable(force_recreate_container=True)") is True
 
 
 def test_an_nginx_that_the_admin_tools_took_down_is_brought_back(tmp_path):
@@ -2570,22 +2478,8 @@ def test_no_admin_tools_compose_means_no_nginx_heal_at_all(tmp_path):
     assert harness.bench._is_service_running.called is False
 
 
-def test_supervisor_and_workers_are_reconfigured_only_when_asked(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-
-    harness.orchestrator().start_bench(
-        reconfigure_supervisor=True, reconfigure_workers=True, include_default_workers=True
-    )
-
-    assert harness.bench.supervisor.setup_supervisor.call_args.kwargs == {"force": True}
-    assert harness.bench.sync_workers_compose.call_args.kwargs == {
-        "include_default_workers": True,
-        "include_custom_workers": False,
-    }
-    harness.events.before("wait_for_services", "sync_workers_compose")
-
-
-def test_nothing_is_reconfigured_by_default(tmp_path):
+def test_start_never_reconfigures_supervisor_or_the_workers_compose(tmp_path):
+    """Those are `fmx update`'s job now; `start` only starts what is stopped."""
     harness = _Harness(_config(tmp_path), tmp_path)
 
     harness.orchestrator().start_bench()
@@ -2594,25 +2488,120 @@ def test_nothing_is_reconfigured_by_default(tmp_path):
     assert harness.bench.sync_workers_compose.called is False
 
 
-def test_dev_packages_follow_the_environment_type(tmp_path):
-    """`sync_dev_packages` does not mean install: it means make the bench match its environment."""
-    dev = _Harness(_config(tmp_path / "dev"), tmp_path / "dev")
-    dev.config.environment_type = FMBenchEnvType.dev
-    dev.orchestrator().start_bench(sync_dev_packages=True)
-
-    prod = _Harness(_config(tmp_path / "prod"), tmp_path / "prod")
-    prod.orchestrator().start_bench(sync_dev_packages=True)
-
-    assert dev.events.only("install_dev_packages", "remove_dev_packages") == ["install_dev_packages"]
-    assert prod.events.only("install_dev_packages", "remove_dev_packages") == ["remove_dev_packages"]
-
-
 def test_workers_are_only_started_when_their_compose_exists(tmp_path):
     harness = _Harness(_config(tmp_path), tmp_path)
 
     harness.orchestrator().start_bench()
 
     assert harness.bench.workers.docker_client.compose.up.called is False
+
+
+def test_an_already_running_bench_is_reported_as_state_not_action(tmp_path):
+    """`fmx start` on a running bench must say so, not claim to have started anything."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.running = True
+
+    harness.orchestrator().start_bench()
+
+    harness.output.effect.assert_called_once_with(
+        f"{SITE} is already running: 0 container(s) up", emoji_code=":white_check_mark:"
+    )
+    harness.output.print.assert_not_called()
+
+
+def test_a_stopped_bench_reports_what_came_up(tmp_path):
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.running = False
+
+    harness.orchestrator().start_bench()
+
+    harness.output.effect.assert_not_called()
+    harness.output.print.assert_called_once_with("0 container(s) up: ")
+
+
+def test_a_main_compose_matching_the_record_is_left_alone(tmp_path):
+    """B7: a main compose pinned to a different image than the deploy record must be re-rendered
+    from the record before start brings anything up (same rule as workers' own re-pin) -- here
+    it already matches, so nothing happens."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": IMAGE_TAG}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def test_a_main_compose_pinned_to_a_different_image_is_rerendered_from_the_record_before_start(tmp_path):
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": "ghcr.io/fm/app:stale"}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_called_once_with(IMAGE_TAG, IMAGE_NGINX_TAG)
+    harness.events.before("render_image_compose", "docker_ops_start")
+
+
+def test_a_mismatched_main_compose_is_left_alone_while_parked(tmp_path):
+    """A mid-switch bench is the operator's to resolve (fmx switch --previous / dismiss) -- a
+    plain start must not re-pin the compose out from under them."""
+    config = _config(tmp_path, runtime="image")
+    config.deployments.in_progress = InProgressDeploy(app_image=IMAGE_TAG, started_at="t0", phase="swap")
+    harness = _Harness(config, tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {"frappe": {"image": "ghcr.io/fm/app:stale"}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def test_a_mount_bench_never_reads_or_re_renders_the_compose_from_a_record(tmp_path):
+    """The record comparison is image-mode only: a mount bench has no `deployments.current` to
+    compare against, and `render_image_compose` itself refuses a non-image bench."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.compose_file_manager.get_all_images.assert_not_called()
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def _web_bench(*, up: tuple[str, ...] = ("frappe", "nginx", "socketio")) -> MagicMock:
+    bench = MagicMock()
+    names = {"frappe": "fm-x-frappe", "nginx": "fm-x-nginx", "socketio": "fm-x-socketio"}
+    bench.compose_file_manager.get_container_names.return_value = names
+    bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": service, "Name": name, "State": "running" if service in up else "exited"}
+        for service, name in names.items()
+    ]
+    return bench
+
+
+def test_missing_web_containers_is_empty_when_all_three_are_up():
+    assert missing_web_containers(_web_bench()) == []
+
+
+def test_missing_web_containers_names_a_service_whose_canonical_container_is_not_running():
+    assert missing_web_containers(_web_bench(up=("nginx", "socketio"))) == ["frappe"]
+
+
+def test_missing_web_containers_catches_a_container_running_under_the_wrong_name():
+    """A rolling swap interrupted mid-scale can leave a replica up under docker compose's own
+    auto-generated name instead of the canonical one -- matched by NAME, not service state."""
+    bench = _web_bench()
+    bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": "frappe", "Name": "x_frappe_1", "State": "running"},
+        {"Service": "nginx", "Name": "fm-x-nginx", "State": "running"},
+        {"Service": "socketio", "Name": "fm-x-socketio", "State": "running"},
+    ]
+    assert missing_web_containers(bench) == ["frappe"]
+
+
+def test_missing_web_containers_reports_nothing_when_the_probe_has_no_information():
+    """Empty is "no information", not "everything is missing" -- an uninitialised bench or a
+    probe failure must not be reported as every web container being down."""
+    bench = MagicMock()
+    bench.compose_file_manager.get_container_names.return_value = {}
+    assert missing_web_containers(bench) == []
 
 
 # --------------------------------------------------------------------------- alias domains

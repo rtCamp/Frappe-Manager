@@ -223,7 +223,7 @@ BenchOnlyAllArgument = Annotated[
     str | None,
     typer.Argument(
         metavar="BENCH|all",
-        help="Bench, or 'all' for every bench and the external domains together. Naming a single domain is refused: this reports every certificate the bench holds.",
+        help="Bench, or 'all' for every bench and the external domains together. Required: there is no default bench to fall back on. Naming a single domain is refused: this reports every certificate the bench holds.",
         autocompletion=bench_domain_autocompletion_callback,
         callback=bench_domain_callback,
     ),

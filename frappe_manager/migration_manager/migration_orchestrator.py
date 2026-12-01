@@ -138,7 +138,9 @@ class MigrationOrchestrator:
             DockerException,  # every compose call (pull/up/ps): daemon down, image missing, port clash
             ServicesException,  # base of ServicesNotCreated, raised by entrypoint_checks/create
             ServicesComposeNotExist,  # services dir present but its docker-compose.yml is gone
-            DatabaseServiceException,  # DatabaseServicePasswordNotFound while wiring MariaDBManager
+            DatabaseServiceException,  # DatabaseServicePasswordNotFound wiring MariaDBManager, or
+            # DatabaseServiceStartTimeout from wait_for_database_services() below: a server that
+            # never answers is still "may fail if services are not running" territory, not a bug.
             ComposeFileException,  # services compose is empty or has no services: section
             ComposeServiceNotFound,  # compose file lacks nginx-proxy (init -> ProxyStoragePaths)
             ComposeSecretNotFoundError,  # db_root_password secret entry absent from the compose file
@@ -157,6 +159,10 @@ class MigrationOrchestrator:
                     )
                     services_manager.init()
                     services_manager.entrypoint_checks(start=True)
+                    # entrypoint_checks() itself waits for a stack it starts; a fresh install can
+                    # still report "running" before MariaDB answers a client, so cover it here too
+                    # rather than trust that internal race to fall the same way every time.
+                    services_manager.wait_for_database_services()
                     self.executor.output.effect("Global services started", emoji_code=":white_check_mark:")
                 return
 
@@ -172,6 +178,11 @@ class MigrationOrchestrator:
                         emoji_code=":construction:",
                     )
                     services_manager.start_service()
+                    # Compose marks a recreated mariadb "running" well before it answers a
+                    # client (crash recovery / MARIADB_AUTO_UPGRADE); the very next thing a
+                    # migration does is query it (bench_db_backup's check_db_exists), so wait
+                    # here rather than let that query race the server's own startup.
+                    services_manager.wait_for_database_services()
                     self.executor.output.effect("Global services started", emoji_code=":white_check_mark:")
         except tolerated_service_failures as e:
             self.logger.error(f"Failed to ensure global services are running: {e}\n{capture_and_format_exception()}")

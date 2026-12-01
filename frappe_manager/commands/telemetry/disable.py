@@ -9,6 +9,7 @@ from frappe_manager.commands.arguments import BenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.process_lock import bench_lock
 
 from ._helpers import apply_newrelic, describe_newrelic
 
@@ -19,6 +20,7 @@ from ._helpers import apply_newrelic, describe_newrelic
     detail="The stored license key and your config/newrelic.ini are kept, so enabling again is one command.",
     benchname="mybench",
 )
+@bench_lock(param="benchname", operation="telemetry disable")
 def disable(
     ctx: typer.Context,
     benchname: BenchNameArgument = None,

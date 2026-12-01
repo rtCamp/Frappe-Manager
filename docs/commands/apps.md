@@ -36,6 +36,8 @@ $ fmx apps add BENCH(/SITE|all) APP:REF... [OPTIONS]
 
 * `--github-token TEXT`: GitHub token for a private app repository. Used for this run only; fmx does not store it.
 * `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs before migrating; --no-drain interrupts them instead.  [default: true]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -75,7 +77,7 @@ fmx apps add mybench/all erpnext:version-15 --no-drain
 
 List the apps a bench has recorded, and what is actually on disk.
 
-Recorded apps come from bench_config.toml, with their pinned refs. Installed apps come from sites/apps.txt, which is bind-mounted into every bench -- mount OR image -- so this reads it the same way on both; "installed" is left out, not guessed, only when that file genuinely isn't there.
+Recorded apps come from bench_config.toml, with their pinned refs. Installed apps come from sites/apps.txt, which lives inside the bench's own data directory -- mount OR image -- so this reads it the same way on both; "installed" is left out, not guessed, only when that file genuinely isn't there.
 
 **Usage**:
 

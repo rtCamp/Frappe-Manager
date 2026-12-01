@@ -66,9 +66,9 @@ def code(
     ] = True,
 ):
     """
-    Prepare a bench for VSCode and attach to its running frappe container.
+    Write fmx's VSCode devcontainer config into the bench's container, then launch VSCode and attach to it.
 
-    Preparing is the durable half and always happens: the container carries fmx's devcontainer metadata (extensions, the user VSCode runs as, editor settings), and VSCode applies it however you connect. Needs the bench up; --force-start starts it.
+    Writing is the durable half and always happens: the metadata covers extensions, the user VSCode runs as, and editor settings, and VSCode applies it however you connect. Needs the bench up; --force-start starts it.
 
     Attaching launches VSCode on THIS machine, so it needs the 'code' CLI on PATH. Without it fmx prepares the bench and tells you how to connect from another one -- Remote-SSH to this host, then 'Dev Containers: Attach to Running Container' -- which is the normal way to use a bench on a server. --no-attach asks for that explicitly.
 
