@@ -34,7 +34,6 @@ from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     Deployment,
     Deployments,
-    FMBenchEnvType,
     SiteConfig,
     SwitchConfig,
 )
@@ -2475,27 +2474,8 @@ def test_starting_a_bench_checks_its_images_then_starts_then_waits_then_saves(tm
     ]
 
 
-def test_force_reaches_the_containers_and_the_workers(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.workers.compose_file_manager.exists.return_value = True
-
-    harness.orchestrator().start_bench(force=True)
-
-    assert harness.events.has("docker_ops_start(services=[],force_recreate=True)") is True
-    assert harness.bench.workers.docker_client.compose.up.call_args.kwargs["force_recreate"] is True
-
-
-def test_the_common_site_config_is_reconfigured_before_anything_starts(tmp_path):
-    """It is what the containers read on boot, so it cannot be written after they are up."""
-    harness = _Harness(_config(tmp_path), tmp_path)
-
-    harness.orchestrator().start_bench(reconfigure_common_site_config=True)
-
-    harness.events.before("sync_common_site_config", "docker_ops_start")
-
-
 def test_admin_tools_are_left_alone_when_they_are_already_running(tmp_path):
-    """Without `force`, a running admin-tools stack is not recreated."""
+    """A running admin-tools stack is not recreated."""
     harness = _Harness(_config(tmp_path), tmp_path)
     harness.bench.admin_tools.compose_file_manager.compose_path.exists.return_value = True
 
@@ -2512,15 +2492,6 @@ def test_admin_tools_that_are_down_get_enabled(tmp_path):
     harness.orchestrator().start_bench()
 
     assert harness.events.has("admin_tools_enable(force_recreate_container=False)") is True
-
-
-def test_force_recreates_admin_tools_even_when_they_are_running(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.admin_tools.compose_file_manager.compose_path.exists.return_value = True
-
-    harness.orchestrator().start_bench(force=True)
-
-    assert harness.events.has("admin_tools_enable(force_recreate_container=True)") is True
 
 
 def test_an_nginx_that_the_admin_tools_took_down_is_brought_back(tmp_path):
@@ -2558,22 +2529,8 @@ def test_no_admin_tools_compose_means_no_nginx_heal_at_all(tmp_path):
     assert harness.bench._is_service_running.called is False
 
 
-def test_supervisor_and_workers_are_reconfigured_only_when_asked(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-
-    harness.orchestrator().start_bench(
-        reconfigure_supervisor=True, reconfigure_workers=True, include_default_workers=True
-    )
-
-    assert harness.bench.supervisor.setup_supervisor.call_args.kwargs == {"force": True}
-    assert harness.bench.sync_workers_compose.call_args.kwargs == {
-        "include_default_workers": True,
-        "include_custom_workers": False,
-    }
-    harness.events.before("wait_for_services", "sync_workers_compose")
-
-
-def test_nothing_is_reconfigured_by_default(tmp_path):
+def test_start_never_reconfigures_supervisor_or_the_workers_compose(tmp_path):
+    """Those are `fmx update`'s job now; `start` only starts what is stopped."""
     harness = _Harness(_config(tmp_path), tmp_path)
 
     harness.orchestrator().start_bench()
@@ -2582,25 +2539,35 @@ def test_nothing_is_reconfigured_by_default(tmp_path):
     assert harness.bench.sync_workers_compose.called is False
 
 
-def test_dev_packages_follow_the_environment_type(tmp_path):
-    """`sync_dev_packages` does not mean install: it means make the bench match its environment."""
-    dev = _Harness(_config(tmp_path / "dev"), tmp_path / "dev")
-    dev.config.environment_type = FMBenchEnvType.dev
-    dev.orchestrator().start_bench(sync_dev_packages=True)
-
-    prod = _Harness(_config(tmp_path / "prod"), tmp_path / "prod")
-    prod.orchestrator().start_bench(sync_dev_packages=True)
-
-    assert dev.events.only("install_dev_packages", "remove_dev_packages") == ["install_dev_packages"]
-    assert prod.events.only("install_dev_packages", "remove_dev_packages") == ["remove_dev_packages"]
-
-
 def test_workers_are_only_started_when_their_compose_exists(tmp_path):
     harness = _Harness(_config(tmp_path), tmp_path)
 
     harness.orchestrator().start_bench()
 
     assert harness.bench.workers.docker_client.compose.up.called is False
+
+
+def test_an_already_running_bench_is_reported_as_state_not_action(tmp_path):
+    """`fmx start` on a running bench must say so, not claim to have started anything."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.running = True
+
+    harness.orchestrator().start_bench()
+
+    harness.output.effect.assert_called_once_with(
+        f"{SITE} is already running: 0 container(s) up", emoji_code=":white_check_mark:"
+    )
+    harness.output.print.assert_not_called()
+
+
+def test_a_stopped_bench_reports_what_came_up(tmp_path):
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.running = False
+
+    harness.orchestrator().start_bench()
+
+    harness.output.effect.assert_not_called()
+    harness.output.print.assert_called_once_with("0 container(s) up: ")
 
 
 # --------------------------------------------------------------------------- alias domains

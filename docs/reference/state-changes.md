@@ -55,7 +55,7 @@ fmx regenerates these without asking. Editing them is pointless, and nothing you
 | `services/nginx-proxy/confd/fm-forwarded-trust.conf` | every command | the trusted-proxy set and `[proxy]` |
 | `services/nginx-proxy/confd/fm-real-ip.conf` | `fmx services trusted-proxies` | that command's arguments |
 | `sites/<bench>/configs/nginx/conf/custom/*.conf` | every `fmx start` | the live frontend subnet, bench config |
-| `sites/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx start --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
+| `sites/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
 | `sites/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, the host's trusted-proxy set |
 
 ## What fmx shares with you

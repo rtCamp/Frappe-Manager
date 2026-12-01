@@ -532,43 +532,13 @@ class TestLifecycleSequencing:
         with pytest.raises(RuntimeError, match="boom"):
             harness.bench.create()
 
-    def test_start_forwards_every_switch_by_keyword(self, harness):
+    def test_start_calls_the_orchestrator_with_no_arguments(self, harness):
         # docker_ops is stubbed so any pre-start repair step stays inert; this test is
-        # about which switches reach the orchestrator, nothing else.
-        harness.bench.docker_ops = MagicMock()
-        harness.bench.orchestrator = MagicMock()
-        harness.bench.start(
-            force=True,
-            reconfigure_workers=True,
-            include_default_workers=True,
-            include_custom_workers=True,
-            reconfigure_supervisor=True,
-            reconfigure_common_site_config=True,
-            sync_dev_packages=True,
-        )
-        harness.bench.orchestrator.start_bench.assert_called_once_with(
-            force=True,
-            reconfigure_workers=True,
-            include_default_workers=True,
-            include_custom_workers=True,
-            reconfigure_supervisor=True,
-            reconfigure_common_site_config=True,
-            sync_dev_packages=True,
-        )
-
-    def test_start_defaults_are_all_off(self, harness):
+        # about the call reaching the orchestrator, nothing else -- `start` takes no flags.
         harness.bench.docker_ops = MagicMock()
         harness.bench.orchestrator = MagicMock()
         harness.bench.start()
-        assert harness.bench.orchestrator.start_bench.call_args.kwargs == {
-            "force": False,
-            "reconfigure_workers": False,
-            "include_default_workers": False,
-            "include_custom_workers": False,
-            "reconfigure_supervisor": False,
-            "reconfigure_common_site_config": False,
-            "sync_dev_packages": False,
-        }
+        harness.bench.orchestrator.start_bench.assert_called_once_with()
 
     def test_start_failure_propagates(self, harness):
         harness.bench.docker_ops = MagicMock()
@@ -1958,6 +1928,27 @@ class TestRestarts:
         bench.restart_web_containers_services(use_container_restart=True)
         bench.restart_nginx_service.assert_called_once()
 
+    def test_web_recreate_force_recreates_instead_of_restarting_in_place(self, harness):
+        """`restart --recreate` must REPLACE the containers, not bounce the same ones: a new
+        image pulled under the same tag, or a compose/env change, needs a new container."""
+        bench = harness.bench
+        bench.docker_ops = MagicMock()
+        bench.restart_nginx_service = MagicMock()
+        bench.restart_web_containers_services(recreate=True)
+        bench.docker_client.compose.up.assert_called_once_with(
+            services=["frappe", "socketio"], detach=True, pull="never", force_recreate=True
+        )
+        bench.docker_ops.restart_services.assert_not_called()
+        bench.restart_nginx_service.assert_called_once()
+
+    def test_recreate_takes_priority_over_use_container_restart(self, harness):
+        bench = harness.bench
+        bench.docker_ops = MagicMock()
+        bench.restart_nginx_service = MagicMock()
+        bench.restart_web_containers_services(use_container_restart=True, recreate=True)
+        bench.docker_client.compose.up.assert_called_once()
+        bench.docker_ops.restart_services.assert_not_called()
+
     def test_cycling_supervisor_processes_leaves_nginx_alone(self, harness):
         """The supervisor path never moves a container, so the addresses nginx cached still
         answer; restarting it there would be downtime bought for nothing."""
@@ -2243,7 +2234,7 @@ class TestThinDelegations:
 
         bench.restart_workers_containers_services(use_container_restart=True, force=True)
         bench.worker_coordinator.restart_workers_containers_services.assert_called_once_with(
-            use_container_restart=True, force=True
+            use_container_restart=True, force=True, recreate=False
         )
 
     def test_docker_ops_routes(self, harness):

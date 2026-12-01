@@ -1,9 +1,13 @@
+import json
+import os
+import tempfile
 import time
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from typer._click.core import ParameterSource
 from typer_examples import example
 
 from frappe_manager import EnableDisableOptionsEnum
@@ -18,6 +22,7 @@ from frappe_manager.site_manager.bench_config import (
     SiteConfig,
     WorkersConfig,
 )
+from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
@@ -34,6 +39,7 @@ from frappe_manager.utils.site import host_bench_dir
 _PANEL_BENCH = "Bench Options"
 _PANEL_MOUNT = "Bench Options: Workspace (mount runtime only)"
 _PANEL_REDIS = "Bench Options: External Redis (every site)"
+_PANEL_RECONFIGURE = "Bench Options: Reconfigure (moved here from fmx start)"
 _PANEL_SITE = "Site Options (BENCH alone means its primary site)"
 
 
@@ -68,6 +74,16 @@ _PANEL_SITE = "Site Options (BENCH alone means its primary site)"
     "Rebuild a broken venv at the recorded versions",
     "{benchname} --recreate-python-env",
     detail="No version change: recreates the venv on the bench's recorded Python/Node and reinstalls all apps. The repair verb for a corrupted or half-installed env/.",
+    benchname="mybench",
+)
+@example(
+    "Pick up worker config changes",
+    "{benchname} --reconfigure-workers",
+    benchname="mybench",
+)
+@example(
+    "Sync dev packages after an environment change",
+    "{benchname} --sync-dev-packages",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="update")
@@ -200,6 +216,56 @@ def update(
             rich_help_panel=_PANEL_REDIS,
         ),
     ] = False,
+    reconfigure_supervisor: Annotated[
+        bool,
+        typer.Option(
+            "--reconfigure-supervisor",
+            help="Regenerate the supervisord config, then restart the affected processes after a drain.",
+            show_default=False,
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = False,
+    reconfigure_common_site_config: Annotated[
+        bool,
+        typer.Option(
+            "--reconfigure-common-site-config",
+            help="Rewrite common_site_config.json with fmx's defaults, then restart web.",
+            show_default=False,
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = False,
+    reconfigure_workers: Annotated[
+        bool,
+        typer.Option(
+            "--reconfigure-workers",
+            help="Regenerate the workers compose file from the bench config and recreate the workers, after a drain.",
+            show_default=False,
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = False,
+    include_default_workers: Annotated[
+        bool,
+        typer.Option(
+            help="Include the default workers when regenerating. Needs --reconfigure-workers.",
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = True,
+    include_custom_workers: Annotated[
+        bool,
+        typer.Option(
+            help="Include custom workers when regenerating. Needs --reconfigure-workers.",
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = True,
+    sync_dev_packages: Annotated[
+        bool,
+        typer.Option(
+            "--sync-dev-packages",
+            help="Install dev packages on a dev bench, remove them on a prod one, then restart web/workers.",
+            show_default=False,
+            rich_help_panel=_PANEL_RECONFIGURE,
+        ),
+    ] = False,
     upload_limit: Annotated[
         str | None,
         typer.Option(
@@ -250,11 +316,27 @@ def update(
 
     Most options change the whole bench. --db-ca is the one Site Option below, and a plain fmx update BENCH applies it to the bench's primary site; name the site with fmx update BENCH/SITE when the bench serves more than one. --upload-limit follows the same address: fmx update BENCH sets the bench-wide default, which a site that has set its own survives, and fmx update BENCH/SITE sets only that site's limit, naming the sites a bench-wide change left alone.
 
-    The whole update is decided before any of it is applied, so an invalid flag changes nothing and a value that already matches is reported instead of reapplied. The plan is printed and confirmed before anything is touched; --yes skips the question and --dry-run prints the plan and exits without touching the bench. An update with nothing to do never asks.
+    The whole update is decided before any of it is applied, so an invalid flag changes nothing and a value that already matches is reported instead of reapplied. The plan is printed and confirmed before anything is touched; --yes skips the question and --dry-run prints the plan and exits without touching the bench. An update with nothing to do never asks. --reconfigure-supervisor, --reconfigure-common-site-config, --reconfigure-workers and --sync-dev-packages rewrite config or the workers compose and bounce only what each one touched; 'fmx start' only starts what is stopped and never rewrites or recreates anything.
     """
-    services_manager = ctx.obj["services"]
-
     output = get_global_output_handler()
+
+    # Pure flag guards, before any bench lookup: both worker-scope flags are read only while the
+    # workers compose file is being regenerated, so a request fm cannot act on is refused instead
+    # of accepted and dropped.
+    worker_scope_flags = [
+        f"--{name.replace('_', '-')}"
+        for name in ("include_default_workers", "include_custom_workers")
+        if ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE
+    ]
+    if worker_scope_flags and not reconfigure_workers:
+        output.display_error(
+            f"{' and '.join(worker_scope_flags)} only apply with --reconfigure-workers, which is what "  # noqa: S608 -- not SQL, the heuristic matches the word "update" in the message
+            "regenerates docker-compose.workers.yml; on its own fmx update leaves the worker set exactly "
+            "as it is already configured."
+        )
+        raise typer.Exit(code=2)
+
+    services_manager = ctx.obj["services"]
     check_bench_migration_required(address)
 
     bench = Bench.get_object(address, services_manager, output_handler=output)
@@ -287,6 +369,12 @@ def update(
         no_redis_queue=no_redis_queue,
         no_redis=no_redis,
         abandon_queued=abandon_queued,
+        reconfigure_supervisor=reconfigure_supervisor,
+        reconfigure_common_site_config=reconfigure_common_site_config,
+        reconfigure_workers=reconfigure_workers,
+        workers_include_default_workers=include_default_workers,
+        workers_include_custom_workers=include_custom_workers,
+        sync_dev_packages=sync_dev_packages,
         # Counted from inside the bench container, at PLAN time, so `--dry-run` can say whether a
         # maintenance window is needed before anything is committed to.
         queue_depth=lambda: redis_queue_depth(_current_queue_url(bench), orchestrator.container_command_runner()),
@@ -624,8 +712,71 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
             pin_workers_to_current_deployment(bench.workers)
             bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
 
+    if plan.reconfigure_supervisor:
+        output.change_head("Regenerating supervisord config")
+        bench.supervisor.setup_supervisor(bench.path, force=True)
+        output.effect("Regenerated supervisord config")
+
+    if plan.reconfigure_common_site_config:
+        _apply_common_site_config_reconfigure(bench, output)
+
+    if plan.reconfigure_workers:
+        output.change_head("Regenerating the workers compose")
+        bench.sync_workers_compose(
+            force_recreate=True,
+            include_default_workers=plan.workers_include_default_workers,
+            include_custom_workers=plan.workers_include_custom_workers,
+        )
+
+    if plan.sync_dev_packages:
+        output.change_head("Syncing dev packages")
+        if bench.bench_config.environment_type == FMBenchEnvType.dev:
+            bench.install_dev_packages()
+        else:
+            bench.remove_dev_packages()
+
     if plan.run_runtime_setup:
         _setup_runtime(bench, plan, output)
+    elif plan.restart_web or plan.restart_workers:
+        _apply_pending_restarts(bench, plan, output)
+
+
+def _apply_pending_restarts(bench: Bench, plan: UpdatePlan, output) -> None:
+    """Bounce whichever processes a reconfigure/sync arm asked for, once each -- the lightweight
+    counterpart to `_setup_runtime`'s restart tail, for arms that touch no Python/Node env.
+    """
+    if plan.restart_web:
+        output.change_head("Restarting web services (frappe, socketio)")
+        bench.restart_web_containers_services(use_container_restart=False)
+    if plan.restart_workers:
+        output.change_head("Restarting worker services (schedule, workers)")
+        bench.restart_workers_containers_services(use_container_restart=False)
+
+
+def _apply_common_site_config_reconfigure(bench: Bench, output) -> None:
+    """Rewrite common_site_config.json with fmx's defaults (redis wiring, container prefix,
+    `install_apps`, the web/socketio ports, developer_mode), atomically: a temp file written
+    inside the same `sites/` directory, then `os.replace` onto the real path. The old
+    `open(path, "w")` truncated a file every running container has open; a crash mid-write left
+    that inode corrupt for frappe, socketio, schedule and the workers all at once. B10.
+    """
+    output.change_head("Rewriting common_site_config.json with fmx's defaults")
+    common_bench_config_path = host_bench_dir(bench.path) / "sites" / "common_site_config.json"
+    if not common_bench_config_path.exists():
+        raise BenchException(bench.name, message="common_site_config.json not found.")
+    current = json.loads(common_bench_config_path.read_text())
+    current.update(bench.bench_config.get_commmon_site_config_data())
+    fd, tmp_path_str = tempfile.mkstemp(dir=common_bench_config_path.parent, prefix=".common_site_config.json.")
+    tmp_path = Path(tmp_path_str)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(current, fh)
+        tmp_path.replace(common_bench_config_path)
+    except BaseException:
+        tmp_path.unlink()
+        raise
+    output.effect("Rewrote common_site_config.json")
+
 
 
 def _install_db_ca(bench: Bench, plan: UpdatePlan, output) -> None:

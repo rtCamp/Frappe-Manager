@@ -1968,16 +1968,24 @@ class TestRollback:
             "render_image_compose",
             "_pin_workers",
             "compose_up",
-            "_up_workers",
             "_health_check",
+            "_up_workers",
             "_ensure_nginx",
             "resume_workers",
-            "_exec_frappe",
+            "set_maintenance_mode",
             "_record",
         ]
         orch.docker_ops.render_image_compose.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG)
         orch._pin_workers.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG)
         orch._record.assert_called_once_with(OLD_TAG, "rollback", nginx_image=OLD_NGINX_TAG)
+
+    def test_rollback_does_not_start_workers_before_the_health_gate(self, tmp_path):
+        """Workers come up only once the rolled-back web tier proves itself; bringing them up
+        earlier would resume job processing under a replica that might still be broken."""
+        orch, manager = self._rollback_rig(tmp_path)
+        orch.rollback(OLD_TAG)
+        names = [n for n, _a, _k in manager.mock_calls]
+        assert names.index("_health_check") < names.index("_up_workers")
 
     def test_rollback_never_drains_backs_up_migrates_or_hooks(self, tmp_path):
         orch, _ = self._rollback_rig(tmp_path)
@@ -1990,12 +1998,11 @@ class TestRollback:
     def test_rollback_clears_maintenance_mode_globally(self, tmp_path):
         orch, _ = self._rollback_rig(tmp_path)
         orch.rollback(OLD_TAG)
-        (command,), _ = orch._exec_frappe.call_args
-        assert command.endswith(f"--site {SITE} set-config -g maintenance_mode 0")
+        orch.set_maintenance_mode.assert_called_once_with(0)
 
     def test_a_failing_maintenance_clear_only_warns(self, tmp_path):
         orch, _ = self._rollback_rig(tmp_path)
-        orch._exec_frappe = MagicMock(side_effect=docker_error("gone"))
+        orch.set_maintenance_mode.side_effect = docker_error("gone")
         orch.rollback(OLD_TAG)
         orch._record.assert_called_once_with(OLD_TAG, "rollback", nginx_image=OLD_NGINX_TAG)
         assert any("Could not clear maintenance mode" in str(c.args) for c in orch.output.warning.call_args_list)
@@ -2054,6 +2061,13 @@ class TestRollback:
         orch.resume_workers.assert_not_called()
         orch._ensure_nginx.assert_not_called()
 
+    def test_an_unhealthy_rollback_leaves_the_worker_containers_down(self, tmp_path):
+        """B14: workers only come up after the rolled-back web tier passes its own health
+        check -- a failed gate must not resume job processing under a replica that may be broken."""
+        orch, _ = self._rollback_rig(tmp_path, healthy=False)
+        with pytest.raises(DeployError, match="failed health check"):
+            orch.rollback(OLD_TAG)
+        orch._up_workers.assert_not_called()
 
     def test_a_halted_rollback_says_the_site_is_503_and_how_to_end_it(self, tmp_path):
         """The raise skips the `maintenance_mode 0` below it, so the site serves 503 until someone

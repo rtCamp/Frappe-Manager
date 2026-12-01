@@ -172,6 +172,7 @@ def _kwargs(tmp_path, **over) -> dict:
         "bench_path": tmp_path,
         "bench_config": _config(),
         "services": MagicMock(),
+        "compose_file_manager": MagicMock(),
         "workers": MagicMock(),
         "admin_tools": MagicMock(),
         "certificate_manager": MagicMock(),
@@ -222,8 +223,8 @@ def test_constructor_shares_bench_database_prefix_and_output_default(tmp_path):
     """The twin of BenchDatabase.__init__: same first four positional facts, same
     ``output_handler or RichOutputHandler()`` default.
 
-    Differences (BenchInfo only): workers, admin_tools, certificate_manager, five injected
-    callables and an optional docker_client; BenchDatabase instead takes a single
+    Differences (BenchInfo only): workers, admin_tools, certificate_manager, a compose_file_manager,
+    five injected callables and an optional docker_client; BenchDatabase instead takes a single
     ``set_common_bench_config_fn``.
     """
     info = _info(tmp_path, output_handler=None)
@@ -452,6 +453,7 @@ def _displayable(tmp_path, *, site_config=None, apps=None, **over):
     site_dir.mkdir(exist_ok=True)
     (site_dir / "site_config.json").write_text(json.dumps(site_config or {}))
     info = _info(tmp_path, **over)
+    info.compose_file_manager.get_container_names.return_value = {}
     info.workers.compose_file_manager.get_container_names.return_value = {}
     info.workers.docker_client.compose.get_all_services_status.return_value = []
     info.admin_tools.compose_file_manager.exists.return_value = False
@@ -840,6 +842,41 @@ def test_display_info_headline_active_flag_comes_from_is_running(tmp_path, card_
     assert card.active is False
     assert "unless-stopped" in card.meta
     assert "mount" in card.meta
+
+
+
+def test_display_info_headline_gains_the_leftovers_token_and_section(tmp_path, monkeypatch, card_spy):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(
+        bench_info,
+        "check_leftovers",
+        lambda info, lock_held_by_caller=False: BenchLeftovers(
+            jobs_paused=True, maintenance_on=True, mismatched={"workers": ["long-worker"]}
+        ),
+    )
+    info = _displayable(tmp_path)
+    info.display_info()
+
+    (card,) = card_spy.made
+    assert "· leftovers" in card.meta
+    assert card.facts["jobs"] == "paused, no command running"
+    assert card.facts["maintenance"] == "on (Frappe flag)"
+    assert card.facts["containers"] == "1 do not match their compose file (worker image)"
+
+
+def test_display_info_has_no_leftovers_section_on_a_clean_bench(tmp_path, monkeypatch, card_spy):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
+    info = _displayable(tmp_path)
+    info.display_info()
+
+    (card,) = card_spy.made
+    assert "leftovers" not in card.meta
+    assert "leftovers" not in card.sections
 
 
 # =========================================================================== transport: presence

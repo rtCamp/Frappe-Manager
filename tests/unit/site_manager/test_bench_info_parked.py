@@ -296,3 +296,84 @@ def test_list_benches_view_headline_has_no_parked_token_when_clean(tmp_path, mon
         (card,) = service.list_benches_view()
 
     assert "parked" not in card.meta
+
+
+def test_list_benches_data_marks_a_bench_with_leftovers(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    path = _bench_dir(tmp_path, "a.localhost")
+    bench = _listable_bench(path, "a.localhost")
+    monkeypatch.setattr(
+        "frappe_manager.site_manager.bench_service.check_leftovers",
+        lambda b: BenchLeftovers(jobs_paused=True),
+    )
+    with patch.object(BenchService, "get_bench", return_value=bench):
+        (row,) = _service(tmp_path).list_benches_data()
+
+    assert row["leftovers"] is True
+
+
+def test_list_benches_data_leftovers_is_false_on_a_clean_bench(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    path = _bench_dir(tmp_path, "a.localhost")
+    bench = _listable_bench(path, "a.localhost")
+    monkeypatch.setattr(
+        "frappe_manager.site_manager.bench_service.check_leftovers", lambda b: BenchLeftovers()
+    )
+    with patch.object(BenchService, "get_bench", return_value=bench):
+        (row,) = _service(tmp_path).list_benches_data()
+
+    assert row["leftovers"] is False
+
+
+def test_list_benches_view_headline_gains_the_leftovers_token(tmp_path, monkeypatch, card_spy):
+    monkeypatch.setattr(railcard, "cards", lambda items: items)
+    service = _service(tmp_path)
+    row = {
+        "name": "a.localhost",
+        "error": None,
+        "sites": [SITE],
+        "status": "active",
+        "runtime": "image",
+        "environment": "prod",
+        "restart_policy": "no",
+        "apps": ["frappe"],
+        "deployed_image": "app:v2",
+        "base_image": None,
+        "apps_from": None,
+        "alias_domains": [],
+        "path": "/benches/a.localhost",
+        "parked": False,
+        "leftovers": True,
+    }
+    with patch.object(BenchService, "list_benches_data", return_value=[row]):
+        (card,) = service.list_benches_view()
+
+    assert "· leftovers" in card.meta
+
+
+def test_list_benches_view_headline_has_no_leftovers_token_when_clean(tmp_path, monkeypatch, card_spy):
+    monkeypatch.setattr(railcard, "cards", lambda items: items)
+    service = _service(tmp_path)
+    row = {
+        "name": "a.localhost",
+        "error": None,
+        "sites": [SITE],
+        "status": "active",
+        "runtime": "image",
+        "environment": "prod",
+        "restart_policy": "no",
+        "apps": ["frappe"],
+        "deployed_image": "app:v2",
+        "base_image": None,
+        "apps_from": None,
+        "alias_domains": [],
+        "path": "/benches/a.localhost",
+        "parked": False,
+        "leftovers": False,
+    }
+    with patch.object(BenchService, "list_benches_data", return_value=[row]):
+        (card,) = service.list_benches_view()
+
+    assert "leftovers" not in card.meta

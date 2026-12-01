@@ -102,7 +102,7 @@ fmx validates the `workers` key before it reaches the supervisor template, so a 
 - `default`, `short`, `long` and `schedule` are reserved: they would collide with the built-in programs;
 - `timeout` and `background_workers` must be at least 1, and no other key is accepted inside an entry.
 
-Adding or removing a queue changes the set of containers, so it needs a regeneration pass: `fmx start mybench --reconfigure-workers`. Removed queues have their container stopped and their supervisor conf deleted.
+Adding or removing a queue changes the set of containers, so it needs a regeneration pass: `fmx update mybench --reconfigure-workers`. Removed queues have their container stopped and their supervisor conf deleted.
 
 **See also:** [Frappe Framework: Background Jobs](https://frappeframework.com/docs/user/en/python-api/background-jobs)
 
@@ -174,8 +174,7 @@ The `background_workers` setting in `common_site_config.json` (defaults to `1`) 
 
 ```bash
 fmx shell mybench -c "bench set-config -g background_workers 2"
-fmx start mybench --reconfigure-workers               # regenerate the supervisor confs from the new value
-fmx restart mybench --workers --no-web --recreate    # supervisord re-reads them on container start
+fmx update mybench --reconfigure-workers --yes   # regenerates the supervisor confs from the new value and recreates the workers
 ```
 
 A plain `fmx restart` is not enough on its own: it restarts the supervisor programs inside the running containers, and supervisord keeps the process count it booted with.

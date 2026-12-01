@@ -521,6 +521,27 @@ class DockerComposeWrapper:
 
         return result.stdout.decode()
 
+    def config_hash(self, services: list[str] | None = None) -> dict[str, str]:
+        """``{service: hash}`` docker compose would assign right now -- the same hash it writes
+        into a container's ``com.docker.compose.config-hash`` label at creation time (image, env,
+        volumes, labels, whatever the file says), so comparing the two spots a drifted container
+        without creating, recreating, or otherwise touching a single one. Empty on any failure,
+        never raises: a drift probe must degrade to "nothing to compare" rather than break a caller.
+        """
+        hash_arg = ",".join(services) if services else "*"
+        try:
+            result = run([*self.docker_compose_cmd, "config", "--hash", hash_arg], capture_output=True, check=False)  # noqa: S603
+        except Exception:
+            return {}
+        if result.returncode != 0:
+            return {}
+        hashes: dict[str, str] = {}
+        for line in result.stdout.decode(errors="replace").splitlines():
+            name, _, value = line.strip().partition(" ")
+            if name and value:
+                hashes[name] = value
+        return hashes
+
     @overload
     def pull(
         self,

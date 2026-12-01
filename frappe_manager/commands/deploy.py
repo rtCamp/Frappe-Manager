@@ -6,7 +6,7 @@ from typer_examples import example
 
 from frappe_manager.commands.arguments import RequiredBenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler
-from frappe_manager.site_manager.bench_config import BenchRuntime
+from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import ImageRef
@@ -112,6 +112,62 @@ def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     return current.backups, None
 
 
+def _effective_migrate(bench: Bench, migrate: bool | None) -> bool:
+    """Whether this switch will actually run bench migrate: an explicit --migrate/--no-migrate
+    wins, otherwise the bench's own [switch].migrate default applies."""
+    if migrate is not None:
+        return migrate
+    switch_config = bench.bench_config.switch or SwitchConfig()
+    return switch_config.migrate
+
+
+def _is_backward_migrate(state, target: str | None, migrate: bool) -> bool:
+    """True when ``target`` is the image this bench already migrated away FROM and this switch
+    migrates: running IMAGE's older code would sync the schema from ITS definitions, reverting
+    type/index changes and deleting doctypes it never knew about. Keyed off the deploy record
+    (``previous`` + ``current.migrate_status``), not the ``--previous`` flag itself, so an
+    explicit older image and a parked go-back that still migrates are caught the same way."""
+    return bool(
+        migrate
+        and state
+        and state.previous
+        and state.current
+        and target == state.previous.app_image
+        and state.current.migrate_status == "migrated"
+    )
+
+
+def _warn_backward_migrate(output, bench: Bench, state, target: str) -> None:
+    """Warn and ask before a backward migrate; declining or no terminal to ask on refuses.
+
+    Asks rather than refuses outright (AGENTS.md flag law): the operator may have good reason
+    to act, so the decision is theirs, named by its own flag (--allow-backward-migrate, not
+    --yes, which only ever answers --restore-db).
+    """
+    newer_image = state.current.app_image
+    sites = ", ".join(f"{site} (migrated by {newer_image})" for site in bench.bench_config.site_names)
+    backups = state.current.backups or {}
+    backup_dir = str(Path(next(iter(backups.values()))).parent) if backups else "none recorded"
+    output.warning(f"This bench's schema is ahead of {target}.")
+    output.print(
+        "  A migration with older code does not undo anything. Frappe has no "
+        f"direction check: it will sync the schema from {target}'s own definitions, reverting "
+        f"type and index changes, and will DELETE doctypes that {target} does not know about",
+        emoji_code="",
+    )
+    output.print(f"  Sites affected: {sites}", emoji_code="")
+    output.print(f"  Backups taken before that migration: {backup_dir}", emoji_code="")
+    choice = output.prompt_ask(
+        prompt="Proceed with the migration? (default: no)",
+        choices=["yes", "no"],
+        default="no",
+        required_flag="--allow-backward-migrate",
+    )
+    if choice != "yes":
+        output.print("Aborted; nothing touched", emoji_code="")
+        raise typer.Exit(1)
+
+
 @example(
     "Switch to an image you baked",
     "{benchname} local/mybench:20260721-abc123",
@@ -139,6 +195,12 @@ def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     "Roll back code and database unattended",
     "{benchname} --previous --restore-db --yes",
     detail="Without --yes fmx asks you to type the schema name, and refuses when there is no terminal to ask on.",
+    benchname="mybench",
+)
+@example(
+    "Finish a parked switch that must migrate with older code",
+    "{benchname} --previous --migrate --allow-backward-migrate",
+    detail="fmx warns and asks first either way; this answers that question up front for an unattended run.",
     benchname="mybench",
 )
 @example(
@@ -178,6 +240,13 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    allow_backward_migrate: Annotated[
+        bool,
+        typer.Option(
+            "--allow-backward-migrate",
+            help="Accept a migrate that reverts the schema and deletes doctypes the target image does not define, past fmx's warning. A decision about what happens, so it is its own flag, never --yes.",
+        ),
+    ] = False,
     restore_db: Annotated[
         bool,
         typer.Option(
@@ -285,6 +354,9 @@ def switch(
     if previous and migrate is None:
         migrate = False
         output.effect("Rollback: migrate disabled for this run (override with --migrate)", changed=False)
+
+    if _is_backward_migrate(state, target, _effective_migrate(bench, migrate)) and not allow_backward_migrate:
+        _warn_backward_migrate(output, bench, state, target)
 
     dumps: dict[str, Path] = {}
     if restore_db:
