@@ -208,7 +208,9 @@ class BenchAppManager:
 
             try:
                 check_current_version_cmd = f"{BENCH_PYTHON} --version"
-                result = self._container_capture(check_current_version_cmd, use_run=use_run)
+                # 127 (env/bin/python not found yet) is the ordinary answer here: this asks
+                # whether a venv already exists, before deciding whether to build one.
+                result = self._container_capture(check_current_version_cmd, use_run=use_run, expected_failure=True)
 
                 if result and result.exit_code == 0:
                     import re
@@ -884,7 +886,9 @@ fi
             return {}
         return {"MYSQL_HOME": db_tls.site_mysql_home(self.bench_name)}
 
-    def _container_capture(self, command: str, use_run: bool) -> SubprocessOutput | None:
+    def _container_capture(
+        self, command: str, use_run: bool, expected_failure: bool = False
+    ) -> SubprocessOutput | None:
         """Run ``command`` in the container and hand back its captured output.
 
         The runtime-version and inventory checks all want the same thing: the
@@ -892,7 +896,9 @@ fi
         -- each caller either inspects ``exit_code`` or sits inside its own
         ``try``.
         """
-        return self._container_run(command, capture_output=True, use_run=use_run)
+        return self._container_run(
+            command, capture_output=True, use_run=use_run, expected_failure=expected_failure
+        )
 
     def _container_run(
         self,
@@ -904,6 +910,7 @@ fi
         service: str = "frappe",
         use_run: bool = False,
         env: dict[str, str] | None = None,
+        expected_failure: bool = False,
     ) -> SubprocessOutput | None:
         """
         Execute a command inside the bench container.
@@ -919,6 +926,8 @@ fi
             workdir: Working directory (default: /workspace/frappe-bench)
             service: Docker service name (default: frappe)
             use_run: If True, use 'docker compose run --rm' instead of 'exec' (default: False)
+            expected_failure: A non-zero exit here is a routine answer (a probe), not a fault;
+                forwarded so the event stream doesn't read it as one.
             env: Extra environment for this one exec, merged over the site's own
                 ``MYSQL_HOME`` (which is added automatically for an external
                 database). Never pass a secret: an ``--env`` value shows up in
@@ -957,6 +966,7 @@ fi
                     "rm": True,
                     "entrypoint": "/exec-entrypoint.sh",
                     "env": env_options,
+                    "expected_failure": expected_failure,
                 }
             else:
                 transport = self.docker_client.compose.exec
@@ -966,6 +976,7 @@ fi
                     "user": user,
                     "workdir": workdir,
                     "env": env_options,
+                    "expected_failure": expected_failure,
                 }
 
             if capture_output:
