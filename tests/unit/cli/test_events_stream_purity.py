@@ -12,6 +12,7 @@ import pytest
 import typer
 
 from frappe_manager import main as main_module
+from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.output_manager.sink_handler import SinkOutputHandler
 from frappe_manager.output_manager.sinks import EventSink
 
@@ -164,6 +165,16 @@ class TestTheErrorEvent:
         event = json.loads(buffer.getvalue().splitlines()[-1])
         assert event["event"] == "result"
         assert event["data"] == {"bench": "mybench"}
+
+    def test_no_envelope_is_printed_into_the_stream(self, monkeypatch, capsys):
+        """A command's `--json` makes the handler want structured data, and under `--events json`
+        that used to print the ten-line envelope into the middle of a JSONL stream."""
+        monkeypatch.setattr("sys.argv", ["fmx", "--events", "json", "restart", "mybench", "--json"])
+        handler = SinkOutputHandler(terminal=RichOutputHandler())
+        handler.set_json_results()
+
+        assert main_module._emit_json_error(RuntimeError("boom"), handler) is False
+        assert capsys.readouterr().out == ""
 
     def test_fms_own_failure_carries_its_recovery_onto_the_stream(self, monkeypatch, stream):
         """It carried only the reason, so one failure was actionable as a `--json` result and a

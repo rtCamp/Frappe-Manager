@@ -440,6 +440,6 @@ def restart(
 
         if output.wants_structured_data:
             targets = _restart_targets(
-                bench, web=web, workers=workers, redis=redis, nginx=nginx, use_container_restart=use_container_restart
+                bench, web=web, workers=workers, redis=redis, nginx=nginx, use_container_restart=recreate
             )
             output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})

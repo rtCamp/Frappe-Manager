@@ -422,7 +422,11 @@ def _emit_json_error(error: Exception, output, exit_code: int | None = None) -> 
     if exit_code is None:
         exit_code = getattr(error, "exit_code", 1)
     try:
-        if not getattr(output, "wants_structured_data", False):
+        # The stream owns stdout when `--events json` is on, and a command's own `--json` now
+        # answers there as a `result` event -- so a pretty envelope printed here would put a
+        # ten-line document in the middle of a JSONL stream. The failure travels as an `error`
+        # event instead; the caller that asked for events already gets the same facts.
+        if _argv_streams_events() or not getattr(output, "wants_structured_data", False):
             return False
 
         import json
