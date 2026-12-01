@@ -272,7 +272,12 @@ expect_container_running() {
 
 # Benches registered here are deleted when the case ends, pass or fail, so one broken case
 # does not poison every later one.
-cleanup_bench() { CASE_CLEANUP+=("$1"); }
+# The ledger survives a killed run, which CASE_CLEANUP does not: `lane.sh release` reads it,
+# so a bench whose name carries no lane prefix is still deleted with the lane that made it.
+cleanup_bench() {
+    CASE_CLEANUP+=("$1")
+    [[ -n "${E2E_RUN_DIR:-}" ]] && printf '%s\n' "$1" >>"$E2E_RUN_DIR/benches"
+}
 
 _run_cleanup() {
     local b root
