@@ -1,6 +1,8 @@
 # `fmx update`
 
-Change a bench's settings.
+Change a bench's runtime, networking and site settings, showing the plan before it applies.
+
+The settings it owns: environment, developer mode, restart policy, Python and Node version, upload limit, database CA, and the redis endpoints.
 
 Not bench update: app code ships with fmx bake then fmx switch. Apps are managed with fmx apps add, alias domains with fmx domain, admin tools with fmx tools, APM with fmx telemetry.
 

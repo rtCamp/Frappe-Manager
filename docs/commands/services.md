@@ -10,7 +10,7 @@ $ fmx services COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx services info`](#fmx-services-info) | Show the global services' card: live container state, the root database credentials, the ports the proxy publishes on and which proxies in front of it are trusted. |
+| [`fmx services info`](#fmx-services-info) | Show the status card for the global services every bench shares. |
 | [`fmx services migrate`](#fmx-services-migrate) | Bring fmx's global services & configuration up to the current version. |
 | [`fmx services start`](#fmx-services-start) | Start the global services shared by every bench. |
 | [`fmx services stop`](#fmx-services-stop) | Stop the global services shared by every bench. |
@@ -22,9 +22,9 @@ $ fmx services COMMAND [ARGS]...
 
 ## `fmx services info`
 
-Show the global services' card: live container state, the root database credentials, the ports the proxy publishes on and which proxies in front of it are trusted.
+Show the status card for the global services every bench shares.
 
-The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
+The card shows live container state, the root database credentials, the ports the proxy publishes on, and which proxies in front of it are trusted. The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
 
 **Usage**:
 

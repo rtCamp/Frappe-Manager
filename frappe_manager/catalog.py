@@ -14,7 +14,12 @@ Parameter = Any
 
 
 def _summary(command: Command) -> str:
-    return (command.help or "").strip().split("\n", 1)[0]
+    """The first SENTENCE, not the first line: typer paragraphs are one source line each, so a
+    command that states a precondition in its opening paragraph put 374 characters into an index
+    whose whole point is being cheap to read."""
+    first = (command.help or "").strip().partition("\n")[0]
+    head, stop, _ = first.partition(". ")
+    return f"{head}." if stop else first
 
 
 # The commands that only REPORT, named one by one. Derived from the last word, `shell`, `compose`
