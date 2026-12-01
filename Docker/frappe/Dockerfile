@@ -113,9 +113,9 @@ RUN ARCH="$(uname -m)" && \
 
 FROM base AS tooling
 
-ARG FNM_VERSION='1.38.1'
-ARG DEFAULT_PYTHON_VERSION='3.14.2'
-ARG DEFAULT_NODE_VERSION='24.22.1'
+ARG FNM_VERSION='1.39.0'
+ARG DEFAULT_PYTHON_VERSION='3.14.10'
+ARG DEFAULT_NODE_VERSION='24.23.0'
 SHELL ["/bin/bash", "-c"]
 
 ENV FNM_VERSION=${FNM_VERSION}
@@ -171,9 +171,15 @@ COPY --chown=frappe:frappe ./fmx /opt/user/fmx
 # --python /usr/bin/python3, never a version: a version the base lacks makes uv download its own
 # interpreter into /root, which the bench user cannot enter, and both tools then die "permission
 # denied" under supervisor forever.
+# fmx is installed from its OWN uv.lock, not from a fresh resolve: `uv tool install` alone would
+# pick whatever is newest on the day of the build, so two builds of the same commit could ship
+# different rq majors and the version `just test-fmx` exercises would be neither of them.
 RUN uv tool install --python /usr/bin/python3 frappe-bench \
-    && uv tool install --python /usr/bin/python3 --from /opt/user/fmx fmx \
-    && rm -rf /opt/user/fmx \
+    && uv export --frozen --no-dev --no-emit-project --no-hashes \
+        --project /opt/user/fmx -o /tmp/fmx-requirements.txt \
+    && uv tool install --python /usr/bin/python3 --with-requirements /tmp/fmx-requirements.txt \
+        --from /opt/user/fmx fmx \
+    && rm -rf /opt/user/fmx /tmp/fmx-requirements.txt \
     && chmod -R 755 /opt/uv-tools
 
 RUN mkdir -p /opt/user/.bin

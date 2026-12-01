@@ -22,6 +22,13 @@ updates:
     directory: "/frappe_manager/templates"
     schedule:
       interval: "monthly"
+    # Adminer 6's own bundled redis driver declares an attach() incompatible with its core, so
+    # both redis login cards die with a PHP fatal error while the site-database card still works.
+    # Measured on 6.3.1. Nothing in fm's login plugin can work around it; stay on 5 until
+    # upstream fixes plugins/drivers/redis.php.
+    ignore:
+      - dependency-name: "adminer"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
