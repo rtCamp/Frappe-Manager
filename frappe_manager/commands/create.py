@@ -20,6 +20,7 @@ from frappe_manager import (
     STABLE_APP_BRANCH_MAPPING_LIST,
     EnableDisableOptionsEnum,
 )
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.auth._helpers import read_password_from_stdin
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler, spinner
@@ -981,6 +982,8 @@ def create(
             show_default=False,
         ),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
     github_token: Annotated[
         str | None,
         typer.Option(
@@ -1335,6 +1338,9 @@ def create(
     # way to give a bench a first site that is not its own name.
     sitename = (ctx.obj.get("first_site") if ctx.obj else None) or validate_sitename(address)
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, verbose=verbose, output_handler=output)
     bench_config_path = bench_service.benches_directory / address / CLI_BENCH_CONFIG_FILE_NAME
 
@@ -1536,6 +1542,8 @@ def create(
         _print_resolved_config(output, address, bench_config)
         return
 
+    # The create path already ends by showing the bench's info card, which under `--json` is the
+    # same document `fmx info --json` returns; printing it again here duplicated it.
     with spinner(output, "Creating bench"):
         bench_service.create_bench(
             address,

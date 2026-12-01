@@ -38,7 +38,9 @@ SITE_PREFIX = "Site Options"
 # `--dry-run` joins them because the panels answer "which part of BENCH/SITE does this value land
 # on", and a mode that writes nothing lands on neither. `--yes` is the same shape from the other
 # side: it answers whether the plan is applied at all, not where any value goes.
-UNSCOPED = {"bench_only", "remove_on_failure", "dry_run", "yes", "help"}
+# `--json`/`--fields` join them for the same reason as `--dry-run`: they choose how the answer is
+# printed, so they land on neither half of BENCH/SITE.
+UNSCOPED = {"bench_only", "remove_on_failure", "dry_run", "yes", "help", "json_result", "fields"}
 
 # `fm create` and `fm update` are the only address commands with enough options for panels to beat
 # one list: the other eight have between one and eight, where splitting is noise. Asserted below so

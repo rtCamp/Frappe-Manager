@@ -311,8 +311,12 @@ class RichOutputHandler(OutputHandler):
                     if any(f in line.lower() for f in filters):
                         continue
 
+                    # A child's stdout is fm's stdout for a person watching a build, and never
+                    # under `--json`, where stdout carries one document. Measured on a real
+                    # `fmx create --json`: 640 lines of yarn and esbuild in front of the result.
                     if source == "stdout" and stdout:
-                        self._emit(self.stdout, f"{log_prefix} {line.rstrip()}")
+                        console = self.stderr if self.wants_structured_data else self.stdout
+                        self._emit(console, f"{log_prefix} {line.rstrip()}")
                     elif source == "stderr" and stderr:
                         self._emit(self.stderr, f"{log_prefix} {line.rstrip()}")
 
@@ -547,7 +551,11 @@ class RichOutputHandler(OutputHandler):
         # The child's own stream split is preserved: its stdout is fm's stdout, its stderr is
         # fm's stderr. Same no-markup, no-highlight, no-wrap rendering as data_raw -- this text
         # belongs to another program and fm must not reinterpret it.
-        console = self.stdout if stream == "stdout" else self.stderr
+        #
+        # Under `--json` there is no split worth preserving: stdout carries one document, and a
+        # child's chatter in front of it is not JSON. Measured on `fmx create --json`, whose
+        # result arrived behind 640 lines of yarn and esbuild output.
+        console = self.stderr if self.wants_structured_data or stream != "stdout" else self.stdout
         self._emit(console, text, markup=False, highlight=False, soft_wrap=True)
 
     def _print_data_impl(self, data: Any, **kwargs) -> None:
