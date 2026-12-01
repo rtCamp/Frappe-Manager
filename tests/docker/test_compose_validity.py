@@ -1,8 +1,10 @@
 """Whether the compose fm writes for a bench is actually valid to Docker, and whether the
-bind sources it names exist on the host before `compose up` can turn a missing one into a
-root-owned DIRECTORY (`sites/apps.txt`, `sites/common_site_config.json` are meant to be
-FILES). The unit suite replaces every docker call with a stand-in and has never asked Docker
-either question.
+bind sources it names exist on the host, as the right TYPE, before `compose up` can turn a
+missing one into a root-owned directory of the wrong shape. Image mode binds the whole
+`sites/` tree as ONE directory (never a file per config), because Frappe's atomic config write
+(temp file + `os.replace`) swaps the inode under `common_site_config.json`/`apps.txt`, which a
+single-FILE bind cannot survive. The unit suite replaces every docker call with a stand-in and
+has never asked Docker either question.
 """
 
 import contextlib
@@ -127,34 +129,42 @@ def test_external_database_and_redis_compose_is_valid_to_docker(tmp_path, docker
     assert result.returncode == 0, f"{compose_path}: {result.stderr}"
 
 
-def test_image_runtime_binds_match_data_binds_and_file_sources_predate_compose_up(
-    tmp_path, docker_client, fixture_image
-):
-    """Image-mode binds are exactly `compose_shape.data_binds()`'s sources, and the two FILE
-    sources (`sites/apps.txt`, `sites/common_site_config.json`) already exist as files -- never
-    directories -- before anything could bring the stack up and have Docker default them to one."""
+def test_image_runtime_binds_the_whole_sites_dir_and_the_symlink_is_idempotent(tmp_path, docker_client, fixture_image):
+    """Image-mode binds are exactly `compose_shape.data_binds()`'s sources: ONE directory bind for
+    `sites/`, never a file-per-config or directory-per-site bind. `sites/` is pre-created as a
+    directory (never a file) before anything could bring the stack up, and its `assets` symlink
+    (resolving to the image's baked assets at `/workspace/frappe-bench/assets`, outside `sites/`)
+    survives a second, re-seeding `create_compose_dirs` call unchanged.
+    """
     sites = ["a.localhost", "b.localhost"]
     config = _config(tmp_path, sites=sites, runtime=BenchRuntime.image, image=fixture_image, nginx_image=fixture_image)
     compose_path, ops = _write_compose(tmp_path, config, docker_client)
     with contextlib.suppress(Exception):
         # `_seed_nginx_conf` copies `/etc/nginx` out of the nginx image; `fixture_image` is a bare
-        # bash image with no such path. Irrelevant here: the binds/file-precreation steps under
-        # test run and complete BEFORE that unrelated copy is attempted.
+        # bash image with no such path. Irrelevant here: the binds/dir-precreation/symlink steps
+        # under test run and complete BEFORE that unrelated copy is attempted.
         ops.create_compose_dirs()
+        ops.create_compose_dirs()  # re-seed path (e.g. `fm start`): must not fail or move the symlink
 
     cfm = ComposeFile(compose_path)
     raw_volumes = cfm.yml["services"]["frappe"]["volumes"]
     declared_sources = {v.split(":")[0] for v in raw_volumes if v.startswith("./")}
-    expected_sources = {b.host for b in data_binds(sites)}
+    expected_sources = {b.host for b in data_binds()}
     assert declared_sources == expected_sources
 
     bench_dir = tmp_path / "workspace" / "frappe-bench"
-    assert (bench_dir / "sites" / "apps.txt").is_file()
-    assert (bench_dir / "sites" / "common_site_config.json").is_file()
+    sites_dir = bench_dir / "sites"
+    assert sites_dir.is_dir()
+    assert not sites_dir.is_file()
 
-    # The generic Docker fact the two files above are dodging: a bind source that does not
-    # pre-exist is created as a root-owned DIRECTORY, not a file, once a container starts with
-    # it mounted.
+    assets = sites_dir / "assets"
+    assert assets.is_symlink()
+    assert assets.readlink() == Path("/workspace/frappe-bench/assets")
+
+    # The generic Docker fact a whole-directory bind sidesteps: a bind source that does not
+    # pre-exist is created as a root-owned DIRECTORY once a container starts with it mounted --
+    # harmless for `sites/`, which is SUPPOSED to be a directory, unlike the single-file binds
+    # this design replaced.
     missing = tmp_path / "never-created"
     subprocess.run(  # noqa: S603
         ["docker", "run", "--rm", "-v", f"{missing}:{missing}", fixture_image, "true"],  # noqa: S607

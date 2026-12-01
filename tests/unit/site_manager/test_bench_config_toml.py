@@ -885,6 +885,25 @@ class TestNoWarningReachesTheTerminalDuringShellCompletion:
         assert captured.out == ""
         assert captured.err == ""
 
+    def test_import_from_toml_is_silent_under_the_fmx_complete_var_too(self, tmp_path, monkeypatch, capsys):
+        """Invoked as `fmx` (the current name), click sets `_FMX_COMPLETE`, not `_FM_COMPLETE`;
+        the guard must honour whichever one the actual invocation set."""
+        from frappe_manager.output_manager import set_global_output_handler
+        from frappe_manager.output_manager.rich_output import RichOutputHandler
+
+        monkeypatch.setenv("_FMX_COMPLETE", "zsh_complete")
+
+        set_global_output_handler(RichOutputHandler())
+        try:
+            bc = _import(tmp_path, _BASE + "typoed_kee = true\n")
+        finally:
+            set_global_output_handler(None)
+
+        assert bc.name == "dev.localhost"
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+
     def test_the_real_completion_callback_stays_silent_too(self, tmp_path, monkeypatch, capsys):
         """Drives the actual function click/typer call for `fm auth BENCH/<TAB>`
         (`bench_site_autocompletion_callback`), which loads the bench's config on the way to

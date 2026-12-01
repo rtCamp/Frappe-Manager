@@ -116,6 +116,9 @@ case_B2() {
     assets="$(_b_workspace e2eb2)/sites/assets"
     expect_dir "$assets"
     [[ -n "$(find "$assets" -type f -print -quit 2>/dev/null)" ]] || fail "sites/assets has no built files"
+    # Guards the image-bench cutover: only an image bench's sites/assets is the new symlink
+    # (into /workspace/frappe-bench/assets); a mount bench must still get a real built directory.
+    [[ ! -L "$assets" ]] || fail "mount bench sites/assets must be a real directory, not a symlink"
 }
 
 describe B3 "mount + fmx postgres + dev: postgres starts on demand, info names the engine"
@@ -247,12 +250,23 @@ case_B8() {
     expect_out 'Found [0-9]+ app\(s\)'
     expect_http e2eb8.localhost 200
 
-    # The reported bug (notes/e2e-matrix.md section 1): this must be a regular FILE, never a
-    # directory Docker created because the bind source was missing.
+    # The reported bug (notes/e2e-matrix.md section 1): this must be a regular FILE. Under the
+    # whole-dir sites/ bind apps.txt is no longer a bind target of its own, so the original
+    # failure mode (Docker creating a directory for a missing single-file bind source) cannot
+    # recur; the check stays as a plain sanity guard.
     local apps_txt
     apps_txt="$(_b_workspace e2eb8)/sites/apps.txt"
     expect_file "$apps_txt"
     grep -q '^frappe$' "$apps_txt" || fail "apps.txt does not list frappe"
+
+    # Regression guard: Frappe writes common_site_config.json with a temp file + os.replace
+    # (frappe/installer.py), which a single-file bind masked -- the whole-dir sites/ bind is
+    # what lets the replace actually land on the host.
+    local common
+    common="$(_b_workspace e2eb8)/sites/common_site_config.json"
+    fmx shell e2eb8 -c 'bench --site e2eb8.localhost set-config -g fmx_e2e_probe 1'
+    expect_rc 0 "set-config -g inside an image bench"
+    [[ "$(json_get 'fmx_e2e_probe' <"$common")" == "1" ]] || fail "host common_site_config.json missing fmx_e2e_probe after set-config"
 }
 
 describe B9 "image runtime + external mariadb: the db gate runs on the app image itself"
@@ -291,9 +305,16 @@ case_B10() {
     expect_container_running "fm__e2eb10__frappe"
     expect_absent "$(_b_bench_root e2eb10)/sites/e2eb10.localhost"
 
+    # The whole host sites/ directory is already bind-mounted at --bench-only create time, so
+    # adding a site needs no recreate to mount it. The one recreate left is publishing the site
+    # map to nginx (routing), which changes the containers' environment.
     fmx create e2eb10/site10.localhost
     expect_rc 0 "add site"
     expect_http site10.localhost 200
+
+    local recreates
+    recreates="$(grep -c 'Container fm__e2eb10__frappe Recreated' <<<"$FM_OUT")"
+    [[ "$recreates" -eq 1 ]] || fail "adding a site recreated the frappe container $recreates time(s), wanted 1 (routing only)"
 }
 
 describe B11 "seeded --apps-from + --apps override: identity is the module name"
@@ -313,6 +334,14 @@ case_B11() {
     local hits
     hits="$(grep -c '^erpnext$' "$apps_txt")"
     [[ "$hits" -eq 1 ]] || fail "erpnext appears $hits times in apps.txt, wanted exactly 1 (override must replace, not append)"
+
+    # The baked image keeps assets at its own bench root now, not under sites/ -- this checks
+    # the --apps-from seed still lands them as a real built directory on the new mount bench.
+    local assets
+    assets="$(_b_workspace e2eb11)/sites/assets"
+    expect_dir "$assets"
+    [[ ! -L "$assets" ]] || fail "seeded mount bench sites/assets must be a real directory, not a symlink"
+    [[ -n "$(find "$assets" -type f -print -quit 2>/dev/null)" ]] || fail "sites/assets has no files seeded from the image"
 }
 
 describe B12 "mount + --apps erpnext --apps wiki: apps.txt order; recorded vs installed"

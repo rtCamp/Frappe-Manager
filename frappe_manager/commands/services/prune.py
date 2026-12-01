@@ -174,17 +174,33 @@ def prune_services(
             raise typer.Exit(1)
 
     reclaimed = 0
+    failed_paths: list[Path] = []
     if plan is not None:
-        reclaimed += plan.size
-        execute_session_prune(plan)
+        freed, failed = execute_session_prune(plan)
+        reclaimed += freed
+        failed_paths += failed
     if legacy:
         import shutil
 
         for stale in legacy:
-            reclaimed += dir_size(stale)
+            size = dir_size(stale)
             shutil.rmtree(stale, ignore_errors=True)
+            if stale.exists():
+                failed_paths.append(stale)
+            else:
+                reclaimed += size
     if log_plan is not None:
-        reclaimed += log_plan.rotate_size
-        execute_log_prune(log_plan)
+        freed, failed = execute_log_prune(log_plan)
+        reclaimed += freed + log_plan.rotate_size
+        failed_paths += failed
 
-    output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")
+    for path in failed_paths:
+        output.info(f"Could not remove {path}")
+
+    if failed_paths:
+        output.effect(
+            f"Done     : ~{format_size(reclaimed)} reclaimed; could not remove {len(failed_paths)} path(s) (see -v)",
+            emoji_code="",
+        )
+    else:
+        output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")

@@ -24,9 +24,11 @@ With several SHARED holders the file carries the most recent one -- the LOCK is 
 exact, only that diagnostic sentence is best-effort.
 """
 
+import contextlib
 import fcntl
 import functools
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
@@ -82,6 +84,48 @@ def read_holder(path: Path) -> str | None:
     return text or None
 
 
+def _check_bench_leftovers(bench_name: str, ctx: typer.Context | None) -> None:
+    """Hook for `site_manager.modules.leftovers`, run right after an exclusive grip, so a
+    mutating command never has to call it itself.
+
+    Never raises and never refuses the command: whatever breaks here, the command's own work
+    hits the same failure on its own terms moments later.
+    """
+    try:
+        services_manager = ctx.obj.get("services") if ctx is not None and ctx.obj else None
+        if services_manager is None:
+            return
+        from frappe_manager.output_manager import get_global_output_handler
+        from frappe_manager.site_manager.modules import leftovers
+        from frappe_manager.site_manager.site import Bench
+
+        bench = Bench.get_object(bench_name, services_manager)
+        leftovers.check_and_warn(bench, get_global_output_handler(), lock_held_by_caller=True)
+    except Exception as e:
+        from frappe_manager.logger import get_logger
+
+        get_logger(component="leftovers").debug(f"leftovers check skipped for {bench_name}: {e}")
+
+
+def _acquire_or_refuse(bench_name: str, *, exclusive: bool, operation: str, ctx: typer.Context | None) -> "IO[str]":
+    """Grip `bench_name`'s lock or raise `typer.Exit(1)` naming the current holder.
+
+    Shared by the `@bench_lock` decorator and `bench_lock_scope` below it, so a refusal reads
+    identically whichever form a command used to take the grip.
+    """
+    path = bench_lock_path(bench_name)
+    handle = acquire(path, exclusive=exclusive, holder=operation)
+    if handle is None:
+        from frappe_manager.output_manager import get_global_output_handler
+
+        culprit = read_holder(path) or "another fmx operation"
+        get_global_output_handler().display_error(f"Bench {bench_name} is busy: {culprit} is running on it. Let it finish, then re-run.")
+        raise typer.Exit(1)
+    if exclusive:
+        _check_bench_leftovers(bench_name, ctx)
+    return handle
+
+
 def bench_lock(param: str = "benchname", shared: bool = False, operation: str | None = None):
     """Hold this bench's lock for the decorated command's whole run.
 
@@ -93,6 +137,11 @@ def bench_lock(param: str = "benchname", shared: bool = False, operation: str | 
 
     Mutators take the default EXCLUSIVE grip; a long reader like bake passes
     ``shared=True``. The grip is released when the command returns, raises, or dies.
+
+    Not for a command whose bench only exists after its OWN body resolves it (`ssl
+    add`/`remove`: the same argument is an external domain under `--standalone`, so the
+    decorator would lock a "bench" that is really a domain) -- use :func:`bench_lock_scope`
+    there instead, once the body knows which mode it is in.
     """
 
     def decorate(fn):
@@ -103,14 +152,9 @@ def bench_lock(param: str = "benchname", shared: bool = False, operation: str | 
             bench_name = kwargs.get(param)
             handle = None
             if bench_name:
-                path = bench_lock_path(str(bench_name))
-                handle = acquire(path, exclusive=not shared, holder=op)
-                if handle is None:
-                    from frappe_manager.output_manager import get_global_output_handler
-
-                    culprit = read_holder(path) or "another fmx operation"
-                    get_global_output_handler().display_error(f"Bench {bench_name} is busy: {culprit} is running on it. Let it finish, then re-run.")
-                    raise typer.Exit(1)
+                handle = _acquire_or_refuse(
+                    str(bench_name), exclusive=not shared, operation=op, ctx=kwargs.get("ctx")
+                )
             try:
                 return fn(*args, **kwargs)
             finally:
@@ -120,3 +164,25 @@ def bench_lock(param: str = "benchname", shared: bool = False, operation: str | 
         return wrapper
 
     return decorate
+
+
+@contextlib.contextmanager
+def bench_lock_scope(
+    bench_name: str | None, *, shared: bool = False, operation: str, ctx: typer.Context | None = None
+) -> Iterator["IO[str] | None"]:
+    """The `@bench_lock` decorator's grip, taken inline instead of at the call boundary.
+
+    For a command that only learns its bench name partway through its own body (`ssl
+    add`/`remove`: `address` is a bench under bench mode but an external domain under
+    `--standalone`, so the decorator cannot tell which lock -- or whether any lock at all --
+    is correct before the body has sorted that out itself). ``bench_name`` falsy means nothing
+    resolved (a refused address); there is nothing to lock.
+    """
+    if not bench_name:
+        yield None
+        return
+    handle = _acquire_or_refuse(bench_name, exclusive=not shared, operation=operation, ctx=ctx)
+    try:
+        yield handle
+    finally:
+        handle.close()

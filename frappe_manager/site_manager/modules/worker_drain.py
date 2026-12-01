@@ -50,6 +50,9 @@ def drain_gate(orchestrator, output, *, action: str) -> bool:
         typer.Exit: the drain ran and timed out with workers still busy. The workers are resumed
             first, so the bench is left exactly as it was found.
     """
+    # Read BEFORE `drain_workers` suspends it: once this call suspends the queue, the flag looks
+    # identical whether it was already held or not.
+    already_suspended = orchestrator.rq_already_suspended()
     try:
         drained = orchestrator.drain_workers()
     except DrainQueueUnreachable as e:
@@ -66,9 +69,11 @@ def drain_gate(orchestrator, output, *, action: str) -> bool:
     if drained:
         return True
 
-    # Resumed BEFORE the refusal: an abort that leaves the queue suspended would turn a refusal
-    # into a silent outage, since the flag outlives this process.
-    orchestrator.resume_workers()
+    # Resumed BEFORE the refusal, unless it was already held when this call started: an abort
+    # that leaves the queue suspended would turn a refusal into a silent outage, since the flag
+    # outlives this process -- but lifting a hold this call never placed is the same mistake.
+    if not already_suspended:
+        orchestrator.resume_workers()
     output.display_error(
         f"Drain timed out after {orchestrator.workers_config.drain_timeout}s: workers still busy. "
         f"Nothing was changed and the workers are still running, so the {action} can be retried. "
@@ -131,7 +136,8 @@ def _signal_scoped(output, undo: Callable[[], None], what: str) -> Iterator[None
 
 @contextmanager
 def frappe_maintenance_mode(orchestrator, output) -> Iterator[None]:
-    """Hold frappe's own ``maintenance_mode`` for the block, and always clear it.
+    """Hold frappe's own ``maintenance_mode`` for the block, and clear EACH of it and
+    ``pause_scheduler`` at the end ONLY if this call is the one that turned THAT key on.
 
     Named for the mechanism, not the effect, because fm has a second unrelated thing called
     maintenance: `fm maintenance` writes an nginx 503 block and does NOT touch this flag. This one
@@ -139,24 +145,46 @@ def frappe_maintenance_mode(orchestrator, output) -> Iterator[None]:
     (frappe/utils/scheduler.py) -- that is why it stops the scheduler enqueuing, and why it is the
     lever for emptying a queue rather than merely freezing it.
 
-    `pause_scheduler` is set with it, and cleared with it. See `pause` below for why both.
+    `pause_scheduler` is set alongside it going ON (see `pause` below for why both), but each key's
+    OWN prior state gates its OWN clear going off -- not one flag keyed off `maintenance_mode`
+    alone. A bench can have `maintenance_mode` on (operator's own, or an earlier leftover) while
+    `pause_scheduler` is still off, or the reverse; deciding both off one already-on read used to
+    leave whichever key did NOT match that read either wrongly cleared or wrongly left set.
     """
+    maintenance_already_on = orchestrator.maintenance_mode_already_on()
+    scheduler_already_on = orchestrator.scheduler_paused_already_on()
+
     def pause(value: int) -> None:
-        # BOTH keys, always together. `maintenance_mode` alone already makes `is_scheduler_inactive`
-        # true, but `pause_scheduler` is the one that names what fm actually wants (the scheduler stops
-        # enqueuing). Setting both also survives an operator clearing one by hand mid-operation.
+        # BOTH keys, always together, going ON. `maintenance_mode` alone already makes
+        # `is_scheduler_inactive` true, but `pause_scheduler` is the one that names what fm
+        # actually wants (the scheduler stops enqueuing). Setting both also survives an operator
+        # clearing one by hand mid-operation.
         orchestrator.set_maintenance_mode(value)
         orchestrator.set_scheduler_paused(value)
 
+    def undo() -> None:
+        # Independent clears going OFF: each key's own prior state decides whether THIS call may
+        # drop it, regardless of what the other key was doing when this block started.
+        if not maintenance_already_on:
+            orchestrator.set_maintenance_mode(0)
+        if not scheduler_already_on:
+            orchestrator.set_scheduler_paused(0)
+
     pause(1)
-    with _signal_scoped(output, lambda: pause(0), "resuming producers"):
+    with _signal_scoped(output, undo, "resuming producers"):
         yield
-    pause(0)
+    undo()
 
 
 @contextmanager
 def rq_suspended(orchestrator, output, *, action: str) -> Iterator[None]:
-    """Hold RQ's suspend flag for the block, and always clear it if we set it.
+    """Hold RQ's suspend flag for the block, and clear it at the end ONLY if this call is the one
+    that set it.
+
+    A bench can already be suspended when this runs -- a parked switch's hold, or an earlier
+    leftover -- and this must not lift a hold it never placed, any more than it may leave one it
+    DID place. ``orchestrator.rq_already_suspended()`` is read before the drain, not after, since
+    the drain's own suspend would otherwise make every call look pre-existing.
 
     Named after the flag itself (`rq:suspended`, a redis key) rather than a vague worker state,
     because the key outliving the process is the whole hazard: workers alive and consuming
@@ -165,10 +193,11 @@ def rq_suspended(orchestrator, output, *, action: str) -> Iterator[None]:
     Replaces the hand-written `drained = drain_gate(...)` plus `try/finally: resume` pair each
     caller carried, so a new caller cannot forget the resume.
     """
+    already_suspended = orchestrator.rq_already_suspended()
     drained = drain_gate(orchestrator, output, action=action)
 
     def undo() -> None:
-        if drained:
+        if drained and not already_suspended:
             orchestrator.resume_workers()
 
     with _signal_scoped(output, undo, "resuming RQ workers"):

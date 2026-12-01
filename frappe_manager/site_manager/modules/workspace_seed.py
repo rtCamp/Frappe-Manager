@@ -1,9 +1,9 @@
 """Materialize an editable (mount) workspace from a baked app image.
 
 The baked image carries the complete provisioned ``/workspace/frappe-bench``
-(``apps/`` with .git, ``env/``, ``.uv/``, ``.fnm/``, built ``sites/assets``)
-installed against the same container path a mount bench binds its workspace to,
-so extracting those paths onto the host yields a working editable tree with no
+(``apps/`` with .git, ``env/``, ``.uv/``, ``.fnm/``, built ``assets/``) installed
+against the same container path a mount bench binds its workspace to, so
+extracting those paths onto the host yields a working editable tree with no
 clone / dependency install / asset build. This is ``fm bake`` in reverse; it
 powers apps-from mount creates (``fm create NAME --apps-from REPO:TAG``).
 
@@ -18,8 +18,17 @@ from frappe_manager import CONTAINER_BENCH_DIR
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.utils.docker import fix_host_path_ownership
 
-# Everything code/runtime the image owns; deliberately excludes site data.
-SEED_PATHS = ("apps", "env", ".uv", ".fnm", "sites/assets")
+# (image source path, host destination path) pairs; usually identical. `assets` is the one
+# exception: the image keeps built assets OUTSIDE `sites/` (so a mount bench's whole-`sites/`
+# bind never masks them), but a mount bench still serves `sites/assets` from the host like it
+# always has -- the seeded destination stays there even though the image source moved.
+SEED_PATHS: tuple[tuple[str, str], ...] = (
+    ("apps", "apps"),
+    ("env", "env"),
+    (".uv", ".uv"),
+    (".fnm", ".fnm"),
+    ("assets", "sites/assets"),
+)
 
 
 class WorkspaceSeedError(FrappeManagerException):
@@ -48,14 +57,15 @@ def _daemon_arch(docker_client) -> str | None:
 
 
 def materialize_workspace_from_image(docker_client, image: str, frappe_bench_dir: Path, output=None) -> list[str]:
-    """Extract :data:`SEED_PATHS` from ``image`` into ``frappe_bench_dir``.
+    """Extract every :data:`SEED_PATHS` image path into its host destination under
+    ``frappe_bench_dir``.
 
     Existing non-empty destinations are left untouched (idempotent, and never
     clobbers a real workspace); an existing EMPTY directory counts as absent
     (mount create pre-makes skeleton dirs like ``apps/``) and is removed first
     so ``docker cp`` recreates it instead of nesting into it. Returns the list
-    of paths actually extracted. Ownership is normalized afterwards
-    (``docker cp`` preserves in-image uids).
+    of host destination paths actually extracted. Ownership is normalized
+    afterwards (``docker cp`` preserves in-image uids).
     """
     daemon_arch = _daemon_arch(docker_client)
     image_arch = _image_arch(docker_client, image)
@@ -68,22 +78,22 @@ def materialize_workspace_from_image(docker_client, image: str, frappe_bench_dir
     frappe_bench_dir.mkdir(parents=True, exist_ok=True)
     extracted: list[str] = []
     with docker_client.create_temp_container(image) as container:
-        for rel in SEED_PATHS:
-            dest = frappe_bench_dir / rel
+        for source_rel, dest_rel in SEED_PATHS:
+            dest = frappe_bench_dir / dest_rel
             if dest.exists():
                 if not (dest.is_dir() and not any(dest.iterdir())):
                     continue
                 dest.rmdir()  # empty skeleton dir -- cp must create it, not nest into it
             if output:
-                output.change_head(f"Extracting {rel} from image")
+                output.change_head(f"Extracting {source_rel} from image")
             dest.parent.mkdir(parents=True, exist_ok=True)
             docker_client.cp(
-                source=f"{CONTAINER_BENCH_DIR}/{rel}",
+                source=f"{CONTAINER_BENCH_DIR}/{source_rel}",
                 destination=str(dest),
                 source_container=container.name,
                 stream=False,
             )
-            extracted.append(rel)
+            extracted.append(dest_rel)
     if "apps" in extracted and output:
         app_dirs = [d for d in (frappe_bench_dir / "apps").iterdir() if d.is_dir()]
         if app_dirs and not any((d / ".git").exists() for d in app_dirs):

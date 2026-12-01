@@ -143,8 +143,8 @@ class TestLifecycleOperationLogging:
         assert "extra_fields" in call_kwargs
         assert call_kwargs["extra_fields"]["error"] == "Creation failed"
 
-    def test_start_logs_with_parameters(self, mock_bench_dependencies, mock_logger, mocker):
-        """start() should log with force and reconfigure parameters."""
+    def test_start_logs_bench_start(self, mock_bench_dependencies, mock_logger, mocker):
+        """start() should log the operation, bench name included."""
         mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
         bench = Bench.__new__(Bench)
         bench.name = "test.localhost"
@@ -155,15 +155,14 @@ class TestLifecycleOperationLogging:
         bench.orchestrator = MagicMock()
         bench.orchestrator.start_bench = MagicMock()
 
-        bench.start(force=True, reconfigure_workers=True)
+        bench.start()
 
         debug_calls = mock_logger.debug.call_args_list
         assert len(debug_calls) > 0
         call_args, call_kwargs = debug_calls[0]
         extra = call_kwargs["extra_fields"]
         assert extra["operation"] == "bench_start"
-        assert extra["force"] is True
-        assert extra["reconfigure_workers"] is True
+        assert extra["bench_name"] == "test.localhost"
 
     def test_stop_logs_with_correct_operation(self, mock_bench_dependencies, mock_logger, mocker):
         """stop() should log with operation=bench_stop."""

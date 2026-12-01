@@ -41,6 +41,7 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.deploy_config_overlay import ConfigOverlayError, merge_overlays
 from frappe_manager.site_manager.domain_conflict import DomainConflictError, validate_domains_unique
+from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError, BenchNotFoundError
 from frappe_manager.site_manager.modules.auth import generate_password
 from frappe_manager.site_manager.modules.compose_shape import unsupported_redis_scheme
 from frappe_manager.utils.callbacks import (
@@ -50,7 +51,7 @@ from frappe_manager.utils.callbacks import (
 )
 from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
-from frappe_manager.utils.site import host_bench_dir, validate_sitename
+from frappe_manager.utils.site import validate_sitename
 
 # Help-panel rules for `fm create --help`:
 # 1. A title's FIRST word names the `BENCH/SITE` address segment the flags act on; scope is where
@@ -611,7 +612,25 @@ def _add_site_to_bench(
     bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, verbose=verbose, output_handler=output)
     # Asked for explicitly: adding a site to a bench whose workers are stopped must bring them up,
     # and the flags default off precisely so nothing else does this by accident.
-    bench = bench_service.get_bench(benchname, start_workers_if_stopped=True, start_admin_tools_if_stopped=True)
+    try:
+        bench = bench_service.get_bench(
+            benchname, start_workers_if_stopped=True, start_admin_tools_if_stopped=True
+        )
+    except (BenchNotFoundError, BenchConfigNotFoundError):
+        # Bench resolution, not a worker/admin-tools start: these already carry their own message
+        # and suggestion, rendered by the top-level FrappeManagerException handler, and must keep
+        # that path rather than being recast as a stopped-bench problem.
+        raise
+    except Exception as e:
+        # Every other failure reaching for this bench is `ensure_workers_running_if_available` or
+        # `ensure_admin_tools_running_if_available` finding a container that would not come up
+        # (docker down, compose broken, a port taken). Unhandled, that reached the user as a raw
+        # traceback instead of the one thing to do about it.
+        output.display_error(
+            f"Could not start {benchname}'s workers, so {site} was not created; nothing was changed."
+        )
+        output.print(f"  Start the bench first: fmx start {benchname}", emoji_code="")
+        raise typer.Exit(1) from e
 
     database = database or DatabaseConfig()
 
@@ -639,26 +658,9 @@ def _add_site_to_bench(
         schema = mint_mariadb_schema_name(site)
 
     try:
-        if bench.bench_config.runtime == BenchRuntime.image:
-            # Image runtime binds one directory per site (compose_shape.data_binds), generated
-            # from `bench_config.sites` at compose-render time. `record_site` above only updated
-            # that list in memory; the compose on disk -- and the running frappe/nginx/socketio/
-            # schedule containers -- still predate this site, so `new-site` below would write
-            # into the container's own image filesystem (never seen by the host) instead of a
-            # bound directory. Pre-create it frappe-owned, so the bind-mount `compose up` is
-            # about to create isn't root-owned, then regenerate compose and recreate the code
-            # services (and workers) so the new bind exists before `new-site` touches it.
-            (host_bench_dir(bench.path) / "sites" / site).mkdir(parents=True, exist_ok=True)
-            bench.generate_compose(bench.bench_config.export_to_compose_inputs())
-            bench.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
-            # Re-pin BEFORE compose up: the workers compose on disk still names whatever image
-            # it was last written with, which can disagree with `deployments.current` (a failed
-            # rolling swap, a pin-only `fm ssl add`) even though the web tier above just
-            # converged correctly via `generate_compose`.
-            from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
-
-            pin_workers_to_current_deployment(bench.workers, bench.bench_config.site_names)
-            bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
+        # No compose regen or re-up here: the bench's whole `sites/` directory is already
+        # bind-mounted (compose_shape.data_binds), so a site `new-site` creates below lands
+        # straight into the host directory without any container needing to come up first.
 
         # Same funnel the bench-create pipeline's phase 3 uses before it ever reaches for `site`'s
         # database: brings this engine's container up (this bench may have only ever needed
@@ -680,9 +682,6 @@ def _add_site_to_bench(
             site=site,
             db_name=database.name if database.external else schema,
             admin_pass=site_admin_pass,
-            # Image runtime pre-bound an empty sites/<site> above; --force lets new-site
-            # populate it instead of refusing a directory that already exists.
-            force=bench.bench_config.runtime == BenchRuntime.image,
             # Added sites never claim the bench default on their own; `--default-site` is the ask.
             set_default=set_default_site,
         )
@@ -691,9 +690,11 @@ def _add_site_to_bench(
         if apps:
             output.change_head(f"Installing apps into {site}")
             bench.app_manager.install_apps_to_site(site)
-    except Exception:
-        # Site-scoped cleanup: the bench and its other sites are untouched. `remove_bench` is what a
-        # failed CREATE calls and would be catastrophic here.
+    except BaseException:
+        # BaseException, not Exception: Ctrl-C (KeyboardInterrupt) is not an Exception, so it used
+        # to skip this warning entirely and leave the partial site/schema unmentioned on an
+        # interrupted create. Site-scoped cleanup: the bench and its other sites are untouched.
+        # `remove_bench` is what a failed CREATE calls and would be catastrophic here.
         output.stop()
         if database.external:
             schema_note = (

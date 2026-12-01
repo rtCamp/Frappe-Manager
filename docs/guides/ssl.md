@@ -221,6 +221,8 @@ The import is refused when a file is missing or unreadable, when it does not par
 !!! warning "fmx will not rotate this certificate"
     Renewal stays your job. `fmx ssl renew` reports a custom certificate and changes nothing, at any age: fmx keeps only the imported bytes, not the paths to your original files, and it never re-issues a certificate it did not create. When you have a replacement, run `fmx ssl add BENCH/DOMAIN --custom` again with the new files. Expiry shows up in `fmx ssl list` like any other certificate, so put the date in whatever calendar your issuer's renewals already live in.
 
+Re-running `fmx ssl add BENCH/DOMAIN --custom` with new files validates them in full, the same checks as a first import, before the old certificate is touched: a mismatched key, a certificate that does not cover the domain, or one that has already expired refuses with exit 1 and leaves the old certificate serving. Only once the new files pass does the old one get removed and the new one take its place, so a bad `--cert`/`--key` pair never leaves the domain on plain HTTP in between.
+
 ### Private CAs (`--ca`)
 
 If the certificate chains to a private CA rather than a public root, pass the CA bundle with `--ca`. fmx stores it beside the certificate as `ca.pem` and mounts it into the bench's frappe, socketio, schedule and worker containers, with `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` pointing at it, so server-side HTTPS calls to the bench's own domain (PDF rendering, OAuth callbacks, `get_url` fetches) trust it. This is the same mechanism `--dev` already uses for fmx's local CA, and a bench holding both trusts a combined bundle.

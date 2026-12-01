@@ -52,11 +52,15 @@ def wired():
     """Stub out everything past the flag guards: bench, orchestrator, gate."""
     bench = MagicMock()
     bench.running = True
+    # Explicitly clean (not parked): a bare MagicMock auto-vivifies `.in_progress` as a truthy
+    # mock, which would make restart.py think every one of these benches is parked.
+    bench.bench_config.deployments.in_progress = None
     bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
     bench.workers.compose_file_manager.exists.return_value = True
     bench.workers.compose_file_manager.get_services_list.return_value = ["worker-short"]
 
     orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = False
     orchestrator.drain_workers.return_value = True
 
     with (
@@ -80,7 +84,7 @@ def test_plain_restart_drains_before_restarting_workers(cli):
     assert result.exit_code == 0, result.output
     orchestrator.drain_workers.assert_called_once()
     orchestrator.resume_workers.assert_called_once()
-    bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False, force=False)
+    bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=False)
 
 
 @pytest.mark.timeout(15)
@@ -94,7 +98,7 @@ def test_force_alone_disables_the_drain_gate(cli):
     assert result.exit_code == 0, result.output
     orchestrator.drain_workers.assert_not_called()
     orchestrator.resume_workers.assert_not_called()
-    bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False, force=True)
+    bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=True)
     # The implicit opt-out is announced: in-flight jobs will be interrupted.
     assert any("WITHOUT draining" in str(call.args[0]) for call in warning.call_args_list)
 
@@ -107,7 +111,7 @@ def test_explicit_no_drain_matches_force_on_the_gate(cli):
 
     assert result.exit_code == 0, result.output
     orchestrator.drain_workers.assert_not_called()
-    bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False, force=False)
+    bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=False)
 
 
 @pytest.mark.timeout(15)
@@ -167,7 +171,7 @@ def test_an_image_without_fmx_is_not_reported_as_a_drain_timeout(cli):
     assert "update-images" in warnings
     # Nothing was suspended, so nothing is owed a resume; the restart still runs.
     orchestrator.resume_workers.assert_not_called()
-    bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False, force=False)
+    bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=False)
 
 
 @pytest.mark.timeout(15)
@@ -185,3 +189,17 @@ def test_redis_is_bounced_inside_the_drained_window_not_after_the_resume(cli):
     assert result.exit_code == 0, result.output
     names = [call[0] for call in order.mock_calls]
     assert names == ["restart_redis", "restart_workers", "resume_workers"]
+
+
+@pytest.mark.timeout(15)
+def test_recreate_drains_then_requests_a_true_recreate(cli):
+    """`--recreate` must still go through the drain gate (it sets no `--no-drain`/`--force`
+    of its own) and must ask for a REPLACE, not an in-place bounce."""
+    with wired() as (bench, orchestrator):
+        result = runner.invoke(cli, ["restart", "x.localhost", "--recreate"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.drain_workers.assert_called_once()
+    orchestrator.resume_workers.assert_called_once()
+    bench.restart_web_containers_services.assert_called_once_with(force=False, recreate=True)
+    bench.restart_workers_containers_services.assert_called_once_with(recreate=True, force=False)

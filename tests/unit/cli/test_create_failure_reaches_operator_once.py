@@ -13,6 +13,7 @@ command instead of returning 0, and that touching `main.py`'s handler contract l
 command's error path alone.
 """
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +21,9 @@ import pytest
 
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.main import cli_entrypoint
-from frappe_manager.output_manager.globals import get_global_output_handler
+from frappe_manager.output_manager.globals import get_global_output_handler, set_global_output_handler
+from frappe_manager.output_manager.rich_output import RichOutputHandler
+from frappe_manager.output_manager.sink_handler import SinkOutputHandler
 from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator
 
 
@@ -160,3 +163,30 @@ def test_a_second_unrelated_command_error_path_is_also_unchanged(capsys: pytest.
     err = capsys.readouterr().err
     assert err.count(message) == 1
     assert "Unexpected Error" in err
+
+
+def test_an_unexpected_crash_under_json_emits_the_envelope_not_prose(capsys: pytest.CaptureFixture[str]):
+    """A bare (non-FrappeManagerException) crash under --json must answer ok:false with
+    error_type and exit_code on stdout, not the human 'Unexpected Error' prose."""
+    message = "unrelated crash, unique-marker-7a1c44"
+
+    def _app(*_args, **_kwargs):
+        handler = SinkOutputHandler(terminal=RichOutputHandler())
+        handler.set_json_results()
+        set_global_output_handler(handler)
+        raise ValueError(message)
+
+    with (
+        patch("frappe_manager.commands.app", side_effect=_app),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli_entrypoint()
+
+    assert exit_info.value.code != 0
+    out, err = capsys.readouterr()
+    assert "Unexpected Error" not in err
+    envelope = json.loads(out)
+    assert envelope["ok"] is False
+    assert envelope["error"] == message
+    assert envelope["error_type"] == "ValueError"
+    assert envelope["exit_code"] == 1

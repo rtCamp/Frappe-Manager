@@ -46,10 +46,10 @@ def test_seeding_produces_every_path_the_mount_bind_expects(docker_client, fixtu
 
     extracted = materialize_workspace_from_image(docker_client, fixture_image, bench_dir)
 
-    assert extracted == list(SEED_PATHS)
-    for rel in SEED_PATHS:
-        probe = bench_dir / EXPECTED_FILES[rel]
-        assert probe.is_file(), f"{rel} seeded without {probe.relative_to(bench_dir)}"
+    assert extracted == [dest for _source, dest in SEED_PATHS]
+    for _source, dest in SEED_PATHS:
+        probe = bench_dir / EXPECTED_FILES[dest]
+        assert probe.is_file(), f"{dest} seeded without {probe.relative_to(bench_dir)}"
 
 
 def test_empty_skeleton_directory_is_replaced_not_nested(docker_client, fixture_image, tmp_path: Path):

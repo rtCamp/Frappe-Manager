@@ -32,7 +32,11 @@ from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.services_manager.services import ServicesManager
-from frappe_manager.services_manager.services_exceptions import ServicesException, ServicesNotCreated
+from frappe_manager.services_manager.services_exceptions import (
+    DatabaseServiceStartTimeout,
+    ServicesException,
+    ServicesNotCreated,
+)
 from frappe_manager.utils.helpers import get_template_path
 
 SERVICES_MODULE = "frappe_manager.services_manager.services"
@@ -467,6 +471,58 @@ def test_every_other_command_still_gets_the_stack_started(tmp_path, family):
     manager.docker_client.compose.up.assert_called_once_with(services=[], detach=True, pull="missing")
 
 
+# --- entrypoint_checks: database readiness before "started" ---
+
+
+def test_a_restarted_mariadb_is_waited_on_before_the_stack_is_announced_started(tmp_path):
+    """Compose marks a just-restarted mariadb "running" well before it answers a client; the
+    very next caller back (often a migration's db backup) must not race that window."""
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited"}),
+    )
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        manager.entrypoint_checks(start=True)
+
+    maria_cls.return_value.wait_till_db_start.assert_called_once_with()
+
+
+def test_mariadb_that_never_answers_fails_before_the_started_message_is_printed(tmp_path):
+    """Proves the ordering, not just that the wait happens: a database that never answers
+    must stop "Started global services" from printing, the same gate a real caller's first
+    query (e.g. a migration's db backup) sits behind."""
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited"}),
+    )
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        maria_cls.return_value.wait_till_db_start.side_effect = DatabaseServiceStartTimeout(150, "mariadb")
+        with pytest.raises(DatabaseServiceStartTimeout, match="DB failed to start, waited for 150s"):
+            manager.entrypoint_checks(start=True)
+
+    manager.output.effect.assert_not_called()
+
+
+def test_an_already_running_mariadb_is_not_waited_on_again(tmp_path):
+    """A stack that was never stopped costs nothing extra: no `compose up`, no wait."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)  # defaults to every service already "running"
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        manager.entrypoint_checks(start=True)
+
+    manager.docker_client.compose.up.assert_not_called()
+    maria_cls.return_value.wait_till_db_start.assert_not_called()
+
+
 def test_a_stopped_stack_is_not_started_when_start_was_not_requested(tmp_path):
     write_compose(tmp_path)
     containers = {"mariadb": "fm-mariadb"}
@@ -497,6 +553,42 @@ def test_entrypoint_checks_always_installs_a_database_manager_for_the_mariadb(tm
         output_handler=manager.output,
     )
     assert manager.database_manager is maria_cls.return_value
+
+
+# --- wait_for_database_services(): resolved by name, not a fixed string (gap a) ---
+
+
+def test_wait_for_database_services_finds_mariadb_under_its_pre_rename_global_db_name(tmp_path):
+    """A still-0.19.0/0.20.0 host's compose carries `global-db`, not `mariadb`, until the rename
+    step inside `fmx services migrate` reaches it -- and that same migration starts the shared
+    stack and queries it (the whole-engine dump) BEFORE the rename runs. Checking only "mariadb"
+    left this wait a no-op for exactly that window, so the dump raced the server's own startup
+    with nobody waiting at all."""
+    manager = make_manager(tmp_path, services=("global-db", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info as info_cls:
+        manager.wait_for_database_services()
+
+    info_cls.import_from_compose_file.assert_called_once_with("global-db", manager.compose_file_manager)
+    maria_cls.return_value.wait_till_db_start.assert_called_once_with()
+
+
+def test_wait_for_database_services_uses_the_post_rename_name_once_it_exists(tmp_path):
+    manager = make_manager(tmp_path, services=("mariadb", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria, info as info_cls:
+        manager.wait_for_database_services()
+
+    info_cls.import_from_compose_file.assert_called_once_with("mariadb", manager.compose_file_manager)
+
+
+def test_wait_for_database_services_waits_on_neither_name_when_the_engine_is_disabled(tmp_path):
+    manager = make_manager(tmp_path, services=("nginx-proxy",))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        manager.wait_for_database_services()
+
+    maria_cls.assert_not_called()
 
 
 # --- is_service_running: absent vs stopped vs running ---

@@ -5,6 +5,7 @@ from typer_examples import example
 
 from frappe_manager.commands.arguments import BenchDomainArgument
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection
+from frappe_manager.utils.process_lock import bench_lock_scope
 
 from .bench_helpers import _prompt_for_domain, _remove_bench_certificate, _resolve_certificates_to_remove
 from .external_helpers import _remove_external_certificate
@@ -94,12 +95,13 @@ def remove_certificate(
         output.data_raw(ctx.get_help())
         raise typer.Exit(2)
 
-    targets = _resolve_certificates_to_remove(ctx, address, domain)
-    if not targets:
-        get_output_handler(ctx).print(
-            f"'{address}' holds no SSL certificates; nothing to remove.", emoji_code=":information:"
-        )
-        return
+    with bench_lock_scope(address, operation="ssl remove", ctx=ctx):
+        targets = _resolve_certificates_to_remove(ctx, address, domain)
+        if not targets:
+            get_output_handler(ctx).print(
+                f"'{address}' holds no SSL certificates; nothing to remove.", emoji_code=":information:"
+            )
+            return
 
-    for target in targets:
-        _remove_bench_certificate(ctx, address, target, yes)
+        for target in targets:
+            _remove_bench_certificate(ctx, address, target, yes)

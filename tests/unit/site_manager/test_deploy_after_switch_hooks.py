@@ -106,10 +106,17 @@ def _orch(tmp_path, switch, deployments=None):
     for name in SPIED:
         setattr(orch, name, MagicMock(name=name))
     orch._snapshot_compose.return_value = {"snap": b"x"}
-    orch._backup_all.return_value = {}
+    # Complete (one dump per site), not empty: an incomplete set now aborts before migrate
+    # whenever `migrate=True` (see test_deploy_backup_insurance.py), which these tests are not
+    # about -- they need the real migrate/hook/outcome path, not the backup gate.
+    orch._backup_all.return_value = {SITE: tmp_path / "db.sql"}
     orch.drain_workers.return_value = True
     orch._health_check.return_value = True
     orch._frappe_running = MagicMock(return_value=True)
+    # Real `_resolve_nginx_image` would read a docker label off `orch.docker` (a MagicMock),
+    # handing `InProgressDeploy`/`Deployment` a MagicMock instead of a string -- this file is
+    # about outcome classification, not nginx pairing.
+    orch._resolve_nginx_image = MagicMock(return_value=f"{NEW}-nginx")
     return orch
 
 
@@ -215,6 +222,64 @@ def test_pre_change_failure_fires_aborted(tmp_path):
     env = _env(orch)
     assert env["DEPLOY_OUTCOME"] == "aborted"
     assert "ROLLBACK_TO_IMAGE" not in env  # no schema change -> nothing to restore
+
+
+def test_pre_swap_park_fires_halted_not_aborted(tmp_path):
+    """A site already migrated (schema moved) when the pre-swap `before_restart` hook fails: the
+    bench PARKS instead of a clean abort, and that must report `halted`, not the unclassified-raise
+    default `aborted` -- the schema DID move, so an operator paging on `aborted` would be told
+    nothing happened."""
+    orch = _orch(tmp_path, _switch(migrate=True), deployments=_current_state(OLD))
+
+    def _migrate_marks_moved(image):
+        orch._mark_site(SITE, "started", image)
+        orch._mark_site(SITE, "done", image)
+        return True
+
+    orch._migrate.side_effect = _migrate_marks_moved
+    orch._run_container_hook.side_effect = [None, None, DeployError("hook exploded")]
+
+    with pytest.raises(DeployError, match="stopped after migrating"):
+        orch.deploy(NEW)
+
+    assert _env(orch)["DEPLOY_OUTCOME"] == "halted"
+
+
+def test_swap_park_fires_halted_not_aborted(tmp_path):
+    """Same as the pre-swap park above, but the failure is IN the swap (post-migrate): still a
+    park (schema moved), still `halted`."""
+    orch = _orch(tmp_path, _switch(migrate=True), deployments=_current_state(OLD))
+
+    def _migrate_marks_moved(image):
+        orch._mark_site(SITE, "started", image)
+        orch._mark_site(SITE, "done", image)
+        return True
+
+    orch._migrate.side_effect = _migrate_marks_moved
+    orch._up_workers.side_effect = DeployError("swap broke")
+
+    with pytest.raises(DeployError, match="stopped after migrating"):
+        orch.deploy(NEW, rolling=False)
+
+    assert _env(orch)["DEPLOY_OUTCOME"] == "halted"
+
+
+def test_a_ctrl_c_mid_migrate_park_fires_halted_not_aborted(tmp_path):
+    """A Ctrl-C after a site is marked 'started' parks (Parking, notes/restarting-and-deploying-a-
+    bench) instead of a clean abort -- the schema may have moved, so this must be `halted`, not
+    `aborted`."""
+    orch = _orch(tmp_path, _switch(migrate=True), deployments=_current_state(OLD))
+
+    def _migrate_interrupted(image):
+        orch._mark_site(SITE, "started", image)
+        raise KeyboardInterrupt
+
+    orch._migrate.side_effect = _migrate_interrupted
+
+    with pytest.raises(KeyboardInterrupt):
+        orch.deploy(NEW)
+
+    assert _env(orch)["DEPLOY_OUTCOME"] == "halted"
 
 
 def test_unconfigured_after_switch_is_a_no_op(tmp_path):

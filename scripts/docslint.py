@@ -679,13 +679,15 @@ def _unwrap_optional(ann):
     ...]]` both end at `X`. A bare `Union` of several non-`None` types (no wrapper to strip) is
     returned as-is, for `_model_of` to walk every member of.
     """
+    import types
     import typing
 
     while True:
         if typing.get_origin(ann) is typing.Annotated:
             ann = typing.get_args(ann)[0]
             continue
-        if typing.get_origin(ann) is typing.Union:
+        # `A | B` is `types.UnionType` before 3.14, which merged it into `typing.Union`.
+        if typing.get_origin(ann) in (typing.Union, types.UnionType):
             args = [a for a in typing.get_args(ann) if a is not type(None)]
             if len(args) == 1:
                 ann = args[0]
@@ -701,6 +703,7 @@ def _model_of(ann) -> list[type]:
     still checked. Returns a list rather than one type or `None` because of that last case:
     a plain field returns `[]`, same meaning the old `None` carried.
     """
+    import types
     import typing
 
     from pydantic import BaseModel
@@ -713,7 +716,7 @@ def _model_of(ann) -> list[type]:
     if origin is dict:
         args = typing.get_args(ann)
         return _model_of(args[1]) if len(args) == 2 else []
-    if origin is typing.Union:
+    if origin in (typing.Union, types.UnionType):
         models: list[type] = []
         for arg in typing.get_args(ann):
             models.extend(_model_of(arg))

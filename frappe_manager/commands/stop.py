@@ -9,6 +9,7 @@ from frappe_manager.site_manager.bench_config import WorkersConfig
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
 from frappe_manager.site_manager.modules.worker_drain import rq_suspended
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.process_lock import bench_lock
 
 
 @example(
@@ -22,6 +23,7 @@ from frappe_manager.site_manager.site import Bench
     "{benchname} --no-drain",
     benchname="mybench",
 )
+@bench_lock(operation="stop")
 def stop(
     ctx: typer.Context,
     benchname: BenchNameArgument = None,

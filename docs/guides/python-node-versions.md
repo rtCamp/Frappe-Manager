@@ -55,6 +55,8 @@ fmx update mybench --node 20
 3. With `--recreate-python-env` (the default), `env/` is renamed to `env.bak-<timestamp>` and a fresh venv is built on that interpreter.
 4. Apps are reinstalled only when step 3 actually rebuilt the venv.
 
+If step 3 fails or is interrupted (Ctrl-C), fmx puts `env/` back together with `.uv/python-default` and fnm's default alias, so `fmx info`, the running processes and `bench_config.toml` all agree on one version afterwards rather than three different answers. A kill that lands between restarting the web process and restarting the workers can still leave the two running different interpreters; fmx reports that as a leftover ("BENCH's processes run different Python versions (web ..., workers ...)") until you run `fmx restart BENCH`.
+
 `--no-recreate-python-env` stops after step 2: the interpreter is installed and becomes the bench default, but `env/` keeps whatever it was built with, and no apps are reinstalled.
 
 ```bash
