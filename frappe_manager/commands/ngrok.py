@@ -17,16 +17,19 @@ from frappe_manager.utils.site import resolve_known_name
 @example(
     "Tunnel a running bench",
     "{benchname}",
+    detail="Needs the bench already running and an ngrok auth token already available from --auth-token, NGROK_AUTHTOKEN or fmx's saved config; with none of those it refuses with exit 2 instead of prompting for one.",
     benchname="mybench",
 )
 @example(
     "Supply a token and remember it",
     "{benchname} --auth-token 2abcXYZ --save-token",
+    detail="--save-token writes this token into fmx's config so later runs need no token at all; leave both --save-token and --no-save-token off and fmx prompts once a new or different token arrives, which --non-interactive turns into a refusal naming the flag.",
     benchname="mybench",
 )
 @example(
     "Tunnel one alias of a multi-domain bench",
     "{benchname}/shop.example.com",
+    detail="Forwards a public ngrok URL straight to shop.example.com with no authentication of its own -- anyone with the link reaches the bench, so pair with fmx auth first if it should stay restricted. The tunnel then runs until stopped: Ctrl+C closes it and exits 130, never 0.",
     benchname="mybench",
 )
 def ngrok(

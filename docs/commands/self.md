@@ -106,17 +106,23 @@ $ fmx self stop [OPTIONS]
 
 #### Stop everything
 
+Every bench on the host stops, then nginx-proxy and mariadb stop behind them: nginx-proxy is the one shared front door for every bench, so every site on this host goes unreachable the moment it does, not just the bench whose containers happened to still be up. There is no --yes gate before any of this -- narrow it with --global-only or --benches-only below if 'everything' is wider than you meant.
+
 ```bash
 fmx self stop
 ```
 
 #### Stop the global services, leave the benches up
 
+Bench containers are left running, but nginx-proxy is what fronts every one of them, so every site on the host still goes unreachable -- this flag narrows WHICH containers stop, not how many sites feel it. mariadb stops too, so a bench using fmx's own database loses it under a proxy that is also down.
+
 ```bash
 fmx self stop --global-only
 ```
 
 #### Stop the benches, leave the global services up
+
+Every bench container stops but nginx-proxy and mariadb are left running, so nginx-proxy keeps answering with nothing behind it to proxy to. Use this before a change to the benches themselves that should not also take down a global service change in progress.
 
 ```bash
 fmx self stop --benches-only

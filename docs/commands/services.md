@@ -229,11 +229,15 @@ $ fmx services shell SERVICE_NAME [OPTIONS]
 
 #### Open a shell in the global database
 
+Drops you into fmx's own shared mariadb container, not a bench's database -- for that use 'fmx shell BENCH -c "bench mariadb"'. /var/lib/mysql, /etc/mysql and the logs are bind-mounted from the host, so edits there and the data itself survive a plain 'fmx services restart mariadb' (same container, restarted in place). Anything else you change in here -- a package installed for debugging, a file outside those paths -- lives only in the container's own layer and is gone the next time this container is recreated rather than restarted (e.g. by 'fmx services ports' or a trusted-proxies change), since a recreate rebuilds it from the compose file and image.
+
 ```bash
 fmx services shell mariadb
 ```
 
 #### Open a shell in the proxy
+
+This is the one shared proxy fronting every bench on the host, not a per-bench nginx. certs, dhparam and conf.d are bind-mounted and survive both a restart and a recreate; anything else typed here (an installed tool, a hand-edited file elsewhere in the container) is lost the next time nginx-proxy is recreated -- which 'fmx services ports' and a trusted-proxies change both do -- since only a restart keeps the same container.
 
 ```bash
 fmx services shell nginx-proxy
