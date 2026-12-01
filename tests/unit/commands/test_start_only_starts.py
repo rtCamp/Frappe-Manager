@@ -58,39 +58,10 @@ def _bench(*, services=8):
     return bench
 
 
-def test_a_mismatch_is_reported_and_names_restart_recreate(cli, monkeypatch):
-    bench = _bench()
-    monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
-    monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
-    monkeypatch.setattr(start_mod, "mismatched_containers", lambda b: ["long-worker", "short-worker", "short-worker"])
-    monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: [])
-
-    result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
-
-    assert result.exit_code == 0
-    assert "3 worker container(s) do not match their compose file." in result.output
-    assert "Run 'fmx restart x.localhost --recreate' to apply it" in result.output
-
-
-def test_a_mismatch_outside_the_workers_compose_drops_the_worker_word(cli, monkeypatch):
-    bench = _bench()
-    monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
-    monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
-    monkeypatch.setattr(start_mod, "mismatched_containers", lambda b: ["frappe"])
-    monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: [])
-
-    result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
-
-    assert result.exit_code == 0
-    assert "1 container(s) do not match their compose file." in result.output
-    assert "worker container(s)" not in result.output
-
-
 def test_no_mismatch_means_no_warning_and_nothing_recreated(cli, monkeypatch):
     bench = _bench()
     monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
     monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
-    monkeypatch.setattr(start_mod, "mismatched_containers", lambda b: [])
     monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: [])
 
     result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
@@ -108,7 +79,6 @@ def test_a_missing_web_container_is_reported_and_exits_1(cli, monkeypatch):
     bench = _bench()
     monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
     monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
-    monkeypatch.setattr(start_mod, "mismatched_containers", lambda b: [])
     monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: ["frappe"])
 
     result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
@@ -123,7 +93,6 @@ def test_no_missing_web_container_means_no_warning(cli, monkeypatch):
     bench = _bench()
     monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
     monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
-    monkeypatch.setattr(start_mod, "mismatched_containers", lambda b: [])
     monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: [])
 
     result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})

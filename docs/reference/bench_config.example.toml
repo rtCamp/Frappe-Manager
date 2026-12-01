@@ -150,6 +150,14 @@
 # Poll interval while waiting for a killed worker to exit. [default: 3.0]
 # kill_poll = ...
 
+# ---- [jobs] --------------------------------------------------------------------------------
+
+# Background job pause record, set by 'fmx jobs pause' ([jobs]).
+# [jobs]
+# ISO timestamp 'fmx jobs pause' set; absent when fmx has not paused this bench. [optional, unset
+# by default]
+# paused_at = ...
+
 # ---- [auth] --------------------------------------------------------------------------------
 
 # HTTP basic auth configuration ([auth]).

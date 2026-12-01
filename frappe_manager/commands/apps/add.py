@@ -13,6 +13,7 @@ from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrches
 from frappe_manager.site_manager.modules.worker_drain import rq_suspended
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, apps_list_validation_callback
+from frappe_manager.utils.process_lock import bench_lock
 
 # Rich help panel for the drain flag, matching `fm restart`'s naming for the same concern.
 _PANEL_CARE = "Care (what happens to in-flight work)"
@@ -42,6 +43,7 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
     detail="Interrupted jobs land in the failed-jobs registry (SIGUSR1, force-stop after [workers].kill_timeout).",
     benchname="mybench",
 )
+@bench_lock(param="address", operation="apps add")
 def add_apps(
     ctx: typer.Context,
     address: BenchSiteAllArgument = None,

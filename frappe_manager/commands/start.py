@@ -5,8 +5,8 @@ from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.modules.bench_orchestrator import missing_web_containers
-from frappe_manager.site_manager.modules.leftovers import mismatched_containers
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.process_lock import bench_lock
 
 
 @example(
@@ -14,6 +14,7 @@ from frappe_manager.site_manager.site import Bench
     "{benchname}",
     benchname="mybench",
 )
+@bench_lock(operation="start")
 def start(
     ctx: typer.Context,
     benchname: BenchNameArgument = None,
@@ -42,19 +43,9 @@ def start(
     with spinner(output, f"Starting {benchname}"):
         bench.start()
 
-        mismatched = mismatched_containers(bench)
-        if mismatched:
-            worker_services = (
-                set(bench.workers.compose_file_manager.get_services_list())
-                if bench.workers.compose_file_manager.exists()
-                else set()
-            )
-            scope = "worker " if worker_services and set(mismatched) <= worker_services else ""
-            output.warning(
-                f"{len(mismatched)} {scope}container(s) do not match their compose file.\n"
-                f"  Run 'fmx restart {benchname} --recreate' to apply it; it waits for running jobs first."
-            )
-
+        # Mismatched containers are reported by the `@bench_lock` leftovers hook (same wording
+        # every other bench-mutating command uses), checked before `bench.start()` even runs -- a
+        # plain start never recreates a drifted container, so the answer cannot change here.
         missing_web = missing_web_containers(bench)
         if missing_web:
             output.warning(

@@ -21,7 +21,7 @@ from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, 
 from frappe_manager.site_manager.modules.telemetry_state import telemetry_state
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
-from frappe_manager.utils.helpers import format_ssl_certificate_time_remaining
+from frappe_manager.utils.helpers import format_short_timestamp, format_ssl_certificate_time_remaining
 from frappe_manager.utils.site import (
     host_bench_dir,
     read_bench_app_refs,
@@ -621,6 +621,7 @@ class BenchInfo:
             "environment": config.environment_type.value,
             "restart_policy": config.restart_policy.value,
             "maintenance": in_maintenance,
+            "jobs_paused_at": getattr(getattr(config, "jobs", None), "paused_at", None),
             "telemetry": dict(zip(("enabled", "has_license_key"), telemetry_state(config), strict=True)),
             "url": public_url(domain, protocol, http_port, https_port) if sites else None,
             "https": https,
@@ -732,6 +733,10 @@ class BenchInfo:
             active,
             link=public_url(domain, protocol, http_port, https_port),
         )
+
+        paused_at = getattr(getattr(config, "jobs", None), "paused_at", None)
+        if paused_at:
+            card.fact("jobs", f"paused by you, {format_short_timestamp(paused_at)}")
 
         if leftovers.any:
             card.section("leftovers")

@@ -140,7 +140,7 @@ The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only
 
 **Interrupted jobs are visible.** A job killed by `--no-drain`/`--force` lands in RQ's failed-job registry; `fmx shell mybench -c "fmx rq status"` reports the failed count per queue.
 
-**A bench left with jobs paused says so.** If a command that suspends workers is killed before it resumes them (a crash, `kill -9`, or a Ctrl-C past the point of no return), the next bench-changing command (`fmx start`, `fmx restart`, `fmx update`, `fmx switch`, and the rest) reports it rather than silently draining an already-suspended queue: "Background jobs on BENCH are paused, and no fmx command is running on it." Nothing is lost, but nothing is being processed either, emails, scheduled jobs and backups included, until you run the fix it names: `fmx restart BENCH`. `fmx info` shows this under a `leftovers` section, and `fmx list` marks the bench, so a stuck bench does not go unnoticed between runs.
+**A bench left with jobs paused says so.** If a command that suspends workers is killed before it resumes them (a crash, `kill -9`, or a Ctrl-C past the point of no return), the next bench-changing command (`fmx start`, `fmx restart`, `fmx update`, `fmx switch`, and the rest) reports it rather than silently draining an already-suspended queue: "Background jobs on BENCH are paused, and no fmx command is running on it." Nothing is lost, but nothing is being processed either, emails, scheduled jobs and backups included, until you run the fix it names: `fmx jobs resume BENCH`. `fmx info` shows this under a `leftovers` section, and `fmx list` marks the bench, so a stuck bench does not go unnoticed between runs. A pause started with `fmx jobs pause` (below) is exempt from all of this: it is recorded on the bench, `fmx info` shows it as `jobs  paused by you, <date>` instead of a leftover, and no command warns about it.
 
 !!! tip "Combine with database migrations"
     ```bash
@@ -155,20 +155,24 @@ The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only
 
 ## Pausing workers
 
-To temporarily stop workers from picking up new jobs without restarting (useful during manual database operations):
+`fmx jobs pause BENCH` suspends RQ from the host, with no shell needed: it waits for in-flight jobs the same way `fmx restart` does (`--no-drain` skips the wait), then records the pause on the bench so it survives `fmx stop`/`fmx start` and shows up in `fmx info` as `jobs  paused by you, <date>` instead of being reported as a leftover. Nothing new starts until `fmx jobs resume BENCH` runs, which refuses on a bench with a parked switch (its own hold takes precedence, so finish, roll back or dismiss the switch first).
 
 ```bash
-# Suspend all workers
+fmx jobs pause mybench
+# ... perform manual database work, or anything else that must not race a job ...
+fmx jobs resume mybench
+```
+
+The in-container `fmx rq suspend`/`fmx rq resume` still work for a quick manual toggle, but carry none of that: no wait for in-flight jobs, no record, and no `fmx info` row.
+
+```bash
 fmx shell mybench -c "fmx rq suspend"
-
-# ... perform manual database work ...
-
-# Resume workers
+# ...
 fmx shell mybench -c "fmx rq resume"
 ```
 
 !!! info "Existing jobs complete"
-    Suspended workers finish their current job, then wait. They don't interrupt in-flight work.
+    Either way, suspended workers finish their current job, then wait. They don't interrupt in-flight work.
 
 ## RQ Worker Concurrency
 

@@ -1105,6 +1105,18 @@ class WorkersConfig(BaseModel):
     )
     kill_poll: float = Field(3.0, description="Poll interval while waiting for a killed worker to exit.")
 
+class JobsConfig(BaseModel):
+    """Background-job pause record (``[jobs]``): written by ``fmx jobs pause``, cleared by
+    ``fmx jobs resume``. Its presence is what tells `site_manager.modules.leftovers` a paused
+    queue is deliberate rather than a kill -9's leftover."""
+
+    # extra="allow": same reasoning as Deployment (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    paused_at: str | None = Field(
+        None, description="ISO timestamp 'fmx jobs pause' set; absent when fmx has not paused this bench."
+    )
+
 
 class BenchPruneConfig(BaseModel):
     """Per-bench disk-hygiene overrides (`[prune]` in bench_config.toml).
@@ -1879,6 +1891,9 @@ class BenchConfig(BaseModel):
     workers: WorkersConfig | None = Field(
         None, description="Worker-care configuration for restart and switch ([workers])."
     )
+    jobs: JobsConfig | None = Field(
+        None, description="Background job pause record, set by 'fmx jobs pause' ([jobs])."
+    )
     auth: AuthConfig | None = Field(None, description="HTTP basic auth configuration ([auth]).")
     build: BuildConfig | None = Field(None, description="Image build configuration for bake ([build]).")
     base_image: str | None = Field(
@@ -2382,6 +2397,7 @@ class BenchConfig(BaseModel):
             "switch": SwitchConfig(**dict(data["switch"])) if data.get("switch") else None,
             "prune": BenchPruneConfig(**dict(data["prune"])) if data.get("prune") else None,
             "workers": WorkersConfig(**dict(data["workers"])) if data.get("workers") else None,
+            "jobs": JobsConfig(**dict(data["jobs"])) if data.get("jobs") else None,
             "build": BuildConfig(**dict(data["build"])) if data.get("build") else None,
             "telemetry": TelemetryConfig(**dict(data["telemetry"])) if data.get("telemetry") else None,
             # Only the new shape is read. A bench that reaches this line has been migrated, exactly

@@ -949,6 +949,16 @@ Worker care: how `fmx restart` and the `fmx switch` pipeline treat RQ workers an
 
 ---
 
+### `[jobs]` {#jobs}
+
+Background job pause record: written by `fmx jobs pause`, cleared by `fmx jobs resume`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `paused_at` | unset | ISO timestamp `fmx jobs pause` set; absent means fmx has not paused this bench |
+
+---
+
 ### `[sites."<site>".database]` {#sites-database}
 
 **Default:** `type = "mariadb"`, no host (fmx's own container)  

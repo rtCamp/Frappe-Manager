@@ -270,3 +270,10 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
     monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {"jobs_paused": False, "maintenance_on": False, "mismatched_containers": []}
+
+
+def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp_path):
+    assert _info(tmp_path).build_bench_info_data()["jobs_paused_at"] is None
+
+    info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
+    assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"

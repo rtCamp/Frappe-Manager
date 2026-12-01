@@ -1,0 +1,211 @@
+"""`fmx jobs pause`/`fmx jobs resume`: an explicit, recorded RQ suspend/resume, independent of the
+`[workers].drain` bench default every automatic drain-before-cycle command (`restart`, `stop`,
+`update`, `apps add`) reads instead.
+
+What is pinned here:
+
+* `pause` prints how many jobs are running, drains (suspend + wait), then records
+  `[jobs].paused_at` and reports the exact remedy line (`fmx jobs resume BENCH`);
+* a drain timeout or an undrainable queue leaves nothing recorded;
+* `--no-drain` suspends immediately with no wait, warning that in-flight jobs keep going;
+* pausing an already-paused, already-recorded bench is a no-op that says so and exits 0;
+* `resume` lifts both a recorded pause and an unrecorded (leftover) one, clears the record, and
+  refuses outright on a parked bench, naming all three ways out of the park;
+* an already-running bench's `resume` is a no-op that says so and exits 0.
+"""
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from frappe_manager.commands.jobs.pause import pause
+from frappe_manager.commands.jobs.resume import resume
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def cli(tmp_path):
+    app = typer.Typer()
+
+    @app.callback()
+    def _root(ctx: typer.Context):
+        ctx.obj = {"services": MagicMock(), "verbose": False}
+
+    app.command("pause")(pause)
+    app.command("resume")(resume)
+
+    benches = tmp_path / "sites"
+    (benches / "x.localhost").mkdir(parents=True)
+    with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", benches):
+        yield app
+
+
+@contextmanager
+def wired_pause():
+    bench = MagicMock()
+    bench.name = "x.localhost"
+    bench.bench_config.jobs = None
+    bench.bench_config.redis = None
+
+    orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = False
+    orchestrator.workers_config.drain_timeout = 300
+
+    with (
+        patch("frappe_manager.commands.jobs.pause.Bench") as bench_cls,
+        patch("frappe_manager.commands.jobs.pause.check_bench_migration_required"),
+        patch("frappe_manager.commands.jobs.pause.DeployOrchestrator", return_value=orchestrator),
+        patch("frappe_manager.commands.jobs.pause.drain_gate", return_value=True) as drain_gate_mock,
+        patch("frappe_manager.commands.jobs.pause.redis_queue_depth", return_value=None),
+    ):
+        bench_cls.get_object.return_value = bench
+        yield bench, orchestrator, drain_gate_mock
+
+
+@contextmanager
+def wired_resume():
+    bench = MagicMock()
+    bench.name = "x.localhost"
+    bench.bench_config.jobs = None
+    bench.bench_config.deployments = SimpleNamespace(in_progress=None)
+
+    orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = True
+
+    with (
+        patch("frappe_manager.commands.jobs.resume.Bench") as bench_cls,
+        patch("frappe_manager.commands.jobs.resume.check_bench_migration_required"),
+        patch("frappe_manager.commands.jobs.resume.DeployOrchestrator", return_value=orchestrator) as orch_cls,
+    ):
+        bench_cls.get_object.return_value = bench
+        yield bench, orchestrator, orch_cls
+
+
+@pytest.mark.timeout(15)
+def test_pause_drains_then_records_and_names_the_resume_command(cli):
+    with wired_pause() as (bench, orchestrator, drain_gate_mock):
+        result = runner.invoke(cli, ["pause", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    assert drain_gate_mock.call_args.kwargs == {"action": "pause"}
+    assert bench.bench_config.jobs.paused_at
+    bench.save_bench_config.assert_called_once_with(print_message=False)
+    assert "Paused background jobs on x.localhost; nothing new starts until 'fmx jobs resume x.localhost'" in " ".join(
+        result.output.split()
+    )
+
+
+@pytest.mark.timeout(15)
+def test_pause_prints_the_running_job_count_before_draining(cli):
+    with (
+        wired_pause() as (bench, orchestrator, drain_gate_mock),
+        patch("frappe_manager.commands.jobs.pause.redis_queue_depth", return_value=(0, 2)),
+    ):
+        result = runner.invoke(cli, ["pause", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    assert "Waiting for 2 running job(s) to finish" in result.output
+
+
+@pytest.mark.timeout(15)
+def test_pause_already_paused_and_recorded_says_so_and_exits_0(cli):
+    with wired_pause() as (bench, orchestrator, drain_gate_mock):
+        bench.bench_config.jobs = SimpleNamespace(paused_at="2026-12-01T10:00:00+00:00")
+        orchestrator.rq_already_suspended.return_value = True
+        result = runner.invoke(cli, ["pause", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    assert "already paused" in result.output
+    drain_gate_mock.assert_not_called()
+    bench.save_bench_config.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_a_drain_timeout_records_nothing_and_exits_1(cli):
+    with wired_pause() as (bench, orchestrator, drain_gate_mock):
+        drain_gate_mock.side_effect = typer.Exit(1)
+        result = runner.invoke(cli, ["pause", "x.localhost"])
+
+    assert result.exit_code == 1
+    bench.save_bench_config.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_an_undrainable_queue_records_nothing_and_exits_1(cli):
+    """`drain_gate` returning False (DrainUnavailable, no exception) means nothing was actually
+    suspended -- recording a pause here would claim one that never happened."""
+    with wired_pause() as (bench, orchestrator, drain_gate_mock):
+        drain_gate_mock.return_value = False
+        result = runner.invoke(cli, ["pause", "x.localhost"])
+
+    assert result.exit_code == 1
+    assert "Could not pause background jobs" in result.output
+    bench.save_bench_config.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_no_drain_suspends_immediately_without_the_gate(cli):
+    with wired_pause() as (bench, orchestrator, drain_gate_mock):
+        result = runner.invoke(cli, ["pause", "x.localhost", "--no-drain"])
+
+    assert result.exit_code == 0, result.output
+    drain_gate_mock.assert_not_called()
+    orchestrator.suspend_workers_now.assert_called_once_with()
+    assert "WITHOUT waiting" in result.output
+    assert bench.bench_config.jobs.paused_at
+    bench.save_bench_config.assert_called_once_with(print_message=False)
+
+
+@pytest.mark.timeout(15)
+def test_resume_lifts_a_recorded_pause(cli):
+    with wired_resume() as (bench, orchestrator, orch_cls):
+        bench.bench_config.jobs = SimpleNamespace(paused_at="2026-12-01T10:00:00+00:00")
+        result = runner.invoke(cli, ["resume", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.resume_workers.assert_called_once_with()
+    assert bench.bench_config.jobs.paused_at is None
+    bench.save_bench_config.assert_called_once_with(print_message=False)
+    assert "Resumed background jobs on x.localhost" in result.output
+
+
+@pytest.mark.timeout(15)
+def test_resume_lifts_an_unrecorded_pause(cli):
+    """A leftover suspend with no `fmx jobs pause` record is lifted the same way."""
+    with wired_resume() as (bench, orchestrator, orch_cls):
+        result = runner.invoke(cli, ["resume", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.resume_workers.assert_called_once_with()
+    assert "Resumed background jobs on x.localhost" in result.output
+
+
+@pytest.mark.timeout(15)
+def test_resume_when_not_paused_says_so_and_exits_0(cli):
+    with wired_resume() as (bench, orchestrator, orch_cls):
+        orchestrator.rq_already_suspended.return_value = False
+        result = runner.invoke(cli, ["resume", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.resume_workers.assert_not_called()
+    assert "Background jobs on x.localhost are not paused" in result.output
+
+
+@pytest.mark.timeout(15)
+def test_resume_refuses_when_a_switch_is_parked(cli):
+    with wired_resume() as (bench, orchestrator, orch_cls):
+        bench.bench_config.deployments = SimpleNamespace(in_progress=SimpleNamespace(app_image="local/x:v2"))
+        result = runner.invoke(cli, ["resume", "x.localhost"])
+
+    assert result.exit_code == 1
+    assert (
+        "x.localhost has a switch parked: its jobs stay paused until you finish it, go back "
+        "(fmx switch x.localhost --previous --restore-db), or accept it (fmx switch x.localhost --dismiss)."
+        in " ".join(result.output.split())
+    )
+    orch_cls.assert_not_called()
