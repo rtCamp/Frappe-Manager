@@ -81,12 +81,17 @@ _py_changed := "git diff --name-only HEAD -- '*.py' && git ls-files --others --e
 # Run Ruff linter on changed files only
 lint:
     #!/usr/bin/env bash
+    # Working tree first, then everything this branch adds over develop: without that
+    # fallback a committed branch lints NOTHING and prints a pass.
+    base=$(git merge-base HEAD origin/develop 2>/dev/null || git merge-base HEAD develop 2>/dev/null || true)
     files=$(
         (git diff --name-only HEAD -- '*.py'
+         [ -n "$base" ] && git diff --name-only "$base" HEAD -- '*.py'
          git ls-files --others --exclude-standard -- '*.py') \
         | sort -u | xargs
     )
     if [ -n "$files" ]; then
+        echo "linting $(echo "$files" | wc -w | tr -d ' ') changed file(s)"
         uv run ruff check $files
     else
         echo "No changed Python files to lint"
@@ -105,6 +110,34 @@ lint-all:
     uv run ruff format --check . || rc=1
     uv run python scripts/docslint.py || rc=1
     uv run pytest tests/unit/scripts/test_shell_lint.py -q --no-cov || rc=1
+    exit $rc
+
+# Exactly what CI gates on, in CI's order, so a push cannot fail on a check you could not run.
+# Ruff is deliberately NOT here: CI does not gate on it, 556 findings predate this file, and a
+# red step nobody can clear teaches people to ignore the whole recipe. `just lint` covers yours.
+# Every step runs even after a failure; `--no-wheel` skips the slow last one for a fast loop.
+ci *FLAGS:
+    #!/usr/bin/env bash
+    rc=0
+    step() { printf '\n\033[1m== %s\033[0m\n' "$1"; shift; "$@" || rc=1; }
+    step "tests + coverage floor" uv run pytest tests/ -q --cov=frappe_manager --cov-fail-under=44
+    step "docs vs the CLI"  uv run python scripts/docslint.py
+    step "operator output"  uv run python scripts/outputlint.py
+    step "changelog"        uv run python scripts/changelog_check.py
+    if [[ " {{FLAGS}} " != *" --no-wheel "* ]]; then
+        step "wheel, fmx and the fm alias" bash -c '
+            set -e
+            tmp=$(mktemp -d)
+            uv build --wheel -o "$tmp/dist" >/dev/null 2>&1
+            uv venv "$tmp/venv" >/dev/null 2>&1
+            uv pip install --python "$tmp/venv/bin/python" "$tmp"/dist/*.whl >/dev/null 2>&1
+            cd /tmp && "$tmp/venv/bin/fmx" --version && "$tmp/venv/bin/fm" --version >/dev/null 2>&1
+            rm -rf "$tmp"'
+    fi
+    printf '\n'
+    uv run ruff check frappe_manager/ tests/ -q --statistics 2>/dev/null | tail -3 |
+        sed 's/^/ruff (not gated): /' || true
+    if (( rc )); then printf '\n\033[31mci: something above failed\033[0m\n'; else printf '\n\033[32mci: all green\033[0m\n'; fi
     exit $rc
 
 # Shellcheck scripts/ and the bash embedded in action.yml, which actionlint cannot reach
