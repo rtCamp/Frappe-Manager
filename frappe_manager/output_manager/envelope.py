@@ -23,9 +23,17 @@ def json_error_envelope(
     subject: str | None = None,
     path: str | None = None,
     next_commands: list[str] | None = None,
+    *,
+    error_type: str | None = None,
+    exit_code: int = 1,
 ) -> dict[str, Any]:
     """`subject` is what the error is about -- a bench, a site, a domain -- and `next` carries
-    commands to run, which fm already computes for the human rendering as bullet points."""
+    commands to run, which fm already computes for the human rendering as bullet points.
+
+    `error_type` and `exit_code` are what a caller branches on: the reason is written for a
+    person and gets reworded, the class name and the code do not. 2 means the command line was
+    wrong and 1 means fm tried and could not, which is the same split the shell sees.
+    """
     return {
         "v": SCHEMA_VERSION,
         "ok": False,
@@ -34,6 +42,8 @@ def json_error_envelope(
         "subject": subject,
         "path": path,
         "next": next_commands or [],
+        "error_type": error_type,
+        "exit_code": exit_code,
     }
 
 

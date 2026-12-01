@@ -109,6 +109,16 @@ class SinkOutputHandler(OutputHandler):
         if self.terminal is not None:
             self.terminal.display_error(text, emoji_code=emoji_code)
 
+    def emit_usage_error(self, text: str, hint: str, kind: str) -> None:
+        """A wrong command line, carried by the sinks alone.
+
+        A machine-readable run gives up click's standalone mode (`main.py`), so click no longer
+        renders this itself and nothing else would say what was wrong. The terminal is detached in
+        that mode, which is why there is no second render here. `kind` is click's own exception
+        class, which is what a reader branches on when the wording changes.
+        """
+        self._emit("display_error", text, next=[hint], exception=kind)
+
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
         self._emit("error", text, exception=f"{type(exception).__name__}: {exception}")
         from frappe_manager.logger import get_logger

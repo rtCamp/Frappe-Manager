@@ -249,7 +249,12 @@ class EventSink:
         elif record.kind in ("error", "display_error"):
             self._settle_pending(ok=False)
             self._close_step(ok=False)
-            self._write("error", error=record.text, exception=record.fields.get("exception"))
+            self._write(
+                "error",
+                error=record.text,
+                exception=record.fields.get("exception"),
+                next=record.fields.get("next"),
+            )
         elif record.kind.startswith("command."):
             self._write(record.kind, **record.fields)
 

@@ -18,22 +18,32 @@ from frappe_manager.output_manager.rich_output import RichOutputHandler
 
 
 def _run_app(app) -> None:
-    """Invoke the CLI, answering a USAGE error in JSON when the caller asked for JSON.
+    """Invoke the CLI, answering a USAGE error on whichever machine channel the caller asked for.
 
     A stray argument is rejected by click before any command body runs, so the per-command error
     path cannot see it: four of the twelve `--json` commands answered their most likely mistake
-    with rich usage text on stdout and no JSON at all. Standalone mode is given up only for a
-    `--json` run, so the human path keeps click's own rendering and exit codes untouched.
+    with rich usage text on stdout and no JSON at all, and under `--events json` a missing
+    argument put its whole help page into the JSONL stream (26 of 28 lines on `services restart`)
+    while the stream itself never said what was wrong. Standalone mode is given up only for a
+    machine-readable run, so the human path keeps click's own rendering and exit codes untouched.
     """
-    # typer 0.27 vendored click: `main()` below raises typer's OWN UsageError, and catching
+    # typer 0.27 vendored click: `main()` below raises typer's OWN exceptions, and catching
     # click's lets a `--json` usage error escape with empty stdout, which is the bug this guards.
+    # Abort lives on typer itself, not in the vendored click package beside UsageError.
     from typer._click.exceptions import UsageError
+    from typer.exceptions import Abort
 
-    if not _argv_asks_for_json():
+    wants_json_result = _argv_asks_for_json()
+    streams_events = _argv_streams_events()
+    if not (wants_json_result or streams_events):
         app()
         return
 
     from typer.main import get_command
+
+    # Both machine channels own stdout: a caller piping to jq that also typed `--help` was handed
+    # a help page where its document should be. The page still prints, on stderr.
+    _render_help_on_stderr()
 
     try:
         # Click RETURNS a typer.Exit's code here rather than exiting, because standalone mode is
@@ -43,13 +53,29 @@ def _run_app(app) -> None:
         code = get_command(app).main(standalone_mode=False)
         if code:
             raise SystemExit(code)
+    except Abort:
+        # Standalone mode is what normally turns an Abort into exit 1; without this, a Ctrl-C on a
+        # machine-readable run reaches the unexpected-error handler and is reported as a crash.
+        raise SystemExit(1) from None
     except UsageError as e:
         from frappe_manager.exceptions import MissingArgumentError
 
         # `command_path` already starts with the name the program was invoked as, which is `fmx`
         # as often as `fm` now. Re-prefixing it produced "Run 'fm fmx list --help'".
         hint = f"Run '{e.ctx.command_path} --help'" if e.ctx else "Pass --help"
-        _emit_json_error(MissingArgumentError(e.format_message(), [hint]), get_global_output_handler())
+        # A command that declares `no_args_is_help` raises with the help PAGE as its message, and
+        # that page is an empty string once rich has drawn it, so the event would carry no reason.
+        message = e.format_message().strip() or "Missing arguments"
+        # The class a caller branches on is click's, not the wrapper fm carries the message in:
+        # every usage error went out as `MissingArgumentError`, so an unknown flag and a missing
+        # argument were indistinguishable in the one field that is safe to branch on.
+        kind = type(e).__name__
+        if streams_events:
+            _emit_event_error(message, hint, kind)
+        else:
+            wrapped = MissingArgumentError(message, [hint])
+            wrapped.error_type = kind
+            _emit_json_error(wrapped, get_global_output_handler())
         raise SystemExit(e.exit_code) from e
 
 
@@ -59,6 +85,62 @@ def _argv_asks_for_json() -> bool:
     if "--" in argv:
         argv = argv[: argv.index("--")]
     return "--json" in argv
+
+
+def _argv_streams_events() -> bool:
+    """`--events` before any `--`; after it the words belong to the child command."""
+    argv = sys.argv[1:]
+    if "--" in argv:
+        argv = argv[: argv.index("--")]
+    return "--events" in argv
+
+
+def _render_help_on_stderr() -> None:
+    """Point typer's help renderer at stderr for the rest of the run.
+
+    Typer builds one console for every help page and it writes to stdout, which `--events json`
+    owns: `fmx --events json list --help` put 29 unparseable lines into the stream, and every
+    command declaring `no_args_is_help` put its whole page there. The page is still printed, so a
+    person who asked for help still reads it -- just not on the channel a parser is reading.
+
+    The `--help` option itself is the second writer: it echoes whatever `get_help()` returned,
+    which is an empty string once rich has drawn the page elsewhere, and a bare newline on stdout
+    is one more line a JSONL reader has to forgive.
+    """
+    from typer import rich_utils
+    from typer._click import decorators
+
+    build = rich_utils._get_rich_console  # noqa: SLF001 -- typer's own help path reads this global
+    if getattr(build, "_fm_stderr", False):
+        return
+
+    def _stderr_console(stderr: bool = False):  # noqa: ARG001 -- signature typer calls it with
+        return build(stderr=True)
+
+    _stderr_console._fm_stderr = True  # noqa: SLF001 -- marks the swap so a second run is a no-op
+    rich_utils._get_rich_console = _stderr_console  # noqa: SLF001 -- the global typer resolves at call time
+
+    echo = decorators.echo
+
+    def _stderr_echo(message=None, file=None, nl=True, err=False, color=None):  # noqa: ARG001 -- overridden below
+        echo(message, file=file, nl=nl, err=True, color=color)
+
+    decorators.echo = _stderr_echo
+
+
+def _emit_event_error(message: str, hint: str, kind: str) -> None:
+    """A usage error as one `error` event, since click no longer renders it itself.
+
+    Falls back to stderr when the stream was never opened: a bad ROOT option fails inside
+    `make_context`, before the callback that attaches the sink has run.
+    """
+    handler = get_global_output_handler()
+    emit = getattr(handler, "emit_usage_error", None)
+    if emit is not None:
+        emit(message, hint, kind)
+        return
+    handler.display_error(message)
+    handler.print(f"  • {hint}", emoji_code="")
 
 
 def cli_entrypoint():
@@ -184,16 +266,22 @@ def cli_entrypoint():
         logger = get_logger(component="main")
         output = get_global_output_handler()
 
-        output.display_error(f"[fm.error]Unexpected Error[/fm.error] {str(e).strip()}")
-        output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
+        # The envelope FIRST: a `--json` caller that asked for structured output must not be
+        # answered in prose because the failure was one fm did not expect -- that is the case it
+        # can least afford to parse. The traceback below still reaches fm.log either way.
+        if not _emit_json_error(e, output):
+            output.display_error(f"[fm.error]Unexpected Error[/fm.error] {str(e).strip()}")
+            output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
         output.stop()
 
         from frappe_manager.utils.helpers import capture_and_format_exception
 
         exception_traceback: str = capture_and_format_exception()
         logger.error(f"Unexpected Exception:\n{exception_traceback}")
-        _emit_json_exit(ok=False, code=1)
-        exit(1)
+        # Whatever the envelope named, so a reader's `exit_code` and the shell's agree.
+        code = getattr(e, "exit_code", 1)
+        _emit_json_exit(ok=False, code=code)
+        exit(code)
 
     finally:
         atexit.register(exit_cleanup)
@@ -234,6 +322,10 @@ def _emit_json_error(error: Exception, output) -> bool:
             subject=getattr(error, "subject", None),
             path=str(getattr(error, "path", "")) or None,
             next_commands=list(getattr(error, "suggestions", None) or []),
+            # A usage error sets this: the class that matters is click's, not the wrapper fm
+            # carried its message in.
+            error_type=getattr(error, "error_type", type(error).__name__),
+            exit_code=getattr(error, "exit_code", 1),
         )
         print(json.dumps(envelope, indent=2, default=str))  # noqa: T201 -- stdout is the caller's here
         return True
