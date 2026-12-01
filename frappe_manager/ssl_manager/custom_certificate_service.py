@@ -87,12 +87,18 @@ class CustomCertificateService:
         self.root_dir.mkdir(parents=True, exist_ok=True)
 
 
-    def generate_certificate(self, certificate: SSLCertificate, test_ca: bool = False) -> tuple[Path, Path]:
-        """Validate the operator-supplied cert/key/ca and copy them into fm's own storage.
+    def validate_certificate(self, certificate: SSLCertificate) -> tuple[bytes, bytes, bytes | None]:
+        """Prove `certificate`'s `--cert`/`--key`/`--ca` files are a valid, matching, unexpired
+        set -- without writing anything.
 
-        `test_ca` is accepted for Protocol conformance only: `fm ssl add --custom --test-ca` is
-        refused at the CLI (there is no staging server to rehearse against), so this is never
-        actually invoked with `test_ca=True` in production.
+        Split out of `generate_certificate` so a `--custom` replace (see
+        `_replace_existing_custom_certificate` in bench_helpers.py) can prove the NEW certificate
+        is importable before anything about the certificate already being served is touched: a
+        bad pair must leave the old certificate in place, not HTTPS down with nothing to serve.
+        `generate_certificate` still re-validates when it writes -- cheap, and by then nothing is
+        at risk -- so this is the only place the check needs to be correct.
+
+        Returns the read (cert_bytes, key_bytes, ca_bytes).
         """
         # `cert_source`/`key_source`/`ca_source` are declared only on `CustomCertificate`. Dispatch
         # into this service is by `ssl_type == "custom"` value, not `isinstance`, and every
@@ -112,8 +118,6 @@ class CustomCertificateService:
             # (that one always carries both) -- e.g. a certificate re-read from bench_config.toml,
             # where these fields are never persisted. Same remedy as renewal: re-run add.
             raise SSLCertificateManualRenewalRequired(certificate.domain)
-
-        self.output.change_head(f"Importing custom SSL certificate for {certificate.domain}")
 
         cert_bytes = self._read_file(cert_path, "--cert", certificate.domain)
         key_bytes = self._read_file(key_path, "--key", certificate.domain)
@@ -170,6 +174,19 @@ class CustomCertificateService:
                 raise SSLCertificateGenerateFailed(
                     certificate.domain, detail=f"'{ca_path}' is not a valid PEM certificate: {e}"
                 ) from e
+
+        return cert_bytes, key_bytes, ca_bytes
+
+    def generate_certificate(self, certificate: SSLCertificate, test_ca: bool = False) -> tuple[Path, Path]:
+        """Validate the operator-supplied cert/key/ca and copy them into fm's own storage.
+
+        `test_ca` is accepted for Protocol conformance only: `fm ssl add --custom --test-ca` is
+        refused at the CLI (there is no staging server to rehearse against), so this is never
+        actually invoked with `test_ca=True` in production.
+        """
+        self.output.change_head(f"Importing custom SSL certificate for {certificate.domain}")
+
+        cert_bytes, key_bytes, ca_bytes = self.validate_certificate(certificate)
 
         # All validation above must pass before anything touches disk: a refused import must
         # leave no trace, not an empty <domain>/ directory an operator has to notice and clean up
