@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME
+from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_DEFAULT_DELIMETER
 from frappe_manager.docker import ComposeFile, DockerClient
 from frappe_manager.logger import bind, get_logger, set_context
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
@@ -221,6 +221,37 @@ class BenchService:
                 benches[bench_name] = compose_file
 
         return benches
+
+    def count_benches(self) -> dict:
+        """Cheap ``{"total": N, "running": N}`` for ``fm services info``: a session's first call,
+        so it must stay fast whatever is on the host.
+
+        ``total`` comes from ``discover_benches``, the same directory scan ``list_benches_data``
+        is built on: a bench whose ``bench_config.toml`` cannot even be parsed still has a
+        directory and still counts, exactly the degrade-not-raise rule that scan exists for.
+        ``running`` never opens a config or asks docker about one bench at a time -- one
+        ``docker ps`` across every fm container on the host, matched back to each bench by its
+        name prefix, the same naming contract ``get_container_name_prefix`` builds and
+        ``fm self uninstall`` already scans the same way.
+        """
+        from frappe_manager.utils.helpers import get_container_name_prefix
+        from frappe_manager.utils.uninstall import BENCH_OBJECT_PREFIX
+
+        names = list(self.discover_benches())
+        if not names:
+            return {"total": 0, "running": 0}
+
+        states = self.services.docker_client.container_states(BENCH_OBJECT_PREFIX)
+        running = sum(
+            1
+            for name in names
+            if any(
+                state == "running"
+                for container, state in states.items()
+                if container.startswith(get_container_name_prefix(name) + CLI_DEFAULT_DELIMETER)
+            )
+        )
+        return {"total": len(names), "running": running}
 
     def get_bench_names(self) -> list[str]:
         """

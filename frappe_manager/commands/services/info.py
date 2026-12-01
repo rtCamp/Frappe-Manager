@@ -2,16 +2,19 @@ from pathlib import Path
 
 import typer
 
+from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_DIR, CLI_LOG_DIRECTORY
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.services_manager.services import ServicesManager
+from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.realip import (
     PROXY_CONF_FILENAME,
     is_fm_realip_conf,
     summarize_proxy_realip_conf,
 )
+from frappe_manager.utils.helpers import get_current_fm_version
 
 
 def _trusted_proxies_data(conf_path: Path) -> dict:
@@ -39,13 +42,17 @@ def _trusted_proxies_data(conf_path: Path) -> dict:
     return {"configured": True, "ranges": ranges, "header": header, "recursive": recursive}
 
 
-def build_services_info_data(services_manager: ServicesManager, statuses: dict, disabled: list, active: bool, prune_cfg) -> dict:
+def build_services_info_data(
+    services_manager: ServicesManager, statuses: dict, disabled: list, active: bool, prune_cfg, bench_counts: dict
+) -> dict:
     """Structured facts for ``fm services info --json``, mirroring the card built in ``info()``.
 
     Only the mariadb root server is reported: fm's second engine (postgres, see
     ``ServicesManager.database_server_info_for``) has no root endpoint surfaced on this card yet.
     Nested under ``database_servers`` (keyed by engine) rather than a flat ``root_db`` so adding
-    postgres later is a new key, not a breaking rename.
+    postgres later is a new key, not a breaking rename. ``bench_counts`` is computed once in
+    ``info()`` (it costs a docker call) and threaded through rather than redone here, the same
+    way ``statuses``/``disabled``/``active`` already are.
     """
     from frappe_manager.migration_manager import backup_manager
     from frappe_manager.utils.prune import parse_size, plan_log_prune, plan_session_prune
@@ -71,6 +78,10 @@ def build_services_info_data(services_manager: ServicesManager, statuses: dict, 
     )
 
     return {
+        "fmx": get_current_fm_version(),
+        "home": str(CLI_DIR),
+        "log": str(CLI_LOG_DIRECTORY / "fm.log"),
+        "benches": bench_counts,
         "status": "active" if active else "inactive",
         "dir": str(services_manager.path.absolute()),
         "database_servers": {
@@ -99,7 +110,7 @@ def build_services_info_data(services_manager: ServicesManager, statuses: dict, 
 
 def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Show the status card for the global services every bench shares.
+    Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them.
 
     The card shows live container state, the root database credentials, the ports the proxy publishes on, and which proxies in front of it are trusted. The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
     """
@@ -114,6 +125,8 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     output.change_head("Getting services info")
 
     db = services_manager.database_manager.database_server_info
+    bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, output_handler=output)
+    bench_counts = bench_service.count_benches()
 
     # Same read entrypoint_checks makes: the union of declared services, each marked with the
     # live container's state, and "stopped" for a service whose container does not exist at all
@@ -137,6 +150,14 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     card = railcard.Card("services", meta, active)
     abs_path = services_manager.path.absolute()
     card.fact("dir", f"[fm.muted][link=file://{abs_path}]{abs_path}[/link][/fm.muted]")
+    card.fact("fmx", get_current_fm_version())
+    log_path = CLI_LOG_DIRECTORY / "fm.log"
+    card.fact("home", f"[fm.muted][link=file://{CLI_DIR}]{CLI_DIR}[/link][/fm.muted]")
+    card.fact("log", f"[fm.muted][link=file://{log_path}]{log_path}[/link][/fm.muted]")
+    card.fact(
+        "benches",
+        f"{bench_counts['running']} [fm.muted]running[/fm.muted] [fm.muted]/[/fm.muted] {bench_counts['total']} [fm.muted]total[/fm.muted]",
+    )
 
     card.section("access")
     card.fact(
@@ -197,6 +218,8 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     # for facts instead of the card: a memory-address repr otherwise, since a rich Group/Table
     # has no __str__ for json.dumps(default=str) to fall back on.
     if output.wants_structured_data:
-        output.print_data(build_services_info_data(services_manager, statuses, sorted(disabled), active, prune_cfg))
+        output.print_data(
+            build_services_info_data(services_manager, statuses, sorted(disabled), active, prune_cfg, bench_counts)
+        )
     else:
         output.print_data(card)
