@@ -1240,14 +1240,16 @@ def test_list_benches_data_prefers_apps_txt_over_the_configured_app_list(tmp_pat
     assert row["path"] == str(path)
 
 
-def test_list_benches_data_reports_has_certificate_for_the_benchs_own_domain_only(tmp_path):
+def test_list_benches_data_reports_has_certificate_for_a_site_the_bench_serves(tmp_path):
+    """Against the SITES, never the bench NAME: a bench called `shop` serves `shop.localhost`, so
+    matching the name reported no certificate on a bench whose certificate was measurably live."""
     path = _bench_dir(tmp_path, "a.localhost")
     service = _service(tmp_path)
     bench = _listable_bench(
         path,
         "a.localhost",
         ssl_certificates=[
-            SimpleNamespace(domain="a.localhost", ssl_type=SUPPORTED_SSL_TYPES.le),
+            SimpleNamespace(domain=SITE, ssl_type=SUPPORTED_SSL_TYPES.le),
             SimpleNamespace(domain="alias.localhost", ssl_type=SUPPORTED_SSL_TYPES.none),
         ],
     )
@@ -1256,6 +1258,21 @@ def test_list_benches_data_reports_has_certificate_for_the_benchs_own_domain_onl
         (row,) = service.list_benches_data()
 
     assert row["has_certificate"] is True
+
+
+def test_list_benches_data_ignores_a_certificate_for_a_domain_it_does_not_serve(tmp_path):
+    path = _bench_dir(tmp_path, "a.localhost")
+    service = _service(tmp_path)
+    bench = _listable_bench(
+        path,
+        "a.localhost",
+        ssl_certificates=[SimpleNamespace(domain="someone-else.example.com", ssl_type=SUPPORTED_SSL_TYPES.le)],
+    )
+
+    with patch.object(BenchService, "get_bench", return_value=bench):
+        (row,) = service.list_benches_data()
+
+    assert row["has_certificate"] is False
 
 
 def test_list_benches_data_has_certificate_is_false_with_no_certificates(tmp_path):

@@ -17,11 +17,33 @@ def _summary(command: Command) -> str:
     return (command.help or "").strip().split("\n", 1)[0]
 
 
+# The commands that only REPORT, named one by one. Derived from the last word, `shell`, `compose`
+# and `code` read as readers and run whatever you hand the container, and `services ports`
+# republishes the proxy. An agent is told a reader is safe to call speculatively, so a wrong
+# entry here is the most expensive field in the catalogue.
+READERS = frozenset(
+    {
+        "info",
+        "list",
+        "logs",
+        "apps list",
+        "domain list",
+        "ssl list",
+        "ssl ca status",
+        "services info",
+        "services trusted-proxies status",
+        "auth status",
+        "tools status",
+        "maintenance status",
+        "telemetry status",
+    }
+)
+
+
 def _changes(name: str) -> bool:
     """Whether running it alters the host. A reader is safe to call speculatively; a verb is not,
     which is the first thing an agent has to know about a command it just discovered."""
-    verb = name.rsplit(" ", 1)[-1]
-    return verb not in {"list", "info", "status", "logs", "ports", "shell", "compose", "code"}
+    return name not in READERS
 
 
 def _schema_type(param: Parameter) -> dict[str, Any]:

@@ -138,7 +138,9 @@ fmx ssl list all
 
 Issue or import an SSL certificate for a domain and point nginx at it.
 
-Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from. --standalone issues for an external Docker project instead.
+Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from, but only with an interactive terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves. --standalone issues for an external Docker project instead.
+
+--dev also installs fmx's dev CA into the host's trust stores, which needs sudo; that step can fail without failing the command, since the certificate is already issued by the time it runs, and fmx ssl ca install redoes just the trust-store step on its own.
 
 **Usage**:
 
@@ -172,7 +174,7 @@ $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 
 #### Issue a certificate for a bench domain
 
-Naming just the bench with no domain offers its configured domains to pick from interactively.
+Naming just the bench with no domain offers its configured domains to pick from, but only with a terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves.
 
 ```bash
 fmx ssl add mybench/example.com

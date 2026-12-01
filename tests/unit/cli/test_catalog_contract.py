@@ -95,6 +95,19 @@ class TestTheRealApp:
         assert "--events" in flags
         assert "--json" in flags
 
+    def test_a_command_that_runs_what_you_hand_it_is_never_a_reader(self):
+        """`changes: false` tells an agent a command is safe to call speculatively. `shell`,
+        `compose` and `code` run whatever they are given, and `services ports` republishes the
+        proxy; all four read as readers if the answer is derived from the last word."""
+        from frappe_manager.commands import app
+
+        rows = {row["name"]: row for row in index(typer.main.get_command(app))}
+
+        for name in ("shell", "compose", "code", "services ports"):
+            assert rows[name]["changes"] is True, name
+        for name in ("list", "info", "ssl list", "maintenance status"):
+            assert rows[name]["changes"] is False, name
+
     def test_the_index_costs_a_fraction_of_the_whole_catalogue(self):
         """Why addressing exists: the full dump is ~97 KB, a quarter of a small context window."""
         from frappe_manager.commands import app
