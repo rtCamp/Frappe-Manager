@@ -654,6 +654,7 @@ class BenchInfo:
             "leftovers": {
                 "jobs_paused": leftovers.jobs_paused,
                 "maintenance_on": leftovers.maintenance_on,
+                "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
             },
         }
@@ -744,6 +745,8 @@ class BenchInfo:
                 card.fact("jobs", "paused, no command running")
             if leftovers.maintenance_on:
                 card.fact("maintenance", "on (Frappe flag)")
+            if leftovers.scheduler_paused:
+                card.fact("scheduler", "paused, no command running")
             if leftovers.mismatched:
                 count = len(leftovers.mismatched_services)
                 card.fact("containers", f"{count} do not match their compose file{mismatch_label(leftovers.mismatched)}")

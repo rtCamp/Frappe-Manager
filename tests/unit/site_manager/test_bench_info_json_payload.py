@@ -244,7 +244,7 @@ def test_display_info_hands_the_card_itself_to_a_handler_that_does_not_want_data
     assert printed != "<rendered card>"
 
 
-def test_leftovers_payload_reports_paused_jobs_maintenance_and_drifted_containers(tmp_path, monkeypatch):
+def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted_containers(tmp_path, monkeypatch):
     from frappe_manager.site_manager.modules import bench_info
     from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
 
@@ -252,13 +252,14 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_and_drifted_container
         bench_info,
         "check_leftovers",
         lambda info, lock_held_by_caller=False: BenchLeftovers(
-            jobs_paused=True, maintenance_on=True, mismatched={"workers": ["long-worker"]}
+            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
         ),
     )
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {
         "jobs_paused": True,
         "maintenance_on": True,
+        "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
     }
 
@@ -269,7 +270,12 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
 
     monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
     data = _info(tmp_path).build_bench_info_data()
-    assert data["leftovers"] == {"jobs_paused": False, "maintenance_on": False, "mismatched_containers": []}
+    assert data["leftovers"] == {
+        "jobs_paused": False,
+        "maintenance_on": False,
+        "scheduler_paused": False,
+        "mismatched_containers": [],
+    }
 
 
 def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp_path):

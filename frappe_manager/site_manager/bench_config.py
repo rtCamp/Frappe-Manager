@@ -899,6 +899,39 @@ class InProgressDeploy(BaseModel):
         default=False, description="A custom [switch].migrate_command ran once for every site (one sentinel entry '*')."
     )
     backup_dir: str | None = Field(None, description="Pre-migrate DB dump directory for this switch, once dumps exist.")
+    maintenance_recorded: bool = Field(
+        default=False,
+        description="Whether THIS park's own first set_maintenance_mode(1) already captured the "
+        "allow_reads/maintenance_mode/pause_scheduler fields below. A finish or go-back retry on an "
+        "already-parked switch calls set_maintenance_mode(1) again; without this flag that retry would "
+        "re-read fm's OWN earlier writes (maintenance_mode already 1, allow_reads already 0) and record "
+        "them as if they were the operator's, losing what this field set exists to keep: the state from "
+        "BEFORE the switch ever touched any of them, so a later clear -- in whichever process runs it --"
+        " restores exactly that, not fm's own values.",
+    )
+    maintenance_mode_already_on: bool = Field(
+        default=False,
+        description="Whether Frappe's maintenance_mode was already on before this park's own "
+        "set_maintenance_mode(1) forced it to 1. If so, clearing leaves it on: an operator's own flag is "
+        "not this switch's to drop.",
+    )
+    pause_scheduler_already_on: bool = Field(
+        default=False,
+        description="Whether pause_scheduler was already on before this park's own set_maintenance_mode(1) "
+        "also forced it to 1 (belt alongside maintenance_mode, see set_scheduler_paused). If so, clearing "
+        "leaves it on, same rule as maintenance_mode_already_on.",
+    )
+    allow_reads_prior_present: bool = Field(
+        default=False,
+        description="Whether allow_reads_during_maintenance existed in common_site_config.json before this "
+        "park's own set_maintenance_mode(1) forced it to 0. False means clearing must REMOVE the key, not "
+        "write fm's own 0 back as if the operator had set it.",
+    )
+    allow_reads_prior: Any = Field(
+        default=None,
+        description="Its value, when allow_reads_prior_present is True (meaningless/absent otherwise). Any, "
+        "not bool: an operator may have set it to something other than True/False.",
+    )
 
     @property
     def schema_moved(self) -> bool:

@@ -234,6 +234,53 @@ class TestAddressScope:
         assert world.warnings[0] == "Replaced app code moved to /benches/x/apps.stash -- review and delete it."
 
 
+class TestInterrupt:
+    """B26: Ctrl-C (`KeyboardInterrupt`; a scoped SIGTERM/SIGHUP inside `rq_suspended` becomes this
+    too) during a per-site `bench migrate` used to skip the restart below the loop entirely --
+    `except Exception` never sees a `BaseException` -- leaving processes on old code over new app
+    files and a possibly half-migrated schema, with nothing printed about it. The restart must
+    still run, one warning must name which sites migrated and which did not, and the interrupt
+    must still propagate so the process exits as interrupted."""
+
+    def test_interrupt_mid_migrate_restarts_and_warns_naming_sites(self, world):
+        def migrate(cmd):
+            if "site-b" in cmd:
+                raise KeyboardInterrupt
+
+        world.bench.app_manager._container_run.side_effect = migrate
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(site="all")
+
+        # site-a finished before the interrupt landed on site-b: still only ONE restart, not one
+        # per site and not skipped outright.
+        world.bench.restart_web_containers_services.assert_called_once_with(use_container_restart=False)
+        world.bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False)
+        assert any(
+            "migrated site-a; not migrated site-b" in w and f"fmx apps add {BENCH}/site-b ..." in w
+            for w in world.warnings
+        )
+
+    def test_interrupt_before_any_site_migrates_still_restarts_and_names_none(self, world):
+        world.bench.app_manager._container_run.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(site="all")
+
+        world.bench.restart_web_containers_services.assert_called_once_with(use_container_restart=False)
+        world.bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False)
+        assert any("no site migrated; not migrated site-a, site-b" in w for w in world.warnings)
+
+    def test_successful_run_has_no_interrupt_warning_and_one_restart(self, world):
+        """Success path unchanged: the new `except KeyboardInterrupt` branch never fires, and the
+        existing post-loop restart still runs exactly once."""
+        world.run(site="all")
+
+        world.bench.restart_web_containers_services.assert_called_once_with(use_container_restart=False)
+        world.bench.restart_workers_containers_services.assert_called_once_with(use_container_restart=False)
+        assert not any("Interrupted" in w for w in world.warnings)
+
+
 class TestImageRuntimeRedirect:
     def test_image_runtime_redirects_to_bake_and_switch(self, world):
         world.bench.bench_config.runtime = BenchRuntime.image

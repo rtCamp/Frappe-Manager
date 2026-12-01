@@ -1137,6 +1137,11 @@ A parked bench skips the lighter **leftovers** check every other bench-changing 
 | `sites` | optional | per-site migrate progress, keyed by site name; a site absent here was never started |
 | `all_sites` | `false` | a custom `[switch].migrate_command` ran once for every site, so one sentinel entry stands in for all of them |
 | `backup_dir` | optional | pre-migrate DB dump directory for this switch, once dumps exist |
+| `maintenance_recorded` | `false` | whether the switch has already recorded what it found before turning maintenance on; a retry reuses that record instead of reading fmx's own earlier writes as yours |
+| `maintenance_mode_already_on` | `false` | Frappe's `maintenance_mode` was on before the switch; clearing leaves it on |
+| `pause_scheduler_already_on` | `false` | `pause_scheduler` was on before the switch; clearing leaves it on |
+| `allow_reads_prior_present` | `false` | the site config had `allow_reads_during_maintenance` before the switch set it to 0; when false, clearing removes the key |
+| `allow_reads_prior` | optional | that earlier value, put back when maintenance is cleared |
 
 Each entry under `sites`, `[deployments.in_progress.sites."<site>"]`, is:
 

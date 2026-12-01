@@ -41,6 +41,7 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.deploy_config_overlay import ConfigOverlayError, merge_overlays
 from frappe_manager.site_manager.domain_conflict import DomainConflictError, validate_domains_unique
+from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError, BenchNotFoundError
 from frappe_manager.site_manager.modules.auth import generate_password
 from frappe_manager.site_manager.modules.compose_shape import unsupported_redis_scheme
 from frappe_manager.utils.callbacks import (
@@ -611,7 +612,25 @@ def _add_site_to_bench(
     bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, verbose=verbose, output_handler=output)
     # Asked for explicitly: adding a site to a bench whose workers are stopped must bring them up,
     # and the flags default off precisely so nothing else does this by accident.
-    bench = bench_service.get_bench(benchname, start_workers_if_stopped=True, start_admin_tools_if_stopped=True)
+    try:
+        bench = bench_service.get_bench(
+            benchname, start_workers_if_stopped=True, start_admin_tools_if_stopped=True
+        )
+    except (BenchNotFoundError, BenchConfigNotFoundError):
+        # Bench resolution, not a worker/admin-tools start: these already carry their own message
+        # and suggestion, rendered by the top-level FrappeManagerException handler, and must keep
+        # that path rather than being recast as a stopped-bench problem.
+        raise
+    except Exception as e:
+        # Every other failure reaching for this bench is `ensure_workers_running_if_available` or
+        # `ensure_admin_tools_running_if_available` finding a container that would not come up
+        # (docker down, compose broken, a port taken). Unhandled, that reached the user as a raw
+        # traceback instead of the one thing to do about it.
+        output.display_error(
+            f"Could not start {benchname}'s workers, so {site} was not created; nothing was changed."
+        )
+        output.print(f"  Start the bench first: fmx start {benchname}", emoji_code="")
+        raise typer.Exit(1) from e
 
     database = database or DatabaseConfig()
 
@@ -671,9 +690,11 @@ def _add_site_to_bench(
         if apps:
             output.change_head(f"Installing apps into {site}")
             bench.app_manager.install_apps_to_site(site)
-    except Exception:
-        # Site-scoped cleanup: the bench and its other sites are untouched. `remove_bench` is what a
-        # failed CREATE calls and would be catastrophic here.
+    except BaseException:
+        # BaseException, not Exception: Ctrl-C (KeyboardInterrupt) is not an Exception, so it used
+        # to skip this warning entirely and leave the partial site/schema unmentioned on an
+        # interrupted create. Site-scoped cleanup: the bench and its other sites are untouched.
+        # `remove_bench` is what a failed CREATE calls and would be catastrophic here.
         output.stop()
         if database.external:
             schema_note = (

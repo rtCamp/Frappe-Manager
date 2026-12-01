@@ -102,6 +102,45 @@ def test_maintenance_off_when_the_file_is_missing(tmp_path):
     assert check_leftovers(bench, lock_held_by_caller=True).maintenance_on is False
 
 
+# --------------------------------------------------------------------------- pause_scheduler
+
+
+def test_scheduler_paused_reads_the_frappe_flag_from_common_site_config(tmp_path):
+    (_sites_dir(tmp_path) / "common_site_config.json").write_text(json.dumps({"pause_scheduler": 1}))
+    bench = _bench(tmp_path)
+    bench.docker_client.compose.exec.side_effect = RuntimeError("not suspended")
+    assert check_leftovers(bench, lock_held_by_caller=True).scheduler_paused is True
+
+
+def test_scheduler_paused_off_when_the_flag_is_zero_or_absent(tmp_path):
+    (_sites_dir(tmp_path) / "common_site_config.json").write_text(json.dumps({"pause_scheduler": 0}))
+    bench = _bench(tmp_path)
+    bench.docker_client.compose.exec.side_effect = RuntimeError("not suspended")
+    assert check_leftovers(bench, lock_held_by_caller=True).scheduler_paused is False
+
+
+def test_scheduler_paused_off_when_the_file_is_missing(tmp_path):
+    bench = _bench(tmp_path)
+    bench.docker_client.compose.exec.side_effect = RuntimeError("not suspended")
+    assert check_leftovers(bench, lock_held_by_caller=True).scheduler_paused is False
+
+
+def test_scheduler_paused_is_independent_of_maintenance_mode(tmp_path):
+    """A stray `pause_scheduler=1` left by a killed restart/update/apps-add/stop must be reported
+    even when `maintenance_mode` itself is off -- the two keys are set/cleared independently by
+    `worker_drain.frappe_maintenance_mode` now, so a leftover check keyed off maintenance_mode
+    alone would miss this."""
+    (_sites_dir(tmp_path) / "common_site_config.json").write_text(
+        json.dumps({"maintenance_mode": 0, "pause_scheduler": 1})
+    )
+    bench = _bench(tmp_path)
+    bench.docker_client.compose.exec.side_effect = RuntimeError("not suspended")
+    leftovers = check_leftovers(bench, lock_held_by_caller=True)
+    assert leftovers.maintenance_on is False
+    assert leftovers.scheduler_paused is True
+    assert leftovers.any is True
+
+
 # --------------------------------------------------------------------------- container drift
 
 
@@ -158,8 +197,10 @@ def test_mismatch_label_names_workers_only_when_only_workers_drifted():
 # --------------------------------------------------------------------------- parked exception
 
 
-def test_parked_bench_skips_jobs_and_maintenance_checks_but_not_containers(tmp_path):
-    (_sites_dir(tmp_path) / "common_site_config.json").write_text(json.dumps({"maintenance_mode": 1}))
+def test_parked_bench_skips_jobs_maintenance_and_scheduler_checks_but_not_containers(tmp_path):
+    (_sites_dir(tmp_path) / "common_site_config.json").write_text(
+        json.dumps({"maintenance_mode": 1, "pause_scheduler": 1})
+    )
     compose = _compose(
         container_names={"frappe": "mybench-frappe"},
         hashes={"frappe": "a"},
@@ -173,6 +214,7 @@ def test_parked_bench_skips_jobs_and_maintenance_checks_but_not_containers(tmp_p
     assert leftovers.parked is True
     assert leftovers.jobs_paused is False
     assert leftovers.maintenance_on is False
+    assert leftovers.scheduler_paused is False
     assert leftovers.mismatched_services == ["frappe"]
 
 
@@ -220,7 +262,9 @@ def test_a_detection_error_never_raises_out_of_check_leftovers(tmp_path):
     bench.docker_client.compose.exec.side_effect = Exception("boom")
     bench.compose_file_manager.exists.side_effect = Exception("boom")
     leftovers = check_leftovers(bench, lock_held_by_caller=True)
-    assert leftovers == BenchLeftovers(parked=False, jobs_paused=False, maintenance_on=False, mismatched={})
+    assert leftovers == BenchLeftovers(
+        parked=False, jobs_paused=False, maintenance_on=False, scheduler_paused=False, mismatched={}
+    )
 
 
 def test_a_malformed_bench_config_degrades_to_not_parked_rather_than_raising(tmp_path):
@@ -278,6 +322,17 @@ def test_warn_names_the_recreate_command_for_mismatched_containers(tmp_path):
     message = output.warning.call_args.args[0]
     assert f"fmx restart {BENCH} --recreate" in message
     assert "(worker image)" in message
+
+
+def test_warn_names_the_fix_for_a_stray_pause_scheduler(tmp_path):
+    output = MagicMock()
+    warn_leftovers = BenchLeftovers(scheduler_paused=True)
+    from frappe_manager.site_manager.modules.leftovers import warn
+
+    warn(_bench(tmp_path), output, warn_leftovers)
+    message = output.warning.call_args.args[0]
+    assert "set-config -g pause_scheduler 0" in message
+    assert "paused" in message
 
 
 def test_warn_prints_nothing_when_nothing_was_found(tmp_path):

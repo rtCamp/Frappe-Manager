@@ -9,6 +9,7 @@ from frappe_manager.commands.arguments import BenchDomainArgument
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection
+from frappe_manager.utils.process_lock import bench_lock_scope
 
 from .bench_helpers import _add_bench_certificate, _prompt_for_domain, _resolve_domains
 from .external_helpers import _add_external_certificate
@@ -306,19 +307,20 @@ def add_certificate(
 
     _refuse_http01_on_a_moved_proxy(ctx, challenge, dev, custom)
 
-    for target in _resolve_domains(ctx, address, domain):
-        _add_bench_certificate(
-            ctx,
-            address,
-            target,
-            challenge,
-            cname,
-            test_ca,
-            dev=dev,
-            dns_provider=dns_provider,
-            custom=custom,
-            cert_path=cert,
-            key_path=key,
-            ca_path=ca,
-            yes=yes,
-        )
+    with bench_lock_scope(address, operation="ssl add", ctx=ctx):
+        for target in _resolve_domains(ctx, address, domain):
+            _add_bench_certificate(
+                ctx,
+                address,
+                target,
+                challenge,
+                cname,
+                test_ca,
+                dev=dev,
+                dns_provider=dns_provider,
+                custom=custom,
+                cert_path=cert,
+                key_path=key,
+                ca_path=ca,
+                yes=yes,
+            )

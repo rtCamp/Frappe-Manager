@@ -3,14 +3,23 @@
 Both verbs are the same three writes in a different order of intent, so they live together:
 record the wanted state in `bench_config.toml`, re-render the compose (the frappe service's
 environment is what the web wrapper reads at boot), refresh the supervisor-side files, then
-recreate the frappe container and converge the rest of the stack -- web tier and workers both
--- to the same recorded deployment.
+recreate the frappe container -- and ONLY the frappe container.
+
+NewRelic env (`NEWRELIC_ENABLED`/`NEWRELIC_LICENSE_KEY`) lives on the `frappe` service alone
+(`BenchConfig.export_to_compose_inputs`) and is read by nothing but `fm-web-server.sh`, which is
+wired to the `frappe-web` supervisor program only; the RQ worker and schedule programs run
+`bench worker`/`bench schedule` directly and never see it. So nothing else needs recreating for
+this change to take effect, and a from-scratch converge of the rest of the stack -- nginx,
+socketio, schedule, and the whole separate workers project -- used to run alongside it unforced.
+Unforced still recreates whatever had actually drifted, workers included, with no drain: a
+background job mid-run on a worker container that happened to be stale died for an `fm telemetry
+enable` that never touched workers on purpose (B4). Other drift is somebody else's job to
+report and fix -- the leftovers check every bench command already runs, and `fmx restart BENCH
+--recreate`, which drains before it recreates.
 
 The frappe recreate is not optional and not a restart: a container keeps the environment it
 was created with, so `docker restart` would re-run the old `NEWRELIC_ENABLED` and report
-success while changing nothing. The rest of the stack is converged rather than left alone:
-recreating only frappe would otherwise leave a drifted nginx/socketio/schedule/worker
-container behind with no signal that it happened.
+success while changing nothing.
 """
 
 import typer
@@ -70,18 +79,10 @@ def apply_newrelic(
     output.change_head("Recreating the frappe container")
     # Force-recreate ONLY frappe: `docker restart` keeps the OLD environment a container was
     # created with, so NEWRELIC_ENABLED would never actually change (see the module docstring).
+    # Nothing else is touched here -- not the rest of the main stack, not the workers project --
+    # because nothing else reads this env var (module docstring); any OTHER drift is reported
+    # and fixed by the leftovers check and `fmx restart --recreate`, not by this command.
     bench.docker_client.compose.up(services=["frappe"], detach=True, force_recreate=True)
-    # Converge the rest of the stack too, web tier and workers both: `generate_compose` above
-    # just re-pinned every service to `deployments.current`, and recreating frappe alone while
-    # leaving a drifted nginx/socketio/schedule/worker container behind is wrong on its own
-    # terms, telemetry or not. Not forced: `compose up` already recreates any container whose
-    # config no longer matches the file, so this only touches what actually drifted.
-    bench.docker_client.compose.up(services=[], detach=True, pull="never")
-    if bench.workers.compose_file_manager.compose_path.exists():
-        from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment
-
-        pin_workers_to_current_deployment(bench.workers)
-        bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
 
 
 def require_license_key(bench: Bench, license_key: str | None) -> None:

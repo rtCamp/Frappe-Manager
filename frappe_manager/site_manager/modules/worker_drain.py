@@ -136,8 +136,8 @@ def _signal_scoped(output, undo: Callable[[], None], what: str) -> Iterator[None
 
 @contextmanager
 def frappe_maintenance_mode(orchestrator, output) -> Iterator[None]:
-    """Hold frappe's own ``maintenance_mode`` for the block, and clear it at the end ONLY if this
-    call is the one that turned it on.
+    """Hold frappe's own ``maintenance_mode`` for the block, and clear EACH of it and
+    ``pause_scheduler`` at the end ONLY if this call is the one that turned THAT key on.
 
     Named for the mechanism, not the effect, because fm has a second unrelated thing called
     maintenance: `fm maintenance` writes an nginx 503 block and does NOT touch this flag. This one
@@ -145,24 +145,35 @@ def frappe_maintenance_mode(orchestrator, output) -> Iterator[None]:
     (frappe/utils/scheduler.py) -- that is why it stops the scheduler enqueuing, and why it is the
     lever for emptying a queue rather than merely freezing it.
 
-    `pause_scheduler` is set with it, and cleared with it. See `pause` below for why both. Neither
-    clears, on any exit, if `maintenance_mode` was already on when this block started -- an
-    operator's own flag, or an earlier leftover, is not this call's to drop.
+    `pause_scheduler` is set alongside it going ON (see `pause` below for why both), but each key's
+    OWN prior state gates its OWN clear going off -- not one flag keyed off `maintenance_mode`
+    alone. A bench can have `maintenance_mode` on (operator's own, or an earlier leftover) while
+    `pause_scheduler` is still off, or the reverse; deciding both off one already-on read used to
+    leave whichever key did NOT match that read either wrongly cleared or wrongly left set.
     """
-    already_on = orchestrator.maintenance_mode_already_on()
+    maintenance_already_on = orchestrator.maintenance_mode_already_on()
+    scheduler_already_on = orchestrator.scheduler_paused_already_on()
 
     def pause(value: int) -> None:
-        # BOTH keys, always together. `maintenance_mode` alone already makes `is_scheduler_inactive`
-        # true, but `pause_scheduler` is the one that names what fm actually wants (the scheduler stops
-        # enqueuing). Setting both also survives an operator clearing one by hand mid-operation.
+        # BOTH keys, always together, going ON. `maintenance_mode` alone already makes
+        # `is_scheduler_inactive` true, but `pause_scheduler` is the one that names what fm
+        # actually wants (the scheduler stops enqueuing). Setting both also survives an operator
+        # clearing one by hand mid-operation.
         orchestrator.set_maintenance_mode(value)
         orchestrator.set_scheduler_paused(value)
 
+    def undo() -> None:
+        # Independent clears going OFF: each key's own prior state decides whether THIS call may
+        # drop it, regardless of what the other key was doing when this block started.
+        if not maintenance_already_on:
+            orchestrator.set_maintenance_mode(0)
+        if not scheduler_already_on:
+            orchestrator.set_scheduler_paused(0)
+
     pause(1)
-    with _signal_scoped(output, lambda: None if already_on else pause(0), "resuming producers"):
+    with _signal_scoped(output, undo, "resuming producers"):
         yield
-    if not already_on:
-        pause(0)
+    undo()
 
 
 @contextmanager
