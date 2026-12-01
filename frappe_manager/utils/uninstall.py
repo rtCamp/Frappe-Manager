@@ -76,6 +76,7 @@ class TeardownPlan:
     volumes: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     images_in_use: list[tuple[str, str]] = field(default_factory=list)
+    networks_in_use: list[tuple[str, list[str]]] = field(default_factory=list)
     paths: list[PathEntry] = field(default_factory=list)
     trust: list[TrustStoreEntry] = field(default_factory=list)
 
@@ -169,7 +170,21 @@ def plan_teardown(docker, scopes: set[Scope], *, keep_backups: bool, include_ima
             existing = set(docker.container_names("fm_"))
             plan.containers += [name for name in GLOBAL_CONTAINERS if name in existing]
             networks = set(docker.network_ls())
-            plan.networks += [name for name in GLOBAL_NETWORKS if name in networks]
+            for name in GLOBAL_NETWORKS:
+                if name not in networks:
+                    continue
+                attached = _network_attached_containers(docker, name)
+                remaining = sorted(n for n in attached if n not in plan.containers)
+                if remaining:
+                    # A bench's app/worker/scheduler containers are still plugged into the shared
+                    # network; `docker network rm` would refuse (benign) and a teardown that tried
+                    # anyway would exit 1 for a tier that never claimed to own benches. Removing
+                    # this network is whichever teardown removes the LAST container on it --
+                    # often `--only benches`, run afterward, or a combined `--only benches --only
+                    # services` in one call where `plan.containers` already covers both.
+                    plan.networks_in_use.append((name, _bench_names_from_containers(remaining)))
+                else:
+                    plan.networks.append(name)
             volumes = set(docker.volume_ls())
             plan.volumes += [name for name in GLOBAL_VOLUMES if name in volumes]
         if CLI_SERVICES_DIRECTORY.exists():
@@ -248,3 +263,27 @@ def _images_held_by_foreign_containers(docker, images: set[str], removing: set[s
         if image in images and name not in removing:
             held.setdefault(image, name)
     return held
+
+
+def _network_attached_containers(docker, network_name: str) -> list[str]:
+    """Names of containers plugged into `network_name` right now, fm's or not.
+
+    `docker network rm` fails closed on any attachment, so this is read straight from the engine
+    rather than guessed from fm's own container list -- the one case that matters is exactly the
+    one fm's own bookkeeping cannot see: a bench whose directory survived but whose teardown
+    hasn't reached its containers yet.
+    """
+    containers = docker.network_inspect(network_name, format="{{json .Containers}}")
+    if not isinstance(containers, dict):
+        return []
+    return sorted(info.get("Name", "") for info in containers.values() if info.get("Name"))
+
+
+def _bench_names_from_containers(container_names: list[str]) -> list[str]:
+    """`fm__<bench>__frappe` -> `<bench>`, deduplicated; a name fm did not create is kept whole."""
+    names = []
+    for container in container_names:
+        label = container[len(BENCH_OBJECT_PREFIX) :].split("__", 1)[0] if container.startswith(BENCH_OBJECT_PREFIX) else container
+        if label not in names:
+            names.append(label)
+    return names

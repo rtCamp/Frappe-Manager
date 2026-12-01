@@ -70,7 +70,7 @@ from frappe_manager.site_manager.modules.bench_admin_tools import BenchAdminTool
 from frappe_manager.site_manager.modules.cdn_detection import CDNDetectionResult, CDNProxyStatus
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS, CustomCertificate, SSLCertificate
-from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateNotFoundError
+from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateGenerateFailed, SSLCertificateNotFoundError
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
 from frappe_manager.utils.helpers import get_container_name_prefix, get_current_fm_version
 
@@ -277,6 +277,44 @@ def test_declining_the_replacement_leaves_the_existing_certificate_untouched(h):
 
     h.cert_manager.remove_certificate_by_domain.assert_not_called()
     h.cert_manager.add_certificate.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_replacing_with_a_mismatched_key_leaves_the_old_certificate_untouched(h):
+    """B29: a bad --key/--cert must be caught before the certificate currently being served is
+    touched, not discovered only once `add_certificate` tries to generate the new one, by which
+    point the old certificate was already gone and the domain had no certificate at all."""
+    _existing(h, SUPPORTED_SSL_TYPES.custom)
+    h.cert_manager.services[DOMAIN].validate_certificate.side_effect = SSLCertificateGenerateFailed(
+        DOMAIN, detail="'/tmp/k.pem' does not match the public key in '/tmp/c.pem'."
+    )
+
+    with pytest.raises(typer.Exit) as exc:
+        _add(h, custom=True, cert_path=Path("/tmp/c.pem"), key_path=Path("/tmp/k.pem"))
+
+    assert exc.value.exit_code == 1
+    h.cert_manager.remove_certificate_by_domain.assert_not_called()
+    h.cert_manager.add_certificate.assert_not_called()
+    message = h.errors()[-1]
+    assert "does not match the public key" in message
+    assert f"old certificate for {DOMAIN} is still being served" in message
+
+
+@pytest.mark.timeout(15)
+def test_replacing_with_a_valid_pair_validates_before_removing_the_old_certificate(h):
+    """B29: the swap only proceeds once the new certificate is PROVEN importable."""
+    _existing(h, SUPPORTED_SSL_TYPES.custom)
+    order = []
+    h.cert_manager.services[DOMAIN].validate_certificate.side_effect = lambda cert: order.append("validate")
+    h.cert_manager.remove_certificate_by_domain.side_effect = lambda d: order.append("remove")
+    h.cert_manager.add_certificate.side_effect = lambda cert, **kw: order.append("add")
+
+    _add(h, custom=True, cert_path=Path("/tmp/c.pem"), key_path=Path("/tmp/k.pem"))
+
+    assert order == ["validate", "remove", "add"]
+    h.cert_manager.services[DOMAIN].validate_certificate.assert_called_once()
+    h.cert_manager.remove_certificate_by_domain.assert_called_once_with(DOMAIN)
+    h.cert_manager.add_certificate.assert_called_once()
 
 
 @pytest.mark.timeout(15)

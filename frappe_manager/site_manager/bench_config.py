@@ -857,6 +857,88 @@ class SchemaState(BaseModel):
         return str(unwrap_toml_value(value))
 
 
+class SiteMigration(BaseModel):
+    """Written before a site's `bench migrate` runs (`status="started"`) and again after it
+    finishes (`status="done"`); a site absent from `InProgressDeploy.sites` was never started.
+    A custom `[switch].migrate_command` runs once for the whole bench, so on that configuration
+    the single sentinel site `"*"` stands for every site (`InProgressDeploy.all_sites=True`).
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    status: Literal["started", "done"] = Field(
+        ..., description="'started' before this site's migrate runs, 'done' once it finishes."
+    )
+    image: str = Field(..., description="The image whose code migrated (or is migrating) this site.")
+
+
+class InProgressDeploy(BaseModel):
+    """Present means the bench is PARKED: the maintenance page is on, the workers are suspended,
+    and jobs queue in redis rather than being lost (`[deployments.in_progress]`).
+
+    Cleared on a successful deploy, and on any unwind where `schema_moved` is False (nothing a
+    person needs to decide about). Left in place on every failure/interrupt after a schema moved,
+    so `fmx switch`/`fmx start`/`fmx restart`/`fmx info`/`fmx list` can all read the same record.
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    app_image: str = Field(..., description="Target of the unfinished switch.")
+    nginx_image: str | None = Field(None, description="Its nginx companion, if resolved before the switch stopped.")
+    from_image: str | None = Field(None, description="What the bench ran when the switch began (the rollback target).")
+    started_at: str = Field(..., description="ISO 8601 UTC timestamp the switch entered its unwind window.")
+    phase: str = Field(
+        ..., description="Where the switch stopped: 'prepare' | 'migrate' | 'swap' | 'health' | 'finalize'."
+    )
+    sites: dict[str, SiteMigration] = Field(
+        default_factory=dict, description="Per-site migrate progress; a site absent here was never started."
+    )
+    all_sites: bool = Field(
+        default=False, description="A custom [switch].migrate_command ran once for every site (one sentinel entry '*')."
+    )
+    backup_dir: str | None = Field(None, description="Pre-migrate DB dump directory for this switch, once dumps exist.")
+    maintenance_recorded: bool = Field(
+        default=False,
+        description="Whether THIS park's own first set_maintenance_mode(1) already captured the "
+        "allow_reads/maintenance_mode/pause_scheduler fields below. A finish or go-back retry on an "
+        "already-parked switch calls set_maintenance_mode(1) again; without this flag that retry would "
+        "re-read fm's OWN earlier writes (maintenance_mode already 1, allow_reads already 0) and record "
+        "them as if they were the operator's, losing what this field set exists to keep: the state from "
+        "BEFORE the switch ever touched any of them, so a later clear -- in whichever process runs it --"
+        " restores exactly that, not fm's own values.",
+    )
+    maintenance_mode_already_on: bool = Field(
+        default=False,
+        description="Whether Frappe's maintenance_mode was already on before this park's own "
+        "set_maintenance_mode(1) forced it to 1. If so, clearing leaves it on: an operator's own flag is "
+        "not this switch's to drop.",
+    )
+    pause_scheduler_already_on: bool = Field(
+        default=False,
+        description="Whether pause_scheduler was already on before this park's own set_maintenance_mode(1) "
+        "also forced it to 1 (belt alongside maintenance_mode, see set_scheduler_paused). If so, clearing "
+        "leaves it on, same rule as maintenance_mode_already_on.",
+    )
+    allow_reads_prior_present: bool = Field(
+        default=False,
+        description="Whether allow_reads_during_maintenance existed in common_site_config.json before this "
+        "park's own set_maintenance_mode(1) forced it to 0. False means clearing must REMOVE the key, not "
+        "write fm's own 0 back as if the operator had set it.",
+    )
+    allow_reads_prior: Any = Field(
+        default=None,
+        description="Its value, when allow_reads_prior_present is True (meaningless/absent otherwise). Any, "
+        "not bool: an operator may have set it to something other than True/False.",
+    )
+
+    @property
+    def schema_moved(self) -> bool:
+        """Whether ANY site's schema may have changed: any site recorded as started or done."""
+        return any(site.status in ("started", "done") for site in self.sites.values())
+
+
 class Deployment(BaseModel):
     """One recorded image deploy: the SAME record used three times by :class:`Deployments`
     (``current``, ``previous``, and each ``history[]`` row) instead of six flat keys saying two
@@ -889,6 +971,11 @@ class Deployment(BaseModel):
         "serves gets its own dump, because every site has its own schema (consumed by "
         "`fmx switch --previous --restore-db`, which reads them straight off `current`).",
     )
+    hook_failed: list[str] = Field(
+        default_factory=list,
+        description="Switch hook phase name(s) that failed on this committed deploy, e.g. "
+        "['after_restart'] or ['host_after_restart'] -- the deploy still committed (B18).",
+    )
 
 
 class Deployments(BaseModel):
@@ -906,6 +993,9 @@ class Deployments(BaseModel):
     current: Deployment | None = Field(None, description="Currently deployed record.")
     previous: Deployment | None = Field(None, description="Previously deployed record (rollback target).")
     history: list[Deployment] = Field(default_factory=list, description="Chronological deploy history.")
+    in_progress: InProgressDeploy | None = Field(
+        None, description="An unfinished switch (`[deployments.in_progress]`); present means the bench is parked."
+    )
 
 
 class BenchRuntime(str, Enum):
@@ -1048,6 +1138,18 @@ class WorkersConfig(BaseModel):
     )
     kill_poll: float = Field(3.0, description="Poll interval while waiting for a killed worker to exit.")
 
+class JobsConfig(BaseModel):
+    """Background-job pause record (``[jobs]``): written by ``fmx jobs pause``, cleared by
+    ``fmx jobs resume``. Its presence is what tells `site_manager.modules.leftovers` a paused
+    queue is deliberate rather than a kill -9's leftover."""
+
+    # extra="allow": same reasoning as Deployment (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    paused_at: str | None = Field(
+        None, description="ISO timestamp 'fmx jobs pause' set; absent when fmx has not paused this bench."
+    )
+
 
 class BenchPruneConfig(BaseModel):
     """Per-bench disk-hygiene overrides (`[prune]` in bench_config.toml).
@@ -1105,11 +1207,13 @@ class SwitchConfig(BaseModel):
     )
     rollback_image: bool = Field(
         True,
-        description="On failure: re-pin the previous image tag and recreate (code only, never touches the DB).",
+        description="On a failed health gate: re-pin the previous image IF this deploy never migrated a "
+        "schema; once a schema has moved, the bench parks instead (code only, never touches the DB).",
     )
     rollback_db: bool = Field(
         False,
-        description="On failure: also restore the DB dump (requires backup_db; default off -- migrate is resumable).",
+        description="On failure: restore every touched site's DB dump (requires backup_db); the image "
+        "rolls back only when every one of them was restored, otherwise the bench parks.",
     )
     install_apps: bool = Field(True, description="Install new apps to the site during finalize.")
     keep_releases: int = Field(
@@ -1820,6 +1924,9 @@ class BenchConfig(BaseModel):
     workers: WorkersConfig | None = Field(
         None, description="Worker-care configuration for restart and switch ([workers])."
     )
+    jobs: JobsConfig | None = Field(
+        None, description="Background job pause record, set by 'fmx jobs pause' ([jobs])."
+    )
     auth: AuthConfig | None = Field(None, description="HTTP basic auth configuration ([auth]).")
     build: BuildConfig | None = Field(None, description="Image build configuration for bake ([build]).")
     base_image: str | None = Field(
@@ -2259,6 +2366,19 @@ class BenchConfig(BaseModel):
             previous_data = deployments_data.get("previous")
             previous_obj = Deployment(**dict(previous_data)) if isinstance(previous_data, dict) else None
 
+            # `sites` needs its OWN dict-of-dicts -> dict-of-SiteMigration pass before the spread
+            # below: a tomlkit sub-table value is dict-like but not a SiteMigration, so it must be
+            # rebuilt the same way `history`/`current`/`previous` are above.
+            in_progress_data = deployments_data.get("in_progress")
+            in_progress_obj = None
+            if isinstance(in_progress_data, dict):
+                sites_data = in_progress_data.get("sites", {}) or {}
+                sites_obj = {
+                    site: SiteMigration(**dict(entry)) for site, entry in sites_data.items() if isinstance(entry, dict)
+                }
+                in_progress_fields = {k: unwrap_toml_value(v) for k, v in in_progress_data.items() if k != "sites"}
+                in_progress_obj = InProgressDeploy(**in_progress_fields, sites=sites_obj)
+
             # Everything else that is not a real Deployments field is passed straight through as
             # an extra kwarg (`extra="allow"`), the same way a SiteConfig stray is: Deployments is
             # a real BenchConfig field the generic model_dump() pass in export_to_toml already
@@ -2275,6 +2395,7 @@ class BenchConfig(BaseModel):
                 current=current_obj,
                 previous=previous_obj,
                 history=history,
+                in_progress=in_progress_obj,
                 **deployments_extra,
             )
 
@@ -2309,6 +2430,7 @@ class BenchConfig(BaseModel):
             "switch": SwitchConfig(**dict(data["switch"])) if data.get("switch") else None,
             "prune": BenchPruneConfig(**dict(data["prune"])) if data.get("prune") else None,
             "workers": WorkersConfig(**dict(data["workers"])) if data.get("workers") else None,
+            "jobs": JobsConfig(**dict(data["jobs"])) if data.get("jobs") else None,
             "build": BuildConfig(**dict(data["build"])) if data.get("build") else None,
             "telemetry": TelemetryConfig(**dict(data["telemetry"])) if data.get("telemetry") else None,
             # Only the new shape is read. A bench that reaches this line has been migrated, exactly
@@ -2714,10 +2836,6 @@ class BenchConfig(BaseModel):
                 # any fm template reads it. The upload limit is enforced by the three files
                 # `Bench.update_upload_limit` writes (the proxy's `vhost.d/<domain>` directive, the
                 # bench's own `custom/upload-limit.conf`, and `max_file_size` in site_config).
-            },
-            "worker": {
-                "USERID": self.userid,
-                "USERGROUP": self.usergroup,
             },
             "schedule": {
                 "USERID": self.userid,

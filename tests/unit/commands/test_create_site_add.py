@@ -14,9 +14,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import typer
 
 from frappe_manager.commands.create import _add_site_to_bench
 from frappe_manager.site_manager.bench_config import SiteConfig
+from frappe_manager.site_manager.exceptions import BenchNotFoundError
 
 BENCH = "shop"
 FIRST = "shop.localhost"
@@ -210,3 +212,88 @@ def test_an_explicit_admin_pass_is_honoured_without_minting(run, bench):
 
     assert bench.site_manager.create_bench_site.call_args.kwargs["admin_pass"] == "operator-chosen-secret"
     bench.set_bench_site_config.assert_called_once_with(SECOND, {"admin_password": "operator-chosen-secret"})
+
+
+def test_a_worker_start_failure_is_reported_and_exits_cleanly(monkeypatch):
+    """`get_bench(start_workers_if_stopped=True, ...)` reaching for a stopped bench's containers
+    can fail (docker down, compose broken, a port taken); that used to surface as a raw traceback
+    instead of the one thing to do about it."""
+    create_mod = importlib.import_module("frappe_manager.commands.create")
+
+    output = MagicMock()
+    service = MagicMock()
+    service.get_bench.side_effect = RuntimeError("compose up failed")
+    monkeypatch.setattr(create_mod, "BenchService", lambda *_a, **_kw: service)
+    monkeypatch.setattr(create_mod, "get_global_output_handler", lambda: output)
+
+    with pytest.raises(typer.Exit) as exc:
+        create_mod._add_site_to_bench(
+            benchname=BENCH,
+            site=SECOND,
+            services_manager=MagicMock(),
+            verbose=False,
+            apps=[],
+        )
+
+    assert exc.value.exit_code == 1
+    output.display_error.assert_called_once_with(
+        f"Could not start {BENCH}'s workers, so {SECOND} was not created; nothing was changed."
+    )
+    output.print.assert_called_once_with(f"  Start the bench first: fmx start {BENCH}", emoji_code="")
+
+
+def test_a_bench_that_cannot_resolve_keeps_its_own_message(monkeypatch):
+    """A bench that does not resolve at all is not a stopped-workers problem: it must keep
+    `BenchNotFoundError`'s own message and suggestion, not be recast as one."""
+    create_mod = importlib.import_module("frappe_manager.commands.create")
+
+    output = MagicMock()
+    service = MagicMock()
+    service.get_bench.side_effect = BenchNotFoundError(BENCH, MagicMock())
+    monkeypatch.setattr(create_mod, "BenchService", lambda *_a, **_kw: service)
+    monkeypatch.setattr(create_mod, "get_global_output_handler", lambda: output)
+
+    with pytest.raises(BenchNotFoundError):
+        create_mod._add_site_to_bench(
+            benchname=BENCH,
+            site=SECOND,
+            services_manager=MagicMock(),
+            verbose=False,
+            apps=[],
+        )
+
+    output.display_error.assert_not_called()
+    output.print.assert_not_called()
+
+
+def test_a_ctrl_c_mid_create_still_warns_about_the_partial_site(monkeypatch):
+    """`KeyboardInterrupt` is a `BaseException`, not an `Exception`; the warning naming the
+    partial site directory and schema must still run before it propagates, not be skipped."""
+    create_mod = importlib.import_module("frappe_manager.commands.create")
+
+    output = MagicMock()
+    interrupted_bench = MagicMock()
+    interrupted_bench.name = BENCH
+    interrupted_bench.path = MagicMock()
+    interrupted_bench.bench_config.sites = {FIRST: SiteConfig(database=None)}
+    interrupted_bench.site_manager.create_bench_site.side_effect = KeyboardInterrupt()
+
+    service = MagicMock()
+    service.get_bench.return_value = interrupted_bench
+    monkeypatch.setattr(create_mod, "BenchService", lambda *_a, **_kw: service)
+    monkeypatch.setattr(create_mod, "get_global_output_handler", lambda: output)
+
+    with pytest.raises(KeyboardInterrupt):
+        create_mod._add_site_to_bench(
+            benchname=BENCH,
+            site=SECOND,
+            services_manager=MagicMock(),
+            verbose=False,
+            apps=[],
+        )
+
+    output.warning.assert_called_once()
+    warned = output.warning.call_args.args[0]
+    assert SECOND in warned
+    assert "partial site" in warned
+    interrupted_bench.remove_bench.assert_not_called()

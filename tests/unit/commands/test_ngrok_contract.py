@@ -87,6 +87,39 @@ def test_a_failure_from_the_forward_call_itself_is_typed_too(monkeypatch):
         create_tunnel(BENCH, "good-token")
 
 
+def test_ctrl_c_during_the_tunnel_exits_130(monkeypatch):
+    """A `KeyboardInterrupt` reaching the tunnel loop must exit 130, the shell's own convention
+    for "killed by SIGINT" -- not 0, which told a supervisor the interrupted tunnel was fine."""
+    sdk = MagicMock(name="ngrok-sdk")
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit) as excinfo:
+        create_tunnel(BENCH, "good-token")
+
+    assert excinfo.value.code == 130
+    sdk.forward.return_value.close.assert_called_once()
+
+
+def test_the_installed_sigint_handler_also_exits_130(monkeypatch):
+    """The real interrupt path: `create_tunnel` installs its OWN SIGINT handler rather than
+    relying on the default `KeyboardInterrupt`, so this handler -- not the `except` block -- is
+    what actually runs when an operator presses Ctrl-C."""
+    sdk = MagicMock(name="ngrok-sdk")
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    captured = {}
+    monkeypatch.setattr(ngrok_helper.signal, "signal", lambda sig, handler: captured.setdefault("handler", handler))
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit):
+        create_tunnel(BENCH, "good-token")
+
+    with pytest.raises(SystemExit) as excinfo:
+        captured["handler"](None, None)
+
+    assert excinfo.value.code == 130
+
+
 # --------------------------------------------------------------------------- #
 # the command
 # --------------------------------------------------------------------------- #

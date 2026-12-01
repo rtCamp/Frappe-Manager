@@ -86,6 +86,7 @@ def _info(tmp_path, **over):
         "bench_path": tmp_path,
         "bench_config": _config(),
         "services": MagicMock(),
+        "compose_file_manager": MagicMock(),
         "workers": MagicMock(),
         "admin_tools": MagicMock(),
         "certificate_manager": MagicMock(),
@@ -99,6 +100,7 @@ def _info(tmp_path, **over):
     }
     kwargs.update(over)
     info = BenchInfo(**kwargs)
+    info.compose_file_manager.get_container_names.return_value = {}
     info.workers.compose_file_manager.get_container_names.return_value = {}
     info.workers.docker_client.compose.get_all_services_status.return_value = []
     info.admin_tools.compose_file_manager.exists.return_value = False
@@ -240,3 +242,46 @@ def test_display_info_hands_the_card_itself_to_a_handler_that_does_not_want_data
     printed = info.output.print_data.call_args.args[0]
     assert printed in made
     assert printed != "<rendered card>"
+
+
+def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted_containers(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(
+        bench_info,
+        "check_leftovers",
+        lambda info, lock_held_by_caller=False: BenchLeftovers(
+            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+        ),
+    )
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["leftovers"] == {
+        "jobs_paused": True,
+        "maintenance_on": True,
+        "scheduler_paused": True,
+        "mismatched_containers": ["long-worker"],
+        "python_split": None,
+    }
+
+
+def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["leftovers"] == {
+        "jobs_paused": False,
+        "maintenance_on": False,
+        "scheduler_paused": False,
+        "mismatched_containers": [],
+        "python_split": None,
+    }
+
+
+def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp_path):
+    assert _info(tmp_path).build_bench_info_data()["jobs_paused_at"] is None
+
+    info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
+    assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"

@@ -40,3 +40,11 @@ def test_tab_completion_as_fm_stays_silent(monkeypatch, capsys):
     run_as("fm", monkeypatch, env={"_FM_COMPLETE": "complete_zsh"})
     out, err = capsys.readouterr()
     assert NOTICE not in err + out
+
+
+def test_tab_completion_as_fm_also_stays_silent_under_the_new_var(monkeypatch, capsys):
+    """click derives `_{PROG}_COMPLETE` from the invoked name; the guard must not assume a run
+    named `fm` can only ever see `_FM_COMPLETE`."""
+    run_as("fm", monkeypatch, env={"_FMX_COMPLETE": "complete_zsh"})
+    out, err = capsys.readouterr()
+    assert NOTICE not in err + out

@@ -98,7 +98,7 @@ class BenchSSL:
 
         return True
 
-    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False) -> None:
+    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False) -> bool:
         """
         Renew existing SSL certificate.
 
@@ -110,6 +110,10 @@ class BenchSSL:
         Raises:
             BenchSSLCertificateNotIssued: If no certificate exists
             BenchServiceNotRunning: If nginx service is not running
+
+        Returns:
+            False when the certificate was renewed but could not be relinked (nginx keeps
+            serving the old one) or this is a --test-ca rehearsal; True otherwise.
         """
         if not self.has_certificate():
             raise BenchSSLCertificateNotIssued(self.bench_name)
@@ -117,13 +121,12 @@ class BenchSSL:
         if not self._is_service_running("nginx"):
             raise BenchServiceNotRunning(self.bench_name, "nginx")
 
-        self.certificate_manager.renew_certificate(domain, test_ca=test_ca, force=force)
+        return self.certificate_manager.renew_certificate(domain, test_ca=test_ca, force=force)
 
-    def renew_all_certificates(self, test_ca: bool = False, force: bool = False) -> None:
+    def renew_all_certificates(self, test_ca: bool = False, force: bool = False) -> bool:
         """
         Renew all SSL certificates for the bench.
 
-        This renews all certificates that are due for renewal.
         Certificates not due for renewal are skipped.
 
         Args:
@@ -133,6 +136,9 @@ class BenchSSL:
         Raises:
             BenchSSLCertificateNotIssued: If no certificates exist
             BenchServiceNotRunning: If nginx service is not running
+
+        Returns:
+            False when at least one certificate was renewed but could not be relinked.
         """
         if not self.has_certificate():
             raise BenchSSLCertificateNotIssued(self.bench_name)
@@ -140,4 +146,4 @@ class BenchSSL:
         if not self._is_service_running("nginx"):
             raise BenchServiceNotRunning(self.bench_name, "nginx")
 
-        self.certificate_manager.renew_all_certificates(test_ca=test_ca, force=force)
+        return self.certificate_manager.renew_all_certificates(test_ca=test_ca, force=force)

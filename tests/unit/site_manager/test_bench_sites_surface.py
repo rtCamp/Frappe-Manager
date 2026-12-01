@@ -233,6 +233,8 @@ def _info(tmp_path: Path, config: BenchConfig, *, unmanaged=(), site_config=None
         (site_dir / "site_config.json").write_text(json.dumps(content))
 
     services = MagicMock()
+    compose_file_manager = MagicMock()
+    compose_file_manager.get_container_names.return_value = {}
     workers = MagicMock()
     workers.compose_file_manager.get_container_names.return_value = {}
     workers.docker_client.compose.get_all_services_status.return_value = []
@@ -244,6 +246,7 @@ def _info(tmp_path: Path, config: BenchConfig, *, unmanaged=(), site_config=None
         bench_path=path,
         bench_config=config,
         services=services,
+        compose_file_manager=compose_file_manager,
         workers=workers,
         admin_tools=admin_tools,
         certificate_manager=MagicMock(),

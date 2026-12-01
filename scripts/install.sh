@@ -104,7 +104,7 @@ OPTIONS:
 
 NOTES:
     - For Ubuntu: log out and back in after install for Docker group changes to take effect.
-    - For macOS: complete Docker Desktop setup before using fm.
+    - For macOS: complete Docker Desktop setup before using fmx.
     - Installation log: written to the current directory (root/non-root run), or to the user's home directory (child re-run).
 
 EXAMPLES:

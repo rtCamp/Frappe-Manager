@@ -650,13 +650,14 @@ class TestSSLCertificateManagerRenewCertificate:
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        ssl_certificate_manager.renew_certificate()
+        renewed = ssl_certificate_manager.renew_certificate()
 
+        assert renewed is False
         mock_service.renew_certificate.assert_called_once()
         # No restart, which would imply the new certificate is live.
         ssl_certificate_manager.nginx_controller.restart.assert_not_called()
         warned = " ".join(str(c.args[0]) for c in ssl_certificate_manager.output_handler.warning.call_args_list)
-        assert "still serving the previous certificate" in warned
+        assert "nginx still serves the old certificate" in warned
 
     def test_renew_certificate_fallback_ignores_a_stray_acme_client(self, mocker, ssl_certificate_manager):
         """Same hazard as `add_certificate`, on the renewal path's fallback in `_renew_single_certificate`."""
@@ -721,6 +722,40 @@ class TestSSLCertificateManagerRenewAllCertificates:
 
         # Verify nginx was restarted once
         ssl_certificate_manager.nginx_controller.restart.assert_called_once()
+
+    def test_renew_all_certificates_reports_failure_when_a_link_fails(
+        self, mocker, ssl_certificate_manager, mock_letsencrypt_certificate_http01
+    ):
+        """A link failure on one domain is not counted as renewed, and the whole call reports
+        failure so the CLI exits 1 instead of claiming every certificate renewed."""
+        cert2 = mock_letsencrypt_certificate_http01
+        cert2.domain = "second.com"
+        ssl_certificate_manager.certificates.append(cert2)
+
+        mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
+        expiry_date = datetime.now() + timedelta(days=10)
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
+
+        good_domain = ssl_certificate_manager.certificates[0].domain
+
+        def get_paths(domain):
+            if domain == "second.com":
+                raise Exception("Symlink error")
+            return (Path("/key.pem"), Path("/fullchain.pem"))
+
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_paths", side_effect=get_paths)
+
+        mock_service1 = MagicMock()
+        mock_service2 = MagicMock()
+        ssl_certificate_manager.services[good_domain] = mock_service1
+        ssl_certificate_manager.services["second.com"] = mock_service2
+
+        result = ssl_certificate_manager.renew_all_certificates()
+
+        assert result is False
+        ssl_certificate_manager.nginx_controller.restart.assert_called_once()
+        warned = " ".join(str(c.args[0]) for c in ssl_certificate_manager.output_handler.warning.call_args_list)
+        assert "second.com, but could not link it; nginx still serves the old certificate" in warned
 
     def test_renew_all_certificates_skips_not_due(
         self,

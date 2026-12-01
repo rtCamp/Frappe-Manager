@@ -1,5 +1,7 @@
 import json
+import shutil
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,7 +26,44 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.exceptions import BenchException
+from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 from frappe_manager.utils.site import host_bench_dir
+
+# The exact signatures a MariaDB/MySQL client prints when the TCP connection itself is refused,
+# as opposed to a bad statement, a missing database or a permissions problem: the one shape worth
+# retrying, because it is exactly the race a client hits in the window between "container running"
+# and "server accepting connections" -- see wait_till_db_start's own docstring below, which can go
+# green from a ping run INSIDE that same container before a SIBLING container's connection to it
+# actually succeeds.
+MARIADB_CONNECTION_REFUSED_MARKERS = ("error 2002", "error 2003", "(111)", "(113)", "(115)")
+
+
+def retry_on_connection_refused(
+    fn: Callable[[], Any],
+    *,
+    markers: tuple[str, ...],
+    service_name: str,
+    total_timeout: int = 30,
+    interval: int = 2,
+) -> Any:
+    """Retry `fn` -- the client's OWN real query -- while it fails with one of `markers`, bounded
+    by `total_timeout`. This is what makes "ready" mean "the next query gets through" instead of
+    "a same-container ping came back clean": any other failure (bad SQL, access denied, disk full)
+    raises on the first attempt, unretried. Exhausting the timeout raises the same exception
+    `wait_till_db_start` does, because it is the same condition: the server never became
+    reachable, just discovered by a real query instead of a probe.
+    """
+    deadline = time.monotonic() + total_timeout
+    while True:
+        try:
+            return fn()
+        except DockerException as e:
+            text = " ".join(e.output.combined).lower()
+            if not any(marker in text for marker in markers):
+                raise
+            if time.monotonic() >= deadline:
+                raise DatabaseServiceStartTimeout(total_timeout, service_name) from e
+            time.sleep(interval)
 
 
 class DatabaseServerServiceInfo(BaseModel):
@@ -269,11 +308,15 @@ class MariaDBManager(DatabaseServiceManager):
         db_query = base_command + self.base_query + query
 
         try:
-            output = self._compose_exec_or_run(
-                db_query,
-                stream=not capture_output,
-                user=self._run_user,
-                rm=True,
+            output = retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(
+                    db_query,
+                    stream=not capture_output,
+                    user=self._run_user,
+                    rm=True,
+                ),
+                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
             )
             if capture_output:
                 return output
@@ -383,12 +426,16 @@ class MariaDBManager(DatabaseServiceManager):
         db_export_command = f"mariadb-dump {self.client_flags} {db_name} --result-file={export_file_path}"
 
         try:
-            output = self._compose_exec_or_run(
-                db_export_command,
-                stream=False,
-                user=self._run_user,
-                rm=True,
-                entrypoint=db_export_command,
+            output = retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(
+                    db_export_command,
+                    stream=False,
+                    user=self._run_user,
+                    rm=True,
+                    entrypoint=db_export_command,
+                ),
+                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
             )
         except DockerException as e:
             # mariadb-dump's own stderr -- disk full, access denied, unknown database -- is the
@@ -413,12 +460,16 @@ class MariaDBManager(DatabaseServiceManager):
         )
 
         try:
-            self._compose_exec_or_run(
-                db_export_command,
-                stream=False,
-                user=self._run_user,
-                rm=True,
-                entrypoint=db_export_command,
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(
+                    db_export_command,
+                    stream=False,
+                    user=self._run_user,
+                    rm=True,
+                    entrypoint=db_export_command,
+                ),
+                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
             )
         except DockerException as e:
             self.logger.debug(f"db export (all databases) failed: {e}")
@@ -438,21 +489,38 @@ class MariaDBManager(DatabaseServiceManager):
             else:
                 raise DatabaseServiceDBNotFoundError(db_name, self.run_on_compose_service)
 
-        container_db_file_name = host_db_file_path.name
         source = str(host_db_file_path.absolute())
 
-        destination = f"{self.run_on_compose_service}:/tmp/{container_db_file_name}"
-        db_import_command = self.base_command + f" {db_name} -e 'source /tmp/{container_db_file_name}'"
+        # `compose cp` writes into whatever container exists right now, but a STOPPED
+        # service is imported through `compose run` -- a brand-new container that never
+        # saw that copy, so `source /tmp/...` fails with "Failed to open file". Staging
+        # through the transit dir instead (the one path every runtime mode bind-mounts,
+        # same as db_export) means the host write lands wherever the container actually
+        # runs. Keyed by a uuid, not the dump's own name: two imports running at once
+        # must not race through the same staged path.
+        transit_name = f"import-{uuid.uuid4().hex}-{host_db_file_path.name}"
+        container_db_file_path, transit_rel = container_transit_path(transit_name)
+        bench_path = self.compose_file_manager.compose_path.parent
+        host_staged_path = bench_path / "workspace" / transit_rel
+        host_staged_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, host_staged_path)
+
+        db_import_command = self.base_command + f" {db_name} -e 'source {container_db_file_path}'"
 
         try:
-            output = self.docker_client.compose.cp(source, destination, stream=False)
-            output = self._compose_exec_or_run(
-                db_import_command,
-                stream=False,
-                user=self._run_user,
-                rm=True,
-                entrypoint=None,
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(
+                    db_import_command,
+                    stream=False,
+                    user=self._run_user,
+                    rm=True,
+                    entrypoint=None,
+                ),
+                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
             )
         except DockerException as e:
             self.logger.debug(f"db import failed from {source}: {e}")
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e
+        finally:
+            host_staged_path.unlink(missing_ok=True)

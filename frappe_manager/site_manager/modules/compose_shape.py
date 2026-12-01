@@ -34,7 +34,7 @@ Architecture (functional core, imperative shell):
 
 import json
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from ipaddress import ip_address
@@ -108,40 +108,32 @@ class ServiceSpec:
     env: tuple[tuple[str, str], ...] = ()
 
 
-def data_binds(sites: Sequence[str]) -> list[VolumeBind]:
-    """Image-mode data-only binds: mutable site data, never code/assets.
+def data_binds() -> list[VolumeBind]:
+    """Image-mode data-only binds: the whole mutable sites tree, plus logs/config.
 
-    One bind per SITE, because the image carries no site directories at all (they are data) and
-    a site that is not bind-mounted simply does not exist inside the container: `bench --site X`
-    answers "404 Not Found". The sites directory is not mounted wholesale because `assets/` and
-    `apps.txt` live beside the site directories and come FROM the image.
+    Frappe's `set_config` writes `common_site_config.json`/`site_config.json`/`apps.txt`
+    atomically (temp file + `os.replace`), swapping the file's inode -- a bind on that one FILE
+    cannot survive the swap, but a bind on its parent DIRECTORY can. The image carries no site
+    data at all, so a site not under this bind does not exist inside the container until
+    `new-site` creates it straight into the bound host directory.
     """
-    if isinstance(sites, str):
-        # A str IS a Sequence[str], so this would iterate CHARACTERS and silently mount
-        # `sites/s`, `sites/.`, `sites/l` ... The result is a working compose file describing
-        # the wrong thing, which no type checker catches and no import error reveals.
-        raise TypeError(f"data_binds takes the bench's sites, not one site name: got {sites!r}")
-    sites_rel = "./workspace/frappe-bench/sites"
     return [
-        *(VolumeBind(f"{sites_rel}/{site}", f"{CONTAINER_SITES_DIR}/{site}") for site in sites),
-        VolumeBind(f"{sites_rel}/common_site_config.json", f"{CONTAINER_SITES_DIR}/common_site_config.json"),
-        VolumeBind(f"{sites_rel}/apps.txt", f"{CONTAINER_SITES_DIR}/apps.txt"),
+        VolumeBind("./workspace/frappe-bench/sites", CONTAINER_SITES_DIR),
         VolumeBind("./workspace/frappe-bench/logs", f"{CONTAINER_BENCH_DIR}/logs"),
         VolumeBind("./workspace/frappe-bench/config", f"{CONTAINER_BENCH_DIR}/config"),
     ]
 
 
-def managed_targets(sites: Sequence[str]) -> set[str]:
+def managed_targets() -> set[str]:
     """Container paths owned by the mode projection (stripped before re-add)."""
-    return {"/workspace", *(b.container for b in data_binds(sites))}
+    return {"/workspace", *(b.container for b in data_binds())}
 
 
 # The one directory a container can hand a file to the host through, in EITHER runtime. Mount
-# runtime binds the whole `./workspace`, so anything works there; image runtime binds only the
-# data paths in `data_binds` above, and of those `frappe-bench/logs` is the only writable
-# DIRECTORY -- a file written anywhere else (e.g. `/workspace/.cache`) lands in the image's own
-# filesystem: the write succeeds, the host never sees it, and the caller's failure points at the
-# database rather than the mount.
+# runtime binds the whole `./workspace`, so anything works there; image runtime binds `sites/`
+# and `logs/` as writable directories, but only `logs/` is wired here -- a transit path is a
+# convention, not a search over every writable mount, and mixing a dump into live site content
+# would be its own bug.
 TRANSIT_DIR_REL = Path("frappe-bench") / "logs"
 
 
@@ -206,13 +198,12 @@ class ImageShape:
 
     image_ref: str
     nginx_image_ref: str
-    sites: tuple[str, ...]
 
     def image(self, service: str) -> str | None:
         return self.nginx_image_ref if service == "nginx" else self.image_ref
 
     def binds(self) -> list[VolumeBind]:
-        return data_binds(self.sites)
+        return data_binds()
 
 
 def runtime_shape(config, ctx: RenderContext = DEFAULT_CONTEXT) -> RuntimeShape | None:
@@ -227,15 +218,9 @@ def runtime_shape(config, ctx: RenderContext = DEFAULT_CONTEXT) -> RuntimeShape 
         current = config.deployments.current if config.deployments else None
         image_ref = ctx.deploy_image or (current.app_image if current else None)
         nginx_ref = ctx.deploy_nginx_image or (current.nginx_image if current else None)
-        # Every recorded site, NOT config.name: the bench name is not a site, and on a bench
-        # where they differ the container would mount a directory that doesn't exist while the
-        # real sites stayed invisible. BOTH references or no shape: half a pair would leave one
-        # service pinned to an image nothing chose.
-        return (
-            ImageShape(image_ref=image_ref, nginx_image_ref=nginx_ref, sites=tuple(config.site_names))
-            if image_ref and nginx_ref
-            else None
-        )
+        # BOTH references or no shape: half a pair would leave one service pinned to an image
+        # nothing chose.
+        return ImageShape(image_ref=image_ref, nginx_image_ref=nginx_ref) if image_ref and nginx_ref else None
     return MountShape(base_image=config.base_image)
 
 
@@ -328,7 +313,7 @@ def bind_strings(spec: ServiceSpec) -> list[str]:
     return [f"{b.host}:{b.container}" for b in spec.managed_binds]
 
 
-def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...], sites: Sequence[str]) -> None:
+def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...]) -> None:
     """Project ``specs`` onto a ComposeFile (enabled, env, image, managed binds).
 
     The single imperative shell over the pure spec model. Idempotent: the
@@ -336,9 +321,23 @@ def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...], sites: Seq
     targets are stripped and re-added, and all other mounts pass through untouched.
     A spec with no managed binds (the redis suppression specs) leaves the service's
     volumes alone. Does NOT write the file -- callers batch their own write.
+
+    Image mode additionally strips any EXISTING bind whose container path sits
+    under ``CONTAINER_SITES_DIR`` (not just the four exact managed targets): a
+    compose written before the whole-sites layout still carries the old per-site
+    directory binds plus the ``common_site_config.json``/``apps.txt`` file binds
+    that layout replaced, and a directory bind cannot coexist with a bind on one
+    of its own children (EBUSY on the next container start). Detected from the
+    specs themselves (ImageShape is the only shape whose binds include the whole
+    ``CONTAINER_SITES_DIR`` entry) rather than threaded through as a parameter, so
+    a mount-mode call -- whose binds never include that path -- never strips
+    anything beyond its own four exact targets, leaving any user bind elsewhere
+    (including under ``/workspace`` on a mount bench) untouched.
     """
     services = compose_file_manager.get_services_list()
-    stripped = managed_targets(sites)
+    stripped = managed_targets()
+    image_mode = any(b.container == CONTAINER_SITES_DIR for spec in specs for b in spec.managed_binds)
+    legacy_sites_prefix = f"{CONTAINER_SITES_DIR}/"
     images: dict = {}
     for spec in specs:
         if spec.name not in services:
@@ -359,7 +358,12 @@ def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...], sites: Seq
         if not spec.managed_binds:
             continue
         existing = compose_file_manager.get_service_volumes(spec.name)
-        kept = [v for v in existing if str(v.container) not in stripped]
+        kept = [
+            v
+            for v in existing
+            if str(v.container) not in stripped
+            and not (image_mode and str(v.container).startswith(legacy_sites_prefix))
+        ]
         binds = [
             DockerVolumeMount(
                 host=b.host,

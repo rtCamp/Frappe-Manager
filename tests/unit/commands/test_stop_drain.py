@@ -54,6 +54,7 @@ def wired():
     bench.bench_config.workers = None
 
     orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = False
     orchestrator.drain_workers.return_value = True
     orchestrator.workers_config.drain_timeout = 300
 
@@ -84,6 +85,18 @@ def test_the_queue_is_never_left_suspended(cli):
 
     assert result.exit_code == 0, result.output
     orchestrator.resume_workers.assert_called_once_with()
+
+
+@pytest.mark.timeout(15)
+def test_a_pre_existing_suspension_survives_the_stop(cli):
+    """RQ was already suspended before this run -- a parked switch's hold, or an earlier
+    leftover -- so `stop` must not be the one to lift it."""
+    with wired() as (_bench, orchestrator):
+        orchestrator.rq_already_suspended.return_value = True
+        result = runner.invoke(cli, ["stop", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.resume_workers.assert_not_called()
 
 
 @pytest.mark.timeout(15)

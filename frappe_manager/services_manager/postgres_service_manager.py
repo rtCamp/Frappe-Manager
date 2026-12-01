@@ -22,7 +22,9 @@ Secrets travel through `PGPASSWORD` in the environment, never in a connection UR
 not appear in the container's process listing.
 """
 
+import shutil
 import time
+import uuid
 from pathlib import Path
 
 from frappe_manager.docker import ComposeFile, DockerClient, DockerException
@@ -30,6 +32,7 @@ from frappe_manager.output_manager import OutputHandler, get_global_output_handl
 from frappe_manager.services_manager.database_service_manager import (
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
+    retry_on_connection_refused,
 )
 from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBCreateFailed,
@@ -41,10 +44,17 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceStartTimeout,
     DatabaseServiceUserRemoveFailError,
 )
+from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 
 # The database every server has and that nothing owns, used purely as a place to stand while
 # asking about other databases. Postgres has no "connect to the server itself".
 MAINTENANCE_DATABASE = "postgres"
+
+# libpq prints no errno the way the mariadb client does, so the marker set is pure prose: both
+# phrasings psql/pg_dump use for a refused TCP connect, which is the race this retries -- a
+# query racing the server's own startup, same as wait_till_db_start's own ping can win too early
+# from inside the server's own container.
+POSTGRES_CONNECTION_REFUSED_MARKERS = ("connection refused", "could not connect to server")
 
 
 class PostgresManager(DatabaseServiceManager):
@@ -122,7 +132,11 @@ class PostgresManager(DatabaseServiceManager):
 
     def db_run_query(self, query: str, on_failure=None, capture_output: bool = False):
         try:
-            return self._psql(query, capture_output=capture_output)
+            return retry_on_connection_refused(
+                lambda: self._psql(query, capture_output=capture_output),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             if on_failure:
                 raise on_failure() from e
@@ -230,7 +244,11 @@ class PostgresManager(DatabaseServiceManager):
             f"--clean --if-exists --no-owner --no-privileges --file={destination}"
         )
         try:
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
 
@@ -244,7 +262,11 @@ class PostgresManager(DatabaseServiceManager):
         destination = str(Path(export_file_path).absolute())
         command = f"/usr/bin/pg_dumpall {self.client_flags} --clean --file={destination}"
         try:
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
 
@@ -255,13 +277,26 @@ class PostgresManager(DatabaseServiceManager):
             self.db_create(db_name)
 
         source = str(host_db_file_path.absolute())
-        # Inside the container, alongside the mariadb path that does the same (database_service_manager.py:437).
-        container_path = f"/tmp/{host_db_file_path.name}"  # noqa: S108
-        command = (
-            f"/usr/bin/psql {self.client_flags} -d {db_name} -v ON_ERROR_STOP=1 --file={container_path}"
-        )
+
+        # Staged on the host inside the transit dir, same as MariaDBManager.db_import and for
+        # the same reason: `compose cp` writes into whatever container exists right now, but a
+        # stopped service is imported through `compose run` -- a brand-new container that never
+        # saw that copy. Keyed by a uuid so two imports running at once cannot collide.
+        transit_name = f"import-{uuid.uuid4().hex}-{host_db_file_path.name}"
+        container_path, transit_rel = container_transit_path(transit_name)
+        bench_path = self.compose_file_manager.compose_path.parent
+        host_staged_path = bench_path / "workspace" / transit_rel
+        host_staged_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, host_staged_path)
+
+        command = f"/usr/bin/psql {self.client_flags} -d {db_name} -v ON_ERROR_STOP=1 --file={container_path}"
         try:
-            self.docker_client.compose.cp(source, f"{self.run_on_compose_service}:{container_path}", stream=False)
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e
+        finally:
+            host_staged_path.unlink(missing_ok=True)

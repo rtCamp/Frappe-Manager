@@ -44,3 +44,15 @@ class TestPlanEnumeratesDockerObjects:
         assert "fm__erp__fm-sockets" in text
         assert "fm-mariadb-data" in text
         assert str(tmp_path / "sites" / "erp") in text
+
+    def test_a_network_still_attached_is_named_kept_with_its_bench(self, tmp_path):
+        """J5: a shared network `--only services` cannot remove yet must still be visible in the
+        plan, with the bench holding it open -- silence here is what let the command discover the
+        refusal only at removal time."""
+        plan = TeardownPlan(networks_in_use=[("fm-frontend-network", ["erp"])])
+
+        text = printed(plan, keep_backups=False, keep_images=False, cli_dir=tmp_path)
+
+        assert "fm-frontend-network" in text
+        assert "erp" in text
+        assert "Kept" in text

@@ -299,3 +299,30 @@ class TestBenchMetaMaintenance:
         from frappe_manager.output_manager.railcard import bench_meta
 
         assert "maintenance" not in bench_meta(True, "mount", "dev", "no")
+
+
+class TestBenchMetaLeftovers:
+    """A third, independent token from maintenance/parked: paused jobs, Frappe's own
+    maintenance_mode, or a drifted container nothing has cleaned up yet."""
+
+    def test_leftovers_appears_next_to_the_status_word(self):
+        from frappe_manager.output_manager.railcard import bench_meta
+
+        meta = bench_meta(True, "mount", "dev", "no", leftovers=True)
+
+        assert "leftovers" in meta
+        assert meta.index("leftovers") < meta.index("mount")
+
+    def test_an_ordinary_bench_says_nothing_about_leftovers(self):
+        from frappe_manager.output_manager.railcard import bench_meta
+
+        assert "leftovers" not in bench_meta(True, "mount", "dev", "no")
+
+    def test_leftovers_coexists_with_maintenance_and_parked(self):
+        from frappe_manager.output_manager.railcard import bench_meta
+
+        meta = bench_meta(True, "mount", "dev", "no", maintenance=True, parked=True, leftovers=True)
+
+        assert "maintenance" in meta
+        assert "parked" in meta
+        assert "leftovers" in meta

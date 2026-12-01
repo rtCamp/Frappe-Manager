@@ -152,10 +152,10 @@ fmx logs mybench --service nginx
 
 ### 6. Dev packages
 
-If your apps declare dev dependencies in `pyproject.toml` under `[tool.bench.dev-dependencies]`, you can sync them at start time:
+If your apps declare dev dependencies in `pyproject.toml` under `[tool.bench.dev-dependencies]`, you can sync them:
 
 ```bash
-fmx start mybench --sync-dev-packages
+fmx update mybench --sync-dev-packages
 ```
 
 | Environment | Effect |

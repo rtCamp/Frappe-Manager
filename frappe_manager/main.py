@@ -49,7 +49,9 @@ def _run_app(app) -> None:
         # `command_path` already starts with the name the program was invoked as, which is `fmx`
         # as often as `fm` now. Re-prefixing it produced "Run 'fm fmx list --help'".
         hint = f"Run '{e.ctx.command_path} --help'" if e.ctx else "Pass --help"
-        _emit_json_error(MissingArgumentError(e.format_message(), [hint]), get_global_output_handler())
+        _emit_json_error(
+            MissingArgumentError(e.format_message(), [hint]), get_global_output_handler(), exit_code=e.exit_code
+        )
         raise SystemExit(e.exit_code) from e
 
 
@@ -105,9 +107,15 @@ def cli_entrypoint():
         )
         raise SystemExit(1)
 
-    # click runs the program with _FM_COMPLETE set to collect tab completions; a stray line there corrupts them.
+    # click runs the program with _{PROG}_COMPLETE set to collect tab completions (derived from
+    # the invoked name, so "fm" sets _FM_COMPLETE and "fmx" sets _FMX_COMPLETE); a stray line
+    # there corrupts them.
     # After the root refusal on purpose: `sudo fm` must refuse without nagging about a rename first.
-    if Path(sys.argv[0]).name == "fm" and "_FM_COMPLETE" not in os.environ:
+    if (
+        Path(sys.argv[0]).name == "fm"
+        and "_FM_COMPLETE" not in os.environ
+        and "_FMX_COMPLETE" not in os.environ
+    ):
         basic_handler.warning("'fm' is deprecated; use 'fmx' instead.")
 
     # Deferred on purpose: see the import comment at the top of this module.
@@ -135,10 +143,14 @@ def cli_entrypoint():
         logger = get_logger(component="main")
         output = get_global_output_handler()
 
+        # getattr for the same reason as `details` below: the last handler standing must not
+        # itself raise on an exception whose __init__ never reached FrappeManagerException.
+        code = getattr(e, "exit_code", 1)
+
         # JSON mode replaces the HUMAN rendering and nothing else: the file log and the teardown
         # below still run. Exiting here instead made a failed `--json` run the one failure fm
         # never recorded, which is the opposite of what the file is for.
-        rendered_as_json = _emit_json_error(e, output)
+        rendered_as_json = _emit_json_error(e, output, exit_code=code)
 
         if not rendered_as_json:
             # No "Error Occurred" prefix: the ⛔ glyph and the red style already say that, and the
@@ -165,9 +177,6 @@ def cli_entrypoint():
 
         exception_traceback: str = capture_and_format_exception()
         logger.error(f"FM Exception: {e.__class__.__name__}: {e!s}\n{exception_traceback}")
-        # getattr for the same reason as `details` above: the last handler standing must not
-        # itself raise on an exception whose __init__ never reached FrappeManagerException.
-        code = getattr(e, "exit_code", 1)
         _emit_json_exit(ok=False, code=code)
         exit(code)
 
@@ -184,8 +193,14 @@ def cli_entrypoint():
         logger = get_logger(component="main")
         output = get_global_output_handler()
 
-        output.display_error(f"[fm.error]Unexpected Error[/fm.error] {str(e).strip()}")
-        output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
+        # Same envelope the FrappeManagerException branch emits: a script parsing --json on the
+        # failure path it most needs must not be handed empty stdout and English prose instead.
+        rendered_as_json = _emit_json_error(e, output, exit_code=1)
+
+        if not rendered_as_json:
+            output.display_error(f"[fm.error]Unexpected Error[/fm.error] {str(e).strip()}")
+            output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
+
         output.stop()
 
         from frappe_manager.utils.helpers import capture_and_format_exception
@@ -211,7 +226,7 @@ def _emit_json_exit(ok: bool, code: int) -> None:
         pass
 
 
-def _emit_json_error(error: Exception, output) -> bool:
+def _emit_json_error(error: Exception, output, exit_code: int = 1) -> bool:
     """Print the failure as the same envelope a success takes. False when nobody asked for one.
 
     `suggestions` already exist on fm's own exceptions, rendered as bullets for a human; they are
@@ -234,6 +249,8 @@ def _emit_json_error(error: Exception, output) -> bool:
             subject=getattr(error, "subject", None),
             path=str(getattr(error, "path", "")) or None,
             next_commands=list(getattr(error, "suggestions", None) or []),
+            error_type=error.__class__.__name__,
+            exit_code=exit_code,
         )
         print(json.dumps(envelope, indent=2, default=str))  # noqa: T201 -- stdout is the caller's here
         return True

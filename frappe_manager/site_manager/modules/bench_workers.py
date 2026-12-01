@@ -416,7 +416,7 @@ class BenchWorkerCoordinator:
                         pin_workers_to_current_deployment,
                     )
 
-                    pin_workers_to_current_deployment(self.workers, self.workers.bench.bench_config.site_names)
+                    pin_workers_to_current_deployment(self.workers)
                     self.workers.docker_client.compose.up(
                         services=[],
                         detach=True,
@@ -457,17 +457,26 @@ class BenchWorkerCoordinator:
             if is_restarted:
                 self.output.effect(f"Restarted supervisor processes - {service}")
 
-    def restart_workers_containers_services(self, use_container_restart: bool = False, force: bool = False):
+    def restart_workers_containers_services(
+        self, use_container_restart: bool = False, force: bool = False, recreate: bool = False
+    ):
         """
         Restart workers and schedule containers.
 
         Args:
-            use_container_restart: If True, restart entire containers. If False, restart supervisor processes.
+            use_container_restart: If True, restart the existing containers in place. If False,
+                restart supervisor processes.
             force: If True, use aggressive restart (timeout=0 for container, stop+start for supervisor).
+            recreate: If True, REPLACE the containers (`compose up --force-recreate`) instead of
+                restarting them in place; takes priority over `use_container_restart`.
         """
         scheduler_service = [SiteServicesEnum.schedule.value]
 
-        if use_container_restart:
+        if recreate:
+            self.docker_ops.docker_client.compose.up(
+                services=scheduler_service, detach=True, pull="never", force_recreate=True
+            )
+        elif use_container_restart:
             self.docker_ops.restart_services(scheduler_service, force=force)
         else:
             for service in scheduler_service:
@@ -489,7 +498,12 @@ class BenchWorkerCoordinator:
         for service in worker_services:
             self.output.change_head(f"Restarting worker service - {service}")
 
-            if use_container_restart:
+            if recreate:
+                self.workers.docker_client.compose.up(
+                    services=[service], detach=True, pull="never", force_recreate=True
+                )
+                self.output.effect(f"Recreated container - {service}")
+            elif use_container_restart:
                 timeout = 0 if force else 100
                 self.workers.docker_client.compose.restart(services=[service], timeout=timeout)
                 action = "Force restarted" if force else "Restarted"

@@ -12,6 +12,7 @@ from frappe_manager.site_manager.site import Bench
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import CustomCertificate, SSLCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import (
+    SSLCertificateGenerateFailed,
     SSLCertificateNotFoundError,
     SSLDNSProviderNotConfigured,
 )
@@ -96,7 +97,9 @@ def _regenerate_bench_compose(bench: Bench, output) -> bool:
         return True
 
 
-def _replace_existing_custom_certificate(output, bench, domain: str, custom: bool, yes: bool) -> None:
+def _replace_existing_custom_certificate(
+    output, bench, domain: str, cert: SSLCertificate, custom: bool, yes: bool
+) -> None:
     """Let a `--custom` add rotate the certificate it already holds for this domain.
 
     `add_certificate` refuses any domain it already knows, which is right for issuance -- a second
@@ -113,6 +116,10 @@ def _replace_existing_custom_certificate(output, bench, domain: str, custom: boo
     Changing TYPE is still refused. ACM's reimport has the same rule -- material may be refreshed,
     identity may not -- and a `--custom` add landing on a Let's Encrypt domain is far more likely to
     be a mistyped domain than an intended conversion.
+
+    `cert` (the one the caller is about to add) is validated in full BEFORE `existing` is removed
+    (B29): a bad --key/--cert previously surfaced only once `add_certificate` tried to generate it,
+    by which point the old certificate was already gone and the domain was stuck on plain HTTP.
     """
     existing = next((c for c in bench.certificate_manager.certificates if c.domain == domain), None)
     if not existing:
@@ -142,6 +149,12 @@ def _replace_existing_custom_certificate(output, bench, domain: str, custom: boo
         if choice != "yes":
             output.print("Aborted; the existing certificate is untouched.", emoji_code=":information:")
             raise typer.Exit(1)
+
+    try:
+        bench.certificate_manager.services[domain].validate_certificate(cert)
+    except SSLCertificateGenerateFailed as e:
+        output.display_error(f"{e} The old certificate for {domain} is still being served.")
+        raise typer.Exit(1) from None
 
     bench.certificate_manager.remove_certificate_by_domain(domain)
 
@@ -229,7 +242,7 @@ def _add_bench_certificate(
         if cname:
             output.info(f"Using CNAME delegation: {cname}", emoji_code=":information:")
 
-    _replace_existing_custom_certificate(output, bench, domain, custom=custom, yes=yes)
+    _replace_existing_custom_certificate(output, bench, domain, cert, custom=custom, yes=yes)
 
     with spinner(output, f"Adding SSL certificate for {domain}"):
         bench.certificate_manager.add_certificate(cert, test_ca=test_ca)
