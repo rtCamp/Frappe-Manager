@@ -2116,6 +2116,8 @@ class TestRollingRestart:
         orch._rolling_swap = MagicMock()
         orch._record = MagicMock()
         orch._resolve_nginx_image = MagicMock(side_effect=_nginx_for)
+        current_image = deployments.current.app_image if deployments and deployments.current else None
+        orch.compose.get_all_images.return_value = {"frappe": {"image": current_image}}
         return orch
 
     def test_rolling_restart_reuses_the_current_image_on_both_sides(self, tmp_path):
@@ -2135,6 +2137,18 @@ class TestRollingRestart:
         with pytest.raises(DeployError, match="Web tier is not running"):
             orch.rolling_restart()
         orch._rolling_swap.assert_not_called()
+
+    def test_rolling_restart_refuses_a_compose_pinned_to_a_different_image(self, tmp_path):
+        """B20: a bench left mid-switch has the compose pinned to the IN-FLIGHT image while the
+        record still names the old one -- --rolling must refuse rather than silently re-render
+        the compose back onto the recorded (old) image, discarding the in-flight switch."""
+        orch = self._restart_rig(tmp_path, _current_state(OLD_TAG))
+        orch.compose.get_all_images.return_value = {"frappe": {"image": "reg.example/shop:mid-switch"}}
+        with pytest.raises(DeployError, match="fmx switch") as excinfo:
+            orch.rolling_restart()
+        assert "fmx restart --recreate" in str(excinfo.value)
+        orch._rolling_swap.assert_not_called()
+        orch._fetch_image.assert_not_called()
 
 
 # ======================================== the destructive-restore confirmation

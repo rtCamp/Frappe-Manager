@@ -2736,6 +2736,24 @@ class DeployOrchestrator:
         if not self._frappe_running():
             raise DeployError("Web tier is not running; use a plain start/restart instead of --rolling.")
 
+        # The compose file must still agree with the record before being "refreshed" onto it:
+        # a deploy/switch left mid-flight can leave the file pinned to a DIFFERENT image than
+        # `deployments.current` (rendered for the new image but never recorded, or recorded but
+        # never re-rendered after a crash). `_rolling_swap` below always targets the RECORDED
+        # image, so proceeding here would silently throw away whatever the interrupted operation
+        # had already put in the compose file instead of surfacing it.
+        try:
+            compose_image = self.compose.get_all_images().get(FRAPPE_SERVICE, {}).get("image")
+        except Exception:
+            compose_image = None
+        if compose_image and compose_image != image:
+            raise DeployError(
+                f"The compose file is pinned to {compose_image}, not the recorded {image}: a deploy "
+                "or switch was left mid-flight. --rolling would silently revert it to the recorded "
+                "image; finish the switch with 'fmx switch', or replace the containers outright "
+                "with 'fmx restart --recreate'."
+            )
+
         nginx_image = self._resolve_nginx_image(image, self._current_deployed_nginx_image())
         snaps = self._snapshot_compose()
         self._fetch_image(image, nginx_image)
