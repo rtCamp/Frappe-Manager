@@ -79,6 +79,8 @@ fmx info            # exit 2, caught by fmx
 
 **`--events` is the stream; a command's `--json` is the result.** They answer different questions and are deliberately not the same flag. `fmx --events json` describes what fmx did, as it happens: one JSON line per event, ending in a terminal exit event, useful for a CI log or a progress UI. A command's own `--json`, such as `fmx list --json`, returns the answer: one document on clean stdout, ready for `jq`. `--events` comes before the subcommand because it changes how everything is rendered; `--json` comes after it, because it belongs to that command. Docker Compose splits the same way, with `--progress json` against `ps --format json`.
 
+A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect. Both flags own stdout, so a `--help` typed alongside either one prints on standard error and leaves stdout to the document or the stream.
+
 ### The event vocabulary
 
 Eleven event types, named after what fmx did rather than what it drew. The first line declares the schema version; fields may be added to the stream, but no field already emitted will be renamed or change meaning. Event types are additive too: a reader must ignore a type it doesn't recognise rather than treat the line as malformed, and a new type doesn't bump the version.
@@ -94,6 +96,8 @@ Eleven event types, named after what fmx did rather than what it drew. The first
 | `result` | the command's own answer | `data` or `text` |
 | `warning`, `error` | as they occur | `text`, or `error` and `exception` |
 | `run.finished` | last line of every run | `ok`, `code` |
+
+A command line fmx refuses is an `error` event like any other: the reason, click's own exception class in `exception`, and the `--help` that explains it in `next`; the stream is then sealed with exit 2.
 
 `effect` is the one to read if you want to know what a run did to the host: a container restarted, a certificate issued, a schema dropped. `changed` is `false` on the deliberate non-changes a program still needs: a database left in place, a backup skipped because nothing changed, a `--test-ca` rehearsal that issues a real certificate and deploys nothing. Absence can't say those things, since absence is also what a crash looks like.
 

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from frappe_manager.commands.gating import asked_for_json_result
+from frappe_manager.exceptions import InvalidBenchNameError
 from frappe_manager.main import _emit_json_error
 from frappe_manager.output_manager.envelope import json_envelope, json_error_envelope
 from frappe_manager.output_manager.rich_output import RichOutputHandler
@@ -69,6 +70,22 @@ class TestTheFailureIsMachineReadable:
         envelope = self._emitted(RuntimeError("[fm.info][bold]nope :[/bold][/fm.info] Bench not found"))
 
         assert envelope["error"] == "nope : Bench not found"
+
+    def test_the_class_and_the_exit_code_are_fields(self):
+        """What a caller branches on: the reason is prose and gets reworded, these do not."""
+        error = InvalidBenchNameError("mybench", "no dots allowed")
+
+        envelope = self._emitted(error)
+
+        assert envelope["error_type"] == "InvalidBenchNameError"
+        assert envelope["exit_code"] == 2
+
+    def test_an_unexpected_crash_answers_in_json_too(self):
+        """The failure fm did not plan for is the one a caller can least afford to parse."""
+        envelope = self._emitted(KeyError("web"))
+
+        assert envelope["error_type"] == "KeyError"
+        assert envelope["exit_code"] == 1
 
     def test_nothing_is_emitted_when_json_was_not_asked_for(self):
         handler = SinkOutputHandler(terminal=RichOutputHandler())
