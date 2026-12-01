@@ -116,15 +116,15 @@ class TestAnAskedForHelpPage:
         for line in stream.getvalue().splitlines():
             json.loads(line)
 
-    def test_the_result_flag_gets_the_same_treatment(self, monkeypatch, capsys):
-        """`--json` owns stdout too: a wrapper appending --help must get a document or nothing."""
+    def test_the_result_flag_answers_with_the_catalogue_instead(self, monkeypatch, capsys):
+        """Under `--json` the help IS the document, so stdout carries data rather than a page."""
         monkeypatch.setattr("sys.argv", ["fmx", "greet", "--json", "--help"])
 
         main_module._run_app(_probe_app())
 
         captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "Usage" in captured.err
+        assert json.loads(captured.out)["result"]["name"] == "greet"
+        assert "Usage" not in captured.out
 
 
 @pytest.mark.unit
