@@ -52,6 +52,7 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    BackgroundTierSwapError,
     DeployError,
     DeployOrchestrator,
     DrainQueueUnreachable,
@@ -1459,6 +1460,58 @@ class TestSwapFailureUnwind:
         r.orch.resume_workers.assert_called()
 
 
+# ================================ deploy: socketio/schedule bring-up failure
+
+
+class TestBackgroundTierSwapFailure:
+    """A rolling swap's socketio/schedule bring-up failing after the web tier already
+    committed to new_image must get the SAME recovery a failed health check uses, not
+    the generic swap handler's maintenance-only unwind above -- that would leave the
+    bench on new_image with neither service running and nothing but a 502 to show for
+    it (measured live on alok: exit 0, "Deployed", socketio and schedule both gone).
+    """
+
+    def _failure(self, service="socketio", image=NEW_TAG):
+        return BackgroundTierSwapError(f"{service} failed to come up on {image}: boom")
+
+    def test_unmigrated_failure_rolls_back_to_the_previous_image(self, rig):
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        with pytest.raises(DeployError, match=f"socketio failed to come up.*rolled back to {OLD_TAG}"):
+            r.orch.deploy(NEW_TAG)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
+        assert r.orch._deploy_outcome == "rolled_back"
+        assert r.orch._rollback_reason == "background_tier_failed"
+
+    def test_unmigrated_failure_with_rollback_disabled_halts_on_the_new_image(self, rig):
+        r = rig(
+            switch=SwitchConfig(migrate=False, rollback_image=False),
+            deployments=_current_state(OLD_TAG),
+            _rolling_swap={"side_effect": self._failure("schedule")},
+        )
+        with pytest.raises(DeployError, match=r"schedule failed to come up.*rollback is disabled"):
+            r.orch.deploy(NEW_TAG)
+        r.orch.rollback.assert_not_called()
+        r.orch._record.assert_called_once_with(NEW_TAG, "halted", nginx_image=NEW_NGINX_TAG)
+        assert r.orch._deploy_outcome == "halted"
+
+    def test_unmigrated_failure_with_no_previous_image_says_so(self, rig):
+        r = rig(_rolling_swap={"side_effect": self._failure()})
+        with pytest.raises(DeployError, match="there is no previous image to roll back to"):
+            r.orch.deploy(NEW_TAG)
+        r.orch.rollback.assert_not_called()
+
+    def test_a_migrated_failure_parks_instead_of_rolling_back(self, rig):
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        r.orch._schema_moved = MagicMock(return_value=True)
+        with pytest.raises(DeployError) as excinfo:
+            r.orch.deploy(NEW_TAG)
+        assert "parked" in str(excinfo.value)
+        assert "socketio failed to come up" in str(excinfo.value)
+        r.orch.rollback.assert_not_called()
+        r.orch.resume_workers.assert_not_called()
+        assert r.orch._deploy_outcome == "halted"
+
+
 # ============================================ deploy: Ctrl-C mid-switch unwinds too
 
 
@@ -1570,6 +1623,13 @@ class TestHealthGate:
         r = rig()
         r.orch.deploy(NEW_TAG, rolling=False)
         r.orch._ensure_nginx.assert_called_once()
+
+    def test_a_failed_nginx_restart_on_the_recreate_path_skips_the_healthy_line(self, rig):
+        """`_ensure_nginx` used to swallow its own failure, so a dead nginx on the recreate
+        path still got reported as "New containers are healthy"."""
+        r = rig(_ensure_nginx=False)
+        r.orch.deploy(NEW_TAG, rolling=False)
+        assert all("New containers are healthy" not in str(c.args) for c in r.orch.output.info.call_args_list)
 
     def test_rollback_raising_before_its_own_record_still_clears_the_park(self, rig):
         """Schema never moved (no migrate reached): the auto-rollback this branch calls is
@@ -2150,6 +2210,15 @@ class TestRollingRestart:
         orch._rolling_swap.assert_not_called()
         orch._fetch_image.assert_not_called()
 
+    def test_rolling_restart_surfaces_a_background_tier_failure_naming_it(self, tmp_path):
+        """No migrate, no image change, nothing to park or roll back to here (old and new are
+        the same image) -- the fix is simply that this must no longer be silently swallowed:
+        it propagates as a DeployError the CLI reports and exits non-zero on."""
+        orch = self._restart_rig(tmp_path, _current_state(OLD_TAG))
+        orch._rolling_swap = MagicMock(side_effect=BackgroundTierSwapError(f"socketio failed to come up on {OLD_TAG}"))
+        with pytest.raises(BackgroundTierSwapError, match="socketio failed to come up"):
+            orch.rolling_restart()
+
 
 # ======================================== the destructive-restore confirmation
 
@@ -2672,8 +2741,31 @@ class TestRollingSwap:
         orch = self._swap(tmp_path)
         orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         ups = [c.args for c in orch._raw_compose.call_args_list if c.args[0] != "rm"]
-        assert ups == [("up", "-d", "--pull", "never", "socketio", "schedule")]
+        assert ups == [
+            ("up", "-d", "--pull", "never", "socketio"),
+            ("up", "-d", "--pull", "never", "schedule"),
+        ]
         orch._up_workers.assert_called_once()
+
+    def test_a_failed_socketio_bring_up_raises_naming_it_and_skips_schedule(self, tmp_path):
+        """Measured on alok: a combined `up socketio schedule` left BOTH containers absent
+        after only socketio's name conflicted -- one call per service instead, so a conflict
+        on one cannot also corrupt the other's recreate, and stopping at the first failure
+        means a bad socketio never tries to rope schedule into its own abort."""
+        orch = self._swap(tmp_path)
+        orch._raw_compose = MagicMock(side_effect=[None, None, docker_error("name conflict"), None])
+        with pytest.raises(BackgroundTierSwapError, match=f"socketio failed to come up on {NEW_TAG}"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        ups = [c.args for c in orch._raw_compose.call_args_list if c.args[0] == "up"]
+        assert ups == [("up", "-d", "--pull", "never", "socketio")]
+        orch._up_workers.assert_not_called()
+
+    def test_a_failed_schedule_bring_up_raises_naming_it(self, tmp_path):
+        orch = self._swap(tmp_path)
+        orch._raw_compose = MagicMock(side_effect=[None, None, None, docker_error("boom")])
+        with pytest.raises(BackgroundTierSwapError, match=f"schedule failed to come up on {NEW_TAG}"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        orch._up_workers.assert_not_called()
 
     def test_a_replica_that_crashed_on_start_earlier_is_cleared_and_found_again(self, tmp_path):
         """A stopped replica left by an earlier attempt is removed before scaling, or `--no-recreate`
@@ -2684,6 +2776,12 @@ class TestRollingSwap:
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         assert call("rm", "-f", "frappe") in orch._raw_compose.call_args_list
         assert call("frappe", include_stopped=True) in orch._compose_ps_ids.call_args_list
+
+    def test_a_failed_stopped_replica_clear_warns_but_does_not_abort(self, tmp_path):
+        orch = self._swap(tmp_path)
+        orch._raw_compose = MagicMock(side_effect=[docker_error("busy"), None, None, None])
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        assert any("Could not clear stopped frappe replicas" in str(c.args) for c in orch.output.warning.call_args_list)
 
     def test_an_unhealthy_new_frappe_keeps_the_old_one_serving(self, tmp_path):
         orch = self._swap(tmp_path, frappe_ok=False)
@@ -2881,6 +2979,15 @@ class TestMigrateStep:
         orch = self._migrator(tmp_path, error=docker_error("patch exploded"))
         with pytest.raises(DockerException):
             orch._migrate(NEW_TAG)
+
+    def test_a_failed_migrate_log_write_warns_with_the_path(self, tmp_path):
+        orch = self._migrator(tmp_path)
+        with patch("pathlib.Path.write_text", side_effect=OSError("disk full")):
+            orch._migrate(NEW_TAG)
+        assert any(
+            "Could not write migrate log" in str(c.args) and str(orch._migrate_log_host) in str(c.args)
+            for c in orch.output.warning.call_args_list
+        )
 
     def test_a_sigint_coded_docker_exception_normalizes_to_keyboardinterrupt(self, tmp_path):
         """The migrate container shares fmx's process group, so Ctrl-C can kill IT first: a shell
@@ -3143,14 +3250,17 @@ class TestHealthAndRunningProbes:
         """B39: `_ensure_nginx` used to (re)start nginx with zero output; a successful
         restart must now be said with an effect line."""
         orch = make_orch(tmp_path)
-        orch._ensure_nginx()
+        assert orch._ensure_nginx() is True
         orch.output.effect.assert_called_once_with("Started nginx")
 
-    def test_ensure_nginx_says_nothing_when_the_restart_itself_fails(self, tmp_path):
+    def test_ensure_nginx_warns_and_reports_failure_when_the_restart_itself_fails(self, tmp_path):
+        """A recreate-swap used to swallow this and print "New containers are healthy" with
+        nginx dead and nothing serving the site."""
         orch = make_orch(tmp_path)
         orch.docker.compose.up.side_effect = docker_error("compose unreachable")
-        orch._ensure_nginx()
+        assert orch._ensure_nginx() is False
         orch.output.effect.assert_not_called()
+        assert any("Could not start nginx" in str(c.args) for c in orch.output.warning.call_args_list)
 
     def test_frappe_running_matches_the_canonical_container_by_name_and_state(self, tmp_path):
         orch = make_orch(tmp_path)

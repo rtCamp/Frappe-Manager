@@ -45,6 +45,7 @@ class TestNginxControllerReload:
 
         mock_output.change_head.assert_called_once_with("Reloading bench nginx")
         mock_output.effect.assert_called_once_with("Reloaded bench nginx")
+        mock_output.warning.assert_not_called()
 
         mock_docker_client.compose.exec.assert_called_once_with(
             service="nginx",
@@ -131,6 +132,29 @@ class TestNginxControllerReload:
         mock_output.change_head.assert_called_once_with("Reloading the global proxy")
         mock_docker_client.compose.exec.assert_not_called()
         mock_output.effect.assert_not_called()
+        mock_output.warning.assert_called_once_with(
+            "the global proxy is not running; the change is written but not applied until it starts"
+        )
+
+    def test_reload_warns_once_naming_bench_nginx_when_that_is_down(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        """Regression: a bench's own nginx down must be named differently from the shared
+        proxy, so the operator knows which container to go start."""
+        mock_output = mocker.Mock()
+        mock_docker_client.compose.is_service_running.return_value = False
+
+        controller = NginxController(
+            "nginx",
+            mock_compose_file_manager,
+            mock_docker_client,
+            output_handler=mock_output,
+        )
+        controller.reload()
+
+        mock_output.warning.assert_called_once_with(
+            "bench nginx is not running; the change is written but not applied until it starts"
+        )
 
     def test_reload_uses_correct_service_name(self, mocker, mock_compose_file_manager, mock_docker_client):
         """Test that reload uses the correct service name from initialization."""

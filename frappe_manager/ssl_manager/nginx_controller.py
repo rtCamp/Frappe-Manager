@@ -60,6 +60,8 @@ class NginxController:
         Returns True when nginx was actually reloaded, False when the service is not
         running or every reload attempt failed, so callers that report success to the
         operator can tell the difference instead of claiming a reload that never happened.
+        A service that is not running also gets a warning here, once, so every caller
+        gets it without printing its own.
         """
         # Named, because a bench command reloads BOTH nginxes -- the bench's own and the shared
         # proxy -- and two identical "Reloading nginx" lines read as one reload done twice.
@@ -99,6 +101,8 @@ class NginxController:
             if reloaded:
                 self.output.effect(f"Reloaded {which}")
             return reloaded
+        # Callers have no other way to learn the reload they just asked for never ran.
+        self.output.warning(f"{which} is not running; the change is written but not applied until it starts")
         return False
 
     def restart(self):
