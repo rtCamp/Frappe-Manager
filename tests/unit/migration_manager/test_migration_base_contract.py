@@ -130,13 +130,16 @@ class _BenchLoopMigration(MigrationBase):
 
     version = Version("0.9.0")
 
-    def __init__(self, output_handler, calls, fail_for=()):
+    def __init__(self, output_handler, calls, fail_for=(), fail_backup_for=()):
         super().__init__(output_handler=output_handler)
         self.calls = calls
         self.fail_for = set(fail_for)
+        self.fail_backup_for = set(fail_backup_for)
 
     def bench_basic_backup(self, bench):
         self.calls.append(("bench_basic_backup", bench.name))
+        if bench.name in self.fail_backup_for:
+            raise RuntimeError(f"boom in {bench.name} basic backup")
 
     def migrate_bench(self, bench):
         self.calls.append(("migrate_bench", bench.name))
@@ -399,8 +402,10 @@ def test_the_services_compose_is_backed_up_before_it_is_touched(output, tmp_path
 def bench_loop(output, calls, tmp_path):
     """A migration whose bench loop runs for real over benches on disk."""
 
-    def _build(bench_names, *, fail_for=(), version=None, **executor_kwargs):
-        migration = _BenchLoopMigration(output_handler=output, calls=calls, fail_for=fail_for)
+    def _build(bench_names, *, fail_for=(), fail_backup_for=(), version=None, **executor_kwargs):
+        migration = _BenchLoopMigration(
+            output_handler=output, calls=calls, fail_for=fail_for, fail_backup_for=fail_backup_for
+        )
         migration.benches_dir = tmp_path / "sites"
         migration.benches_dir.mkdir(parents=True, exist_ok=True)
         for name in bench_names:
@@ -570,6 +575,25 @@ def test_a_failing_bench_is_brought_down_with_orphans_removed_and_volumes_kept(b
         timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS,
         stream=False,
     )
+
+
+def test_a_basic_backup_failure_does_not_bring_the_bench_down(bench_loop):
+    """Regression: a transient failure outside the bench itself -- the shared mariadb not yet
+    answering right after it was restarted is the real-world case -- happens inside
+    `bench_basic_backup`, before `migrate_bench` ever touches the bench's own compose/config.
+    Downing it here cost the operator an extra `fmx start` on the very next, successful retry,
+    for a bench that was never actually unsafe to leave running."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_backup_for=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        built.append(_FakeBench(name, path, output))
+        return built[-1]
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_bench), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    built[0].docker.compose.down.assert_not_called()
 
 
 def test_a_docker_failure_while_cleaning_up_does_not_mask_the_migration_error(bench_loop):

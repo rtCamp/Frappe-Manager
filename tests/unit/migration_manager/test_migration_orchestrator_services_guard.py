@@ -30,6 +30,7 @@ from frappe_manager.migration_manager.migration_orchestrator import MigrationOrc
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.services_manager.services_exceptions import (
     DatabaseServicePasswordNotFound,
+    DatabaseServiceStartTimeout,
     ServicesComposeNotExist,
     ServicesNotCreated,
 )
@@ -169,6 +170,64 @@ class TestToleratedServiceFailures:
 
         services.entrypoint_checks.assert_called_once_with(start=True)
         assert len(warning_calls(orchestrator.executor.output)) == 1
+
+
+class TestDatabaseReadinessWait:
+    @pytest.mark.timeout(15)
+    def test_the_database_is_waited_on_before_the_bench_loop_ever_runs(self):
+        """Pins the fix for the race: `start_service()` only marks mariadb's container
+        running, it does not prove the server answers. `wait_for_database_services()` must
+        run (and succeed) before the first bench migration -- whose basic_backup is the one
+        that actually queries mariadb -- is allowed to start."""
+        order = []
+        migration = Mock()
+        migration.version = Version("0.19.0")
+        migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        migration.up = Mock(side_effect=lambda: order.append("migration.up"))
+
+        orchestrator = make_orchestrator([migration])
+
+        with stub_services(
+            start_service=Mock(side_effect=lambda *a, **k: order.append("start_service")),
+            wait_for_database_services=Mock(side_effect=lambda *a, **k: order.append("wait_for_database_services")),
+        ):
+            assert orchestrator.execute_migrations() is True
+
+        assert order == ["start_service", "wait_for_database_services", "migration.up"]
+
+    @pytest.mark.timeout(15)
+    def test_a_mariadb_that_never_answers_after_starting_is_tolerated_like_any_other_service_failure(self):
+        """Same contract as `TestToleratedServiceFailures`: the operator gets the identical
+        warning, the real cause (the clear "DB failed to start, waited for Xs" message) is
+        logged, and the migration still proceeds."""
+        orchestrator = make_orchestrator()
+
+        with stub_services(
+            wait_for_database_services=Mock(side_effect=DatabaseServiceStartTimeout(150, "mariadb")),
+        ):
+            assert orchestrator.execute_migrations() is True
+
+        matched = warning_calls(orchestrator.executor.output)
+        assert len(matched) == 1
+        logged = orchestrator.logger.error.call_args.args[0]
+        assert "DB failed to start, waited for 150s" in logged
+
+    @pytest.mark.timeout(15)
+    def test_the_freshly_created_path_also_waits_before_announcing_started(self):
+        """The 'services not initialized yet' branch calls `entrypoint_checks(start=True)`
+        directly rather than `start_service()`; it must get the same readiness wait."""
+        order = []
+
+        orchestrator = make_orchestrator()
+
+        with stub_services(
+            entrypoint_checks=Mock(side_effect=lambda **k: order.append("entrypoint_checks")),
+            wait_for_database_services=Mock(side_effect=lambda *a, **k: order.append("wait_for_database_services")),
+        ) as services:
+            services.path.exists.return_value = False
+            assert orchestrator.execute_migrations() is True
+
+        assert order == ["entrypoint_checks", "wait_for_database_services"]
 
 
 class TestProgrammingErrorsPropagate:

@@ -306,6 +306,44 @@ class ServicesManager:
             raise ValueError(f"no fm-managed database server for engine {engine!r}")
         return self.database_manager
 
+    def wait_for_database_services(self, services: list[str] | None = None) -> None:
+        """Block until every database engine this host actually enables answers a client.
+
+        Compose marks a container "running" the moment its entrypoint execs, well before
+        MariaDB finishes crash recovery / `MARIADB_AUTO_UPGRADE` (or postgres replays its WAL),
+        and the first query run against a server in that window sees "Can't connect to server"
+        instead of the real answer -- exactly what raced `fmx migrate` immediately after the
+        shared stack was (re)started. Call this right after any `compose up` of the shared
+        services, before anything queries them.
+
+        `services` is the set just (re)started, so a caller that already knows which of
+        `mariadb`/`postgres` it touched can pass it directly; `None` re-derives it from the
+        currently ENABLED (non `disabled`-profile) services, so a host with every site on an
+        external database -- neither engine running -- waits on nothing.
+        """
+        if services is None:
+            services = self.compose_file_manager.get_services_list(exclude_disabled=True)
+        active = set(services)
+
+        if "mariadb" in active:
+            MariaDBManager(
+                DatabaseServerServiceInfo.import_from_compose_file("mariadb", self.compose_file_manager),
+                self.compose_file_manager,
+                self.docker_client,
+                output_handler=self.output,
+            ).wait_till_db_start()
+
+        if "postgres" in active:
+            from frappe_manager.services_manager.postgres_service_manager import PostgresManager
+            from frappe_manager.site_manager.bench_config import DatabaseEngine
+
+            PostgresManager(
+                self.database_server_info_for(DatabaseEngine.postgres),
+                self.compose_file_manager,
+                self.docker_client,
+                output_handler=self.output,
+            ).wait_till_db_start()
+
     def switched_off_reason(self, service: str) -> str | None:
         """Why `service` will not respond to a start or a restart, or None when it will.
 
@@ -463,6 +501,10 @@ class ServicesManager:
                         raise
                     finally:
                         self.reattach_to_frontend(displaced)
+                    # Before "Started": compose can mark a container "running" while MariaDB is
+                    # still mid crash-recovery, and the very next caller back here is often a
+                    # migration's db backup, querying within a second of this returning.
+                    self.wait_for_database_services(services=stopped)
                     # After the up, not before it: the old line announced the start while the
                     # containers were still down, and stood even if the up then failed.
                     self.output.effect(f"Started global services [blue]{', '.join(stopped)}[/blue]")
