@@ -388,6 +388,7 @@ def test_a_running_service_gets_a_compose_exec_carrying_the_command_and_env():
         command="SOME COMMAND",
         stream=False,
         env=["MYSQL_HOME=/opt/tls"],
+        expected_failure=False,
     )
     manager.docker_client.compose.run.assert_not_called()
 
@@ -405,6 +406,7 @@ def test_a_stopped_service_gets_a_compose_run_that_smuggles_the_command_in_as_th
         rm=True,
         entrypoint="SOME COMMAND",
         env=None,
+        expected_failure=False,
     )
     manager.docker_client.compose.exec.assert_not_called()
 

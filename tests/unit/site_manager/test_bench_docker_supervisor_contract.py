@@ -2125,6 +2125,7 @@ class TestSupervisordReadiness:
             "supervisorctl -c /opt/user/supervisord.conf status all",
             user="frappe",
             stream=False,
+            expected_failure=True,
         )
 
     @pytest.mark.timeout(15)

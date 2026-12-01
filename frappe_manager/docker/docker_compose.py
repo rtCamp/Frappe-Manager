@@ -29,8 +29,12 @@ def docker_command(
     if positional_params is None:
         positional_params = []
 
-    if "stream" not in exclude_params:
-        exclude_params = exclude_params + ["stream"]
+    # Transport flags, never CLI options: they decide how fm RUNS the command, not what docker is
+    # told. `expected_failure` says a non-zero exit is routine here (a readiness poll), which the
+    # event stream carries so a watcher does not read a booting container as a fault.
+    for transport in ("stream", "expected_failure"):
+        if transport not in exclude_params:
+            exclude_params = exclude_params + [transport]
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
@@ -65,8 +69,10 @@ def docker_command(
 
                 full_cmd = self.docker_compose_cmd + cmd
 
+            expected_failure = bool(parameters.get("expected_failure"))
+
             if should_stream:
-                stream_result = run_command_with_exit_code(full_cmd, stream=True)
+                stream_result = run_command_with_exit_code(full_cmd, stream=True, expected_failure=expected_failure)
                 iterator = cast("Iterable[tuple[str, bytes]]", stream_result)
                 if self.output and stream_param is None:
                     display_iter, capture_iter = itertools.tee(iterator, 2)
@@ -77,8 +83,13 @@ def docker_command(
             # must forward it explicitly: dropping it piped an interactive `exec` shell's stdio
             # into a buffer discarded on exit, leaving the operator with a blank terminal.
             if "capture_output" in parameters:
-                return run_command_with_exit_code(full_cmd, stream=False, capture_output=parameters["capture_output"])
-            return run_command_with_exit_code(full_cmd, stream=False)
+                return run_command_with_exit_code(
+                    full_cmd,
+                    stream=False,
+                    capture_output=parameters["capture_output"],
+                    expected_failure=expected_failure,
+                )
+            return run_command_with_exit_code(full_cmd, stream=False, expected_failure=expected_failure)
 
         return wrapper
 
@@ -396,6 +407,7 @@ class DockerComposeWrapper:
         stream: bool | None = None,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        expected_failure: bool = False,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
 
@@ -405,6 +417,7 @@ class DockerComposeWrapper:
             "self",
             "service",
             "stream",
+            "expected_failure",
             "command",
             "env",
             "use_shlex_split",
@@ -573,11 +586,12 @@ class DockerComposeWrapper:
         # Appended last so no positional caller shifts; `docker compose run` takes --workdir
         # exactly like `exec` does.
         workdir: str | None = None,
+        expected_failure: bool = False,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         run_cmd: list = ["run"]
 
-        remove_parameters = ["stream", "command", "service", "use_shlex_split", "self", "env"]
+        remove_parameters = ["stream", "expected_failure", "command", "service", "use_shlex_split", "self", "env"]
 
         run_cmd += parameters_to_options(parameters, exclude=remove_parameters)
 

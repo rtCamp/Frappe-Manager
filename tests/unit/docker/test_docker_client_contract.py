@@ -719,7 +719,7 @@ class TestComposeDispatch:
             "--all",
             "frappe",
         ]
-        assert opts(compose_runner) == {"stream": False}
+        assert opts(compose_runner)["stream"] is False
 
     def test_a_sibling_override_file_is_appended_after_the_base(self, tmp_path, compose_runner):
         compose_file = tmp_path / "docker-compose.yml"

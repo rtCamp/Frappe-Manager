@@ -95,10 +95,16 @@ class PostgresManager(DatabaseServiceManager):
             for status in all_statuses
         )
 
-    def _compose_exec_or_run(self, command: str, stream: bool = False, entrypoint: str | None = None):
+    def _compose_exec_or_run(
+        self, command: str, stream: bool = False, entrypoint: str | None = None, expected_failure: bool = False
+    ):
         if self._is_service_running(self.run_on_compose_service):
             return self.docker_client.compose.exec(
-                self.run_on_compose_service, command=command, stream=stream, env=self._env
+                self.run_on_compose_service,
+                command=command,
+                stream=stream,
+                env=self._env,
+                expected_failure=expected_failure,
             )
         return self.docker_client.compose.run(
             self.run_on_compose_service,
@@ -107,6 +113,7 @@ class PostgresManager(DatabaseServiceManager):
             rm=True,
             entrypoint=entrypoint or command,
             env=self._env,
+            expected_failure=expected_failure,
         )
 
     def _psql(self, sql: str, *, database: str = MAINTENANCE_DATABASE, capture_output: bool = False):
@@ -133,7 +140,11 @@ class PostgresManager(DatabaseServiceManager):
         happens to succeed: it reports "accepting connections" distinctly from "starting up",
         and a server replaying WAL answers the second."""
         try:
-            output = self._compose_exec_or_run(f"/usr/bin/pg_isready {self.client_flags}")
+            # Exit 1 (starting) and 2 (no response) are the expected answers while
+            # wait_till_db_start keeps polling, not failures.
+            output = self._compose_exec_or_run(
+                f"/usr/bin/pg_isready {self.client_flags}", expected_failure=True
+            )
             return "accepting connections" in " ".join(output.stdout)
         except DockerException:
             return False

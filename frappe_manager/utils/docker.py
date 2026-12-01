@@ -21,6 +21,7 @@ def stream_stdout_and_stderr(
     cwd: str | None = None,
     env: dict[str, str] | None = None,
     input_data: bytes | None = None,
+    expected_failure: bool = False,
 ) -> Iterable[tuple[str, bytes]]:
     """
     Executes a Docker command and streams the stdout and stderr outputs.
@@ -44,7 +45,9 @@ def stream_stdout_and_stderr(
     """
     output = []
 
-    for source, line in stream_command_output(full_cmd, env=env, cwd=cwd, input_data=input_data):
+    for source, line in stream_command_output(
+        full_cmd, env=env, cwd=cwd, input_data=input_data, expected_failure=expected_failure
+    ):
         output.append((source, line))
 
         if source == "exit_code":
@@ -62,6 +65,7 @@ def run_command_with_exit_code(
     env: dict[str, str] | None = None,
     cwd: str | None = None,
     input_data: bytes | None = None,
+    expected_failure: bool = False,
 ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
     """
     Run a command and return the exit code.
@@ -93,11 +97,15 @@ def run_command_with_exit_code(
             return None
 
         stream_output: SubprocessOutput = SubprocessOutput.from_output(
-            stream_stdout_and_stderr(full_cmd, cwd=cwd, env=env, input_data=input_data),
+            stream_stdout_and_stderr(
+                full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure
+            ),
         )
         return stream_output
 
-    output: Iterable[tuple[str, bytes]] = stream_stdout_and_stderr(full_cmd, cwd=cwd, env=env, input_data=input_data)
+    output: Iterable[tuple[str, bytes]] = stream_stdout_and_stderr(
+        full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure
+    )
     return output
 
 
