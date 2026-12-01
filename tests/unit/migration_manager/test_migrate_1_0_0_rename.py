@@ -502,7 +502,7 @@ class TestBenchTierImagePreflight:
         assert lines == [
             "⛔ The fmx 1.0.0 images are not available "
             "(ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0: manifest unknown). "
-            "Nothing was changed; every bench is still running."
+            "Nothing was changed; every bench is still running"
         ]
         continuation = [c.args[0] for c in m.output.print.call_args_list]
         assert any("Try again once they are published" in line for line in continuation)
