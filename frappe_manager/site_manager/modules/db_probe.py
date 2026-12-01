@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from frappe_manager import BENCH_PYTHON, CONTAINER_SITES_DIR
+from frappe_manager.services_manager import ServicesEnum
 
 # A runner executes one shell command inside the bench container and returns its combined
 # stdout/stderr. Raising on a non-zero exit is fine: the exception text carries the
@@ -111,6 +112,21 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
 _TLS_ERROR_HINTS = ("certificate", "tls/ssl error", "ssl connection error", "self-signed", "verify")
 
+# Only reachable from inside a bench's docker network under this literal name, never from
+# wherever --db-host is dialled from -- which is why a real external host never collides with it.
+MANAGED_DB_HOST = ServicesEnum.mariadb.value
+
+MANAGED_DB_HOST_HINT = (
+    "--db-host is for an external database server reachable from this machine; fmx's own managed"
+    " database only answers inside a bench's docker network. Drop --db-host (and"
+    " --db-name/--db-user/--db-password) to use fmx's managed database for this bench instead."
+)
+
+
+def is_fm_managed_db_host(host: str, service_name: str) -> bool:
+    """Hostnames are case-insensitive, so `MariaDB` is the same mistake as `mariadb`."""
+    return host.strip().casefold() == service_name.casefold()
+
 
 class CheckStatus(StrEnum):
     ok = "ok"
@@ -125,6 +141,7 @@ class ProbeCheck:
     name: str
     status: CheckStatus
     detail: str
+    hint: str | None = None  # feeds FlowDecision.suggestions / the CLI's `next` field; detail only prints inline
 
 
 @dataclass(frozen=True)
@@ -172,6 +189,7 @@ class Flow(StrEnum):
 class FlowDecision:
     flow: Flow
     message: str = ""
+    suggestions: tuple[str, ...] = ()
 
     @property
     def refused(self) -> bool:
@@ -564,6 +582,7 @@ def probe_stage_one(
 
 def _connect_failure(reply: _Reply, *, host: str, port: int, user: str, secrets: tuple[str | None, ...]) -> ProbeCheck:
     detail = summarize(reply.text, *secrets)
+    hint = None
     if reply.code == ER_ACCESS_DENIED:
         reason = (
             f"the server refused the credentials for {user!r} (1045). Note that MySQL returns the"
@@ -579,7 +598,9 @@ def _connect_failure(reply: _Reply, *, host: str, port: int, user: str, secrets:
         reason = "the TLS handshake failed"
     else:
         reason = f"{host}:{port} is not reachable from the bench container"
-    return ProbeCheck(CHECK_CONNECT, CheckStatus.fail, f"{reason}: {detail}")
+        if is_fm_managed_db_host(host, MANAGED_DB_HOST):
+            hint = MANAGED_DB_HOST_HINT
+    return ProbeCheck(CHECK_CONNECT, CheckStatus.fail, f"{reason}: {detail}", hint=hint)
 
 
 def _flavour_check(variables: dict[str, str]) -> ProbeCheck:
@@ -1232,7 +1253,8 @@ def decide_flow(  # noqa: PLR0911 - one return per row of the design's decision 
 
     if not result.ok:
         listed = "; ".join(f"{check.name}: {check.detail}" for check in result.failures)
-        return FlowDecision(Flow.refuse, f"the database preflight refused this create. {listed}")
+        hints = tuple(dict.fromkeys(check.hint for check in result.failures if check.hint))
+        return FlowDecision(Flow.refuse, f"the database preflight refused this create. {listed}", suggestions=hints)
 
     if attach:
         if not state.exists:

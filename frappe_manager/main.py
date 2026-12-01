@@ -36,6 +36,10 @@ def _run_app(app) -> None:
     wants_json_result = _argv_asks_for_json()
     streams_events = _argv_streams_events()
     if not (wants_json_result or streams_events):
+        # Standalone mode renders and exits on a usage error before any `except` here could run,
+        # so the hint is attached to the message at RAISE time instead -- click's own panel,
+        # one line longer.
+        _teach_misplaced_globals()
         app()
         return
 
@@ -67,6 +71,10 @@ def _run_app(app) -> None:
         # `command_path` already starts with the name the program was invoked as, which is `fmx`
         # as often as `fm` now. Re-prefixing it produced "Run 'fm fmx list --help'".
         hint = f"Run '{e.ctx.command_path} --help'" if e.ctx else "Pass --help"
+        # Measured on two agent trials: both lost a call to `fmx create NAME --non-interactive`,
+        # because a global option is only global BEFORE the subcommand and click's refusal says
+        # only that it does not exist.
+        hints = [h for h in (_misplaced_global_option(e), hint) if h]
         # A command that declares `no_args_is_help` raises with the help PAGE as its message, and
         # that page is an empty string once rich has drawn it, so the event would carry no reason.
         message = e.format_message().strip() or "Missing arguments"
@@ -76,14 +84,59 @@ def _run_app(app) -> None:
         kind = type(e).__name__
         if streams_events:
             handler = get_global_output_handler()
-            if not _emit_event_failure(message, [hint], kind):
+            if not _emit_event_failure(message, hints, kind):
                 handler.display_error(message)
-                handler.print(f"  • {hint}", emoji_code="")
+                for line in hints:
+                    handler.print(f"  • {line}", emoji_code="")
         else:
-            wrapped = MissingArgumentError(message, [hint])
+            wrapped = MissingArgumentError(message, hints)
             wrapped.error_type = kind
             _emit_json_error(wrapped, get_global_output_handler(), exit_code=e.exit_code)
         raise SystemExit(e.exit_code) from e
+
+
+def _misplaced_global_option(error) -> str | None:
+    """The hint for `fmx CMD --global-flag`, or None when the flag is not a global one.
+
+    Click resolves an option against the command it follows, so a global lands as "No such
+    option" with nothing saying it exists one level up. The root is taken from the error's OWN
+    context chain, never from a captured app: this runs inside an exception class shared with
+    every other click program in the process, including a test's throwaway one.
+    """
+    name = getattr(error, "option_name", None)
+    ctx = getattr(error, "ctx", None)
+    if not name or ctx is None or ctx.parent is None:
+        return None
+    # Walked rather than read off `command_path`, which starts with argv[0] -- "python -m pytest"
+    # as readily as "fmx".
+    names = []
+    while ctx.parent is not None:
+        names.append(ctx.command.name)
+        ctx = ctx.parent
+    if name not in {opt for param in ctx.command.params for opt in param.opts}:
+        return None
+    tail = " ".join(reversed(names))
+    return f"{name} is a global option and goes before the command: 'fmx {name} {tail} …'"
+
+
+def _teach_misplaced_globals() -> None:
+    """Make `NoSuchOption` say so when the option exists on the ROOT, not on this command.
+
+    Patched onto the exception class rather than handled around `app()`: standalone mode renders
+    and exits inside click, so nothing outside it ever sees the error.
+    """
+    from typer._click.exceptions import NoSuchOption
+
+    original = NoSuchOption.format_message
+    # Installing twice would stack the hint; the method's own module says whether it is ours.
+    if original.__module__ == __name__:
+        return
+
+    def format_message(self) -> str:
+        hint = _misplaced_global_option(self)
+        return f"{original(self)}\n\n{hint}" if hint else original(self)
+
+    NoSuchOption.format_message = format_message
 
 
 def _argv_asks_for_json() -> bool:

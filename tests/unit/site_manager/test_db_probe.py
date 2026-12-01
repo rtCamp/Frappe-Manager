@@ -657,3 +657,32 @@ def test_non_frappe_schema_is_a_failed_check_on_the_attach_path():
     decision = decide_flow(result, attach=True, schema=SCHEMA)
     assert decision.refused
     assert "12" in decision.message
+
+
+def test_unreachable_fm_managed_mariadb_host_gets_told_what_db_host_is_for():
+    """Dialling fm's own mariadb compose service name from the host is a mistake, not an outage:
+    the refusal names --db-host's purpose and says to drop the external-db flags instead."""
+    error = "ERROR 2005 (HY000): Unknown server host 'mariadb' (-2)"
+    result = stage_one(lambda _: error, host="mariadb")
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert connect.hint is not None
+
+    decision = decide_flow(result, attach=False, schema=SCHEMA, host="mariadb")
+    assert decision.refused
+    assert decision.suggestions
+    assert "--db-host" in decision.suggestions[0]
+
+
+def test_unreachable_genuine_external_host_keeps_its_plain_error():
+    """A real external host that is simply down gets no guidance: the heuristic must not fire on
+    every reachability failure, only on fm's own bare service name."""
+    error = "ERROR 2005 (HY000): Unknown server host 'db.example.com' (-2)"
+    result = stage_one(lambda _: error, host="db.example.com")
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert connect.hint is None
+
+    decision = decide_flow(result, attach=False, schema=SCHEMA, host="db.example.com")
+    assert decision.refused
+    assert decision.suggestions == ()

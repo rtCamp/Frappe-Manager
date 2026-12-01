@@ -242,6 +242,7 @@ class BenchOperationException(BenchException):
         print_combined: bool = True,
         print_stdout: bool = False,
         print_stderr: bool = False,
+        suggestions: list[str] | None = None,
     ):
         self.bench_name = bench_name
         self.message = message
@@ -249,7 +250,7 @@ class BenchOperationException(BenchException):
         self.print_stderr = print_stderr
         self.print_combined = print_combined
         self.output = None
-        super().__init__(self.bench_name, self.message)
+        super().__init__(self.bench_name, self.message, suggestions=suggestions)
 
     def set_output(self, output: SubprocessOutput):
         self.output = output
@@ -294,7 +295,9 @@ class BenchOperationException(BenchException):
 
         self.message = self.message + "\n" + "\n".join(to_print)
 
-        super().__init__(self.bench_name, self.message, prefix_bench_name=False)
+        # `self.suggestions` not the `suggestions` param: this re-init only reformats `message`
+        # with the captured subprocess output, and must not drop what the first call recorded.
+        super().__init__(self.bench_name, self.message, prefix_bench_name=False, suggestions=self.suggestions)
 
 
 class BenchOperationRequiredDockerImagesNotAvailable(BenchException):
