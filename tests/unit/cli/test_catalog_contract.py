@@ -51,7 +51,22 @@ class TestTheIndex:
         assert rows["tools status"]["changes"] is False
         assert rows["tools status"]["json"] is True
 
-    def test_the_summary_is_one_line(self):
+    def test_the_summary_is_the_first_sentence_not_the_first_line(self):
+        """A typer paragraph is ONE source line, so a command that opens with a precondition put
+        374 characters into an index whose whole point is being cheap to read."""
+        from frappe_manager.catalog import _summary
+
+        class _Help:
+            def __init__(self, help_text):
+                self.help = help_text
+
+        assert _summary(_Help("Take a bench down. Refuses without --yes when nobody is watching.")) == (
+            "Take a bench down."
+        )
+        assert _summary(_Help("Add alias domains to a bench's site.")) == "Add alias domains to a bench's site."
+        assert _summary(_Help("")) == ""
+
+    def test_the_summary_comes_from_the_commands_own_docstring(self):
         """A caller pays for the index by the token; the rest is in the entry."""
         rows = {row["name"]: row for row in index(_cli(_probe_app()))}
 
