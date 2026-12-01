@@ -209,8 +209,10 @@ class MigrationBase(ABC):
                     continue
 
             self.migration_executor.set_bench_data(bench, migration_version=self.version)
+            bench_was_touched = False
             try:
                 self.bench_basic_backup(bench)
+                bench_was_touched = True
                 self.migrate_bench(bench)
             except Exception as e:
                 traceback_str = capture_and_format_exception()
@@ -226,18 +228,26 @@ class MigrationBase(ABC):
                 self.undo_bench_migrate(bench)
                 self.logger.info(f"Undo successfull for bench: {bench.name}")
 
-                # stream=False on purpose: with stream=True the returned iterator is lazy, and
-                # discarding it meant this down never actually ran after a failed migration.
-                try:
-                    bench.docker.compose.down(
-                        remove_orphans=True,
-                        volumes=False,
-                        timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS,
-                        stream=False,
-                    )
-                except Exception:
-                    # Never mask the migration error with a cleanup error; but log it.
-                    self.logger.exception(f"{bench.name}: compose down after failed migration also failed")
+                # Only once migrate_bench() was actually reached: that step rewrites compose/
+                # config and may recreate containers mid-way, so a half-applied bench is unsafe
+                # to leave running. basic_backup is read-only (plus an external mariadb/postgres
+                # query) and never touches the bench itself -- downing it for THAT failure (e.g.
+                # the shared db not answering yet right after a restart) left the bench stopped
+                # for no reason, and a later successful retry had no "it was running" flag left
+                # to notice and start it back up.
+                if bench_was_touched:
+                    # stream=False on purpose: with stream=True the returned iterator is lazy, and
+                    # discarding it meant this down never actually ran after a failed migration.
+                    try:
+                        bench.docker.compose.down(
+                            remove_orphans=True,
+                            volumes=False,
+                            timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS,
+                            stream=False,
+                        )
+                    except Exception:
+                        # Never mask the migration error with a cleanup error; but log it.
+                        self.logger.exception(f"{bench.name}: compose down after failed migration also failed")
 
         if main_error:
             raise MigrationExceptionInBench("")
