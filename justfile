@@ -81,17 +81,21 @@ _py_changed := "git diff --name-only HEAD -- '*.py' && git ls-files --others --e
 # Run Ruff linter on changed files only
 lint:
     #!/usr/bin/env bash
-    # Working tree first, then everything this branch adds over develop: without that
-    # fallback a committed branch lints NOTHING and prints a pass.
-    base=$(git merge-base HEAD origin/develop 2>/dev/null || git merge-base HEAD develop 2>/dev/null || true)
+    # Uncommitted work if there is any, else the last commit. The old version looked only at
+    # the working tree, so a committed branch linted NOTHING and printed a pass. The branch
+    # diff is deliberately not used: it drags in every file the branch ever touched.
     files=$(
         (git diff --name-only HEAD -- '*.py'
-         [ -n "$base" ] && git diff --name-only "$base" HEAD -- '*.py'
          git ls-files --others --exclude-standard -- '*.py') \
         | sort -u | xargs
     )
+    scope="uncommitted"
+    if [ -z "$files" ]; then
+        files=$(git diff --name-only HEAD~1 HEAD -- '*.py' | sort -u | xargs)
+        scope="in $(git log --format=%h -1)"
+    fi
     if [ -n "$files" ]; then
-        echo "linting $(echo "$files" | wc -w | tr -d ' ') changed file(s)"
+        echo "linting $(echo "$files" | wc -w | tr -d ' ') file(s) $scope"
         uv run ruff check $files
     else
         echo "No changed Python files to lint"
