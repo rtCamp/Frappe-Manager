@@ -115,7 +115,13 @@ from typing import Any, cast
 import tomlkit
 from ruamel.yaml import YAML
 
-from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_FM_CONFIG_PATH, CLI_SERVICES_DIRECTORY, MARIADB_IMAGE
+from frappe_manager import (
+    CLI_BENCHES_DIRECTORY,
+    CLI_FM_CONFIG_PATH,
+    CLI_SERVICES_DIRECTORY,
+    FM_IMAGE_PREFIX,
+    MARIADB_IMAGE,
+)
 from frappe_manager.docker import DockerClient, DockerException
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
@@ -2313,6 +2319,41 @@ class MigrationV100(MigrationBase):
         # the bench gate, and stamps its version through the executor as usual.
         self._rewrite_bench_files(bench)
 
+    def _check_bench_tier_images_pullable(self) -> None:
+        """Abort the migration, with every bench still up, if the bench-tier images this
+        migration's retag is about to name are not pullable right now.
+
+        Same tag `retag_fm_images` writes (`_get_image_tag_for_migration`, override-aware), so
+        this check and the retag can never disagree about which reference is being promised.
+        One manifest fetch per image -- no pull, nothing touched -- while every bench is still
+        running.
+        """
+        tag = self._get_image_tag_for_migration()
+        for component in ("frappe", "nginx"):
+            image = f"{FM_IMAGE_PREFIX}-{component}:{tag}"
+            try:
+                run_command_with_exit_code(
+                    ["docker", "manifest", "inspect", image], stream=False, expected_failure=True
+                )
+            except DockerException as e:
+                error = (
+                    "\n".join(e.output.stderr).strip()
+                    or "\n".join(e.output.stdout).strip()
+                    or f"docker exited {e.output.exit_code}"
+                )
+                self.output.display_error(
+                    f"⛔ The fmx {self.version} images are not available ({image}: {error}). "
+                    "Nothing was changed; every bench is still running",
+                    emoji_code="",
+                )
+                self.output.print(
+                    "  Try again once they are published, or check your network/registry access",
+                    emoji_code="",
+                )
+                raise MigrationExceptionInBench(
+                    f"fmx {self.version} images are not available: {image}: {error}"
+                ) from e
+
     def _service_rename_services(self):
         compose_file_manager = self.services_manager.compose_file_manager
         if not compose_file_manager.exists():
@@ -2344,6 +2385,13 @@ class MigrationV100(MigrationBase):
         # Same window, same reason: the running proxy's address is only readable while the old
         # network still exists, and it is what every bench's `extra_hosts` already names.
         self._old_proxy_ip = self._daemon_proxy_ip()
+
+        # Preflight: the images `_rewrite_bench_files` is about to retag every bench onto, and
+        # the per-bench `compose up` that follows runs with `pull="never"` -- checked HERE,
+        # before anything comes down, because `pull_bench_images`'s own check (`_start_bench`)
+        # only covers benches that were already running, only warns on failure, and runs AFTER
+        # the services tier (and every bench) is already down.
+        self._check_bench_tier_images_pullable()
 
         # 1. Every bench's containers must be REMOVED: removed containers are what free
         #    the old networks, and the bench composes are about to reference new ones.

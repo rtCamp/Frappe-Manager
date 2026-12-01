@@ -495,6 +495,18 @@ class BenchWorkerCoordinator:
         else:
             worker_services = []
 
+        if recreate and worker_services:
+            # Re-pin BEFORE compose up: `compose up --force-recreate` recreates onto whatever
+            # the FILE says, not `deployments.current`, so a stale workers pin (a failed
+            # rolling swap, a pin-only `fm ssl add`) would otherwise survive a
+            # `restart --recreate` untouched -- the one guard `start`/`update` already apply to
+            # every other bring-up of an existing workers compose, missing here until now.
+            from frappe_manager.site_manager.modules.deploy_orchestrator import (
+                pin_workers_to_current_deployment,
+            )
+
+            pin_workers_to_current_deployment(self.workers)
+
         for service in worker_services:
             self.output.change_head(f"Restarting worker service - {service}")
 

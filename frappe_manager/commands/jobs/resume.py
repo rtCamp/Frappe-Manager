@@ -45,14 +45,31 @@ def resume(
     orchestrator.workers_config.drain = True
 
     if not orchestrator.rq_already_suspended():
-        output.effect(f"Background jobs on {benchname} are not paused", changed=False)
+        jobs_cfg = bench.bench_config.jobs
+        if jobs_cfg is not None and jobs_cfg.paused_at:
+            # Redis was never actually suspended (or recovered on its own) while
+            # `[jobs].paused_at` still says paused -- the record is stale, not a real hold, and
+            # left alone it suppresses `check_leftovers`' own suspend probe forever
+            # (`_jobs_recorded_pause`, leftovers.py).
+            jobs_cfg.paused_at = None
+            bench.save_bench_config(print_message=False)
+            output.effect(
+                f"Background jobs on {benchname} were already running; cleared the pause record",
+                changed=True,
+            )
+        else:
+            output.effect(f"Background jobs on {benchname} are not paused", changed=False)
         return
-
-    orchestrator.resume_workers()
 
     jobs_cfg = bench.bench_config.jobs
     if jobs_cfg is not None:
         jobs_cfg.paused_at = None
     bench.save_bench_config(print_message=False)
+
+    # The record must already be clear before this call: `resume_workers()` (deploy_orchestrator.py)
+    # refuses to lift a hold while `[jobs].paused_at` is still set, to protect a parked switch's own
+    # suspend -- clearing it after would leave `rq:suspended` set with the "Resumed" message lying
+    # about it.
+    orchestrator.resume_workers()
 
     output.effect(f"Resumed background jobs on {benchname}")

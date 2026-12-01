@@ -14,9 +14,13 @@ The decisions defended here are the ones whose failure mode is data loss or a da
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 import tomlkit
 from ruamel.yaml import YAML
 
+from frappe_manager.docker import DockerException
+from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     MigrationV100,
     _add_site_network_aliases,
@@ -448,6 +452,76 @@ class TestRollbackPath:
             m._undo_service_rename_services()
 
         assert not any(c.args[0][:3] == ["docker", "network", "create"] for c in run_cmd.call_args_list)
+
+
+class _StopHereError(Exception):
+    """Raised from a mock to prove execution reached that call, without running the
+    (heavily docker-dependent) code past it."""
+
+
+class TestBenchTierImagePreflight:
+    """`_service_rename_services` must refuse BEFORE step 1 ('Taking every bench down') if
+    the images its own retag is about to name are not pullable -- a host that takes every
+    bench down first and discovers an unpublished tag second is left serving nothing."""
+
+    def _migration(self):
+        m = MigrationV100(output_handler=MagicMock())
+        m.is_dev_environment = False
+        m.effective_image_tag = "v1.0.0"
+        m.backup_manager = MagicMock()
+        m.services_manager = MagicMock()
+        m.services_manager.compose_file_manager.exists.return_value = True
+        # Old service names: NOT yet renamed, so the dev-rerun short-circuit is not taken and
+        # the preflight actually runs.
+        m.services_manager.compose_file_manager.yml = {
+            "services": {"global-db": {}, "global-nginx-proxy": {}}
+        }
+        m.benches_manager = MagicMock()
+        return m
+
+    def test_an_unpullable_image_aborts_before_any_bench_is_enumerated(self, monkeypatch):
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        manifest_error = DockerException(
+            ["docker", "manifest", "inspect", "x"],
+            SubprocessOutput([], ["manifest unknown"], ["manifest unknown"], 1),
+        )
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code",
+                side_effect=manifest_error,
+            ),
+            pytest.raises(MigrationExceptionInBench),
+        ):
+            m._service_rename_services()
+
+        # Nothing taken down: enumerating benches is the first thing the down loop needs.
+        m.benches_manager.get_all_benches.assert_not_called()
+        lines = [c.args[0] for c in m.output.display_error.call_args_list]
+        assert lines == [
+            "⛔ The fmx 1.0.0 images are not available "
+            "(ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0: manifest unknown). "
+            "Nothing was changed; every bench is still running."
+        ]
+        continuation = [c.args[0] for c in m.output.print.call_args_list]
+        assert any("Try again once they are published" in line for line in continuation)
+
+    def test_pullable_images_proceed_past_the_preflight(self, monkeypatch):
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        m.benches_manager.get_all_benches.side_effect = _StopHereError()
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+            ),
+            pytest.raises(_StopHereError),
+        ):
+            m._service_rename_services()
+
+        m.benches_manager.get_all_benches.assert_called_once()
+        m.output.display_error.assert_not_called()
 
 
 def _write_bench_config(bench, text: str):

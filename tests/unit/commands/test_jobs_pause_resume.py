@@ -11,7 +11,8 @@ What is pinned here:
 * pausing an already-paused, already-recorded bench is a no-op that says so and exits 0;
 * `resume` lifts both a recorded pause and an unrecorded (leftover) one, clears the record, and
   refuses outright on a parked bench, naming all three ways out of the park;
-* an already-running bench's `resume` is a no-op that says so and exits 0.
+* an already-running bench's `resume` is a no-op that says so and exits 0, UNLESS `[jobs].paused_at`
+  is still recorded -- then it clears the stale record and says so instead.
 """
 
 from contextlib import contextmanager
@@ -194,6 +195,23 @@ def test_resume_when_not_paused_says_so_and_exits_0(cli):
     assert result.exit_code == 0, result.output
     orchestrator.resume_workers.assert_not_called()
     assert "Background jobs on x.localhost are not paused" in result.output
+
+
+@pytest.mark.timeout(15)
+def test_resume_clears_a_stale_pause_record_when_redis_was_never_suspended(cli):
+    """`[jobs].paused_at` recorded but redis is not suspended (e.g. a crashed `pause` mid-drain,
+    or an operator clearing the queue by hand): the record is stale, not a real hold, and must
+    not keep suppressing the leftovers probe forever."""
+    with wired_resume() as (bench, orchestrator, orch_cls):
+        orchestrator.rq_already_suspended.return_value = False
+        bench.bench_config.jobs = SimpleNamespace(paused_at="2026-12-01T10:00:00+00:00")
+        result = runner.invoke(cli, ["resume", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    orchestrator.resume_workers.assert_not_called()
+    assert bench.bench_config.jobs.paused_at is None
+    bench.save_bench_config.assert_called_once_with(print_message=False)
+    assert "Background jobs on x.localhost were already running; cleared the pause record" in result.output
 
 
 @pytest.mark.timeout(15)
