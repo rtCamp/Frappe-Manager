@@ -2,7 +2,12 @@ import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchServedDomainArgument
+from frappe_manager.commands.arguments import (
+    BenchServedDomainArgument,
+    JsonFieldsOption,
+    JsonResultOption,
+    _apply_fields,
+)
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.exceptions import BenchNotRunning
@@ -19,6 +24,8 @@ from frappe_manager.utils.site import resolve_known_name
 def remove_domain(
     ctx: typer.Context,
     address: BenchServedDomainArgument = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Remove an alias domain from whichever site of the bench serves it.
@@ -26,6 +33,9 @@ def remove_domain(
     Takes the DOMAIN you are removing, not the site it belongs to: fmx looks up which site serves it. That is the mirror of fmx domain add, which takes the SITE you are adding to, because the domain does not exist yet to be named. Same rule as fmx ssl remove BENCH/DOMAIN.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     # The `fm domain add BENCH/SITE DOMAIN` shape, typed at a removal. Click's own error names
     # the stray token and nothing else, while the command the operator meant is derivable from
@@ -118,3 +128,15 @@ def remove_domain(
         # domain elsewhere starts clean, and only this line says what was dropped.
         output.info(f"Removed proxy config for {domain}: {', '.join(concerns)}")
     output.effect("Alias domains updated")
+
+    if output.wants_structured_data:
+        sites = bench.bench_config.sites or {}
+        entry = sites.get(owner_site)
+        primary = bench.bench_config.primary_site_or_none()
+        output.print_data(
+            {
+                "site": owner_site,
+                "primary": owner_site == primary,
+                "aliases": (entry.alias_domains if entry else []) or [],
+            }
+        )

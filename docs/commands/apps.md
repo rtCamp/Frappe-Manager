@@ -36,6 +36,8 @@ $ fmx apps add BENCH(/SITE|all) APP:REF... [OPTIONS]
 
 * `--github-token TEXT`: GitHub token for a private app repository. Used for this run only; fmx does not store it.
 * `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs before migrating; --no-drain interrupts them instead.  [default: true]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 

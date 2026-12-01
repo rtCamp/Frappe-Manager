@@ -43,6 +43,8 @@ $ fmx ssl renew BENCH(/DOMAIN)|all [OPTIONS]
 * `--standalone`: Renew an external (non-bench) domain.  [default: false]
 * `--test-ca`: Renew against Let's Encrypt's test CA (staging): real challenges and issuance, no production rate-limit cost; the live certificate and system stay untouched.  [default: false]
 * `--force`: Renew even when the certificate is not due.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -163,6 +165,8 @@ $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 * `--key PATH`: Private key file (PEM), unencrypted. --custom only.
 * `--ca PATH`: CA bundle file (PEM). Optional; when given, bench containers trust it for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose. --custom only.
 * `-y, --yes`: Replace an existing custom certificate without asking for confirmation.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 

@@ -5,7 +5,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchSiteAllArgument
+from frappe_manager.commands.arguments import BenchSiteAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import AppConfig, BenchRuntime, WorkersConfig
 from frappe_manager.site_manager.exceptions import BenchNotRunning
@@ -71,6 +71,8 @@ def add_apps(
             rich_help_panel=_PANEL_CARE,
         ),
     ] = True,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     r"""
     Fetch app code onto a bench and install it into its site(s).
@@ -82,6 +84,9 @@ def add_apps(
 
     services_manager = ctx.obj["services"]
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     check_bench_migration_required(address)
 
     # The site half of the address. `all` stays the literal reserved word: the body expands it
@@ -154,6 +159,29 @@ def add_apps(
             output.change_head("Restarting services to load grafted apps")
             bench.restart_web_containers_services(use_container_restart=False)
             bench.restart_workers_containers_services(use_container_restart=False)
+
+    added_set = set(added)
+    app_rows = [{"name": a.name, "ref": a.ref} for a in apps_overrides if a.name in added_set]
+
+    if targets:
+        rows: list[dict] | dict = [
+            {
+                "bench": bench.name,
+                "site": site,
+                "apps": app_rows,
+                "installed": site not in failed,
+            }
+            for site in targets
+        ]
+    else:
+        rows = {
+            "bench": bench.name,
+            "site": None,
+            "apps": [{"name": a.name, "ref": a.ref} for a in apps_overrides],
+        }
+
+    if output.wants_structured_data:
+        output.print_data(rows)
 
     if failed:
         output.display_error(

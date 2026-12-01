@@ -4,7 +4,13 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.commands.arguments import RequiredBenchNameArgument
+from frappe_manager.commands.arguments import (
+    JsonFieldsOption,
+    JsonResultOption,
+    RequiredBenchNameArgument,
+    _apply_fields,
+)
+from frappe_manager.docker import DockerException
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import BenchRuntime
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
@@ -112,6 +118,40 @@ def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     return current.backups, None
 
 
+def _switch_result(bench: Bench) -> dict:
+    """What is running after a successful switch: image, digest, the deploy record's id, the
+    sites it migrated, and every service's current state -- read off the bench's own config
+    and compose files, never re-inspected.
+    """
+    deployments = bench.bench_config.deployments
+    current = deployments.current if deployments else None
+    result: dict = {}
+    if current:
+        result["image"] = current.app_image
+        deploy_id = getattr(current, "deployed_at", None)
+        if deploy_id is not None:
+            result["deploy_id"] = deploy_id
+        digest = ImageRef.parse(current.app_image).digest
+        if digest:
+            result["digest"] = digest
+        result["sites_migrated"] = (
+            bench.bench_config.site_names if getattr(current, "migrate_status", None) == "migrated" else []
+        )
+
+    services = set(bench.compose_file_manager.get_services_list(exclude_disabled=True))
+    if bench.workers.compose_file_manager.exists():
+        services |= set(bench.workers.compose_file_manager.get_services_list())
+    status = dict(bench.docker_ops.get_services_running_status())
+    try:
+        containers = bench.workers.compose_file_manager.get_container_names().values()
+        all_statuses = bench.workers.docker_client.compose.get_all_services_status()
+        status.update({s["Service"]: s["State"] for s in all_statuses if s.get("Name") in containers})
+    except DockerException:
+        pass
+    result["services"] = [{"service": s, "state": status.get(s)} for s in sorted(services)]
+    return result
+
+
 @example(
     "Switch to an image you baked",
     "{benchname} local/mybench:20260721-abc123",
@@ -209,6 +249,8 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Switch a bench to an already-built image, or roll back.
@@ -216,6 +258,9 @@ def switch(
     A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \\[switch] config key and can be turned off there.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     _reject_impossible_keep(output, keep)
     bench = _load_image_bench(ctx, benchname)
@@ -259,5 +304,7 @@ def switch(
         prune_keep=keep,
         restore_confirmed=yes,
     )
+    if output.wants_structured_data:
+        output.print_data(_switch_result(bench))
 
 

@@ -248,6 +248,7 @@ class RichOutputHandler(OutputHandler):
         """
         if self._spinner_active:
             self.stop()
+        self.note_refusal(text)
         self._emit(self.stderr, f"{emoji_code} {text}")
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
@@ -540,6 +541,7 @@ class RichOutputHandler(OutputHandler):
         return self._animates and self.is_spinner_active
 
     def print_data(self, data: Any, **kwargs) -> None:
+        self.note_result_emitted()
         self._print_data_impl(data, **kwargs)
 
     def data_raw(self, text: str) -> None:

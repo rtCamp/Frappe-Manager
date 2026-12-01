@@ -39,6 +39,8 @@ $ fmx update BENCH(/SITE) [OPTIONS]
 * `--default-site`: Make the addressed site this bench's default, the one bench commands use when none is named.  [default: false]
 * `--dry-run`: Print what would change and exit without touching the bench.  [default: false]
 * `-y, --yes`: Apply the plan without asking for confirmation.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 
