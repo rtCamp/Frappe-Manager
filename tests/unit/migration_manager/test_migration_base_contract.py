@@ -38,7 +38,7 @@ V100 = "frappe_manager.migration_manager.migrations.migrate_1_0_0"
 
 
 class _FakeBench:
-    """Stands in for MigrationBench: only name/path/docker/compose/site_names/managed_compose_paths are used here."""
+    """Stands in for MigrationBench: only name/path/docker/compose/running/site_names/managed_compose_paths are used here."""
 
     def __init__(self, name, path, output=None, sites=None):
         self.name = name
@@ -54,6 +54,7 @@ class _FakeBench:
         # Default: nothing running, so a migration step that only acts on a live bench is
         # skipped unless a test says otherwise.
         self.get_services_running_status = MagicMock(return_value={})
+        self.running = False
         self.compose = MagicMock()
 
     @property
@@ -594,6 +595,104 @@ def test_a_basic_backup_failure_does_not_bring_the_bench_down(bench_loop):
         migration.migrate_benches()
 
     built[0].docker.compose.down.assert_not_called()
+
+
+# --- the was-running marker: a successful migrate restarts a bench the migration itself stopped ---
+
+
+def test_a_bench_running_before_a_failed_attempt_is_restarted_by_a_later_successful_retry(bench_loop, tmp_path):
+    """The marker has to survive a brand-new PROCESS: a failed attempt downs the bench (the
+    assertion above), `fmx migrate` is retried as a fresh invocation with a fresh MigrationBench,
+    and this file on disk is the only thing that tells the retry "restore it" instead of "it was
+    always stopped"."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
+    built = []
+
+    def _failing_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True  # it was running before this attempt touched it
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_failing_attempt), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    built[0].docker.compose.down.assert_called_once()
+    marker = tmp_path / "sites" / "alpha" / ".fm-migrate-was-running"
+    assert marker.exists()
+
+    retry = bench_loop(["alpha"], target_benches=["alpha"])
+    retried = []
+
+    def _retry_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = False  # stopped by the earlier failed attempt's own compose down
+        retried.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_retry_attempt):
+        retry.migrate_benches()
+
+    retried[0].compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
+    assert not marker.exists()
+
+
+def test_a_bench_that_was_never_running_is_left_stopped_after_a_successful_migration(bench_loop, tmp_path):
+    migration = bench_loop(["alpha"], target_benches=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = False
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_bench):
+        migration.migrate_benches()
+
+    built[0].compose.up.assert_not_called()
+    assert not (tmp_path / "sites" / "alpha" / ".fm-migrate-was-running").exists()
+
+
+def test_a_bench_still_running_after_a_successful_migration_needs_no_restart(bench_loop):
+    """Gated on a mismatch, not just on the marker: a bench the migration never actually stopped
+    must not get an extra, redundant `compose up`."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_bench):
+        migration.migrate_benches()
+
+    built[0].compose.up.assert_not_called()
+
+
+def test_a_failed_restart_is_reported_but_does_not_fail_an_otherwise_successful_migration(bench_loop, output):
+    migration = bench_loop(["alpha"], target_benches=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True  # running before migrate_bench's own step below takes it down
+        bench.compose.up.side_effect = RuntimeError("daemon unreachable")
+        built.append(bench)
+        return bench
+
+    def _migrate_bench_recreates_then_leaves_it_down(bench):
+        bench.running = False  # e.g. a rename step recreated its containers mid-migration
+
+    migration.migrate_bench = _migrate_bench_recreates_then_leaves_it_down
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_bench):
+        migration.migrate_benches()  # does not raise despite the restart failing
+
+    built[0].compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
+    assert any("did not restart" in str(c.args) for c in output.warning.call_args_list)
 
 
 def test_a_docker_failure_while_cleaning_up_does_not_mask_the_migration_error(bench_loop):

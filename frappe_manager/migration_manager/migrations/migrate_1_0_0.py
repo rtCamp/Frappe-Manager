@@ -475,6 +475,31 @@ class MigrationV100(MigrationBase):
         # After the rename: the networks it recreates are the ones being recorded.
         self._seed_network_config()
         self._cap_container_logs(CLI_SERVICES_DIRECTORY)
+        self._apply_services_compose_drift()
+
+    def _apply_services_compose_drift(self):
+        """`_cap_container_logs` just rewrote the services compose WITHOUT applying it: a service
+        whose logging config changed now has config-hash drift against the container docker
+        already created from the old file. Left alone, the next UNRELATED `compose up` anywhere
+        on this host (a bench start, `fmx services start`, the entrypoint's own autostart check)
+        silently recreates the shared database from that drift, with nobody waiting for the new
+        container to actually answer -- a narrower version of the race this whole migration
+        exists to close, measured recreating `fm_mariadb` mid `fmx migrate all` with "Global
+        services started" already printed. Apply the drift here, under this migration's own wait,
+        instead of leaving it to whichever command stumbles into it next.
+        """
+        compose_file_manager = self.services_manager.compose_file_manager
+        if not compose_file_manager.exists():
+            return
+
+        with spinner(self.output, "Reconciling the global services after the log-cap rewrite"):  # type: ignore[arg-type]
+            self.services_manager.compose.up(services=[], detach=True, pull="missing", stream=False)
+
+        from frappe_manager.services_manager.services import ServicesManager
+
+        services_manager = ServicesManager(output_handler=self.output)
+        services_manager.init()
+        services_manager.wait_for_database_services()
 
     def _cap_container_logs(self, directory: Path) -> None:
         """Docker's json-file driver never rotates, and a compose file written before 1.0.0 carries

@@ -1,3 +1,4 @@
+import json
 import platform
 from pathlib import Path
 
@@ -170,3 +171,42 @@ class MigrationServicesManager:
     def compose(self):
         assert self.docker.compose is not None
         return self.docker.compose
+
+
+# Lives in the bench's own directory, next to its compose files, not in bench_config.toml: this
+# is a migration-retry concern, never something an operator reads or edits, and the config model's
+# own persistence (tomlkit round-trip, schema validation) would be the wrong tool for a value that
+# is written once and deleted on the very next success.
+_WAS_RUNNING_MARKER_NAME = ".fm-migrate-was-running"
+
+
+def record_bench_was_running(bench_path: Path, running: bool) -> None:
+    """Capture whether `bench_path` was running the FIRST time a migration attempt reaches it.
+
+    Only written once per pending migration: a failed attempt's own cleanup takes the bench down
+    (migration_base.migrate_benches), and `fmx migrate` is then re-run as a brand-new process, so
+    without a marker that SURVIVES the process the retry has no way to tell "stopped because it
+    was always stopped" from "stopped because the last attempt stopped it". Overwriting an
+    existing marker on a retry would record the latter as if it were the former.
+    """
+    marker = bench_path / _WAS_RUNNING_MARKER_NAME
+    if marker.exists():
+        return
+    marker.write_text(json.dumps({"running": running}))
+
+
+def consume_bench_was_running(bench_path: Path) -> bool:
+    """Read-and-delete the marker `record_bench_was_running` left: the bench's migration just
+    succeeded, so the fact only existed to survive a retry that is no longer needed. A missing or
+    unreadable marker answers False -- nothing to restore, not "restore to stopped".
+    """
+    marker = bench_path / _WAS_RUNNING_MARKER_NAME
+    if not marker.exists():
+        return False
+    try:
+        was_running = bool(json.loads(marker.read_text()).get("running"))
+    except (OSError, ValueError):
+        was_running = False
+    marker.unlink(missing_ok=True)
+    return was_running
+

@@ -555,6 +555,42 @@ def test_entrypoint_checks_always_installs_a_database_manager_for_the_mariadb(tm
     assert manager.database_manager is maria_cls.return_value
 
 
+# --- wait_for_database_services(): resolved by name, not a fixed string (gap a) ---
+
+
+def test_wait_for_database_services_finds_mariadb_under_its_pre_rename_global_db_name(tmp_path):
+    """A still-0.19.0/0.20.0 host's compose carries `global-db`, not `mariadb`, until the rename
+    step inside `fmx services migrate` reaches it -- and that same migration starts the shared
+    stack and queries it (the whole-engine dump) BEFORE the rename runs. Checking only "mariadb"
+    left this wait a no-op for exactly that window, so the dump raced the server's own startup
+    with nobody waiting at all."""
+    manager = make_manager(tmp_path, services=("global-db", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info as info_cls:
+        manager.wait_for_database_services()
+
+    info_cls.import_from_compose_file.assert_called_once_with("global-db", manager.compose_file_manager)
+    maria_cls.return_value.wait_till_db_start.assert_called_once_with()
+
+
+def test_wait_for_database_services_uses_the_post_rename_name_once_it_exists(tmp_path):
+    manager = make_manager(tmp_path, services=("mariadb", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria, info as info_cls:
+        manager.wait_for_database_services()
+
+    info_cls.import_from_compose_file.assert_called_once_with("mariadb", manager.compose_file_manager)
+
+
+def test_wait_for_database_services_waits_on_neither_name_when_the_engine_is_disabled(tmp_path):
+    manager = make_manager(tmp_path, services=("nginx-proxy",))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        manager.wait_for_database_services()
+
+    maria_cls.assert_not_called()
+
+
 # --- is_service_running: absent vs stopped vs running ---
 
 

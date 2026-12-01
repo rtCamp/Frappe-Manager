@@ -320,14 +320,21 @@ class ServicesManager:
         `mariadb`/`postgres` it touched can pass it directly; `None` re-derives it from the
         currently ENABLED (non `disabled`-profile) services, so a host with every site on an
         external database -- neither engine running -- waits on nothing.
+
+        Resolved by NAME, not by fixed string: a host still on 0.19.0/0.20.0 compose carries
+        `global-db`, not `mariadb`, until `fmx services migrate`'s own rename step reaches it --
+        and that migration starts the shared stack and queries it (the whole-engine dump) BEFORE
+        the rename runs. Checking only "mariadb" left this method a no-op for exactly that window,
+        so the dump raced the server's own startup with nobody waiting at all.
         """
         if services is None:
             services = self.compose_file_manager.get_services_list(exclude_disabled=True)
         active = set(services)
 
-        if "mariadb" in active:
+        mariadb_name = next((name for name in ("mariadb", "global-db") if name in active), None)
+        if mariadb_name is not None:
             MariaDBManager(
-                DatabaseServerServiceInfo.import_from_compose_file("mariadb", self.compose_file_manager),
+                DatabaseServerServiceInfo.import_from_compose_file(mariadb_name, self.compose_file_manager),
                 self.compose_file_manager,
                 self.docker_client,
                 output_handler=self.output,
