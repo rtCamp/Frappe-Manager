@@ -43,6 +43,8 @@ $ fmx ssl renew BENCH(/DOMAIN)|all [OPTIONS]
 * `--standalone`: Renew an external (non-bench) domain.  [default: false]
 * `--test-ca`: Renew against Let's Encrypt's test CA (staging): real challenges and issuance, no production rate-limit cost; the live certificate and system stay untouched.  [default: false]
 * `--force`: Renew even when the certificate is not due.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -90,7 +92,7 @@ fmx ssl renew mybench/example.com --force
 
 List SSL certificates with their expiry and renewal status.
 
-Lists one bench by default, including its domains that have no certificate yet. 'all' lists every bench and the external domains together, and --standalone lists only the external Docker project domains.
+Lists one bench by default, including its domains that have no certificate yet. The bench argument is required: name one, or pass 'all' to list every bench and the external domains together. --standalone lists only the external Docker project domains.
 
 A DNS-01 certificate's card carries a "dns provider" fact naming the \[ssl.dns_providers] credential set it authenticates with, "default" for the unlabelled account, and "(missing)" when the label or the default account is not stored at either scope; every other domain's card omits that fact.
 
@@ -102,7 +104,7 @@ $ fmx ssl list BENCH|all [OPTIONS]
 
 **Arguments**:
 
-* `BENCH|all`: Bench, or 'all' for every bench and the external domains together. Naming a single domain is refused: this reports every certificate the bench holds.
+* `BENCH|all`: Bench, or 'all' for every bench and the external domains together. Required: there is no default bench to fall back on. Naming a single domain is refused: this reports every certificate the bench holds.
 
 **Options**:
 
@@ -118,12 +120,6 @@ $ fmx ssl list BENCH|all [OPTIONS]
 fmx ssl list mybench
 ```
 
-#### List the external domains
-
-```bash
-fmx ssl list --standalone
-```
-
 #### List every certificate fmx manages
 
 Every bench and the external domains together. A bench fmx cannot read is reported in place, not fatal.
@@ -132,11 +128,19 @@ Every bench and the external domains together. A bench fmx cannot read is report
 fmx ssl list all
 ```
 
+#### List the external domains
+
+```bash
+fmx ssl list --standalone
+```
+
 ## `fmx ssl add`
 
 Issue or import an SSL certificate for a domain and point nginx at it.
 
-Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from. --standalone issues for an external Docker project instead.
+Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from, but only with an interactive terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves. --standalone issues for an external Docker project instead.
+
+--dev also installs fmx's dev CA into the host's trust stores, which needs sudo; that step can fail without failing the command, since the certificate is already issued by the time it runs, and fmx ssl ca install redoes just the trust-store step on its own.
 
 **Usage**:
 
@@ -163,12 +167,14 @@ $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 * `--key PATH`: Private key file (PEM), unencrypted. --custom only.
 * `--ca PATH`: CA bundle file (PEM). Optional; when given, bench containers trust it for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose. --custom only.
 * `-y, --yes`: Replace an existing custom certificate without asking for confirmation.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
 #### Issue a certificate for a bench domain
 
-Naming just the bench with no domain offers its configured domains to pick from interactively.
+Naming just the bench with no domain offers its configured domains to pick from, but only with a terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves.
 
 ```bash
 fmx ssl add mybench/example.com

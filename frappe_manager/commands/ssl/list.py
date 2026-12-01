@@ -5,7 +5,11 @@ from typer_examples import example
 
 from frappe_manager.commands.arguments import BenchOnlyAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.exceptions import MissingArgumentError
-from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection, resolve_bench_targets
+from frappe_manager.utils.callbacks import (
+    RESERVED_BENCH_NAME,
+    prompt_for_bench_selection,
+    resolve_bench_targets,
+)
 
 from .bench_helpers import _bench_certificate_data, _list_bench_certificates
 from .external_helpers import _external_certificate_rows, _list_external_certificates
@@ -18,13 +22,13 @@ from .helpers import get_output_handler
     benchname="mybench",
 )
 @example(
-    "List the external domains",
-    "--standalone",
-)
-@example(
     "List every certificate fmx manages",
     "all",
     detail="Every bench and the external domains together. A bench fmx cannot read is reported in place, not fatal.",
+)
+@example(
+    "List the external domains",
+    "--standalone",
 )
 def list_certificates(
     ctx: typer.Context,
@@ -39,7 +43,7 @@ def list_certificates(
     """
     List SSL certificates with their expiry and renewal status.
 
-    Lists one bench by default, including its domains that have no certificate yet. 'all' lists every bench and the external domains together, and --standalone lists only the external Docker project domains.
+    Lists one bench by default, including its domains that have no certificate yet. The bench argument is required: name one, or pass 'all' to list every bench and the external domains together. --standalone lists only the external Docker project domains.
 
     A DNS-01 certificate's card carries a "dns provider" fact naming the \\[ssl.dns_providers] credential set it authenticates with, "default" for the unlabelled account, and "(missing)" when the label or the default account is not stored at either scope; every other domain's card omits that fact.
     """

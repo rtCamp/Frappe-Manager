@@ -6,15 +6,77 @@ from typer._click.core import ParameterSource
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchNameArgument
+from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
+from frappe_manager.docker import DockerException
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import WorkersConfig
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
 
 _PANEL_SCOPE = "Scope (which services)"
 _PANEL_CARE = "Care (what happens to in-flight work)"
 _PANEL_ADVANCED = "Advanced"
+
+
+def _deployed_image_result(bench: Bench) -> dict:
+    """The currently recorded deploy, read off the bench's own config -- a restart never changes it."""
+    deployments = bench.bench_config.deployments
+    current = deployments.current if deployments else None
+    if not current:
+        return {}
+    result: dict = {"image": current.app_image, "deploy_id": current.deployed_at}
+    digest = ImageRef.parse(current.app_image).digest
+    if digest:
+        result["digest"] = digest
+    return result
+
+
+def _present_services(bench: Bench, candidates: list[str]) -> list[str]:
+    """CANDIDATES narrowed to the ones this bench's own compose files actually define."""
+    main_services = set(bench.compose_file_manager.get_services_list())
+    worker_services = (
+        set(bench.workers.compose_file_manager.get_services_list())
+        if bench.workers.compose_file_manager.exists()
+        else set()
+    )
+    known = main_services | worker_services
+    return [s for s in candidates if s in known]
+
+
+def _service_states(bench: Bench, services: list[str]) -> list[dict]:
+    """Current running state for each of SERVICES, read off compose rather than guessed."""
+    status = dict(bench.docker_ops.get_services_running_status())
+    try:
+        containers = bench.workers.compose_file_manager.get_container_names().values()
+        all_statuses = bench.workers.docker_client.compose.get_all_services_status()
+        status.update({s["Service"]: s["State"] for s in all_statuses if s.get("Name") in containers})
+    except DockerException:
+        pass
+    return [{"service": s, "state": status.get(s)} for s in services]
+
+
+def _restart_targets(
+    bench: Bench, *, web: bool, workers: bool, redis: bool, nginx: bool, use_container_restart: bool
+) -> list[str]:
+    """The services THIS run restarted, named off the bench's own compose rather than guessed."""
+    targets: list[str] = []
+    if web:
+        targets += _present_services(bench, ["frappe", "socketio"])
+        if use_container_restart:
+            targets += _present_services(bench, ["nginx"])
+    if redis:
+        targets += _present_services(bench, ["redis-cache", "redis-queue"])
+    if workers:
+        targets += _present_services(bench, ["schedule"])
+        targets += (
+            bench.workers.compose_file_manager.get_services_list()
+            if bench.workers.compose_file_manager.exists()
+            else []
+        )
+    if nginx and "nginx" not in targets:
+        targets += _present_services(bench, ["nginx"])
+    return targets
 
 
 @example(
@@ -117,6 +179,8 @@ def restart(
             rich_help_panel=_PANEL_SCOPE,
         ),
     ] = [],
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Restart bench services: web and workers by default, redis and nginx on request.
@@ -127,6 +191,9 @@ def restart(
     """
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     # Pure flag-conflict guards run before any bench lookup.
     drain_explicit = ctx.get_parameter_source("drain") == ParameterSource.COMMANDLINE
@@ -296,6 +363,11 @@ def restart(
                 except Exception as e:
                     output.display_error(f"Restart completed but the site is not being served: {e}")
                     raise typer.Exit(1) from e
+        if output.wants_structured_data:
+            targets = list(service)
+            if moved_upstreams and "nginx" not in service:
+                targets.append("nginx")
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})
         return
 
     if rolling:
@@ -322,6 +394,13 @@ def restart(
             if workers:
                 with spinner(output, f"Restarting workers for {benchname}"):
                     _restart_workers(recreate=False)
+        if output.wants_structured_data:
+            targets = _present_services(bench, ["frappe", "nginx"])
+            if workers:
+                targets += _restart_targets(
+                    bench, web=False, workers=True, redis=False, nginx=False, use_container_restart=False
+                )
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})
         return
 
     with spinner(output, f"Restarting {benchname}"):
@@ -358,3 +437,9 @@ def restart(
             except Exception as e:
                 output.display_error(f"Restart completed but the site is not being served: {e}")
                 raise typer.Exit(1) from e
+
+        if output.wants_structured_data:
+            targets = _restart_targets(
+                bench, web=web, workers=workers, redis=redis, nginx=nginx, use_container_restart=use_container_restart
+            )
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})

@@ -49,9 +49,13 @@ class _FakeHandler:
 
 
 class ServicesInfoHarness:
-    def __init__(self, tmp_path: Path, *, statuses=None, all_services=None):
+    def __init__(self, tmp_path: Path, *, statuses=None, all_services=None, benches_dir: Path | None = None):
         self.confd = tmp_path / "confd"
         self.confd.mkdir(parents=True)
+        # Unset by default: `discover_benches` finds nothing here, so `count_benches` returns
+        # early and never touches `docker_client.container_states` -- the tests above this one
+        # never need to know the bench-counting machinery exists.
+        self.benches_dir = benches_dir if benches_dir is not None else tmp_path / "sites"
 
         self.services = MagicMock(name="services_manager")
         self.services.path = tmp_path / "services"
@@ -87,6 +91,9 @@ class ServicesInfoHarness:
         from frappe_manager.output_manager import railcard
 
         monkeypatch.setattr(railcard, "Card", _CardSpy)
+        monkeypatch.setattr(
+            "frappe_manager.commands.services.info.CLI_BENCHES_DIRECTORY", self.benches_dir
+        )
         handler = _FakeHandler(wants_structured_data)
         monkeypatch.setattr(
             "frappe_manager.commands.services.info.get_global_output_handler", lambda: handler
@@ -193,6 +200,74 @@ def test_build_services_info_data_never_hardcodes_a_single_engine_key_name(tmp_p
 
     from frappe_manager.metadata_manager import FMPruneConfig
 
-    data = build_services_info_data(services, {"mariadb": "running"}, [], True, FMPruneConfig())
+    data = build_services_info_data(
+        services, {"mariadb": "running"}, [], True, FMPruneConfig(), {"total": 0, "running": 0}
+    )
 
     assert set(data["database_servers"]) == {"mariadb"}
+
+
+def test_json_payload_carries_fmx_version_and_host_paths(tmp_path, monkeypatch):
+    """The first call of a session: an agent asking what host it is on must not need a second
+    `fmx list` round trip for the version, or a third for where fm's own log lives."""
+    from frappe_manager import CLI_DIR, CLI_LOG_DIRECTORY
+    from frappe_manager.utils.helpers import get_current_fm_version
+
+    handler = ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["fmx"] == get_current_fm_version()
+    assert handler.printed["home"] == str(CLI_DIR)
+    assert handler.printed["log"] == str(CLI_LOG_DIRECTORY / "fm.log")
+
+
+def test_json_payload_benches_defaults_to_zero_when_none_exist(tmp_path, monkeypatch):
+    handler = ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["benches"] == {"total": 0, "running": 0}
+
+
+def test_json_payload_benches_total_counts_a_bench_whose_config_will_not_load(tmp_path, monkeypatch):
+    """`fm list` was taken down host-wide once by a strict read of every bench's config; the
+    directory scan it now uses (`discover_benches`) is what `benches.total` is built on, so a
+    corrupt `bench_config.toml` must dent nothing but itself -- the bench still counts."""
+    benches_dir = tmp_path / "sites"
+    good = benches_dir / "good.localhost"
+    good.mkdir(parents=True)
+    (good / "docker-compose.yml").write_text("services: {}\n")
+
+    broken = benches_dir / "broken.localhost"
+    broken.mkdir(parents=True)
+    (broken / "docker-compose.yml").write_text("services: {}\n")
+    (broken / "bench_config.toml").write_text("this is not [ valid toml at all")
+
+    h = ServicesInfoHarness(tmp_path, benches_dir=benches_dir)
+    h.services.docker_client.container_states.return_value = {}
+
+    handler = h.run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["benches"] == {"total": 2, "running": 0}
+
+
+def test_json_payload_benches_running_comes_from_one_global_docker_call_not_one_per_bench(tmp_path, monkeypatch):
+    """Names and status only, one `docker ps` for the whole host: see
+    `BenchService.count_benches` / `DockerClient.container_states`. No per-bench docker call,
+    no image inspection -- the cost is exactly one subprocess, however many benches are on the
+    box."""
+    from frappe_manager.utils.helpers import get_container_name_prefix
+
+    benches_dir = tmp_path / "sites"
+    for name in ("up.localhost", "down.localhost"):
+        bench_dir = benches_dir / name
+        bench_dir.mkdir(parents=True)
+        (bench_dir / "docker-compose.yml").write_text("services: {}\n")
+
+    h = ServicesInfoHarness(tmp_path, benches_dir=benches_dir)
+    h.services.docker_client.container_states.return_value = {
+        f"{get_container_name_prefix('up.localhost')}__frappe": "running",
+        f"{get_container_name_prefix('down.localhost')}__frappe": "exited",
+    }
+
+    handler = h.run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["benches"] == {"total": 2, "running": 1}
+    h.services.docker_client.container_states.assert_called_once()

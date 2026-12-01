@@ -62,6 +62,9 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
 
     output.print(f"Ingress established at: {tunnel_url}")
 
+    # 130 on both interrupt paths, not 0: the tunnel was asked to run until stopped, so a stop is
+    # the command not finishing, and at 0 a script cannot tell a tunnel that served traffic from
+    # one killed a second in.
     def signal_handler(sig, frame):
         output.print("Shutting down ngrok tunnel...")
         listener.close()

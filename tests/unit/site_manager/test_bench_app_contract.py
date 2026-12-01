@@ -425,7 +425,7 @@ class TestInstallPythonDeps:
         manager._install_python_deps_with_uv([AppConfig.from_string("frappe")])
 
         probe, install = manager._container_run.call_args_list
-        assert probe.kwargs == {"capture_output": True, "use_run": False}
+        assert probe.kwargs == {"capture_output": True, "use_run": False, "expected_failure": False}
         assert install.kwargs == {"use_run": False}
 
     def test_use_run_is_forwarded_to_every_call(self, tmp_path):
@@ -1318,7 +1318,7 @@ class TestGetCurrentRuntimeVersions:
         manager.get_current_runtime_versions(use_run=True)
 
         for call in manager._container_run.call_args_list:
-            assert call.kwargs == {"capture_output": True, "use_run": True}
+            assert call.kwargs == {"capture_output": True, "use_run": True, "expected_failure": False}
 
     def test_a_nonzero_exit_leaves_that_version_unknown(self, tmp_path):
         manager = _manager(tmp_path)

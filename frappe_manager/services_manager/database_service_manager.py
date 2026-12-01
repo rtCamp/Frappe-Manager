@@ -273,6 +273,7 @@ class MariaDBManager(DatabaseServiceManager):
         user: str | None = None,
         rm: bool = False,
         entrypoint: str | None = None,
+        expected_failure: bool = False,
     ):
         """
         Executes a command using compose.exec if the service is running,
@@ -284,6 +285,7 @@ class MariaDBManager(DatabaseServiceManager):
                 command=command,
                 stream=stream,
                 env=self._env,
+                expected_failure=expected_failure,
             )
         return self.docker_client.compose.run(
             self.run_on_compose_service,
@@ -292,6 +294,7 @@ class MariaDBManager(DatabaseServiceManager):
             rm=rm,
             entrypoint=command,
             env=self._env,
+            expected_failure=expected_failure,
         )
 
     def db_run_query(
@@ -338,12 +341,15 @@ class MariaDBManager(DatabaseServiceManager):
     def is_db_running(self) -> bool:
         db_started_command = f"mariadb-admin {self.client_flags} ping"
         try:
+            # A non-zero exit here just means the server is not up yet; wait_till_db_start
+            # keeps polling, so this is not a real failure.
             output = self._compose_exec_or_run(
                 db_started_command,
                 stream=False,
                 user=self._run_user,
                 rm=True,
                 entrypoint=None,
+                expected_failure=True,
             )
             return "mysqld is alive" in " ".join(output.stdout)
         except DockerException as e:

@@ -743,6 +743,7 @@ class DeployOrchestrator:
                     command='curl -s --max-time 5 -o /dev/null -w "%{http_code}" http://localhost:80',
                     user="frappe",
                     stream=False,
+                    expected_failure=True,
                 )
                 code = "".join(result.stdout).strip()
                 if code:
@@ -789,8 +790,10 @@ class DeployOrchestrator:
         cmd = list(self.docker.compose.docker_compose_cmd) + list(args)
         return run_command_with_exit_code(cmd, stream=False, capture_output=True)
 
-    def _raw_docker(self, *args: str):
-        return run_command_with_exit_code(["docker", *args], stream=False, capture_output=True)
+    def _raw_docker(self, *args: str, expected_failure: bool = False):
+        return run_command_with_exit_code(
+            ["docker", *args], stream=False, capture_output=True, expected_failure=expected_failure
+        )
 
     def _compose_ps_ids(self, service: str, *, include_stopped: bool = False) -> list[str]:
         out = self._raw_compose("ps", "-q", *(["--all"] if include_stopped else []), service)
@@ -849,7 +852,7 @@ class DeployOrchestrator:
         retries = self._startup_retries(interval) if retries is None else retries
         for i in range(retries):
             try:
-                out = self._raw_docker("exec", container_id, "sh", "-c", self._HTTP_PING_PROBE)
+                out = self._raw_docker("exec", container_id, "sh", "-c", self._HTTP_PING_PROBE, expected_failure=True)
                 code = "".join(out.stdout).strip().split()[-1] if out.stdout else ""
                 if code in ("200", "404", "503"):
                     return True
@@ -920,7 +923,7 @@ class DeployOrchestrator:
         """The front proxy's rendered vhost config, read fresh every call -- the only way to
         know which container IPs it is ACTUALLY routing to, as opposed to which ones a
         container add/remove was merely supposed to produce by now."""
-        out = self._raw_docker("exec", DEFAULT_PROXY_NAME, "cat", PROXY_VHOST_PATH)
+        out = self._raw_docker("exec", DEFAULT_PROXY_NAME, "cat", PROXY_VHOST_PATH, expected_failure=True)
         return "".join(out.stdout)
 
     def _wait_for_proxy_ip(self, ip: str, present: bool, deadline: float = PROXY_CONFIRM_DEADLINE) -> bool:
@@ -965,6 +968,7 @@ class DeployOrchestrator:
                     "sh",
                     "-c",
                     f'curl -s --max-time 5 -o /dev/null -w "%{{http_code}}" -H "Host: {self.site}" http://127.0.0.1/',
+                    expected_failure=True,
                 )
             except Exception as e:
                 self.logger.debug(f"front-proxy settle probe for {self.site}: {e}")

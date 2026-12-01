@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME
+from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_DEFAULT_DELIMETER
 from frappe_manager.docker import ComposeFile, DockerClient
 from frappe_manager.logger import bind, get_logger, set_context
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
@@ -223,6 +223,37 @@ class BenchService:
 
         return benches
 
+    def count_benches(self) -> dict:
+        """Cheap ``{"total": N, "running": N}`` for ``fm services info``: a session's first call,
+        so it must stay fast whatever is on the host.
+
+        ``total`` comes from ``discover_benches``, the same directory scan ``list_benches_data``
+        is built on: a bench whose ``bench_config.toml`` cannot even be parsed still has a
+        directory and still counts, exactly the degrade-not-raise rule that scan exists for.
+        ``running`` never opens a config or asks docker about one bench at a time -- one
+        ``docker ps`` across every fm container on the host, matched back to each bench by its
+        name prefix, the same naming contract ``get_container_name_prefix`` builds and
+        ``fm self uninstall`` already scans the same way.
+        """
+        from frappe_manager.utils.helpers import get_container_name_prefix
+        from frappe_manager.utils.uninstall import BENCH_OBJECT_PREFIX
+
+        names = list(self.discover_benches())
+        if not names:
+            return {"total": 0, "running": 0}
+
+        states = self.services.docker_client.container_states(BENCH_OBJECT_PREFIX)
+        running = sum(
+            1
+            for name in names
+            if any(
+                state == "running"
+                for container, state in states.items()
+                if container.startswith(get_container_name_prefix(name) + CLI_DEFAULT_DELIMETER)
+            )
+        )
+        return {"total": len(names), "running": running}
+
     def get_bench_names(self) -> list[str]:
         """
         Get list of all bench names.
@@ -280,6 +311,11 @@ class BenchService:
                             "deployed_image": (
                                 deployments.current.app_image if deployments and deployments.current else None
                             ),
+                            # Read the same way `fm info` reads it (the running web container's
+                            # own image), not re-derived from `deployed_image`: a mount-runtime
+                            # bench has no deployment record at all, so that field is always null
+                            # there even though the containers are on a real image.
+                            "running_image": bench.info_display.get_running_image()[0],
                             "previous_image": (
                                 deployments.previous.app_image if deployments and deployments.previous else None
                             ),
@@ -294,7 +330,14 @@ class BenchService:
                             # The certificate check backing the printed URL's scheme (see
                             # `list_benches_view`); `public_scheme` also needs whether a trusted
                             # front is configured, which is host-wide and read once there.
-                            "has_certificate": _domain_has_certificate(config, bench.name),
+                            #
+                            # Against every SITE the bench serves, never the bench NAME: a bench
+                            # called `shop` serves `shop.localhost`, so matching the name reported
+                            # `has_certificate: false` on a bench whose certificate was measurably
+                            # live and whose own `fmx info` said https.
+                            "has_certificate": any(
+                                _domain_has_certificate(config, site) for site in (config.site_names if config.sites else [])
+                            ),
                             # Every alias across the bench's sites. `fm list` is the overview, so it
                             # names the extra hostnames without saying which site each serves; the
                             # attribution is `fm info`'s job, the same split the `sites` row uses.

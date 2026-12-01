@@ -5,7 +5,7 @@ from typer_examples import example
 
 from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchSiteArgument
+from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.domain_conflict import DomainConflictError, validate_domains_unique
 from frappe_manager.site_manager.exceptions import BenchNotRunning
@@ -86,6 +86,8 @@ def add_domain(
             rich_help_panel=_PANEL_DOMAIN,
         ),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Add alias domains to a bench's site.
@@ -97,6 +99,9 @@ def add_domain(
     No certificate is issued for a new alias; run fmx ssl add BENCH/DOMAIN afterwards.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     check_bench_migration_required(address)
 
     fm_config = ctx.obj["fm_config_manager"]
@@ -135,3 +140,18 @@ def add_domain(
     # reloads nginx and prints the "fm ssl add" follow-up hint for each newly added domain itself.
     bench.update_alias_domains(add_domains=domains, site=site)
     output.effect("Alias domains updated")
+
+    if output.wants_structured_data:
+        target = site or bench.site_name
+        sites = bench.bench_config.sites or {}
+        entry = sites.get(target)
+        primary = bench.bench_config.primary_site_or_none()
+        cert_domains = {c.domain for c in bench.certificate_manager.certificates}
+        output.print_data(
+            {
+                "site": target,
+                "primary": target == primary,
+                "aliases": (entry.alias_domains if entry else []) or [],
+                "certificates": {domain: domain in cert_domains for domain in domains},
+            }
+        )

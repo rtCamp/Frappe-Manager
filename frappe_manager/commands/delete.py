@@ -1,13 +1,17 @@
+import contextlib
+import json
+from pathlib import Path
 from typing import Annotated
 
 import typer
 from typer_examples import example
 
 from frappe_manager import CLI_BENCHES_DIRECTORY
-from frappe_manager.commands.arguments import BenchSiteArgument
+from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.exceptions import MissingArgumentError
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_service import BenchService
+from frappe_manager.site_manager.site import Bench, SiteSchema
 from frappe_manager.utils.process_lock import bench_lock
 
 
@@ -125,6 +129,69 @@ def _site_schemas(bench_service: BenchService, benchname: str) -> list:
     return bench.site_schemas()
 
 
+def _database_rows(schemas, delete_fm_managed_db: bool | None) -> list[dict]:
+    """One row per site naming its schema's actual fate, for the `--json` result.
+
+    Success reaching this point means every droppable schema matched `delete_fm_managed_db`
+    exactly -- a mismatch raises `orphaned_database_error` first -- and an external schema is
+    never dropped regardless of the flag, so both are knowable here without re-asking anything.
+    `delete_fm_managed_db is None` means each schema was asked about individually
+    (`_resolve_site_schema`), so its own outcome is not tracked back up to this layer: the key is
+    omitted rather than guessed. An absent site config has no schema to report at all.
+    """
+    rows: list[dict] = []
+    for s in schemas:
+        if s.absent:
+            continue
+        row: dict = {"site": s.site, "schema": s.schema}
+        if s.droppable:
+            row["engine"] = s.engine.value
+            if delete_fm_managed_db is not None:
+                row["dropped"] = delete_fm_managed_db
+        else:
+            row["external_host"] = s.external_host
+            row["dropped"] = False
+        rows.append(row)
+    return rows
+
+
+def _single_site_schema(bench: Bench, site: str) -> SiteSchema:
+    """The `SiteSchema` for just `site`, read off its own `site_config.json`.
+
+    Deliberately not `bench.site_schemas()`, which enumerates every site the bench serves: the
+    `BENCH/SITE` address names exactly one site, and reading the rest to report on this one would
+    reintroduce the enumeration this path exists to skip.
+    """
+    config = bench.sites_dir / site / "site_config.json"
+    schema: str | None = None
+    with contextlib.suppress(OSError, ValueError):
+        schema = json.loads(config.read_text()).get("db_name") or None
+
+    external = bench.bench_config.get_database_config(site)
+    return SiteSchema(
+        site=site,
+        schema=schema,
+        external_host=external.host if external else None,
+        engine=bench.bench_config.get_database(site).type,
+        absent=not config.is_file(),
+    )
+
+
+def _site_backup_paths(bench_config, site: str) -> list[str]:
+    """Every backup path `site` had recorded, across current/previous/history, before its removal.
+
+    Captured before `remove_site` pops the site's own entries out of the deploy-history `backups`
+    maps, so the paths can be checked against the filesystem afterwards to say which were actually
+    deleted and which were kept -- the ground truth `--delete-backups` decides between, rather than
+    re-deriving which dumps `_forget_site_backups` considered unreferenced.
+    """
+    state = bench_config.deployments
+    if state is None:
+        return []
+    records = [r for r in (state.current, state.previous, *state.history) if r is not None]
+    return list(dict.fromkeys(row.backups[site] for row in records if site in row.backups))
+
+
 @example(
     "Delete a bench and its database",
     "{benchname} --delete-fm-managed-db",
@@ -196,6 +263,8 @@ def delete(
         bool,
         typer.Option("--dry-run", help="Print the deletion plan and exit without deleting anything; never prompts."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Delete a whole bench, or one site out of one.
@@ -211,6 +280,9 @@ def delete(
         return
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     # The site half of a `BENCH/SITE` address arrives on the context, put there by
     # `bench_site_callback`, so the body keeps receiving a plain bench-directory name.
@@ -249,11 +321,32 @@ def delete(
                 output.print("Cancelled.", emoji_code=":x:")
                 raise typer.Exit(1)
 
+        # Captured before the removal empties the records they are read from: the site's own
+        # schema row and its backup paths, the facts the result below reports. Both computed only
+        # for `--json`, and never via `bench.site_schemas()`, which enumerates every site the
+        # bench serves -- this address names exactly one, and the result must never say anything
+        # about the rest.
+        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
+        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
+
         bench.remove_site(
             site, delete_fm_managed_db=delete_fm_managed_db, delete_backups=delete_backups
         )
         # The last site on an engine can leave by this path too, not only by deleting the bench.
         bench_service.services.reconcile_database_services()
+
+        if output.wants_structured_data:
+            data: dict = {"bench": address, "site": site}
+            if site_entry is not None:
+                rows = _database_rows([site_entry], delete_fm_managed_db)
+                if rows:
+                    data["database"] = rows[0]
+            if backup_paths:
+                data["backups"] = {
+                    "kept": [p for p in backup_paths if Path(p).exists()],
+                    "deleted": [p for p in backup_paths if not Path(p).exists()],
+                }
+            output.print_data(data)
         return
 
     schemas = _site_schemas(bench_service, address)
@@ -290,3 +383,13 @@ def delete(
         confirmed = True
 
     bench_service.delete_bench(address, yes=yes or confirmed, delete_fm_managed_db=delete_fm_managed_db)
+
+    if output.wants_structured_data:
+        output.print_data(
+            {
+                "bench": address,
+                "dir": str(CLI_BENCHES_DIRECTORY / address),
+                "sites": [s.site for s in schemas],
+                "database": _database_rows(schemas, delete_fm_managed_db),
+            }
+        )
