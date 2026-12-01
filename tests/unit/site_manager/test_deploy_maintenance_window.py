@@ -6,11 +6,12 @@ process for prod vs dev, that turning it OFF restores (never clobbers) whatever 
 there, touches nothing when this instance never turned it on, and that the before/after poll
 aborts (ON) or only warns (OFF) depending on which side of the window failed to show up.
 
-The reload itself has its own history (B33's alok E6 abort): both web programs live inside a
-supervisor `[group:...]` whose name differs from the program's own, so the bare program name
-silently no-ops. The group names here are PARSED off the real `Docker/frappe/frappe-dev.conf`
-and a real render of `templates/supervisor.conf.tmpl` -- not re-typed -- so a future rename on
-either side fails this file instead of the two silently drifting apart again.
+The reload itself has its own history (B33's alok E6 abort): the dev program lives inside a
+supervisor `[group:...]`, so it needs `group:program`, while fmx strips every group when it writes
+the prod configs, so prod needs the bare name. Both names are DERIVED from what actually reaches
+the container -- the real `Docker/frappe/frappe-dev.conf`, and the files
+`BenchSupervisor._write_split_configs` writes from a real render of `templates/supervisor.conf.tmpl`
+-- not re-typed, so a rename or a change to the split fails this file instead of a release.
 """
 
 import configparser
@@ -58,10 +59,12 @@ def _dev_web_supervisor_group() -> str:
     return _supervisor_group_for(conf_path.read_text(), DEV_WEB_SUPERVISOR_PROGRAM)
 
 
-def _prod_web_supervisor_group() -> str:
-    """Rendered from the real `templates/supervisor.conf.tmpl` with the SAME context
-    `BenchSupervisor.generate_supervisor_config` uses in production (`bench_name` is a literal
-    there, not bench-derived -- see that method's own comment), then parsed the same way."""
+def _prod_supervisor_conf_as_written(tmp_path: Path) -> configparser.ConfigParser:
+    """What a prod container's supervisord actually reads: the real template, rendered with the
+    SAME context `BenchSupervisor.generate_supervisor_config` uses (`bench_name` is a literal
+    there), then put through the real `_write_split_configs` and read back from disk."""
+    from frappe_manager.site_manager.modules.bench_supervisor import BenchSupervisor
+
     context = {
         "bench_dir": "/workspace/frappe-bench",
         "sites_dir": "/workspace/frappe-bench/sites",
@@ -81,8 +84,17 @@ def _prod_web_supervisor_group() -> str:
         "multi_queue_consumption": True,
         "supervisor_startretries": 10,
     }
+    tmp_path.mkdir(parents=True, exist_ok=True)
     rendered = Template(get_template_path("supervisor.conf.tmpl").read_text()).render(**context)
-    return _supervisor_group_for(rendered, PROD_WEB_SUPERVISOR_PROGRAM)
+    parsed = configparser.ConfigParser(allow_no_value=True, strict=False, interpolation=None)
+    parsed.read_string(rendered)
+    supervisor = BenchSupervisor.__new__(BenchSupervisor)
+    supervisor.logger = MagicMock()
+    supervisor.output = MagicMock()
+    BenchSupervisor._write_split_configs(supervisor, parsed, tmp_path)
+    written = configparser.ConfigParser(allow_no_value=True, strict=False, interpolation=None)
+    written.read([str(p) for p in sorted(tmp_path.glob("*.fm.supervisor.conf"))])
+    return written
 
 
 SITE = "shop.localhost"
@@ -196,16 +208,18 @@ class TestEnabling:
         assert json.loads(common_path.read_text())[ALLOW_READS_DURING_MAINTENANCE_KEY] == 0
 
     def test_reloads_the_prod_web_process_with_a_graceful_hup(self, tmp_path):
+        """The name must be one supervisord knows: the program exists, ungrouped, in the files fmx
+        writes (a group-qualified name answered 'no such process' on a real prod bench)."""
+        written = _prod_supervisor_conf_as_written(tmp_path / "conf")
+        assert f"program:{PROD_WEB_SUPERVISOR_PROGRAM}" in written.sections()
+        assert not any(s.startswith("group:") for s in written.sections())
+
         orch, _ = make_orch(tmp_path, environment_type=FMBenchEnvType.prod)
         orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
 
         orch.set_maintenance_mode(1)
 
-        # Group-qualified with the group PARSED off the real rendered template: the bare program
-        # name raises "no such process" (B33's alok E6 failure), so a hardcoded expected string
-        # here would not have caught the template and this command drifting apart again.
-        group = _prod_web_supervisor_group()
-        assert any(f"signal HUP {group}:{PROD_WEB_SUPERVISOR_PROGRAM}" in c for c in orch._exec_frappe.calls)
+        assert any(c.endswith(f"signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}") for c in orch._exec_frappe.calls)
         assert not any(DEV_WEB_SUPERVISOR_PROGRAM in c for c in orch._exec_frappe.calls)
 
     def test_reloads_the_dev_web_process_with_a_plain_restart(self, tmp_path):
