@@ -128,19 +128,13 @@ def hand_written() -> list[Path]:
 
 def fm_flags() -> set[str]:
     """Every option name the real CLI accepts, read from the live Typer/Click app."""
-    import typer.core
     import typer.main
 
+    from frappe_manager.catalog import every_command
     from frappe_manager.commands import app
 
-    def walk(cmd):
-        yield cmd
-        if isinstance(cmd, typer.core.TyperGroup):
-            for sub in cmd.commands.values():
-                yield from walk(sub)
-
     flags: set[str] = set()
-    for cmd in walk(typer.main.get_command(app)):
+    for cmd in every_command(typer.main.get_command(app)):
         for param in cmd.params:
             flags |= set(param.opts) | set(param.secondary_opts)
     return flags

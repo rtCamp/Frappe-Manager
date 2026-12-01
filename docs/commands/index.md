@@ -79,7 +79,21 @@ fmx info            # exit 2, caught by fmx
 
 **`--events` is the stream; a command's `--json` is the result.** They answer different questions and are deliberately not the same flag. `fmx --events json` describes what fmx did, as it happens: one JSON line per event, ending in a terminal exit event, useful for a CI log or a progress UI. A command's own `--json`, such as `fmx list --json`, returns the answer: one document on clean stdout, ready for `jq`. `--events` comes before the subcommand because it changes how everything is rendered; `--json` comes after it, because it belongs to that command. Docker Compose splits the same way, with `--progress json` against `ps --format json`.
 
-A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect. Both flags own stdout, so a `--help` typed alongside either one prints on standard error and leaves stdout to the document or the stream.
+A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect.
+
+### Help as data
+
+`--help --json` answers with what fmx can do instead of a page, so a program can discover the CLI without parsing one drawn for a terminal:
+
+```bash
+fmx --help --json              # every command: name, summary, whether it changes anything
+fmx create --help --json       # one command: its arguments and flags as a JSON Schema, with examples
+fmx ssl --help --json          # a group: the commands under it
+```
+
+Ask for the index first and one command second: the whole catalogue is around 97 KB, and the index is 11 KB. Each entry says `changes` — whether running it alters the host — and `json`, whether that command answers as data yet. A name fmx does not have is refused with the usual envelope and exit 2.
+
+Under `--events json` a help page still prints on standard error, because stdout there is the stream of one run and a catalogue is not part of a run.
 
 ### The event vocabulary
 

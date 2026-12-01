@@ -1,0 +1,126 @@
+"""`--help --json` answers what fmx can do, as data.
+
+A help page is drawn for a terminal, so an agent discovering fmx either parses a picture or is
+handed a hand-written list that rots at the next rename. The whole catalogue is ~97 KB, which is
+why the index and one command are separate answers rather than one dump.
+"""
+
+import json
+
+import pytest
+import typer
+
+from frappe_manager import main as main_module
+from frappe_manager.catalog import catalog, every_command, index
+
+
+def _probe_app() -> typer.Typer:
+    app = typer.Typer()
+    group = typer.Typer()
+
+    @app.callback()
+    def root(json_output: bool = typer.Option(False, "--json")) -> None: ...
+
+    @app.command()
+    def greet(name: str, loudly: bool = typer.Option(False, "--loudly")) -> None:
+        """Say hello to somebody.
+
+        A second paragraph the summary must not carry.
+        """
+
+    @group.command()
+    def status(json_output: bool = typer.Option(False, "--json")) -> None:
+        """Report what is running."""
+
+    app.add_typer(group, name="tools")
+    return app
+
+
+def _cli(app: typer.Typer):
+    return typer.main.get_command(app)
+
+
+@pytest.mark.unit
+class TestTheIndex:
+    def test_a_command_says_whether_it_changes_anything_and_answers_as_data(self):
+        """The two facts an agent needs before it dares run something it just discovered."""
+        rows = {row["name"]: row for row in index(_cli(_probe_app()))}
+
+        assert rows["greet"]["changes"] is True
+        assert rows["greet"]["json"] is False
+        assert rows["tools status"]["changes"] is False
+        assert rows["tools status"]["json"] is True
+
+    def test_the_summary_is_one_line(self):
+        """A caller pays for the index by the token; the rest is in the entry."""
+        rows = {row["name"]: row for row in index(_cli(_probe_app()))}
+
+        assert rows["greet"]["summary"] == "Say hello to somebody."
+
+    def test_a_group_lists_its_commands_by_the_name_you_type(self):
+        found = catalog(_cli(_probe_app()), ["tools"])
+
+        assert [row["name"] for row in found["commands"]] == ["tools status"]
+
+
+@pytest.mark.unit
+class TestOneCommand:
+    def test_arguments_and_flags_arrive_as_a_json_schema(self):
+        found = catalog(_cli(_probe_app()), ["greet"])
+        schema = found["input_schema"]
+
+        assert schema["required"] == ["name"]
+        assert schema["properties"]["loudly"]["type"] == "boolean"
+        assert schema["properties"]["loudly"]["flag"] == "--loudly"
+
+    def test_the_help_option_is_not_an_input(self):
+        """It is how you ask the question, never part of the answer's shape."""
+        found = catalog(_cli(_probe_app()), ["greet"])
+
+        assert "help" not in found["input_schema"]["properties"]
+
+    def test_a_path_that_names_nothing_is_refused_rather_than_guessed(self):
+        assert catalog(_cli(_probe_app()), ["nosuch"]) is None
+
+
+@pytest.mark.unit
+class TestTheRealApp:
+    def test_every_command_includes_the_groups_their_options_live_on(self):
+        """The docs linter reads this walk; a group's own options are declared nowhere else."""
+        from frappe_manager.commands import app
+
+        commands = every_command(typer.main.get_command(app))
+        flags = {opt for command in commands for param in command.params for opt in param.opts}
+
+        assert "--events" in flags
+        assert "--json" in flags
+
+    def test_the_index_costs_a_fraction_of_the_whole_catalogue(self):
+        """Why addressing exists: the full dump is ~97 KB, a quarter of a small context window."""
+        from frappe_manager.commands import app
+
+        cli = typer.main.get_command(app)
+        rows = index(cli)
+        whole = sum(len(json.dumps(catalog(cli, row["name"].split()))) for row in rows)
+
+        assert len(json.dumps(rows)) * 4 < whole
+
+
+@pytest.mark.unit
+class TestTheCommandLine:
+    def test_the_path_stops_at_the_first_option(self, monkeypatch):
+        """`fmx ssl add --help --json` asks about `ssl add`, never about `--help`."""
+        monkeypatch.setattr("sys.argv", ["fmx", "ssl", "add", "--help", "--json"])
+
+        assert main_module._argv_command_path() == ["ssl", "add"]
+
+    def test_help_is_recognised_in_either_spelling(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["fmx", "list", "-h", "--json"])
+
+        assert main_module._argv_asks_for_help() is True
+
+    def test_a_help_after_a_double_dash_belongs_to_the_child(self, monkeypatch):
+        """`fmx shell mybench -- --help` asks the container, not fmx."""
+        monkeypatch.setattr("sys.argv", ["fmx", "shell", "mybench", "--", "--help", "--json"])
+
+        assert main_module._argv_asks_for_help() is False

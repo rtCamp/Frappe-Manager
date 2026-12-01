@@ -41,8 +41,12 @@ def _run_app(app) -> None:
 
     from typer.main import get_command
 
-    # Both machine channels own stdout: a caller piping to jq that also typed `--help` was handed
-    # a help page where its document should be. The page still prints, on stderr.
+    if wants_json_result and _argv_asks_for_help():
+        _emit_catalog(get_command(app))
+        return
+
+    # `--events json` owns stdout for one RUN, and a help page is not part of a run, so it keeps
+    # rendering to stderr there. Under `--json` the catalogue above is the document instead.
     _render_help_on_stderr()
 
     try:
@@ -93,6 +97,53 @@ def _argv_streams_events() -> bool:
     if "--" in argv:
         argv = argv[: argv.index("--")]
     return "--events" in argv
+
+
+def _argv_asks_for_help() -> bool:
+    """`--help` or `-h` before any `--`; after it the words belong to the child command."""
+    argv = sys.argv[1:]
+    if "--" in argv:
+        argv = argv[: argv.index("--")]
+    return "--help" in argv or "-h" in argv
+
+
+def _argv_command_path() -> list[str]:
+    """The words that name a command: everything before the first option, and never a value."""
+    path = []
+    for token in sys.argv[1:]:
+        if token.startswith("-"):
+            break
+        path.append(token)
+    return path
+
+
+def _emit_catalog(cli) -> None:
+    """`--help --json`: what fmx can do, as the same envelope every result uses.
+
+    The whole catalogue is ~97 KB, so an empty path answers with the index and a named command
+    answers with that one entry; a caller never pays for commands it did not ask about.
+    """
+    import json
+
+    from frappe_manager.catalog import catalog
+    from frappe_manager.output_manager.envelope import json_envelope
+
+    path = _argv_command_path()
+    found = catalog(cli, path)
+    if found is None:
+        # Printed here rather than through `_emit_json_error`, which answers only once the
+        # callback has upgraded the handler -- and the callback never runs for a help page.
+        from frappe_manager.output_manager.envelope import json_error_envelope
+
+        refusal = json_error_envelope(
+            error=f"No such command: {' '.join(path)}",
+            next_commands=["Run 'fmx --help --json' for every command"],
+            error_type="NoSuchCommand",
+            exit_code=2,
+        )
+        print(json.dumps(refusal, indent=2))  # noqa: T201 -- stdout is the caller's here
+        raise SystemExit(2)
+    print(json.dumps(json_envelope(found), indent=2, default=str))  # noqa: T201 -- stdout is the caller's here
 
 
 def _render_help_on_stderr() -> None:
