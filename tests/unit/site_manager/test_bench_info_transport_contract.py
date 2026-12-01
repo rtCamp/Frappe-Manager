@@ -1318,6 +1318,21 @@ def test_list_benches_data_reports_the_deployed_images_for_an_image_bench(tmp_pa
     assert row["alias_domains"] == ["alias.localhost"]
 
 
+def test_list_benches_data_reports_the_running_image_for_a_mount_runtime_bench(tmp_path):
+    """`deployed_image` is null for a mount-runtime bench (no deploy record), so `fm list` had no
+    way to say what image its containers are actually on; `running_image` is read the same way
+    `fm info` reads it and fills exactly that gap."""
+    path = _bench_dir(tmp_path, "a.localhost")
+    bench = _listable_bench(path, "a.localhost")
+    bench.info_display.get_running_image.return_value = ("frappe/bench-a.localhost-frappe:v1", "sha256:abc")
+
+    with patch.object(BenchService, "get_bench", return_value=bench):
+        (row,) = _service(tmp_path).list_benches_data()
+
+    assert row["deployed_image"] is None
+    assert row["running_image"] == "frappe/bench-a.localhost-frappe:v1"
+
+
 def test_list_benches_data_lists_a_broken_bench_instead_of_raising(tmp_path):
     """`fm list` must survive one unreadable bench and still show the healthy one."""
     _bench_dir(tmp_path, "broken.localhost")

@@ -278,6 +278,11 @@ class BenchService:
                             "deployed_image": (
                                 deployments.current.app_image if deployments and deployments.current else None
                             ),
+                            # Read the same way `fm info` reads it (the running web container's
+                            # own image), not re-derived from `deployed_image`: a mount-runtime
+                            # bench has no deployment record at all, so that field is always null
+                            # there even though the containers are on a real image.
+                            "running_image": bench.info_display.get_running_image()[0],
                             "previous_image": (
                                 deployments.previous.app_image if deployments and deployments.previous else None
                             ),

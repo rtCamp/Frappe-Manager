@@ -288,7 +288,7 @@ EXCEPTIONS: dict[str, BenchnameSpec] = {
         callback=bench_domain_callback,
     ),
     "fm ssl list": BenchnameSpec(
-        help="Bench, or 'all' for every bench and the external domains together. Naming a single domain is refused: this reports every certificate the bench holds.",
+        help="Bench, or 'all' for every bench and the external domains together. Required: there is no default bench to fall back on. Naming a single domain is refused: this reports every certificate the bench holds.",
         metavar="BENCH|all",
         default=None,
         required=False,

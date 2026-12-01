@@ -92,7 +92,7 @@ fmx ssl renew mybench/example.com --force
 
 List SSL certificates with their expiry and renewal status.
 
-Lists one bench by default, including its domains that have no certificate yet. 'all' lists every bench and the external domains together, and --standalone lists only the external Docker project domains.
+Lists one bench by default, including its domains that have no certificate yet. The bench argument is required: name one, or pass 'all' to list every bench and the external domains together. --standalone lists only the external Docker project domains.
 
 A DNS-01 certificate's card carries a "dns provider" fact naming the \[ssl.dns_providers] credential set it authenticates with, "default" for the unlabelled account, and "(missing)" when the label or the default account is not stored at either scope; every other domain's card omits that fact.
 
@@ -104,7 +104,7 @@ $ fmx ssl list BENCH|all [OPTIONS]
 
 **Arguments**:
 
-* `BENCH|all`: Bench, or 'all' for every bench and the external domains together. Naming a single domain is refused: this reports every certificate the bench holds.
+* `BENCH|all`: Bench, or 'all' for every bench and the external domains together. Required: there is no default bench to fall back on. Naming a single domain is refused: this reports every certificate the bench holds.
 
 **Options**:
 
@@ -120,18 +120,18 @@ $ fmx ssl list BENCH|all [OPTIONS]
 fmx ssl list mybench
 ```
 
-#### List the external domains
-
-```bash
-fmx ssl list --standalone
-```
-
 #### List every certificate fmx manages
 
 Every bench and the external domains together. A bench fmx cannot read is reported in place, not fatal.
 
 ```bash
 fmx ssl list all
+```
+
+#### List the external domains
+
+```bash
+fmx ssl list --standalone
 ```
 
 ## `fmx ssl add`
