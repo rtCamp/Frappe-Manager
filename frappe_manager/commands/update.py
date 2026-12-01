@@ -266,7 +266,9 @@ def update(
     bench = Bench.get_object(address, services_manager, output_handler=output)
     # Snapshot before planning touches anything: the state `plan_update` compares against, kept
     # so `--json` can report what each setting changed FROM.
-    config_before = bench.bench_config
+    # A COPY: the plan applies onto this same object, so holding the reference made every
+    # "before" read back as the value just written.
+    config_before = bench.bench_config.model_copy(deep=True)
 
     # Decide everything first. Every refusal lives in here and nothing in it touches the bench, so
     # an invalid invocation cannot leave half an update applied -- the defect this split fixes.
