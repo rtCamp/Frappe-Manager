@@ -6,15 +6,77 @@ from typer._click.core import ParameterSource
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchNameArgument
+from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
+from frappe_manager.docker import DockerException
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import WorkersConfig
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
 
 _PANEL_SCOPE = "Scope (which services)"
 _PANEL_CARE = "Care (what happens to in-flight work)"
 _PANEL_ADVANCED = "Advanced"
+
+
+def _deployed_image_result(bench: Bench) -> dict:
+    """The currently recorded deploy, read off the bench's own config -- a restart never changes it."""
+    deployments = bench.bench_config.deployments
+    current = deployments.current if deployments else None
+    if not current:
+        return {}
+    result: dict = {"image": current.app_image, "deploy_id": current.deployed_at}
+    digest = ImageRef.parse(current.app_image).digest
+    if digest:
+        result["digest"] = digest
+    return result
+
+
+def _present_services(bench: Bench, candidates: list[str]) -> list[str]:
+    """CANDIDATES narrowed to the ones this bench's own compose files actually define."""
+    main_services = set(bench.compose_file_manager.get_services_list())
+    worker_services = (
+        set(bench.workers.compose_file_manager.get_services_list())
+        if bench.workers.compose_file_manager.exists()
+        else set()
+    )
+    known = main_services | worker_services
+    return [s for s in candidates if s in known]
+
+
+def _service_states(bench: Bench, services: list[str]) -> list[dict]:
+    """Current running state for each of SERVICES, read off compose rather than guessed."""
+    status = dict(bench.docker_ops.get_services_running_status())
+    try:
+        containers = bench.workers.compose_file_manager.get_container_names().values()
+        all_statuses = bench.workers.docker_client.compose.get_all_services_status()
+        status.update({s["Service"]: s["State"] for s in all_statuses if s.get("Name") in containers})
+    except DockerException:
+        pass
+    return [{"service": s, "state": status.get(s)} for s in services]
+
+
+def _restart_targets(
+    bench: Bench, *, web: bool, workers: bool, redis: bool, nginx: bool, use_container_restart: bool
+) -> list[str]:
+    """The services THIS run restarted, named off the bench's own compose rather than guessed."""
+    targets: list[str] = []
+    if web:
+        targets += _present_services(bench, ["frappe", "socketio"])
+        if use_container_restart:
+            targets += _present_services(bench, ["nginx"])
+    if redis:
+        targets += _present_services(bench, ["redis-cache", "redis-queue"])
+    if workers:
+        targets += _present_services(bench, ["schedule"])
+        targets += (
+            bench.workers.compose_file_manager.get_services_list()
+            if bench.workers.compose_file_manager.exists()
+            else []
+        )
+    if nginx and "nginx" not in targets:
+        targets += _present_services(bench, ["nginx"])
+    return targets
 
 
 @example(
@@ -80,7 +142,7 @@ def restart(
         bool,
         typer.Option(
             "--recreate",
-            help="Restart whole containers instead of the supervisor processes inside them: slower, and every consumer of the restarted service reconnects. The bench nginx is restarted with them, because it resolves its upstreams once and caches the addresses a recreate changes.",
+            help="Replace the containers (compose up --force-recreate) instead of restarting the supervisor processes inside them: the only way a new image pulled under the same tag, or a compose/env change, actually takes effect. Slower, and every consumer of the restarted service reconnects. The bench nginx is restarted with them, because it resolves its upstreams once and caches the addresses a recreate changes.",
             rich_help_panel=_PANEL_ADVANCED,
         ),
     ] = False,
@@ -117,6 +179,8 @@ def restart(
             rich_help_panel=_PANEL_SCOPE,
         ),
     ] = [],
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Restart bench services: web and workers by default, redis and nginx on request.
@@ -127,6 +191,9 @@ def restart(
     """
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     # Pure flag-conflict guards run before any bench lookup.
     drain_explicit = ctx.get_parameter_source("drain") == ParameterSource.COMMANDLINE
@@ -206,6 +273,15 @@ def restart(
 
     bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
+    from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
+
+    warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
+    if warning:
+        output.warning(warning)
+    # Parked: jobs must stay suspended after this restart too, same as before it -- a restart is
+    # not one of the three ways out (finish/go back/dismiss), so it must not undo the parking.
+    parked = getattr(bench.bench_config.deployments, "in_progress", None) is not None
+
     from frappe_manager.site_manager.modules.deploy_orchestrator import (
         DeployError,
         DeployOrchestrator,
@@ -225,14 +301,14 @@ def restart(
         )
         raise typer.Exit(code=1)
 
-    def _restart_workers(use_container_restart: bool) -> None:
+    def _restart_workers(recreate: bool) -> None:
         if not drain:
             kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
             output.warning(
                 f"Restarting workers WITHOUT draining: in-flight jobs are interrupted "
                 f"(SIGUSR1, force-stop after {kill_timeout}s)"
             )
-        bench.restart_workers_containers_services(use_container_restart=use_container_restart, force=force)
+        bench.restart_workers_containers_services(recreate=recreate, force=force)
 
     if service:
         bench_services = set(bench.compose_file_manager.get_services_list())
@@ -280,15 +356,18 @@ def restart(
                 output.change_head("Restarting nginx to pick up the new container addresses")
                 bench.restart_nginx_service(force=force)
 
-            if {"frappe", "nginx"} & set(service):
+            # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+            if {"frappe", "nginx"} & set(service) and not parked:
                 try:
-                    bench.orchestrator.verify_bench_server_responding()
-                    # Through the proxy as well: the check above asks the app about itself and
-                    # cannot see an nginx that is down or pointed at the wrong addresses.
-                    bench.orchestrator.verify_site_reachable_through_nginx()
+                    bench.orchestrator.verify_site_serving()
                 except Exception as e:
                     output.display_error(f"Restart completed but the site is not being served: {e}")
                     raise typer.Exit(1) from e
+        if output.wants_structured_data:
+            targets = list(service)
+            if moved_upstreams and "nginx" not in service:
+                targets.append("nginx")
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})
         return
 
     if rolling:
@@ -301,7 +380,11 @@ def restart(
             raise typer.Exit(code=1)
         # `rq_suspended` owns the resume, signals included: `rq:suspended` is a redis key that
         # outlives this process, so a leaked one leaves workers alive and consuming nothing.
-        suspend = rq_suspended(orchestrator, output, action="restart") if (workers and drain) else nullcontext()
+        suspend = (
+            rq_suspended(orchestrator, output, action="restart")
+            if (workers and drain)
+            else nullcontext()
+        )
         with suspend:
             try:
                 orchestrator.rolling_restart()
@@ -310,18 +393,27 @@ def restart(
                 raise typer.Exit(1) from e
             if workers:
                 with spinner(output, f"Restarting workers for {benchname}"):
-                    _restart_workers(use_container_restart=False)
+                    _restart_workers(recreate=False)
+        if output.wants_structured_data:
+            targets = _present_services(bench, ["frappe", "nginx"])
+            if workers:
+                targets += _restart_targets(
+                    bench, web=False, workers=True, redis=False, nginx=False, use_container_restart=False
+                )
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})
         return
-
-    use_container_restart = recreate
 
     with spinner(output, f"Restarting {benchname}"):
         # Gate first: on drain timeout the restart aborts before ANY leg
         # (web included) is touched.
-        suspend = rq_suspended(orchestrator, output, action="restart") if (workers and drain) else nullcontext()
+        suspend = (
+            rq_suspended(orchestrator, output, action="restart")
+            if (workers and drain)
+            else nullcontext()
+        )
         with suspend:
             if web:
-                bench.restart_web_containers_services(use_container_restart=use_container_restart, force=force)
+                bench.restart_web_containers_services(force=force, recreate=recreate)
 
             # Inside the drained window, before the workers come back: a redis
             # bounce after resume_workers() kills the jobs the just-resumed
@@ -330,7 +422,7 @@ def restart(
                 bench.restart_redis_services_containers()
 
             if workers:
-                _restart_workers(use_container_restart=use_container_restart)
+                _restart_workers(recreate=recreate)
 
         if nginx:
             bench.restart_nginx_service(force=force)
@@ -338,11 +430,16 @@ def restart(
         # A restart that leaves the site dead must not exit 0. Both halves are needed for that to
         # be true: the first asks the app, the second asks the proxy that actually serves it, and
         # only the second can see an nginx that is down or holding its upstreams' old addresses.
-        if web or nginx:
+        # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+        if (web or nginx) and not parked:
             try:
-                if web:
-                    bench.orchestrator.verify_bench_server_responding()
-                bench.orchestrator.verify_site_reachable_through_nginx()
+                bench.orchestrator.verify_site_serving(check_bench_server=web)
             except Exception as e:
                 output.display_error(f"Restart completed but the site is not being served: {e}")
                 raise typer.Exit(1) from e
+
+        if output.wants_structured_data:
+            targets = _restart_targets(
+                bench, web=web, workers=workers, redis=redis, nginx=nginx, use_container_restart=recreate
+            )
+            output.print_data({**_deployed_image_result(bench), "services": _service_states(bench, targets)})

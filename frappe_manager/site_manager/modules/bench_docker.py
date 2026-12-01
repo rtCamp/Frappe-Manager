@@ -229,7 +229,8 @@ class BenchDockerOps:
             # so every writer produces the identical shape (create/update/deploy).
             from frappe_manager.site_manager.modules.compose_shape import apply_specs, bench_service_specs
 
-            apply_specs(self.compose_file_manager, bench_service_specs(self.config), self.config.site_names)
+            apply_specs(self.compose_file_manager, bench_service_specs(self.config))
+            self.ensure_sites_assets_symlink()
 
     def render_image_compose(self, deploy_image: str, nginx_image: str, rolling: bool = False) -> str:
         """Re-pin the bench compose to ``deploy_image`` + its companion ``nginx_image``
@@ -259,7 +260,7 @@ class BenchDockerOps:
                 self.config,
                 RenderContext(deploy_image=deploy_image, deploy_nginx_image=nginx_image, rolling=rolling),
             )
-            apply_specs(self.compose_file_manager, specs, self.config.site_names)
+            apply_specs(self.compose_file_manager, specs)
 
             # Rolling swap: shed container_name on the scaled web
             # services so `compose up --scale <svc>=2` is accepted; the canonical
@@ -280,6 +281,7 @@ class BenchDockerOps:
                         spec.name, f"{prefix}{CLI_DEFAULT_DELIMETER}{spec.name}"
                     )
 
+        self.ensure_sites_assets_symlink()
         self.output.info(f"Rendered image-mode compose pinned to {deploy_image}")
         return nginx_image
 
@@ -318,6 +320,42 @@ class BenchDockerOps:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, target)
 
+    def ensure_sites_assets_symlink(self, frappe_bench_dir: Path | None = None) -> None:
+        """Idempotently (re)create the host `sites/assets -> CONTAINER_BENCH_DIR/assets` symlink
+        on an image bench.
+
+        Baked assets live at `<CONTAINER_BENCH_DIR>/assets`, OUTSIDE the whole-`sites/` data bind
+        (see compose_shape.data_binds), so this symlink is how a container's mounted
+        `sites/assets` still resolves to them -- the target path exists only inside the
+        container, never on the host, so `is_symlink()` (not `exists()`) is the idempotency
+        check: a dangling link still reports `exists() is False`.
+
+        `create_compose_dirs` runs only at create, so a bench whose host `sites/` predates the
+        whole-sites layout never gets this link from there; this is the shared call every later
+        writer of the image compose (`generate_compose`, `render_image_compose`) and `fmx start`
+        use instead, so the link keeps existing across the bench's whole life, not just at birth.
+
+        No-op on mount runtime: the whole `./workspace` bind already carries the host's real
+        `apps/<app>/.../public` tree, so there is nothing for a link to resolve.
+
+        A real directory or file already sitting at the host path is left untouched (it may be
+        user data) and warned about once, rather than deleted to make room for the link.
+        """
+        if self.config.runtime != BenchRuntime.image:
+            return
+        bench_dir = frappe_bench_dir or (self.path / "workspace" / "frappe-bench")
+        sites_assets = bench_dir / "sites" / "assets"
+        if sites_assets.is_symlink():
+            return
+        if sites_assets.exists():
+            self.output.warning(
+                f"{sites_assets} exists and is not fm's managed assets symlink; leaving it in "
+                "place (served assets may not match the image build)"
+            )
+            return
+        sites_assets.parent.mkdir(parents=True, exist_ok=True)
+        sites_assets.symlink_to(f"{CONTAINER_BENCH_DIR}/assets")
+
     def create_compose_dirs(self, copy_runtimes: bool = True) -> bool:
         """
         Create the necessary directories for the Compose setup.
@@ -348,6 +386,9 @@ class BenchDockerOps:
         common_site_config = frappe_bench_dir / "sites" / COMMON_SITE_CONFIG_FILE
         if not common_site_config.exists():
             common_site_config.write_text("{}")
+
+        if self.config.runtime == BenchRuntime.image:
+            self.ensure_sites_assets_symlink(frappe_bench_dir)
 
         configs_path = self.path / "configs"
         configs_path.mkdir(parents=True, exist_ok=True)

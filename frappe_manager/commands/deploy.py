@@ -4,10 +4,16 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.commands.arguments import RequiredBenchNameArgument
+from frappe_manager.commands.arguments import (
+    JsonFieldsOption,
+    JsonResultOption,
+    RequiredBenchNameArgument,
+    _apply_fields,
+)
+from frappe_manager.docker import DockerException
 from frappe_manager.output_manager import get_global_output_handler
-from frappe_manager.site_manager.bench_config import BenchRuntime
-from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
+from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
+from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
@@ -112,6 +118,94 @@ def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     return current.backups, None
 
 
+def _effective_migrate(bench: Bench, migrate: bool | None) -> bool:
+    """Whether this switch will actually run bench migrate: an explicit --migrate/--no-migrate
+    wins, otherwise the bench's own [switch].migrate default applies."""
+    if migrate is not None:
+        return migrate
+    switch_config = bench.bench_config.switch or SwitchConfig()
+    return switch_config.migrate
+
+
+def _is_backward_migrate(state, target: str | None, migrate: bool) -> bool:
+    """True when ``target`` is the image this bench already migrated away FROM and this switch
+    migrates: running IMAGE's older code would sync the schema from ITS definitions, reverting
+    type/index changes and deleting doctypes it never knew about. Keyed off the deploy record
+    (``previous`` + ``current.migrate_status``), not the ``--previous`` flag itself, so an
+    explicit older image and a parked go-back that still migrates are caught the same way."""
+    return bool(
+        migrate
+        and state
+        and state.previous
+        and state.current
+        and target == state.previous.app_image
+        and state.current.migrate_status == "migrated"
+    )
+
+
+def _warn_backward_migrate(output, bench: Bench, state, target: str) -> None:
+    """Warn and ask before a backward migrate; declining or no terminal to ask on refuses.
+
+    Asks rather than refuses outright (AGENTS.md flag law): the operator may have good reason
+    to act, so the decision is theirs, named by its own flag (--allow-backward-migrate, not
+    --yes, which only ever answers --restore-db).
+    """
+    newer_image = state.current.app_image
+    sites = ", ".join(f"{site} (migrated by {newer_image})" for site in bench.bench_config.site_names)
+    backups = state.current.backups or {}
+    backup_dir = str(Path(next(iter(backups.values()))).parent) if backups else "none recorded"
+    output.warning(f"This bench's schema is ahead of {target}.")
+    output.print(
+        "  A migration with older code does not undo anything. Frappe has no "
+        f"direction check: it will sync the schema from {target}'s own definitions, reverting "
+        f"type and index changes, and will DELETE doctypes that {target} does not know about",
+        emoji_code="",
+    )
+    output.print(f"  Sites affected: {sites}", emoji_code="")
+    output.print(f"  Backups taken before that migration: {backup_dir}", emoji_code="")
+    choice = output.prompt_ask(
+        prompt="Proceed with the migration? (default: no)",
+        choices=["yes", "no"],
+        default="no",
+        required_flag="--allow-backward-migrate",
+    )
+    if choice != "yes":
+        output.print("Aborted; nothing touched", emoji_code="")
+        raise typer.Exit(1)
+def _switch_result(bench: Bench) -> dict:
+    """What is running after a successful switch: image, digest, the deploy record's id, the
+    sites it migrated, and every service's current state -- read off the bench's own config
+    and compose files, never re-inspected.
+    """
+    deployments = bench.bench_config.deployments
+    current = deployments.current if deployments else None
+    result: dict = {}
+    if current:
+        result["image"] = current.app_image
+        deploy_id = getattr(current, "deployed_at", None)
+        if deploy_id is not None:
+            result["deploy_id"] = deploy_id
+        digest = ImageRef.parse(current.app_image).digest
+        if digest:
+            result["digest"] = digest
+        result["sites_migrated"] = (
+            bench.bench_config.site_names if getattr(current, "migrate_status", None) == "migrated" else []
+        )
+
+    services = set(bench.compose_file_manager.get_services_list(exclude_disabled=True))
+    if bench.workers.compose_file_manager.exists():
+        services |= set(bench.workers.compose_file_manager.get_services_list())
+    status = dict(bench.docker_ops.get_services_running_status())
+    try:
+        containers = bench.workers.compose_file_manager.get_container_names().values()
+        all_statuses = bench.workers.docker_client.compose.get_all_services_status()
+        status.update({s["Service"]: s["State"] for s in all_statuses if s.get("Name") in containers})
+    except DockerException:
+        pass
+    result["services"] = [{"service": s, "state": status.get(s)} for s in sorted(services)]
+    return result
+
+
 @example(
     "Switch to an image you baked",
     "{benchname} local/mybench:20260721-abc123",
@@ -139,6 +233,12 @@ def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     "Roll back code and database unattended",
     "{benchname} --previous --restore-db --yes",
     detail="Without --yes fmx asks you to type the schema name, and refuses when there is no terminal to ask on.",
+    benchname="mybench",
+)
+@example(
+    "Finish a parked switch that must migrate with older code",
+    "{benchname} --previous --migrate --allow-backward-migrate",
+    detail="fmx warns and asks first either way; this answers that question up front for an unattended run.",
     benchname="mybench",
 )
 @example(
@@ -178,6 +278,13 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    allow_backward_migrate: Annotated[
+        bool,
+        typer.Option(
+            "--allow-backward-migrate",
+            help="Accept a migrate that reverts the schema and deletes doctypes the target image does not define, past fmx's warning. A decision about what happens, so it is its own flag, never --yes.",
+        ),
+    ] = False,
     restore_db: Annotated[
         bool,
         typer.Option(
@@ -209,6 +316,15 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    dismiss: Annotated[
+        bool,
+        typer.Option(
+            "--dismiss",
+            help="Accept a parked (unfinished) switch as final: clears the mark, drops the maintenance page, and resumes job processing. Decides what happens rather than confirming it, so it is its own flag, not --yes; takes no image and no --previous.",
+        ),
+    ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Switch a bench to an already-built image, or roll back.
@@ -216,41 +332,110 @@ def switch(
     A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \\[switch] config key and can be turned off there.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     _reject_impossible_keep(output, keep)
     bench = _load_image_bench(ctx, benchname)
 
     state = bench.bench_config.deployments
-    target, target_nginx_image, error = _resolve_switch_image(state, image, previous, nginx_image)
-    if error:
-        output.display_error(error)
+    in_progress = state.in_progress if state else None
+
+    # Lazy: a plain resolution failure (bad target, no --previous history, ...) must never
+    # construct the orchestrator -- only the parked-specific branches below need it before the
+    # final `.deploy()` call, which is where it was always built.
+    orchestrator: DeployOrchestrator | None = None
+
+    def orch() -> DeployOrchestrator:
+        nonlocal orchestrator
+        if orchestrator is None:
+            orchestrator = DeployOrchestrator(bench, output_handler=output)
+        return orchestrator
+
+    if dismiss:
+        if image is not None or previous:
+            output.display_error("--dismiss takes no image and no --previous: it decides on its own what happens.")
+            raise typer.Exit(1)
+        if in_progress is None:
+            output.effect(f"{benchname} has no unfinished switch; nothing to dismiss.", changed=False)
+            raise typer.Exit(0)
+        orch().dismiss_unfinished_switch()
+        raise typer.Exit(0)
+
+    if in_progress is not None and image and image != in_progress.app_image:
+        raise DeployError(
+            f"{benchname} has an unfinished switch to {in_progress.app_image}. Finish it, go back, or "
+            "accept it before deploying anything else.",
+            suggestions=orch().unfinished_switch_suggestions(),
+        )
+
+    if in_progress is not None and previous and not restore_db:
+        # Going back while parked without the DB would run the ORIGIN code against whatever the
+        # migrate stopped at, which is exactly the mismatch Parking exists to prevent.
+        output.display_error(
+            f"{benchname} has an unfinished switch to {in_progress.app_image}; its schema may have moved, "
+            f"so going back needs the database too. Run: fmx switch {benchname} --previous --restore-db"
+        )
         raise typer.Exit(1)
+
+    if in_progress is not None and previous:
+        # The rollback target is what the switch stopped from, not `deployments.previous`: the
+        # parked switch never reached `_record`, so `previous` still names an OLDER release.
+        target = in_progress.from_image
+        target_nginx_image = nginx_image or (state.current.nginx_image if state and state.current else None)
+        if target is None:
+            output.display_error(f"{benchname}'s unfinished switch recorded no previous image to go back to.")
+            raise typer.Exit(1)
+    else:
+        target, target_nginx_image, error = _resolve_switch_image(state, image, previous, nginx_image)
+        if error:
+            output.display_error(error)
+            raise typer.Exit(1)
 
     # Rollback safety default: old code must never migrate a newer schema.
     if previous and migrate is None:
         migrate = False
         output.effect("Rollback: migrate disabled for this run (override with --migrate)", changed=False)
 
+    if _is_backward_migrate(state, target, _effective_migrate(bench, migrate)) and not allow_backward_migrate:
+        _warn_backward_migrate(output, bench, state, target)
+
     dumps: dict[str, Path] = {}
     if restore_db:
-        recorded, error = _find_current_deploy_backups(state)
-        if error:
-            output.display_error(error)
-            raise typer.Exit(1)
-        missing = [p for p in recorded.values() if not Path(p).exists()]
-        if missing:
-            # All or nothing: restoring the sites whose dumps survive would leave the bench
-            # split across two points in time, which is harder to reason about than not starting.
-            output.display_error(f"Recorded DB backup(s) missing on disk: {', '.join(sorted(missing))}")
-            raise typer.Exit(1)
-        dumps = {site: Path(p) for site, p in recorded.items()}
+        if in_progress is not None and previous:
+            # A parked switch's dumps live under its OWN backup_dir, not `current.backups`:
+            # `current` is still the record of the switch BEFORE this one.
+            if not in_progress.backup_dir:
+                output.display_error(
+                    f"No DB backup recorded for the unfinished switch to {in_progress.app_image}. Dumps "
+                    "live under <bench>/backups/deploy-*/ -- restore manually if one exists."
+                )
+                raise typer.Exit(1)
+            recorded = orch().backups_from(in_progress.backup_dir)
+            missing = [site for site in orch().sites if site not in recorded]
+            if missing:
+                output.display_error(f"Recorded DB backup(s) missing on disk for: {', '.join(sorted(missing))}")
+                raise typer.Exit(1)
+            dumps = recorded
+        else:
+            recorded_paths, error = _find_current_deploy_backups(state)
+            if error:
+                output.display_error(error)
+                raise typer.Exit(1)
+            missing = [p for p in recorded_paths.values() if not Path(p).exists()]
+            if missing:
+                # All or nothing: restoring the sites whose dumps survive would leave the bench
+                # split across two points in time, which is harder to reason about than not starting.
+                output.display_error(f"Recorded DB backup(s) missing on disk: {', '.join(sorted(missing))}")
+                raise typer.Exit(1)
+            dumps = {site: Path(p) for site, p in recorded_paths.items()}
 
     # No local `except DeployError`: it caught the error, printed only `str(e)` and re-raised
     # typer.Exit(1), which swallowed the `suggestions` main.py's handler exists to render -- so a
     # halted deploy named its symptom and not the command that recovers from it. DeployError's
     # exit_code is already 1, so the global handler produces the same status.
-    orchestrator = DeployOrchestrator(bench, output_handler=output)
-    orchestrator.deploy(
+    orch().deploy(
         target,
         nginx_image=target_nginx_image,
         rolling=rolling,
@@ -259,5 +444,7 @@ def switch(
         prune_keep=keep,
         restore_confirmed=yes,
     )
+    if output.wants_structured_data:
+        output.print_data(_switch_result(bench))
 
 

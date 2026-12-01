@@ -59,6 +59,21 @@ def test_a_setup_failure_raises_once_instead_of_printing_it(monkeypatch):
     sdk.forward.assert_not_called()
 
 
+def test_an_interrupted_tunnel_exits_130(monkeypatch):
+    """A tunnel runs until stopped, so a Ctrl-C is the command not finishing; at 0 a script read
+    a tunnel killed a second in as one that served traffic."""
+    sdk = MagicMock(name="ngrok-sdk")
+    sdk.forward.return_value.url.return_value = "https://probe.ngrok.io"
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit) as exit_info:
+        create_tunnel(BENCH, "a-token")
+
+    assert exit_info.value.code == 130
+    sdk.forward.return_value.close.assert_called_once()
+
+
 def test_the_auth_token_never_reaches_the_error_message(monkeypatch):
     """ngrok echoes the token back inside its own error text ("Your authtoken: <value>"), and fm
     printed and logged that verbatim -- measured as three copies of a real token in fm.log.
@@ -85,6 +100,39 @@ def test_a_failure_from_the_forward_call_itself_is_typed_too(monkeypatch):
 
     with pytest.raises(NgrokTunnelError, match="address already in use"):
         create_tunnel(BENCH, "good-token")
+
+
+def test_ctrl_c_during_the_tunnel_exits_130(monkeypatch):
+    """A `KeyboardInterrupt` reaching the tunnel loop must exit 130, the shell's own convention
+    for "killed by SIGINT" -- not 0, which told a supervisor the interrupted tunnel was fine."""
+    sdk = MagicMock(name="ngrok-sdk")
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit) as excinfo:
+        create_tunnel(BENCH, "good-token")
+
+    assert excinfo.value.code == 130
+    sdk.forward.return_value.close.assert_called_once()
+
+
+def test_the_installed_sigint_handler_also_exits_130(monkeypatch):
+    """The real interrupt path: `create_tunnel` installs its OWN SIGINT handler rather than
+    relying on the default `KeyboardInterrupt`, so this handler -- not the `except` block -- is
+    what actually runs when an operator presses Ctrl-C."""
+    sdk = MagicMock(name="ngrok-sdk")
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    captured = {}
+    monkeypatch.setattr(ngrok_helper.signal, "signal", lambda sig, handler: captured.setdefault("handler", handler))
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit):
+        create_tunnel(BENCH, "good-token")
+
+    with pytest.raises(SystemExit) as excinfo:
+        captured["handler"](None, None)
+
+    assert excinfo.value.code == 130
 
 
 # --------------------------------------------------------------------------- #

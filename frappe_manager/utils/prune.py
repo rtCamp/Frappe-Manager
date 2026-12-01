@@ -98,9 +98,24 @@ def plan_session_prune(root: Path, keep: int) -> SessionPrune:
     return SessionPrune(root=root, kept=kept, stale=stale, size=sum(dir_size(p) for p in stale))
 
 
-def execute_session_prune(plan: SessionPrune) -> None:
+def execute_session_prune(plan: SessionPrune) -> tuple[int, list[Path]]:
+    """Delete every stale session; return (bytes reclaimed, sessions that would not go).
+
+    Each session's size is measured before its delete and only counted toward the total when
+    the delete actually took: ``shutil.rmtree(ignore_errors=True)`` swallows its own failures,
+    so checking the path afterward is the only way to tell a removed session from one still
+    sitting there (permissions, a file still open, ...).
+    """
+    reclaimed = 0
+    failed: list[Path] = []
     for stale in plan.stale:
+        size = dir_size(stale)
         shutil.rmtree(stale, ignore_errors=True)
+        if stale.exists():
+            failed.append(stale)
+        else:
+            reclaimed += size
+    return reclaimed, failed
 
 
 
@@ -171,9 +186,30 @@ def plan_log_prune(log_dirs: list[Path], over_bytes: int, keep_archives: int) ->
     return plan
 
 
-def execute_log_prune(plan: LogPrune) -> None:
-    """Rotate and trim. gzip-copy + in-place truncate, never rename: see the module docstring."""
+def execute_log_prune(plan: LogPrune) -> tuple[int, list[Path]]:
+    """Rotate and trim; return (bytes reclaimed by dropped archives, archives that would not go).
+
+    gzip-copy + in-place truncate, never rename: see the module docstring. The live file's own
+    bytes are archived, not freed, so only the archives this run actually drops count toward the
+    total -- a failed unlink must not be reported as space back.
+    """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    reclaimed = 0
+    failed: list[Path] = []
+
+    def _drop(old: Path) -> None:
+        nonlocal reclaimed
+        size = old.stat().st_size if old.exists() else 0
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            failed.append(old)
+            return
+        if old.exists():
+            failed.append(old)
+        else:
+            reclaimed += size
+
     for rotation in plan.rotations:
         archive = rotation.path.parent / f"{rotation.path.name}.{stamp}.gz"
         with rotation.path.open("rb") as plain, gzip.open(archive, "wb") as compressed:
@@ -182,9 +218,11 @@ def execute_log_prune(plan: LogPrune) -> None:
         with rotation.path.open("r+b") as live:
             live.truncate(0)
         for old in rotation.archives_to_drop:
-            old.unlink(missing_ok=True)
+            _drop(old)
     for old in plan.archives_to_drop:
-        old.unlink(missing_ok=True)
+        _drop(old)
+
+    return reclaimed, failed
 
 
 

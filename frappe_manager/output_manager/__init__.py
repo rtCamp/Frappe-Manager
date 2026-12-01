@@ -48,12 +48,13 @@ def warn_or_log(component: str, message: str) -> None:
     from inside `app()` (`click.core.Command._main_shell_completion` /
     `typer.core._typer_main_shell_completion`, both called from `Command.main()`), so a handler
     IS attached for that whole codepath -- "no handler attached" was never what kept completion
-    quiet. Both of those gate on the same env var they set before invoking: `_{PROG_NAME}_COMPLETE`
-    (`_FM_COMPLETE` here, fm's console-script name), non-empty for exactly as long as a shell is
-    asking for completions, for every shell click supports. `_TYPER_COMPLETE_ARGS` is a second,
-    narrower variable typer's own completion classes read for the words being completed, not a
+    quiet. Both of those gate on the same env var they set before invoking: `_{PROG_NAME}_COMPLETE`,
+    derived from the invoked name -- `_FM_COMPLETE` for the deprecated `fm` console script,
+    `_FMX_COMPLETE` for `fmx` -- non-empty for exactly as long as a shell is asking for
+    completions, for every shell click supports. `_TYPER_COMPLETE_ARGS` is a second, narrower
+    variable typer's own completion classes read for the words being completed, not a
     completion-in-progress signal, and click's bash completion script never sets it at all -- so
-    `_FM_COMPLETE` is the one check that is actually reliable here.
+    one of `_FM_COMPLETE`/`_FMX_COMPLETE` is the check that is actually reliable here.
 
     Never raises: the logger fallback writes to the rotating file handler only (no console
     handler unless one was explicitly configured). That protects a genuinely different case from
@@ -61,7 +62,7 @@ def warn_or_log(component: str, message: str) -> None:
     `import_from_toml` directly, without ever going through `cli_entrypoint()`, where
     `has_global_output_handler()` is false because nothing has set one yet.
     """
-    if os.environ.get("_FM_COMPLETE"):
+    if os.environ.get("_FM_COMPLETE") or os.environ.get("_FMX_COMPLETE"):
         return
     if has_global_output_handler():
         get_global_output_handler().warning(message)

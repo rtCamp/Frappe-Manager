@@ -30,6 +30,7 @@ turned out to be a real defect and its pin is now inverted:
   both requested versions are now validated before either one is written.
 """
 
+import shutil
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +43,7 @@ from frappe_manager import EnableDisableOptionsEnum
 from frappe_manager.commands.deploy import switch
 from frappe_manager.commands.prune import prune
 from frappe_manager.commands.update import update
+from frappe_manager.exceptions import NonInteractiveError
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.site_manager.bench_config import (
@@ -162,6 +164,8 @@ class UpdateWorld:
         # Drain is a real collaborator now (`fm update` gates on it like `fm restart` and
         # `fm apps add`), so the harness owns it: drained by default, per-test overridable.
         self.orchestrator = MagicMock(name="DeployOrchestrator")
+        self.orchestrator.rq_already_suspended.return_value = False
+        self.orchestrator.maintenance_mode_already_on.return_value = False
         self.orchestrator.drain_workers.return_value = True
         self.orchestrator.workers_config.drain_timeout = 300
         # Queue depth the redis cutover probes. A tuple is a fixed answer, a list is a sequence of
@@ -866,6 +870,54 @@ class TestPythonAndNodeVersions:
         world.bench.app_manager.install_apps.assert_not_called()
         world.bench.restart_web_containers_services.assert_called_once()
 
+    def test_a_failed_reinstall_restores_the_env_and_config(self, world):
+        """A reinstall that fails puts `env.bak` back AND reverts the version it just wrote to
+        `bench_config.toml`: the restored venv was built on the OLD interpreter, so a config
+        still naming the NEW one would make a flagless re-run see nothing to do and leave the
+        bench on a venv its own config no longer asks to rebuild."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = RuntimeError("clone failed")
+
+        with pytest.raises(RuntimeError):
+            world.run(python_version="3.12")
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 2  # the pre-container-work save, then the revert
+        world.bench.app_manager.commit_venv_backup.assert_not_called()
+
+    def test_an_interrupted_reinstall_restores_the_env_and_config(self, world):
+        """Ctrl-C (`KeyboardInterrupt`) is a `BaseException`, not an `Exception` -- it must get
+        the identical restore the error path above runs, and still come out the other side as a
+        bare `KeyboardInterrupt` so the process exits 130."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(python_version="3.12")
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 2
+        world.bench.app_manager.commit_venv_backup.assert_not_called()
+
+    def test_an_interrupted_reinstall_with_no_version_change_leaves_the_config_alone(self, world):
+        """`--recreate-python-env` alone never wrote a new version, so the restore has nothing
+        to revert and must not force an extra save."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(recreate_python_env=True)
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 0
+
+
 
 class TestNoOptions:
     def test_an_update_with_no_flags_changes_nothing(self, world):
@@ -944,6 +996,10 @@ class DeployWorld:
     def effects(self) -> list[str]:
         return [c.args[0] for c in self.output.effect.call_args_list if c.args]
 
+    @property
+    def warnings(self) -> list[str]:
+        return [c.args[0] for c in self.output.warning.call_args_list if c.args]
+
     def _ctx(self):
         ctx = MagicMock(spec=typer.Context)
         ctx.obj = {"services": self.services, "fm_config_manager": self.fm_config}
@@ -977,14 +1033,29 @@ class TestMountRuntimeIsRefused:
 SHOP = "shop.mybench.localhost"
 
 
-def _deploy_state(current="local/mybench:t2", previous="local/mybench:t1", backups=None):
+def _deploy_state(
+    current="local/mybench:t2",
+    previous="local/mybench:t1",
+    backups=None,
+    in_progress=None,
+    current_migrate_status="migrated",
+    previous_migrate_status="migrated",
+):
     if backups is None:
         backups = {BENCH: "/b/db.sql"}
-    current_record = SimpleNamespace(app_image=current, backups=backups)
+    current_record = SimpleNamespace(
+        app_image=current, nginx_image=None, backups=backups, migrate_status=current_migrate_status
+    )
     return SimpleNamespace(
         current=current_record,
-        previous=SimpleNamespace(app_image=previous, nginx_image=f"{previous}-nginx" if previous else None, backups={}),
+        previous=SimpleNamespace(
+            app_image=previous,
+            nginx_image=f"{previous}-nginx" if previous else None,
+            backups={},
+            migrate_status=previous_migrate_status,
+        ),
         history=[current_record],
+        in_progress=in_progress,
     )
 
 
@@ -1034,9 +1105,12 @@ class TestSwitchTargetImageResolution:
         assert "Rollback: migrate disabled for this run (override with --migrate)" in ship.effects
 
     def test_an_explicit_migrate_flag_survives_a_rollback(self, ship):
+        # Also the backward-migrate case (target == previous, current already migrated): the
+        # warning gate is covered on its own in TestBackwardMigrateWarning, so this answers it
+        # up front to keep pinning the unrelated migrate-flag passthrough.
         ship.config.deployments = _deploy_state()
 
-        ship.switch(previous=True, migrate=True)
+        ship.switch(previous=True, migrate=True, allow_backward_migrate=True)
 
         assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
         assert ship.prints == []
@@ -1104,6 +1178,217 @@ class TestSwitchTargetImageResolution:
 
         assert exc.value.exit_code == 1
         assert exc.value.suggestions == ["fmx logs mybench"]
+
+
+class TestBackwardMigrateWarning:
+    """Backward migrate: ``target`` is ``deployments.previous.app_image`` and this switch
+    migrates while ``current.migrate_status == 'migrated'`` -- older code about to sync the
+    schema from its own definitions and delete doctypes it never knew about. AGENTS.md flag
+    law: the decision gets its own flag (``--allow-backward-migrate``), never ``--yes``."""
+
+    def _state(self, **kwargs):
+        return _deploy_state(**kwargs)
+
+    def test_interactive_decline_exits_nonzero_and_deploys_nothing(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "no"
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, migrate=True)
+
+        assert exc.value.exit_code == 1
+        ship.output.prompt_ask.assert_called_once_with(
+            prompt="Proceed with the migration? (default: no)",
+            choices=["yes", "no"],
+            default="no",
+            required_flag="--allow-backward-migrate",
+        )
+        assert any("schema is ahead of local/mybench:t1" in w for w in ship.warnings)
+        assert any("migrated by local/mybench:t2" in p for p in ship.prints)
+        assert any("/b" in p and "Backups taken before that migration" in p for p in ship.prints)
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_interactive_accept_proceeds_with_the_migrate(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "yes"
+
+        ship.switch(previous=True, migrate=True)
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t1",)
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_non_interactive_without_the_flag_refuses_naming_it(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.side_effect = NonInteractiveError(
+            "Cannot prompt in non-interactive mode: Proceed with the migration? (default: no)",
+            suggestions=["Use: --allow-backward-migrate"],
+        )
+
+        with pytest.raises(NonInteractiveError) as exc:
+            ship.switch(previous=True, migrate=True)
+
+        assert "--allow-backward-migrate" in exc.value.suggestions[0]
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_the_flag_proceeds_without_asking(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True, migrate=True, allow_backward_migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        ship.output.warning.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_plain_previous_with_migrate_disabled_by_default_never_warns(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is False
+
+    def test_a_forward_switch_never_warns_even_while_migrating(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(image="local/mybench:t9", migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_yes_alone_does_not_bypass_the_prompt(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "no"
+
+        with pytest.raises(typer.Exit):
+            ship.switch(previous=True, migrate=True, yes=True)
+
+        ship.output.prompt_ask.assert_called_once()
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_current_not_yet_migrated_never_warns(self, ship):
+        # The schema is NOT ahead: current itself never migrated, so older code at `target`
+        # cannot be reverting anything.
+        ship.config.deployments = self._state(current_migrate_status="skipped")
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True, migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
+
+
+def _in_progress(app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir=None):
+    return SimpleNamespace(app_image=app_image, from_image=from_image, backup_dir=backup_dir)
+
+
+class TestParkedBench:
+    """`fm switch` when `deployments.in_progress` is not None (the bench is PARKED): refuse a
+    DIFFERENT image, finish the SAME one, redirect `--previous` to `in_progress.from_image`
+    (never `deployments.previous`, which still names the release the parked switch itself
+    interrupted), and `--dismiss`."""
+
+    def test_a_different_image_is_refused_naming_the_three_ways_out(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+        ship.orchestrator.unfinished_switch_suggestions.return_value = ["Finish it:  fmx switch mybench t9"]
+
+        with pytest.raises(DeployError) as exc:
+            ship.switch(image="local/mybench:OTHER")
+
+        assert str(exc.value) == (
+            f"{BENCH} has an unfinished switch to local/mybench:t9. Finish it, go back, or "
+            "accept it before deploying anything else."
+        )
+        assert exc.value.suggestions == ["Finish it:  fmx switch mybench t9"]
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_the_same_image_proceeds_and_finishes(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress(app_image="local/mybench:t9"))
+
+        ship.switch(image="local/mybench:t9")
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t9",)
+
+    def test_previous_without_restore_db_refuses_naming_the_fix(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True)
+
+        assert exc.value.exit_code == 1
+        assert ship.errors == [
+            f"{BENCH} has an unfinished switch to local/mybench:t9; its schema may have moved, "
+            f"so going back needs the database too. Run: fmx switch {BENCH} --previous --restore-db"
+        ]
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_previous_with_restore_db_targets_from_image_not_deployments_previous(self, ship):
+        ship.config.deployments = _deploy_state(
+            current="local/mybench:t9",
+            previous="local/mybench:t0",
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir="/b/deploy-x"
+            ),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/b/deploy-x/db-mybench.sql")}
+
+        ship.switch(previous=True, restore_db=True)
+
+        # local/mybench:t2 (from_image), NOT local/mybench:t0 (deployments.previous).
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t2",)
+        ship.orchestrator.backups_from.assert_called_once_with("/b/deploy-x")
+        assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
+            BENCH: Path("/b/deploy-x/db-mybench.sql")
+        }
+
+    def test_previous_with_restore_db_refuses_when_no_backup_dir_was_recorded(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress(backup_dir=None))
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, restore_db=True)
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_alone_clears_the_mark_and_exits_0(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress())
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True)
+
+        assert exc.value.exit_code == 0
+        ship.orchestrator.dismiss_unfinished_switch.assert_called_once()
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_dismiss_on_a_bench_that_is_not_parked_is_a_no_op(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=None)
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True)
+
+        assert exc.value.exit_code == 0
+        assert ship.effects == [f"{BENCH} has no unfinished switch; nothing to dismiss."]
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_with_an_image_is_refused_as_a_usage_error(self, ship):
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True, image="local/mybench:t9")
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
+
+    def test_dismiss_with_previous_is_refused_as_a_usage_error(self, ship):
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(dismiss=True, previous=True)
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator_cls.assert_not_called()
 
 
 class TestPrune:
@@ -1267,6 +1552,38 @@ class TestPruneAllCategories:
 
         with gzip.open(archives[0], "rb") as f:
             assert f.read() == b"x" * 2048
+
+    def test_a_removal_failure_is_reported_without_inflating_reclaimed(self, ship, mocker):
+        """A session that will not delete must shrink the reclaimed total and surface a count,
+        not get counted as freed space."""
+        import os
+        import time
+
+        from frappe_manager.commands.prune import PruneCategory
+
+        root = ship.bench.path / "backups" / "migrations"
+        root.mkdir(parents=True)
+        now = time.time()
+        for i in range(5):
+            d = root / f"s{i}"
+            d.mkdir()
+            (d / "f").write_bytes(b"x" * 100)
+            os.utime(d, (now - (5 - i) * 60, now - (5 - i) * 60))
+
+        stale_bad = root / "s0"
+        real_rmtree = shutil.rmtree
+
+        def fake_rmtree(path, *args, **kwargs):
+            if Path(path) == stale_bad:
+                return None  # simulates rmtree silently failing under ignore_errors=True
+            return real_rmtree(path, *args, **kwargs)
+
+        mocker.patch("frappe_manager.utils.prune.shutil.rmtree", fake_rmtree)
+
+        ship.prune(only=[PruneCategory.backups], yes=True)
+
+        assert stale_bad.exists()
+        assert any("could not remove 1 path(s) (see -v)" in e for e in ship.effects)
 
 
 KEEP_FLOOR_REFUSAL = "--keep must be at least 1: the current release is never pruned."
@@ -1561,6 +1878,15 @@ class TestWorkerDrainGate:
         world.orchestrator.drain_workers.assert_called_once_with()
         world.orchestrator.resume_workers.assert_called_once_with()
 
+    def test_a_pre_existing_suspension_survives_the_update(self, world):
+        """RQ was already suspended before this run -- a parked switch's hold, or an earlier
+        leftover -- so `update` must not be the one to lift it."""
+        world.orchestrator.rq_already_suspended.return_value = True
+
+        world.run(python_version="3.12")
+
+        world.orchestrator.resume_workers.assert_not_called()
+
     def test_a_restart_policy_change_drains_too(self, world):
         """The path that used to kill jobs silently: recreating the workers project never gives
         RQ the SIGUSR1 courtesy at all."""
@@ -1812,6 +2138,17 @@ class TestExternalRedis:
 
         assert world.orchestrator.set_maintenance_mode.call_args_list[0].args == (1,)
         assert world.orchestrator.set_maintenance_mode.call_args_list[-1].args == (0,)
+        assert world.config.redis.queue == self.QUEUE
+
+    def test_a_pre_existing_maintenance_window_survives_the_move(self, world):
+        """`maintenance_mode` was already on before this run -- an operator's own flag, or an
+        earlier leftover -- so the redis move must not be the one to clear it."""
+        world.orchestrator.maintenance_mode_already_on.return_value = True
+        world.queue_depth = [(41, 2), (12, 0), (0, 0)]
+
+        world.run(redis_queue=self.QUEUE)
+
+        assert world.orchestrator.set_maintenance_mode.call_args_list == [call(1)]
         assert world.config.redis.queue == self.QUEUE
 
     def test_the_plan_says_a_window_is_coming_before_anything_changes(self, world):

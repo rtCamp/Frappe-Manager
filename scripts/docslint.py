@@ -128,19 +128,13 @@ def hand_written() -> list[Path]:
 
 def fm_flags() -> set[str]:
     """Every option name the real CLI accepts, read from the live Typer/Click app."""
-    import typer.core
     import typer.main
 
+    from frappe_manager.catalog import every_command
     from frappe_manager.commands import app
 
-    def walk(cmd):
-        yield cmd
-        if isinstance(cmd, typer.core.TyperGroup):
-            for sub in cmd.commands.values():
-                yield from walk(sub)
-
     flags: set[str] = set()
-    for cmd in walk(typer.main.get_command(app)):
+    for cmd in every_command(typer.main.get_command(app)):
         for param in cmd.params:
             flags |= set(param.opts) | set(param.secondary_opts)
     return flags
@@ -174,6 +168,51 @@ def fmx_flags() -> set[str]:
                     if re.fullmatch(r"-{1,2}[a-z][a-z0-9-]*", part):
                         flags.add(part)
     return flags
+
+
+def check_concepts(real_flags: set[str]) -> list[str]:
+    """`catalog.CONCEPTS` is hand-written prose about a CLI that changes underneath it: a flag
+    it names must still be one the live app accepts, and an address shape it names must still
+    be a metavar some command declares, or the block is teaching an agent a refusal that no
+    longer applies.
+    """
+    import typer.main
+
+    from frappe_manager.catalog import CONCEPTS, every_command
+    from frappe_manager.commands import app
+
+    def strings_in(value) -> list[str]:
+        if isinstance(value, dict):
+            found = []
+            for key, val in value.items():
+                found.append(key)
+                found.extend(strings_in(val))
+            return found
+        if isinstance(value, list):
+            return [s for item in value for s in strings_in(item)]
+        return [str(value)]
+
+    problems: list[str] = []
+
+    named_flags = set(re.findall(r"(?<![\w-])-{1,2}[a-z][a-z0-9-]*", " ".join(strings_in(CONCEPTS))))
+    for flag in sorted(named_flags - real_flags):
+        problems.append(f"CONCEPTS names {flag!r}, which the live CLI does not accept")
+
+    real_metavars = {
+        param.metavar
+        for cmd in every_command(typer.main.get_command(app))
+        for param in cmd.params
+        if getattr(param, "metavar", None)
+    }
+    named_shapes = {shape for shape in CONCEPTS["addresses"] if shape != "note"}
+    for shape in sorted(named_shapes - real_metavars):
+        problems.append(f"CONCEPTS names address shape {shape!r}, no command declares that metavar")
+    # Both directions: a shape the CLI gained and the block never learned is the failure an agent
+    # actually hits -- it reads the grammar, types an address outside it, and is refused.
+    for shape in sorted(real_metavars - named_shapes):
+        problems.append(f"CONCEPTS omits address shape {shape!r}, which a command declares")
+
+    return problems
 
 
 def anchors_of(text: str) -> set[str]:
@@ -679,13 +718,15 @@ def _unwrap_optional(ann):
     ...]]` both end at `X`. A bare `Union` of several non-`None` types (no wrapper to strip) is
     returned as-is, for `_model_of` to walk every member of.
     """
+    import types
     import typing
 
     while True:
         if typing.get_origin(ann) is typing.Annotated:
             ann = typing.get_args(ann)[0]
             continue
-        if typing.get_origin(ann) is typing.Union:
+        # `A | B` is `types.UnionType` before 3.14, which merged it into `typing.Union`.
+        if typing.get_origin(ann) in (typing.Union, types.UnionType):
             args = [a for a in typing.get_args(ann) if a is not type(None)]
             if len(args) == 1:
                 ann = args[0]
@@ -701,6 +742,7 @@ def _model_of(ann) -> list[type]:
     still checked. Returns a list rather than one type or `None` because of that last case:
     a plain field returns `[]`, same meaning the old `None` carried.
     """
+    import types
     import typing
 
     from pydantic import BaseModel
@@ -713,7 +755,7 @@ def _model_of(ann) -> list[type]:
     if origin is dict:
         args = typing.get_args(ann)
         return _model_of(args[1]) if len(args) == 2 else []
-    if origin is typing.Union:
+    if origin in (typing.Union, types.UnionType):
         models: list[type] = []
         for arg in typing.get_args(ann):
             models.extend(_model_of(arg))
@@ -984,6 +1026,11 @@ def main() -> int:
     for line in unknown_keys[:40]:
         print(f"  {line}")
 
+    bad_concepts = check_concepts(fm)
+    print(f"CONCEPTS disagreeing with the live CLI's flags or address shapes: {len(bad_concepts)}")
+    for line in bad_concepts[:12]:
+        print(f"  {line}")
+
     failed = bool(
         dash_hits
         or absolute
@@ -996,6 +1043,7 @@ def main() -> int:
         or stale_docs
         or missing_keys
         or unknown_keys
+        or bad_concepts
     )
     if not failed:
         print(f"\nclean: {len(files)} hand-written docs checked against {len(fm | fmx)} real flags")

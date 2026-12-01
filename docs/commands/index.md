@@ -79,6 +79,22 @@ fmx info            # exit 2, caught by fmx
 
 **`--events` is the stream; a command's `--json` is the result.** They answer different questions and are deliberately not the same flag. `fmx --events json` describes what fmx did, as it happens: one JSON line per event, ending in a terminal exit event, useful for a CI log or a progress UI. A command's own `--json`, such as `fmx list --json`, returns the answer: one document on clean stdout, ready for `jq`. `--events` comes before the subcommand because it changes how everything is rendered; `--json` comes after it, because it belongs to that command. Docker Compose splits the same way, with `--progress json` against `ps --format json`.
 
+A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect.
+
+### Help as data
+
+`--help --json` answers with what fmx can do instead of a page, so a program can discover the CLI without parsing one drawn for a terminal:
+
+```bash
+fmx --help --json              # every command: name, summary, whether it changes anything
+fmx create --help --json       # one command: its arguments and flags as a JSON Schema, with examples
+fmx ssl --help --json          # a group: the commands under it
+```
+
+Ask for the index first and one command second: the whole catalogue is around 97 KB, and the index is 11 KB. Each entry says `changes` — whether running it alters the host — and `json`, whether that command answers as data yet. A name fmx does not have is refused with the usual envelope and exit 2.
+
+Under `--events json` a help page still prints on standard error, because stdout there is the stream of one run and a catalogue is not part of a run.
+
 ### The event vocabulary
 
 Eleven event types, named after what fmx did rather than what it drew. The first line declares the schema version; fields may be added to the stream, but no field already emitted will be renamed or change meaning. Event types are additive too: a reader must ignore a type it doesn't recognise rather than treat the line as malformed, and a new type doesn't bump the version.
@@ -89,15 +105,19 @@ Eleven event types, named after what fmx did rather than what it drew. The first
 | `step.started` / `step.finished` | fmx opens or closes a unit of work | `step`, and `ok` on finish |
 | `command.started` | fmx runs a child process | `cmd`, `argv` |
 | `command.output` | that process writes a line | `cmd`, `stream` (`out`/`err`), `text` |
-| `command.finished` | that process exits | `cmd`, `exit` |
+| `command.finished` | that process exits | `cmd`, `exit`, and `expected` when fmx asked for a failure |
 | `effect` | fmx changed something | `text`, `changed` |
 | `result` | the command's own answer | `data` or `text` |
 | `warning`, `error` | as they occur | `text`, or `error` and `exception` |
 | `run.finished` | last line of every run | `ok`, `code` |
 
+A command line fmx refuses is an `error` event like any other: the reason, click's own exception class in `exception`, and the `--help` that explains it in `next`; the stream is then sealed with exit 2. An `error` event carries whatever the `--json` envelope carries about the same failure — the two differ in shape and timing, never in which facts exist.
+
+`expected: true` on a `command.finished` means fmx ran that child knowing it might fail and does not mind: a readiness poll's `curl` exits 7 while the container is still booting, and a database probe's non-zero IS the answer it reads. A watcher looking for trouble should ignore those and react to the rest. A poll fmx has not marked still reads as a failure, which is the safe direction to be wrong in.
+
 `effect` is the one to read if you want to know what a run did to the host: a container restarted, a certificate issued, a schema dropped. `changed` is `false` on the deliberate non-changes a program still needs: a database left in place, a backup skipped because nothing changed, a `--test-ca` rehearsal that issues a real certificate and deploys nothing. Absence can't say those things, since absence is also what a crash looks like.
 
-Every event carries `level` (`info`, `warn` or `error`), so finding what went wrong is one field rather than three shapes read together. Text fields are plain: the terminal's styling is stripped before an event is written.
+Every event carries `level` (`info`, `warn` or `error`), so finding what went wrong is one field rather than three shapes read together, and `ts`, the moment it was written, in UTC. Live, `ts` tells you nothing your own clock does not; in a stream saved to a file it is the only way to see where a six-minute run spent its time, since `duration_ms` on the last line is the total. Text fields are plain: the terminal's styling is stripped before an event is written.
 
 Every event also carries `run`, the same correlation id fmx stamps on each line of `~/frappe/logs/fm.log`, and every `command.*` event carries `cmd`, the same four characters that tag that command's lines in the log. A run's stream and its log file can be read against each other:
 

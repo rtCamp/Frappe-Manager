@@ -593,16 +593,23 @@ def test_add_issuance_failure_removes_nginx_config_and_exits(h):
     assert "Cleaning up after certificate generation failure" in h.heads()
     # Issuance cleanup does NOT try to remove a certificate: there is none yet.
     h.cert_manager.remove_certificate_by_domain.assert_not_called()
+    # A clean cleanup has nothing left to warn about.
+    h.output.warning.assert_not_called()
 
 
-def test_add_issuance_failure_with_failing_cleanup_debugs_and_still_exits(h):
+def test_add_issuance_failure_with_failing_cleanup_warns_with_the_leftover_path(h):
     h.cert_manager.add_certificate.side_effect = RuntimeError("acme boom")
     h.standalone_nginx.remove_config.side_effect = OSError("cleanup boom")
 
     with pytest.raises(typer.Exit):
         _add(h)
 
-    h.output.debug.assert_called_once_with("Failed to clean up nginx config: cleanup boom")
+    h.output.warning.assert_called_once_with(
+        f"Failed to remove leftover nginx config at {h.standalone_nginx.config_path(DOMAIN)}: "
+        "cleanup boom. A vhost with no certificate can break proxy reloads and bench "
+        f"startup; run 'fmx ssl remove --standalone {DOMAIN}' to clear it"
+    )
+    h.output.debug.assert_not_called()
     # the original error, not the cleanup error, is what the user is told about
     h.output.display_error.assert_called_once_with(
         f"Failed to add certificate for {DOMAIN}: acme boom. If this left an nginx configuration "
@@ -627,6 +634,8 @@ def test_add_https_config_failure_also_revokes_the_issued_certificate(h):
         f"behind, 'fmx ssl remove --standalone {DOMAIN}' cleans it up."
     )
     h.external_manager.add_domain.assert_not_called()
+    # A clean cleanup has nothing left to warn about.
+    h.output.warning.assert_not_called()
 
 
 def test_add_https_reload_failure_takes_the_same_cleanup_path(h):
@@ -642,14 +651,18 @@ def test_add_https_reload_failure_takes_the_same_cleanup_path(h):
     )
 
 
-def test_add_https_cleanup_failure_uses_its_own_debug_message(h):
+def test_add_https_cert_cleanup_failure_warns_with_the_cert_store_path(h):
     h.standalone_nginx.create_https_config.side_effect = RuntimeError("https boom")
     h.cert_manager.remove_certificate_by_domain.side_effect = OSError("revoke boom")
 
     with pytest.raises(typer.Exit):
         _add(h)
 
-    h.output.debug.assert_called_once_with("Failed to clean up after HTTPS config failure: revoke boom")
+    h.output.warning.assert_called_once_with(
+        f"Failed to remove leftover certificate for {DOMAIN} from {h.storage_config.certs_dir}: "
+        f"revoke boom. Run 'fmx ssl remove --standalone {DOMAIN}' to clear it"
+    )
+    h.output.debug.assert_not_called()
     # Regression: a failing certificate removal must not abort the rest of the cleanup. The whole
     # point of this handler is to delete the nginx config that would otherwise be orphaned, and
     # remove_certificate_by_domain has several ways to blow up here (unregistered domain, or its
@@ -657,6 +670,23 @@ def test_add_https_cleanup_failure_uses_its_own_debug_message(h):
     h.standalone_nginx.remove_config.assert_called_once_with(DOMAIN)
     # one reload for the http config, one for the cleanup
     assert h.nginx_controller.reload.call_count == 2
+
+
+def test_add_https_nginx_cleanup_failure_warns_with_the_leftover_path(h):
+    h.standalone_nginx.create_https_config.side_effect = RuntimeError("https boom")
+    h.standalone_nginx.remove_config.side_effect = OSError("rm boom")
+
+    with pytest.raises(typer.Exit):
+        _add(h)
+
+    h.output.warning.assert_called_once_with(
+        f"Failed to remove leftover nginx config at {h.standalone_nginx.config_path(DOMAIN)}: "
+        "rm boom. A vhost with no certificate can break proxy reloads and bench "
+        f"startup; run 'fmx ssl remove --standalone {DOMAIN}' to clear it"
+    )
+    h.output.debug.assert_not_called()
+    # The certificate is still removed even though the nginx cleanup failed afterwards.
+    h.cert_manager.remove_certificate_by_domain.assert_called_once_with(DOMAIN)
 
 
 def test_add_value_error_reports_the_domain_without_a_cleanup_hint(h):

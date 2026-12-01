@@ -1,9 +1,11 @@
 """Regression guard for nginx-image asset materialization.
 
-`sites/assets/<app>` is a symlink to an absolute *container* path
-(`/workspace/frappe-bench/apps/<app>/.../public`). The nginx image has no
-`apps/`, so a naive copy leaves a dangling symlink and assets 404. The bake must
-remap that container path to the provisioned host tree and copy real files.
+`assets/<app>` (bench root, not `sites/assets`: the app image keeps real asset
+files there and only a symlink at `sites/assets`) is a symlink to an absolute
+*container* path (`/workspace/frappe-bench/apps/<app>/.../public`). The nginx
+image has no `apps/`, so a naive copy leaves a dangling symlink and assets
+404. The bake must remap that container path to the provisioned host tree and
+copy real files.
 """
 
 from pathlib import Path
@@ -18,7 +20,7 @@ def _bench_tree(root: Path) -> Path:
     (public / "dist" / "css").mkdir(parents=True)
     (public / "dist" / "css" / "desk.bundle.css").write_text("body{}")
 
-    assets = fb / "sites" / "assets"
+    assets = fb / "assets"
     assets.mkdir(parents=True)
     (assets / "assets.json").write_text("{}")
     (assets / "css").mkdir()
@@ -30,10 +32,10 @@ def _bench_tree(root: Path) -> Path:
 
 def test_materialize_resolves_container_symlink(tmp_path):
     fb = _bench_tree(tmp_path)
-    dest = tmp_path / "ctx" / "sites" / "assets"
+    dest = tmp_path / "ctx" / "assets"
 
     bm = object.__new__(BakeManager)  # bypass __init__ (no Docker)
-    bm._materialize_assets(fb / "sites" / "assets", fb, dest)
+    bm._materialize_assets(fb / "assets", fb, dest)
 
     built = dest / "frappe" / "dist" / "css" / "desk.bundle.css"
     assert built.is_file()

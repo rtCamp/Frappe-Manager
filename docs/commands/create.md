@@ -26,6 +26,8 @@ $ fmx create BENCH(/SITE) [OPTIONS]
 * `--bench-only`: Create the bench (config, directory, workspace or image, and containers) with no site in it. 'fmx create BENCH/SITE' adds a site afterwards, into the workspace and containers already there. Every Site Option is ignored: there is no site yet for them to describe.  [default: false]
 * `--remove-on-failure`: On failure, skip the removal prompt and remove the bench directory and its containers, interactively or not, instead of asking (interactive) or declining and reporting (non-interactive). The command still exits non-zero either way: this cleans up, it does not turn the failure into success. Says nothing about a schema on an external database (--db-host): that is --drop-provisioned-db's decision, and unanswered it stays declined.  [default: false]
 * `--dry-run`: Print the bench_config.toml this invocation would write, after --config and the flags are merged, and exit without creating anything.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 * `-t, --github-token TEXT`: Token for cloning private app repos.
 * `--python TEXT`: Python version, e.g. '3.11'. Auto-detected by default.
 * `--node TEXT`: Node version, e.g. '20'. Auto-detected by default.

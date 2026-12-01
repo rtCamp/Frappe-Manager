@@ -122,7 +122,9 @@ class BenchSupervisor:
         for i in range(timeout):
             try:
                 status_command = "supervisorctl -c /opt/user/supervisord.conf status all"
-                docker_client_obj.compose.exec(service, status_command, user="frappe", stream=False)
+                docker_client_obj.compose.exec(
+                    service, status_command, user="frappe", stream=False, expected_failure=True
+                )
                 return True
             except DockerException as e:
                 if any("frappe-bench" in s for s in e.output.combined):
@@ -223,6 +225,7 @@ class BenchSupervisor:
                     user="frappe",
                     command=f"test -e {socket_path}",
                     stream=False,
+                    expected_failure=True,
                 )
                 return True
             except DockerException:
@@ -517,8 +520,8 @@ class BenchSupervisor:
             f" --graceful-timeout 30"
             # Two jobs. Lifts gunicorn's 2s default, which forced nginx to rebuild the upstream
             # conn after every >2s idle gap on a quiet bench, and stays LONGER than bench nginx's
-            # upstream keepalive_timeout (60s): nginx must always be the side that closes an idle
-            # kept-alive connection, or it can reuse one gunicorn just closed and serve a 502.
+            # upstream keepalive_timeout (4s now, 60s in nginx images before 1.0.0): nginx must always
+            # be the side that closes an idle kept-alive conn, or it can reuse one gunicorn just closed.
             f" --keep-alive 65"
             # Heartbeat file on tmpfs, not the container's overlay fs: gthread/sync workers touch
             # it every second, and on a busy overlay mount that write can stall long enough for

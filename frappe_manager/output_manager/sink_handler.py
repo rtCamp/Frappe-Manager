@@ -105,9 +105,25 @@ class SinkOutputHandler(OutputHandler):
             self.terminal.info(text, emoji_code=emoji_code, **kwargs)
 
     def display_error(self, text: str, emoji_code: str = ":no_entry:") -> None:
+        self.note_refusal(text)
         self._emit("display_error", text, emoji_code=emoji_code)
         if self.terminal is not None:
             self.terminal.display_error(text, emoji_code=emoji_code)
+
+    def emit_failure(
+        self, text: str, next_commands: list[str], kind: str, subject: str | None = None, path: str | None = None
+    ) -> None:
+        """A failure with everything a reader acts on: the reason, the class, what it was about,
+        where, and what to run.
+
+        The `--json` envelope has carried all of it for a while; the stream carried only the
+        reason, so one failure was actionable as a result and a dead end as a stream. The two
+        differ in shape and timing, never in which facts exist. The terminal is detached in a
+        machine-readable run, which is why there is no second render here.
+        """
+        self._emit(
+            "display_error", text, next=next_commands or None, exception=kind, subject=subject, path=path
+        )
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
         self._emit("error", text, exception=f"{type(exception).__name__}: {exception}")
@@ -201,6 +217,7 @@ class SinkOutputHandler(OutputHandler):
         return self._scope_open
 
     def print_data(self, data: Any, **kwargs) -> None:
+        self.note_result_emitted()
         record = OutputRecord(kind="data", data=data)
         for sink in self.sinks:
             sink.emit(record)
@@ -231,12 +248,19 @@ class SinkOutputHandler(OutputHandler):
         return self.terminal.is_interactive()
 
     def set_json_results(self, enabled: bool = True) -> None:
+        # On THIS handler as well: with `--events json` there is no terminal to hold the flag, and
+        # the verbs that build a payload ask this handler whether anyone wants one.
+        self._json_results = enabled
         if self.terminal is not None:
             self.terminal.set_json_results(enabled)
 
     @property
     def wants_structured_data(self) -> bool:
-        return self.terminal is not None and self.terminal.wants_structured_data
+        """Asked for on THIS handler as well as on the terminal: `--events json` detaches the
+        terminal, so delegating alone answered False for every `fmx --events json CMD --json`, and
+        the verbs that build their payload behind this guard emitted nothing. The stream is a
+        reader of the result too -- it carries it as a `result` event."""
+        return self._json_results or (self.terminal is not None and self.terminal.wants_structured_data)
 
     @contextmanager
     def handoff(self):

@@ -15,6 +15,8 @@ from frappe_manager.migration_manager.migration_helpers import (
     MigrationBench,
     MigrationBenches,
     MigrationServicesManager,
+    consume_bench_was_running,
+    record_bench_was_running,
 )
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
@@ -209,9 +211,27 @@ class MigrationBase(ABC):
                     continue
 
             self.migration_executor.set_bench_data(bench, migration_version=self.version)
+            # Captured before anything below can touch the bench, and across however many retries
+            # this migration takes: a failed attempt downs the bench (below), `fmx migrate` is run
+            # again as a brand-new process, and this marker is the only thing that survives
+            # between the two to tell "stopped because it was always stopped" from "stopped
+            # because the last attempt stopped it".
+            record_bench_was_running(bench.path, bench.running)
+            bench_was_touched = False
             try:
                 self.bench_basic_backup(bench)
+                bench_was_touched = True
                 self.migrate_bench(bench)
+                if consume_bench_was_running(bench.path) and not bench.running:
+                    try:
+                        bench.compose.up(services=[], detach=True, pull="never", stream=False)
+                    except Exception as e:
+                        # Best-effort: the migration itself already succeeded, and failing it over
+                        # a start is worse than reporting one bench that needs a manual `fmx start`.
+                        self.output.warning(
+                            f"{bench.name}: migrated but did not restart ({e}); start it with: "
+                            f"fmx start {bench.name}"
+                        )
             except Exception as e:
                 traceback_str = capture_and_format_exception()
                 self.logger.error(f"{bench.name} [ EXCEPTION TRACEBACK ]:\n {traceback_str}")
@@ -226,18 +246,26 @@ class MigrationBase(ABC):
                 self.undo_bench_migrate(bench)
                 self.logger.info(f"Undo successfull for bench: {bench.name}")
 
-                # stream=False on purpose: with stream=True the returned iterator is lazy, and
-                # discarding it meant this down never actually ran after a failed migration.
-                try:
-                    bench.docker.compose.down(
-                        remove_orphans=True,
-                        volumes=False,
-                        timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS,
-                        stream=False,
-                    )
-                except Exception:
-                    # Never mask the migration error with a cleanup error; but log it.
-                    self.logger.exception(f"{bench.name}: compose down after failed migration also failed")
+                # Only once migrate_bench() was actually reached: that step rewrites compose/
+                # config and may recreate containers mid-way, so a half-applied bench is unsafe
+                # to leave running. basic_backup is read-only (plus an external mariadb/postgres
+                # query) and never touches the bench itself -- downing it for THAT failure (e.g.
+                # the shared db not answering yet right after a restart) left the bench stopped
+                # for no reason. The was-running marker set above is left untouched here (only a
+                # SUCCESSFUL migrate_bench consumes it), so a later successful retry still restarts it.
+                if bench_was_touched:
+                    # stream=False on purpose: with stream=True the returned iterator is lazy, and
+                    # discarding it meant this down never actually ran after a failed migration.
+                    try:
+                        bench.docker.compose.down(
+                            remove_orphans=True,
+                            volumes=False,
+                            timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS,
+                            stream=False,
+                        )
+                    except Exception:
+                        # Never mask the migration error with a cleanup error; but log it.
+                        self.logger.exception(f"{bench.name}: compose down after failed migration also failed")
 
         if main_error:
             raise MigrationExceptionInBench("")

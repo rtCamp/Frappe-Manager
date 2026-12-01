@@ -180,13 +180,23 @@ case_D2() {
     cleanup_bench "$bench"
 
     # ImageShape.binds() (compose_shape.py) drops the workspace bind for CODE -- the image
-    # carries apps/ and env/, so neither exists on the host -- but data_binds() still binds
-    # each site's own directory under workspace/frappe-bench/sites, so the site's data IS
-    # on the host even though the code tree never is.
+    # carries apps/ and env/, so neither exists on the host -- but data_binds() binds the
+    # WHOLE host sites/ directory as one unit (not a per-site bind), so Frappe's own atomic
+    # config writes (temp file + os.replace, e.g. set-config) land on the host like any other
+    # write into a mounted directory.
     local workspace="$HOME/frappe/sites/$bench/workspace/frappe-bench"
     expect_dir "$workspace/sites/${bench}.localhost"
     expect_absent "$workspace/apps"
     expect_absent "$workspace/env"
+
+    # Built assets live outside sites/ in the app image (/workspace/frappe-bench/assets); the
+    # host sites/ only carries the symlink the image itself ships, resolved through the bind.
+    local assets_link="$workspace/sites/assets"
+    [[ -L "$assets_link" ]] || fail "sites/assets is not a symlink on an image bench"
+    [[ "$(readlink "$assets_link")" == "/workspace/frappe-bench/assets" ]] ||
+        fail "sites/assets points at $(readlink "$assets_link"), wanted /workspace/frappe-bench/assets"
+    expect_file "$workspace/sites/apps.txt"
+    expect_file "$workspace/sites/common_site_config.json"
     expect_http "${bench}.localhost" 200
 
     fmx stop "$bench"
@@ -290,7 +300,7 @@ case_D5() {
     expect_out 'WITHOUT draining'
 }
 
-describe D6 "start --reconfigure-* rewrites only its own artefact"
+describe D6 "update --reconfigure-* rewrites only its own artefact"
 case_D6() {
     local bench=e2ed6
 
@@ -310,8 +320,8 @@ case_D6() {
     common_before="$(sha256sum "$common_config")"
     workers_before="$(sha256sum "$workers_compose")"
 
-    fmx start "$bench" --reconfigure-supervisor
-    expect_rc 0 "start --reconfigure-supervisor"
+    fmx update "$bench" --reconfigure-supervisor --yes
+    expect_rc 0 "update --reconfigure-supervisor"
     local sup_after1 common_after1 workers_after1
     sup_after1="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after1="$(sha256sum "$common_config")"
@@ -319,8 +329,8 @@ case_D6() {
     [[ "$common_after1" == "$common_before" ]] || fail "--reconfigure-supervisor touched common_site_config.json"
     [[ "$workers_after1" == "$workers_before" ]] || fail "--reconfigure-supervisor touched docker-compose.workers.yml"
 
-    fmx start "$bench" --reconfigure-common-site-config
-    expect_rc 0 "start --reconfigure-common-site-config"
+    fmx update "$bench" --reconfigure-common-site-config --yes
+    expect_rc 0 "update --reconfigure-common-site-config"
     local sup_after2 common_after2 workers_after2
     sup_after2="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after2="$(sha256sum "$common_config")"
@@ -328,8 +338,8 @@ case_D6() {
     [[ "$sup_after2" == "$sup_after1" ]] || fail "--reconfigure-common-site-config touched the supervisor conf"
     [[ "$workers_after2" == "$workers_after1" ]] || fail "--reconfigure-common-site-config touched docker-compose.workers.yml"
 
-    fmx start "$bench" --reconfigure-workers
-    expect_rc 0 "start --reconfigure-workers"
+    fmx update "$bench" --reconfigure-workers --yes
+    expect_rc 0 "update --reconfigure-workers"
     local sup_after3 common_after3
     sup_after3="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after3="$(sha256sum "$common_config")"
@@ -337,7 +347,7 @@ case_D6() {
     [[ "$common_after3" == "$common_after2" ]] || fail "--reconfigure-workers touched common_site_config.json"
 }
 
-describe D7 "start --sync-dev-packages reinstalls dev packages; --force starts past a dirty state"
+describe D7 "update --sync-dev-packages reinstalls dev packages; restart --recreate replaces the container"
 case_D7() {
     local bench=e2ed7
 
@@ -345,27 +355,27 @@ case_D7() {
     expect_rc 0 "create"
     cleanup_bench "$bench"
 
-    fmx start "$bench" --sync-dev-packages
-    expect_rc 0 "start --sync-dev-packages"
+    fmx update "$bench" --sync-dev-packages --yes
+    expect_rc 0 "update --sync-dev-packages"
     expect_out 'dev packages'
 
     local frappe_container="fm__${bench}__frappe"
-    local id_before id_after id_forced
+    local id_before id_after id_recreated
     id_before="$(docker inspect -f '{{.Id}}' "$frappe_container" 2>/dev/null)"
 
     fmx start "$bench"
-    expect_rc 0 "start (no force)"
+    expect_rc 0 "start (already running, nothing to do)"
     id_after="$(docker inspect -f '{{.Id}}' "$frappe_container" 2>/dev/null)"
-    [[ "$id_after" == "$id_before" ]] || fail "plain start recreated the frappe container without --force"
+    [[ "$id_after" == "$id_before" ]] || fail "plain start recreated the frappe container"
 
-    fmx start "$bench" --force
-    expect_rc 0 "start --force"
-    id_forced="$(docker inspect -f '{{.Id}}' "$frappe_container" 2>/dev/null)"
-    [[ "$id_forced" != "$id_before" ]] || fail "--force did not recreate the frappe container"
+    fmx restart "$bench" --recreate
+    expect_rc 0 "restart --recreate"
+    id_recreated="$(docker inspect -f '{{.Id}}' "$frappe_container" 2>/dev/null)"
+    [[ "$id_recreated" != "$id_before" ]] || fail "--recreate did not recreate the frappe container"
     _c_wait_http "${bench}.localhost" 200
 }
 
-describe D8 "start refuses a bad custom worker before rendering the supervisor template"
+describe D8 "update refuses a bad custom worker before rendering the supervisor template"
 case_D8() {
     local bench=e2ed8
 
@@ -390,7 +400,7 @@ data["workers"] = {"default": {"timeout": 60}}
 with open(path, "w") as fh:
     json.dump(data, fh)
 PYEOF
-    fmx start "$bench" --reconfigure-supervisor
+    fmx update "$bench" --reconfigure-supervisor --yes
     expect_rc 1 "reserved custom worker queue name"
     expect_out 'reserved'
 
@@ -406,11 +416,11 @@ data["workers"] = {"bad name!": {"timeout": 60}}
 with open(path, "w") as fh:
     json.dump(data, fh)
 PYEOF
-    fmx start "$bench" --reconfigure-supervisor
+    fmx update "$bench" --reconfigure-supervisor --yes
     expect_rc 1 "invalid custom worker queue name"
     expect_out 'invalid'
 
     printf '%s' "$original" >"$common_config"
-    fmx start "$bench" --reconfigure-supervisor
+    fmx update "$bench" --reconfigure-supervisor --yes
     expect_rc 0 "restored common_site_config.json starts clean"
 }

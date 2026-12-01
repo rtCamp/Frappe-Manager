@@ -10,19 +10,19 @@ $ fmx auth COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx auth enable`](#fmx-auth-enable) | Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both. |
+| [`fmx auth enable`](#fmx-auth-enable) | Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both. Basic auth sends credentials base64-encoded over plain HTTP, not encrypted, so a surface with no TLS certificate is refused unless --insecure is passed -- every bench a plain 'fmx create' makes serves a '.localhost' hostname with no certificate, so a default dev bench hits this refusal. |
 | [`fmx auth disable`](#fmx-auth-disable) | Stop a surface asking for a password, keeping the credentials for later. |
 | [`fmx auth status`](#fmx-auth-status) | Report which surfaces are protected, with the credentials and allow lists while a surface is protected. |
 
 ## `fmx auth enable`
 
-Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both.
+Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both. Basic auth sends credentials base64-encoded over plain HTTP, not encrypted, so a surface with no TLS certificate is refused unless --insecure is passed -- every bench a plain 'fmx create' makes serves a '.localhost' hostname with no certificate, so a default dev bench hits this refusal.
 
 --web and --tools select which surfaces this acts on, and naming one says nothing about the other: 'fmx auth enable BENCH --web' leaves the admin tools exactly as they were. Naming neither acts on both. Credentials and allow lists are kept when a surface goes off, so re-enabling asks for nothing.
 
 BENCH/SITE protects the web surface of one site, with credentials of its own, and leaves the bench's other sites serving as before. A site with no auth of its own follows the bench, so 'fmx auth enable BENCH' still covers every site. --tools takes no site part: one Adminer and one Mailpit serve the whole bench, on every hostname it has.
 
-Basic auth sends credentials base64-encoded, not encrypted, so on a bench without TLS they are effectively cleartext: protecting the web surface there needs --insecure. The certificate checked is the one for the hostname you named.
+The certificate checked is the one for the hostname you named.
 
 **Usage**:
 

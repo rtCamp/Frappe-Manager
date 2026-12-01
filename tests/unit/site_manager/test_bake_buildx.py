@@ -166,7 +166,7 @@ class TestNginxCompanionBuild:
         assert argv[argv.index("-t") + 1] == nginx_tag
 
     def test_the_staged_context_has_an_empty_assets_dir_so_the_copy_resolves(self, tmp_path):
-        """The Dockerfile's `app-assets` stage does `COPY sites/assets ...`: docker refuses
+        """The Dockerfile's `app-assets` stage does `COPY assets ...`: docker refuses
         that build if the source path does not exist at all, so an empty dir has to be
         staged even when the bench built nothing (staging is cleaned up in a `finally`
         right after the build call, so it must be inspected from inside the mocked call)."""
@@ -175,7 +175,7 @@ class TestNginxCompanionBuild:
         seen = {}
 
         def _capture(cmd, **kwargs):
-            assets_dir = Path(cmd[-1]) / "sites" / "assets"
+            assets_dir = Path(cmd[-1]) / "assets"
             seen["is_dir"] = assets_dir.is_dir()
             seen["contents"] = sorted(p.name for p in assets_dir.iterdir()) if assets_dir.is_dir() else None
 
@@ -190,13 +190,13 @@ class TestNginxCompanionBuild:
         """Regression guard: the always-build change must not skip materialization when
         assets DO exist."""
         frappe_bench_dir = tmp_path / "workspace" / "frappe-bench"
-        assets = frappe_bench_dir / "sites" / "assets"
+        assets = frappe_bench_dir / "assets"
         assets.mkdir(parents=True)
         (assets / "assets.json").write_text("{}")
         seen = {}
 
         def _capture(cmd, **kwargs):
-            assets_dir = Path(cmd[-1]) / "sites" / "assets"
+            assets_dir = Path(cmd[-1]) / "assets"
             seen["assets_json"] = (assets_dir / "assets.json").read_text()
 
         mgr = self._mgr()

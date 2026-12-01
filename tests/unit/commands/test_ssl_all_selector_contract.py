@@ -431,6 +431,33 @@ def test_renew_of_one_bench_stays_on_that_bench(renewing):
     assert _renewed(renewing) == [BENCH]
 
 
+def test_renew_of_one_bench_reports_failure_when_the_link_fails(renewing):
+    """A certificate that renewed but could not be relinked must not look like success: the
+    command exits 1 instead of claiming the bench renewed clean."""
+    renewing.benches[BENCH].ssl.renew_all_certificates.return_value = False
+
+    with pytest.raises(typer.Exit) as exc:
+        renew(renewing.ctx, address=BENCH, standalone=False, test_ca=False, force=False)
+
+    assert exc.value.exit_code == 1
+
+
+def test_renew_of_one_domain_reports_failure_when_the_link_fails(renewing):
+    """A single-domain renewal that could not relink the certificate must exit 1 and must not
+    also print its own success line on top of the manager's own warning."""
+    renewing.address("shop.example.com")
+    bench = renewing.benches[BENCH]
+    bench.certificate_manager.certificates = [SimpleNamespace(domain="shop.example.com")]
+    bench.ssl.renew_certificate.return_value = False
+
+    with pytest.raises(typer.Exit) as exc:
+        renew(renewing.ctx, address=BENCH, standalone=False, test_ca=False, force=False)
+
+    assert exc.value.exit_code == 1
+    bench.ssl.renew_certificate.assert_called_once_with("shop.example.com", test_ca=False, force=False)
+    assert not renewing.output.effect.called
+
+
 def test_a_certificate_not_due_is_reported_and_the_next_bench_still_runs(renewing):
     not_due = SSLCertificateNotDueForRenewalError("beta.localhost", datetime.now(UTC) + timedelta(days=30))
     renewing.benches["beta.localhost"].ssl.renew_all_certificates.side_effect = not_due

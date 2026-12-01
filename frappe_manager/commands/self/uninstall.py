@@ -32,6 +32,8 @@ def _print_plan(output, plan: TeardownPlan, *, keep_backups: bool, keep_images: 
         output.print(f"Networks : {len(plan.networks)}", emoji_code="")
         for name in plan.networks:
             output.print(f"network rm  {name}", emoji_code="", prefix="  ")
+    for name, benches in plan.networks_in_use:
+        output.print(f"Kept     : {name}  (bench(es) still on it: {', '.join(benches)})", emoji_code="")
     if plan.volumes:
         output.print(f"Volumes  : {len(plan.volumes)}  (data inside them is gone for good)", emoji_code="")
         for name in plan.volumes:
@@ -188,6 +190,8 @@ def uninstall(
     - trust     fmx's dev root CA, in the OS and browser trust stores
 
     So 'host' is fmx's own files (fm_config.toml, logs, locks, backups) plus the cache directory outside ~/frappe that a hand-rolled cleanup always misses, and its images, which belong to the machine rather than to any one bench. And 'trust' is the tier that outlives 'rm -rf ~/frappe': a root CA whose private key sat in a deleted directory stays trusted by your browser forever. That tier is also why this command needs neither docker nor a config fmx can still parse.
+
+    'services' removes the shared frontend/backend networks too, but only once nothing is still plugged into them: a bench not also being torn down in the same run keeps its containers on them, so the plan lists those networks as kept and names the bench. Run '--only benches' first (or '--only benches --only services' together) to take the networks down with it.
 
     Plan-first: every object in scope is listed with its size before anything happens, then one typed confirmation covers all of it, and --dry-run stops after the plan. Everything fmx made is included by default, its images with it; --keep-images and --keep-backups opt back out. The image set is read from fmx's own compose templates and from the containers being removed, not guessed from a name, so mariadb, redis, nginx-proxy, mailpit, adminer and postgres go too -- except any image some other container on this host still runs, which is kept and named in the plan.
 

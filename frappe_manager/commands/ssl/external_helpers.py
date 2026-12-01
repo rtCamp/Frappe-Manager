@@ -246,7 +246,11 @@ def _add_external_certificate(
                 nginx_controller.reload()
                 output.effect("Cleaned up nginx configuration", emoji_code=":white_check_mark:")
             except Exception as cleanup_error:
-                output.debug(f"Failed to clean up nginx config: {cleanup_error}")
+                output.warning(
+                    f"Failed to remove leftover nginx config at {standalone_nginx.config_path(domain)}: "
+                    f"{cleanup_error}. A vhost with no certificate can break proxy reloads and bench "
+                    f"startup; run 'fmx ssl remove --standalone {domain}' to clear it"
+                )
             raise cert_error
 
         # Steps 4 and 5 mutate the SHARED nginx-proxy conf.d, so they are test-CA-rehearsal guarded the
@@ -269,13 +273,20 @@ def _add_external_certificate(
                 try:
                     cert_manager.remove_certificate_by_domain(domain)
                 except Exception as cert_cleanup_error:
-                    output.debug(f"Failed to clean up after HTTPS config failure: {cert_cleanup_error}")
+                    output.warning(
+                        f"Failed to remove leftover certificate for {domain} from {storage_config.certs_dir}: "
+                        f"{cert_cleanup_error}. Run 'fmx ssl remove --standalone {domain}' to clear it"
+                    )
                 try:
                     standalone_nginx.remove_config(domain)
                     nginx_controller.reload()
                     output.effect("Cleaned up nginx configuration and certificate", emoji_code=":white_check_mark:")
                 except Exception as cleanup_error:
-                    output.debug(f"Failed to clean up after HTTPS config failure: {cleanup_error}")
+                    output.warning(
+                        f"Failed to remove leftover nginx config at {standalone_nginx.config_path(domain)}: "
+                        f"{cleanup_error}. A vhost with no certificate can break proxy reloads and bench "
+                        f"startup; run 'fmx ssl remove --standalone {domain}' to clear it"
+                    )
                 raise post_cert_error
         else:
             # A test-CA rehearsal persists nothing, so the temporary ACME-challenge vhost from step 1 must
