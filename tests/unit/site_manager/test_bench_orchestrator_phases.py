@@ -2042,15 +2042,16 @@ def test_phase_five_preserves_a_stray_key_inside_schema_state_across_the_stamp(t
     assert reloaded.schema_state.last_migration_date != "2020-01-01T00:00:00"
 
 
-def test_phase_six_installs_the_apps_then_migrates(tmp_path):
+def test_phase_six_installs_the_apps_and_never_runs_a_migrate(tmp_path):
+    """Redundant on a fresh site: `install-app` already applies every patch, fixture and
+    after_install hook for the app it just installed, so create no longer replays them through
+    `bench migrate` (see `_phase6_install_apps`'s docstring)."""
     harness = _Harness(_config(tmp_path), tmp_path)
 
-    harness.reraising_orchestrator(real=("_phase6_install_apps", "_run_bench_migrate")).create_bench()
+    harness.reraising_orchestrator(real=("_phase6_install_apps",)).create_bench()
 
-    assert harness.events.only("install_apps_to_site", "container_run") == [
-        "install_apps_to_site",
-        f"container_run(bench --site {SITE} migrate)",
-    ]
+    assert harness.events.only("install_apps_to_site", "container_run") == ["install_apps_to_site"]
+    assert harness.bench.app_manager._container_run.called is False
 
 
 def test_a_failed_app_install_reports_guidance_offers_removal_and_fails(tmp_path):
@@ -2069,62 +2070,6 @@ def test_a_failed_app_install_reports_guidance_offers_removal_and_fails(tmp_path
     assert "dependency conflict" in warned
     assert harness.events.only("remove_bench") == ["remove_bench"]
     orchestrator._handle_creation_failure.assert_not_called()
-
-
-def test_a_failing_migrate_fails_the_create(tmp_path):
-    """The apps ARE installed but the schema is not migrated, so the site does not work. This used
-    to print "Database migrations completed" and exit 0 regardless, handing the operator a bench
-    that looked ready. The warning still names the command to re-run."""
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager._container_run.side_effect = RuntimeError("migrate exploded")
-    orchestrator = harness.orchestrator(real=("_phase6_install_apps", "_run_bench_migrate"))
-
-    with pytest.raises(BenchException):
-        orchestrator.create_bench()
-
-    warned = " ".join(str(call) for call in harness.output.warning.call_args_list)
-    assert "Database migration failed" in warned
-    assert "migrate" in warned
-    printed = " ".join(str(call) for call in harness.output.print.call_args_list)
-    assert "Database migrations completed" not in printed
-
-
-def test_the_migrate_remedy_addresses_the_site_instead_of_naming_it_twice(tmp_path):
-    """This remedy line used the same expression twice in one string, once as the `fm shell`
-    address (the BENCH) and once as the `--site` argument (the SITE), which is the canonical
-    example of the two identities being conflated. Once a bench named `shop` serves
-    `shop.localhost` the old form told the operator to migrate a site that does not exist.
-
-    The address form says both at once, and `fm shell BENCH/SITE` exports FRAPPE_SITE so the bare
-    `bench` command inside targets that site with no second name to keep in step. Nothing asserted
-    this message before, so the old form could be reintroduced silently.
-    """
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager._container_run.side_effect = RuntimeError("migrate exploded")
-    orchestrator = harness.orchestrator(real=("_phase6_install_apps", "_run_bench_migrate"))
-
-    with pytest.raises(BenchException):
-        orchestrator.create_bench()
-
-    warned = " ".join(str(call) for call in harness.output.warning.call_args_list)
-    assert f"fmx shell {SITE}/{SITE} -- bench migrate" in warned
-    # The `--site` flag is what needed a second copy of the name kept in step with the first.
-    assert "--site" not in warned
-
-
-def test_the_migrate_command_is_built_from_the_benchs_own_cli_prefix(tmp_path):
-    harness = _Harness(_config(tmp_path), tmp_path)
-    harness.bench.app_manager.bench_cli_cmd = ["/workspace/frappe-bench/env/bin/bench"]
-
-    harness.orchestrator()._run_bench_migrate()
-
-    assert harness.events.only("container_run") == [
-        f"container_run(/workspace/frappe-bench/env/bin/bench --site {SITE} migrate)"
-    ]
-    assert isinstance(
-        harness.bench.app_manager._container_run.call_args.kwargs["on_failure"](),
-        BenchOperationException,
-    )
 
 
 # --------------------------------------------------------------------------- failure handling

@@ -184,8 +184,9 @@ class BenchOrchestrator:
             - Verify infrastructure
 
         Phase 6: Install Apps
-            - Install all apps to site
-            - Run bench migrate
+            - Install all apps to site (fresh site: `install-app` already applies every patch,
+              fixture, customization and after_install hook a `migrate` would -- see
+              `_phase6_install_apps`)
             - Graceful failure (bench remains functional if app installation fails)
 
         Args:
@@ -1191,8 +1192,8 @@ class BenchOrchestrator:
     def _skip_phase6_for_attach(self) -> bool:
         """Phase 6 does not run on attach.
 
-        `_phase6_install_apps` and the `_run_bench_migrate` it calls both write to the database,
-        which is the one thing attach promises not to do, so neither is called. Returns True in
+        `_phase6_install_apps` writes to the database (`bench install-app`, one call per app),
+        which is the one thing attach promises not to do, so it is never called. Returns True in
         place of phase 6's success flag: nothing ran, so nothing failed, and the bench is
         complete. Supervisor, the nginx site map and the workers are unaffected.
         """
@@ -1358,7 +1359,22 @@ class BenchOrchestrator:
         self.logger.info(f"{bench.name}: bench infrastructure verified and ready")
 
     def _phase6_install_apps(self) -> bool:
-        """Phase 6: Install apps to site with graceful failure handling
+        """Phase 6: Install apps to site with graceful failure handling.
+
+        No `bench migrate` after the loop: on a fresh site `install-app` already applies every
+        patch for that app (Frappe stamps a freshly installed app's patches as already-run
+        instead of replaying them), syncs its doctypes/fixtures/customizations/dashboards/jobs,
+        and runs its `after_install` hook. `migrate`'s extra work past that -- `before_migrate`/
+        `after_migrate` hooks, the search-index rebuild, `touched_tables.json` -- is written for
+        an UPGRADE, where those hooks check for stale state that a brand-new site never has,
+        so it is a same-result rerun here, not a second correctness step. Measured: dropping it
+        leaves `list-apps`, `tabPatch Log`/`tabDocType`/`tabDefaultValue`/
+        `tabInstalled Application` row counts and login identical between a create that ran it
+        and one that didn't, on both Frappe v15 and v16. The one real difference on v15 --
+        `sites/<site>/indexes/web_routes` does not exist until something builds it -- is not a
+        gap either: `frappe.website.website_generator.WebsiteGenerator.on_change` queues an
+        incremental index update on every save of a published page, unconditionally, so the first
+        web page an operator publishes builds the index without ever running `migrate`.
 
         Returns:
             True if apps installed successfully, False if failed
@@ -1369,13 +1385,6 @@ class BenchOrchestrator:
 
         try:
             bench.app_manager.install_apps_to_site()
-
-            self.output.change_head("Running bench migrate")
-            if not self._run_bench_migrate():
-                # The site schema is unmigrated, so the bench is not usable. Printing
-                # "Database migrations completed" and returning True here reported a
-                # successful create and exited 0 on an unmigrated schema.
-                return False
         except Exception as e:
             from frappe_manager import CLI_DIR
             from frappe_manager.utils.helpers import capture_and_format_exception
@@ -1406,37 +1415,7 @@ class BenchOrchestrator:
             )
             return False
         else:
-            self.output.info("Database migrations completed")
-            return True
-
-    def _run_bench_migrate(self) -> bool:
-        """Run bench migrate after app installation.
-
-        Returns True when the migration ran, False when it failed, so the caller can fail the
-        phase instead of announcing migrations that never completed.
-        """
-        bench = self.bench
-
-        migrate_cmd = " ".join(bench.app_manager.bench_cli_cmd + ["--site", bench.site_name, "migrate"])
-
-        try:
-            bench.app_manager._container_run(
-                migrate_cmd,
-                on_failure=lambda: BenchOperationException(bench.name, "bench migrate failed"),
-            )
-        except Exception as e:
-            self.logger.warning(f"{bench.name}: bench migrate failed: {e}")
-            self.output.stop()
-            self.output.warning(
-                "⚠️  Database migration failed. The site schema is NOT migrated. You may need to run:\n"
-                # This line used the same expression twice, once as the `fm shell` address (the
-                # BENCH) and once as the `--site` argument (the SITE). The address form says both
-                # at once, and `fm shell BENCH/SITE` exports FRAPPE_SITE so the bare `bench`
-                # command inside targets that site with no second name to keep in step.
-                f"  fmx shell {bench.name}/{bench.site_name} -- bench migrate",
-            )
-            return False
-        else:
+            self.output.info("Apps installed")
             return True
 
     def _report_bench_only_created(self) -> None:
