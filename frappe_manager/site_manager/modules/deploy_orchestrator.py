@@ -101,18 +101,14 @@ SUPERVISORD_CONF = "/opt/user/supervisord.conf"
 # Literal, not bench-derived: BenchSupervisor.generate_supervisor_config renders `bench_name`
 # as the fixed string "frappe-bench" regardless of this fm bench's own name.
 PROD_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-web"
-# templates/supervisor.conf.tmpl wraps the web program in `[group:{bench_name}-web]`, so
-# supervisorctl only resolves it as `group:program` -- the bare program name raises "no such
-# process" and `restart`/`signal` becomes a silent no-op (B33's alok E6 failure: the dev reload
-# below hit the equivalent dev bug, the write never reached the running worker, and the 30s poll
-# below timed out seeing the OLD config's 200s instead of the maintenance page).
-PROD_WEB_SUPERVISOR_GROUP = "frappe-bench-web"
+# Bare, unlike dev: BenchSupervisor._write_split_configs drops every `[group:...]` section from
+# the template before the files reach the container, so supervisorctl knows this program by its
+# own name and `group:program` answers "no such process" (measured on alok).
 # Docker/frappe/frappe-dev.conf: autorestart=false, so HUP (werkzeug's default disposition is to
 # die) would leave it dead rather than reloaded -- a plain restart is the only safe reload here.
 DEV_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-dev"
-# Same frappe-dev.conf: `[group:frappe-bench-dev]` wraps both the dev server and the watch
-# program under a group name distinct from either, so this needs the same `group:program`
-# qualification as prod.
+# frappe-dev.conf is copied into the image whole, `[group:frappe-bench-dev]` included, so here
+# supervisorctl only resolves `group:program`; the bare name answers "no such process".
 DEV_WEB_SUPERVISOR_GROUP = "frappe-bench-dev"
 # Marks "no prior value" distinctly from a real `allow_reads_during_maintenance` of None/False,
 # so clearing maintenance can tell "operator never set this key" from "operator set it to None".
@@ -532,10 +528,9 @@ class DeployOrchestrator:
         reload never landing, so that failure is named in its error instead of swallowed into an
         identical-looking timeout.
 
-        Both programs live inside a supervisor `[group:...]` whose name differs from the
-        program's own, so supervisorctl needs the full `group:program` spec -- the bare program
-        name resolves to "no such process", `supervisorctl` exits non-zero, and the write never
-        reaches the running worker (B33's alok E6 abort).
+        Dev's program sits inside a supervisor group, prod's does not (fmx strips groups when it
+        writes the prod configs), so the two are addressed differently; a wrong name makes
+        `supervisorctl` exit non-zero and the write never reaches the running worker.
         """
         if self.config.environment_type == FMBenchEnvType.dev:
             command = (
@@ -543,10 +538,7 @@ class DeployOrchestrator:
                 f"{DEV_WEB_SUPERVISOR_GROUP}:{DEV_WEB_SUPERVISOR_PROGRAM}"
             )
         else:
-            command = (
-                f"supervisorctl -c {SUPERVISORD_CONF} signal HUP "
-                f"{PROD_WEB_SUPERVISOR_GROUP}:{PROD_WEB_SUPERVISOR_PROGRAM}"
-            )
+            command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
         try:
             self._exec_frappe(command)
         except Exception as e:
