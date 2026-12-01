@@ -138,7 +138,7 @@ The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only
 
 **An image without fmx cannot be drained.** The drain runs inside the frappe container, so an image predating fmx has nothing to run: fmx warns and restarts undrained instead of reporting a phantom timeout. `fmx self update-images` installs an image that can drain.
 
-**Where docker fits.** These paths restart processes inside running containers. `fmx restart mybench --recreate` is the one that replaces the containers themselves, rather than restarting the process in place, which is the only way a new image pulled under the same tag, or a compose/env change, actually takes effect. It drains first, same as a plain restart and subject to the same table above, unless combined with `--force`; docker's own stop timeout then applies to everything inside the old container (100 seconds, or 0 with `--force`) before SIGKILL.
+**Where docker fits.** These paths restart processes inside running containers. `fmx restart mybench --recreate` is the one that replaces the containers themselves, rather than restarting the process in place, which is the only way a new image pulled under the same tag, or a compose/env change, actually takes effect. Before recreating, it re-pins the workers to the image recorded as deployed, the same guard `fmx start` and `fmx update` already apply whenever they bring up an existing workers compose, so a stale pin (left behind by, say, a failed rolling switch) cannot survive a `--recreate` and leave the workers on a different image than the web tier. It drains first, same as a plain restart and subject to the same table above, unless combined with `--force`; docker's own stop timeout then applies to everything inside the old container (100 seconds, or 0 with `--force`) before SIGKILL.
 
 **Interrupted jobs are visible.** A job killed by `--no-drain`/`--force` lands in RQ's failed-job registry; `fmx shell mybench -c "fmx rq status"` reports the failed count per queue.
 
@@ -157,7 +157,7 @@ The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only
 
 ## Pausing workers
 
-`fmx jobs pause BENCH` suspends RQ from the host, with no shell needed: it waits for in-flight jobs the same way `fmx restart` does (`--no-drain` skips the wait), then records the pause on the bench so it survives `fmx stop`/`fmx start` and shows up in `fmx info` as `jobs  paused by you, <date>` instead of being reported as a leftover. Nothing new starts until `fmx jobs resume BENCH` runs, which refuses on a bench with a parked switch (its own hold takes precedence, so finish, roll back or dismiss the switch first).
+`fmx jobs pause BENCH` suspends RQ from the host, with no shell needed: it waits for in-flight jobs the same way `fmx restart` does (`--no-drain` skips the wait), then records the pause on the bench so it survives `fmx stop`/`fmx start` and shows up in `fmx info` as `jobs  paused by you, <date>` instead of being reported as a leftover. Nothing new starts until `fmx jobs resume BENCH` runs, which refuses on a bench with a parked switch (its own hold takes precedence, so finish, roll back or dismiss the switch first). If jobs turn out to already be running when you call it (Redis was never actually suspended, or recovered on its own, while the record still says paused), `fmx jobs resume` clears that stale record and says so, rather than answering "not paused" and leaving `fmx info` reporting "paused by you" with nothing able to clear it.
 
 ```bash
 fmx jobs pause mybench
