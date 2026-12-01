@@ -44,6 +44,43 @@ READERS = frozenset(
     }
 )
 
+# Rules an agent cannot learn from any single command's schema, because they live ABOVE the
+# command: the address grammar, the shared nouns, and the conventions a flag or exit code only
+# means something once you already know it from elsewhere. Read once per session, not once per
+# command, so this stays under 1.5 KB rather than growing with the catalogue. Shapes and their
+# command counts are measured by tests against the live app, so a renamed metavar or an
+# abandoned flag fails `docslint.py` rather than going stale here.
+CONCEPTS: dict[str, Any] = {
+    "addresses": {
+        "BENCH": "one bench, by name (17 commands)",
+        "BENCH(/SITE)": "bare bench = primary site; BENCH/SITE = one site (12 commands)",
+        "BENCH(/DOMAIN)": "bare bench = primary site; BENCH/DOMAIN = one hostname (4 commands)",
+        "BENCH(/SITE|all)": "BENCH/SITE = one site; BENCH/all = every site (3 commands)",
+        "BENCH|all": "a bench, or 'all' for every bench fmx manages (2 commands)",
+        "APP:REF...": "appname:ref or org/repo:ref[#subdir], repeatable",
+        "DOMAIN...": "alias domains, repeatable",
+        "note": "'all' is an address value, never a flag",
+    },
+    "nouns": (
+        "A bench is a container stack serving sites; each site answers on a primary domain plus "
+        "alias domains. mariadb and the proxy are services shared by every bench on the host. "
+        "Runtime is 'mount' (editable) or 'image' (baked; changed with `fmx switch`)."
+    ),
+    "flag_conventions": [
+        "--yes/-y answers a confirmation prompt; never expands what a command does",
+        "a decision that changes behaviour gets its own named flag, never --yes alone",
+        "--force selects a stronger action; never skips a question",
+        "--dry-run prints the plan, changes nothing: exit 0, never prompts",
+        "exit answers 'did the thing happen', not 'did anything go wrong'",
+    ],
+    "exit_codes": {"0": "done", "1": "fmx tried and could not", "2": "the command line was wrong"},
+    "home": "~/frappe, moved with FRAPPE_MANAGER_HOME; fmx's log is logs/fm.log under it; no command renders it",
+    "channels": {
+        "--events json": "the run, as it happens: one JSON line per event",
+        "command --json": "the answer: one document on clean stdout",
+    },
+}
+
 
 def _changes(name: str) -> bool:
     """Whether running it alters the host. A reader is safe to call speculatively; a verb is not,
@@ -185,8 +222,13 @@ def catalog(group: Command, path: list[str]) -> dict[str, Any] | None:
         # The ROOT's own options travel with the index: they are declared on no command, so an
         # agent reading only this had no way to learn `--events`, `--log-level` or `-v` and went
         # back to the rendered help page to find them -- the one thing the catalogue exists to
-        # stop.
-        return {"commands": index(group), "global_options": _input_schema(group)["properties"]}
+        # stop. `concepts` is the same idea one level up: rules above any single command that no
+        # command's own schema states.
+        return {
+            "commands": index(group),
+            "global_options": _input_schema(group)["properties"],
+            "concepts": CONCEPTS,
+        }
     target = resolve(group, path)
     if target is None:
         return None

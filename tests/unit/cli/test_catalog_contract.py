@@ -76,6 +76,25 @@ class TestTheIndex:
         assert found["global_options"]["events"]["flag"] == "--events"
         assert "log-level" in found["global_options"]
 
+    def test_the_index_carries_concepts_the_rules_above_any_single_command(self):
+        """The address grammar and the exit codes live above any one command's schema, so no
+        entry states them; an agent that never reads one would misuse `BENCH/all` or mistake a
+        declined confirmation (exit 1) for a bad command line (exit 2)."""
+        from frappe_manager.commands import app
+
+        found = catalog(typer.main.get_command(app), [])
+        concepts = found["concepts"]
+
+        for shape in ("BENCH", "BENCH(/SITE)", "BENCH(/DOMAIN)", "BENCH(/SITE|all)", "BENCH|all"):
+            assert shape in concepts["addresses"]
+        assert "APP:REF..." in concepts["addresses"]
+        assert "DOMAIN..." in concepts["addresses"]
+        assert concepts["exit_codes"] == {
+            "0": "done",
+            "1": "fmx tried and could not",
+            "2": "the command line was wrong",
+        }
+
     def test_the_summary_comes_from_the_commands_own_docstring(self):
         """A caller pays for the index by the token; the rest is in the entry."""
         rows = {row["name"]: row for row in index(_cli(_probe_app()))}
