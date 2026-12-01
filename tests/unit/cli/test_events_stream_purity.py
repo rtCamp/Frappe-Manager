@@ -176,6 +176,20 @@ class TestTheErrorEvent:
         assert main_module._emit_json_error(RuntimeError("boom"), handler) is False
         assert capsys.readouterr().out == ""
 
+    def test_a_refusal_does_not_print_an_envelope_into_the_stream_either(self, monkeypatch, stream, capsys):
+        """`display_error` plus a bare exit takes its own path; the refusal is already an event."""
+        monkeypatch.setattr("sys.argv", ["fmx", "--events", "json", "domain", "remove", "bad", "--json"])
+        handler = SinkOutputHandler(terminal=None, sinks=[EventSink(stream)])
+        handler.set_json_results()
+        monkeypatch.setattr(main_module, "get_global_output_handler", lambda: handler)
+        handler.display_error("mybench/nosuch is not a domain on this bench")
+
+        main_module._emit_refusal_envelope(1)
+
+        assert capsys.readouterr().out == ""
+        for line in stream.getvalue().splitlines():
+            json.loads(line)
+
     def test_fms_own_failure_carries_its_recovery_onto_the_stream(self, monkeypatch, stream):
         """It carried only the reason, so one failure was actionable as a `--json` result and a
         dead end as an event -- the reader `--events json` exists for."""
