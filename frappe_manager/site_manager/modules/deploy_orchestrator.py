@@ -172,6 +172,18 @@ class DrainQueueUnreachable(DeployError):
     """
 
 
+class BackgroundTierSwapError(DeployError):
+    """Raised when socketio or schedule fails to come up on the new image during a
+    rolling swap, after the web tier already committed to it.
+
+    Its own subclass so the caller can tell it apart from a generic swap failure: by this
+    point `_rolling_swap`'s own web-tier abort/finish-forward has already run and will not
+    run again, so the bench needs the SAME recovery a failed health check uses (rollback or
+    park) rather than the generic swap handler's maintenance-only unwind, which would leave
+    these two services simply absent.
+    """
+
+
 def _exec_error_text(exc: Exception) -> str:
     """The one useful line out of a failed container exec.
 
@@ -750,14 +762,23 @@ class DeployOrchestrator:
         code = getattr(self, "_last_health_answer", None)
         return f"HTTP {code}" if code else "no answer"
 
-    def _ensure_nginx(self) -> None:
+    def _ensure_nginx(self) -> bool:
         """(Re)start nginx once frappe is up. nginx aborts with ``[emerg] host
         not found in upstream "frappe:80"`` if it wins the startup race, so this
-        re-runs ``up`` for nginx after the frappe upstream resolves."""
-        with contextlib.suppress(Exception):
+        re-runs ``up`` for nginx after the frappe upstream resolves.
+
+        Returns whether it started: swallowing this entirely used to let a recreate-swap
+        print "New containers are healthy" with nginx dead and nothing serving the site.
+        """
+        try:
             self.docker.compose.up(services=["nginx"], detach=True, pull="never", stream=False)
-            self.output.effect("Started nginx")
+        except Exception as e:
+            self.output.warning(f"Could not start nginx for {self.config.name}: {e}; the site is not being served")
+            time.sleep(3)
+            return False
+        self.output.effect("Started nginx")
         time.sleep(3)
+        return True
 
 
     def _raw_compose(self, *args: str):
@@ -1133,8 +1154,10 @@ class DeployOrchestrator:
         # A replica that crashed on start in an earlier attempt is still on disk, stopped; `--no-recreate`
         # would start that same dead container as the "new" replica on every retry. `rm` only takes stopped ones.
         for svc in web:
-            with contextlib.suppress(DockerException):
+            try:
                 self._raw_compose("rm", "-f", svc)
+            except DockerException as e:
+                self.output.warning(f"Could not clear stopped {svc} replicas: {e}")
         old_ids = {svc: self._compose_ps_ids(svc) for svc in web}
 
         # Steps 1-3 run while the OLD replicas are still serving: any failure (unhealthy new
@@ -1274,9 +1297,17 @@ class DeployOrchestrator:
             raise
 
         # Bring the non-web code tiers (socketio, schedule) + workers to the new image. These are
-        # out of the /api HTTP path, so a brief socketio reconnect is acceptable.
-        with contextlib.suppress(Exception):
-            self._raw_compose("up", "-d", "--pull", "never", "socketio", "schedule")
+        # out of the /api HTTP path, so a brief socketio reconnect is acceptable -- but failing to
+        # come up at all must not vanish: swallowing this (measured on alok) left both containers
+        # ABSENT after a name conflict, nothing short of the site's own 502s to notice. One compose
+        # call per service, not combined, so a conflict on one cannot also corrupt the other's
+        # recreate (both came back half-created under docker's own mangled names when they shared
+        # one call); the raised error names which service it was.
+        for svc in ("socketio", "schedule"):
+            try:
+                self._raw_compose("up", "-d", "--pull", "never", svc)
+            except Exception as e:
+                raise BackgroundTierSwapError(f"{svc} failed to come up on {new_image}: {e}") from e
         self._up_workers()
 
     def _worker_services(self):
@@ -1912,8 +1943,10 @@ class DeployOrchestrator:
         collected: list[str] = []
 
         def _persist() -> None:
-            with contextlib.suppress(OSError):
+            try:
                 self._migrate_log_host.write_text("\n".join(ln.rstrip("\n") for ln in collected))
+            except OSError as e:
+                self.output.warning(f"Could not write migrate log to {self._migrate_log_host}: {e}")
 
         custom = self.switch_config.migrate_command
         runs = [(None, custom)] if custom else [(site, f"--site {site} migrate") for site in self.sites]
@@ -2663,6 +2696,42 @@ class DeployOrchestrator:
                 self.output.change_head("Swapping to new image (recreate)")
                 self.docker.compose.up(services=[], detach=True, pull="never", stream=False)
                 self._up_workers()
+        except BackgroundTierSwapError as exc:
+            # The web tier already committed to new_image by the time this can ever raise --
+            # `_rolling_swap`'s own web-tier abort/finish-forward ran (or did not need to) before
+            # this step. Dropping only the maintenance page here (the generic handler below) would
+            # leave socketio/schedule simply absent, so route through the SAME two outcomes a
+            # failed health check uses further down: park if a migrate is mid-flight, else roll
+            # back to old_image (or halt, if rollback is unavailable/disabled) so the bench never
+            # lacks these services.
+            if self._schema_moved():
+                self._deploy_outcome = "halted"
+                raise self._unfinished_switch_error(exc) from exc
+            if self.switch_config.rollback_image and old_image:
+                self.output.warning(f"{exc}; rolling back to previous image.")
+                self._deploy_outcome = "halted"
+                self.rollback(
+                    old_image, old_nginx_image, restore_db_dumps=db_dumps if self.switch_config.rollback_db else None
+                )
+                self._deploy_outcome = "rolled_back"
+                self._rollback_reason = "background_tier_failed"
+                raise DeployError(f"{exc}; rolled back to {old_image}.") from exc
+            self._deploy_outcome = "halted"
+            self._record(new_image, "halted", nginx_image=new_nginx_image)
+            if old_image:
+                why = (
+                    f"rollback is disabled for this bench (\\[switch].rollback_image = false); "
+                    f"{old_image} is still recorded as previous"
+                )
+            else:
+                why = "there is no previous image to roll back to"
+            raise DeployError(
+                f"{exc} and is halted in maintenance mode: {why}.",
+                suggestions=[
+                    f"Check the new containers: 'fmx logs {self.config.name}'",
+                    *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
+                ],
+            ) from exc
         except BaseException as exc:
             # Same BaseException reasoning as the pre-swap handler above: a Ctrl-C mid-swap must
             # still drop the page and resume workers -- unless a schema moved, which parks instead.
@@ -2748,9 +2817,11 @@ class DeployOrchestrator:
                     *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
                 ],
             )
+        nginx_started = True
         if not do_rolling:
-            self._ensure_nginx()
-        self.output.info("New containers are healthy")
+            nginx_started = self._ensure_nginx()
+        if nginx_started:
+            self.output.info("New containers are healthy")
 
         self._set_phase("finalize")
         self.output.change_head("Finalizing (install new apps, clear cache, resume workers, maintenance off)")
