@@ -35,7 +35,6 @@ from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     DatabaseConfig,
     DatabaseEngine,
-    FMBenchEnvType,
     SwitchConfig,
     read_default_site,
 )
@@ -1484,45 +1483,23 @@ class BenchOrchestrator:
         # finished.
         raise exception
 
-    def start_bench(
-        self,
-        force: bool = False,
-        reconfigure_workers: bool = False,
-        include_default_workers: bool = False,
-        include_custom_workers: bool = False,
-        reconfigure_supervisor: bool = False,
-        reconfigure_common_site_config: bool = False,
-        sync_dev_packages: bool = False,
-    ):
+    def start_bench(self) -> None:
         """
-        Orchestrate the bench startup workflow.
+        Start what is stopped, from the files as they are, and nothing else.
 
-        This method coordinates starting a bench with various configuration options:
-        - Starting Docker containers
-        - Reconfiguring services if requested
-        - Starting admin tools
-        - Starting workers
-        - Syncing configuration changes
-
-        Args:
-            force: Force recreate containers
-            reconfigure_workers: Regenerate worker configuration
-            include_default_workers: Include default workers in reconfiguration
-            include_custom_workers: Include custom workers in reconfiguration
-            reconfigure_supervisor: Regenerate supervisord configuration
-            reconfigure_common_site_config: Reconfigure common_site_config.json
-            sync_dev_packages: Install/remove dev packages based on environment
+        No flags: a container whose compose file has drifted from it is never recreated here,
+        not even a stopped one -- it starts from its existing image/config, same as any other
+        stopped container. Rewriting config and recreating a running container live elsewhere
+        now: `fmx update` and `fmx restart --recreate`.
         """
         bench = self.bench
 
         bench.docker_ops.check_required_docker_images_available()
 
-        if reconfigure_common_site_config:
-            self.output.debug("Reconfiguring common_site_config with defaults")
-            bench.sync_bench_common_site_config()
+        was_running = bench.running
 
         self.output.change_head("Starting bench services")
-        bench.docker_ops.start(services=[], force_recreate=force, pull="never")
+        bench.docker_ops.start(services=[], force_recreate=False, pull="never")
         # Read back from docker AFTER the start, not from the compose file's planned service
         # list, and worded as STATE rather than an action: `fm start` on an already-running
         # bench starts nothing, and "Started 6 container(s)" would be the same false claim as
@@ -1538,32 +1515,14 @@ class BenchOrchestrator:
             self.output.change_head("Starting admin tools services")
             # Inside the guard: the line used to print on every `fm start`, including the common
             # case where the tools were already up and `enable()` was never called.
-            if force or not bench.admin_tools.is_running():
-                bench.admin_tools.enable(force_recreate_container=force)
+            if not bench.admin_tools.is_running():
+                bench.admin_tools.enable(force_recreate_container=False)
                 self.output.info("Started admin tools services")
 
             if not bench._is_service_running("nginx"):
                 bench.docker_ops.start(services=["nginx"], force_recreate=False, pull="never")
 
         bench.site_manager.wait_for_required_services()
-
-        if reconfigure_supervisor:
-            self.output.debug("Reconfiguring supervisord")
-            bench.supervisor.setup_supervisor(bench.path, force=True)
-
-        if reconfigure_workers:
-            self.output.debug("Reconfiguring workers")
-            bench.sync_workers_compose(
-                include_default_workers=include_default_workers,
-                include_custom_workers=include_custom_workers,
-            )
-
-        if sync_dev_packages:
-            self.output.debug("Syncing dev packages")
-            if bench.bench_config.environment_type == FMBenchEnvType.dev:
-                bench.install_dev_packages()
-            else:
-                bench.remove_dev_packages()
 
         if bench.workers.compose_file_manager.exists():
             self.output.change_head("Starting bench workers services")
@@ -1578,7 +1537,7 @@ class BenchOrchestrator:
                 services=[],
                 detach=True,
                 pull="never",
-                force_recreate=force,
+                force_recreate=False,
             )
 
         bench.save_bench_config()
@@ -1587,7 +1546,15 @@ class BenchOrchestrator:
             for status in bench.docker_ops.docker_client.compose.get_all_services_status()
             if status.get("State") == "running"
         ]
-        self.output.print(f"{len(running_now)} container(s) up: {', '.join(sorted(s for s in running_now if s))}")
+        if was_running:
+            self.output.effect(
+                f"{bench.name} is already running: {len(running_now)} container(s) up",
+                emoji_code=":white_check_mark:",
+            )
+        else:
+            self.output.print(
+                f"{len(running_now)} container(s) up: {', '.join(sorted(s for s in running_now if s))}"
+            )
 
     def update_alias_domains(
         self,

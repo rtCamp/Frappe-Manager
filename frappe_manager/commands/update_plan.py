@@ -126,6 +126,13 @@ class UpdatePlan:
     restart_web: bool = False
     restart_workers: bool = False
     kill_timeout: int = 0
+    # The four `fmx start` rewrite flags, moved here (Decided: `fmx start` only starts).
+    reconfigure_supervisor: bool = False
+    reconfigure_common_site_config: bool = False
+    reconfigure_workers: bool = False
+    workers_include_default_workers: bool = True
+    workers_include_custom_workers: bool = True
+    sync_dev_packages: bool = False
     # The site this bench answers with when a bench command names none. Carried as the site NAME
     # rather than a bool so apply writes what planning decided, not what it re-derives.
     default_site: str | None = None
@@ -169,12 +176,13 @@ class UpdatePlan:
     def touches_workers(self) -> bool:
         """Whether applying this plan interrupts RQ workers.
 
-        BOTH paths count. The runtime restart cycles them through supervisor, and a
-        restart-policy change recreates the whole workers project -- the more violent of the two,
-        since a recreated container never gets the SIGUSR1 courtesy at all, and the one that used
-        to kill in-flight jobs with no warning whatsoever.
+        Three paths count. The runtime restart cycles them through supervisor, a restart-policy
+        change recreates the whole workers project, and `--reconfigure-workers` regenerates and
+        recreates the workers compose directly -- the most violent of the three, since a
+        recreated container never gets the SIGUSR1 courtesy at all, and the one that used to kill
+        in-flight jobs with no warning whatsoever.
         """
-        return self.restart_workers or self.recreate_everything
+        return self.restart_workers or self.recreate_everything or self.reconfigure_workers
 
     @property
     def container_work(self) -> str | None:
@@ -188,6 +196,14 @@ class UpdatePlan:
         parts = []
         if self.recreate_services:
             parts.append(f"recreate {', '.join(sorted(self.recreate_services))}")
+        if self.reconfigure_supervisor:
+            parts.append("restart the supervisor-managed processes")
+        if self.reconfigure_common_site_config:
+            parts.append("rewrite common_site_config.json and restart web")
+        if self.reconfigure_workers:
+            parts.append("regenerate and recreate the workers compose")
+        if self.sync_dev_packages:
+            parts.append("sync dev packages and restart web/workers")
         if self.restart_web:
             parts.append("restart web processes (frappe, socketio)")
         if self.restart_workers:
@@ -374,6 +390,12 @@ def plan_update(
     no_redis_queue: bool = False,
     no_redis: bool = False,
     abandon_queued: bool = False,
+    reconfigure_supervisor: bool = False,
+    reconfigure_common_site_config: bool = False,
+    reconfigure_workers: bool = False,
+    workers_include_default_workers: bool = True,
+    workers_include_custom_workers: bool = True,
+    sync_dev_packages: bool = False,
     # Injected rather than called from here: planning must stay side-effect free and unit
     # testable, and counting a queue means execing a probe inside the bench container.
     queue_depth: Callable[[], tuple[int, int] | None] | None = None,
@@ -548,6 +570,37 @@ def plan_update(
         queue_depth=queue_depth,
     )
 
+    if not workers_include_default_workers and not workers_include_custom_workers:
+        raise typer.BadParameter(
+            "--no-include-default-workers with --no-include-custom-workers regenerates an EMPTY worker set, "
+            "which deletes docker-compose.workers.yml and leaves the bench with no workers at all: keep one "
+            "of the two."
+        )
+
+    if reconfigure_supervisor:
+        plan.reconfigure_supervisor = True
+        plan.restart_web = True
+        plan.restart_workers = True
+        plan.changes.append("supervisor  regenerate supervisord config and restart the affected programs")
+
+    if reconfigure_common_site_config:
+        plan.reconfigure_common_site_config = True
+        plan.restart_web = True
+        plan.changes.append("common_site_config.json  rewrite with fmx's defaults and restart web")
+
+    if reconfigure_workers:
+        plan.reconfigure_workers = True
+        plan.workers_include_default_workers = workers_include_default_workers
+        plan.workers_include_custom_workers = workers_include_custom_workers
+        plan.changes.append("workers  regenerate docker-compose.workers.yml and recreate the worker containers")
+
+    if sync_dev_packages:
+        plan.sync_dev_packages = True
+        plan.restart_web = True
+        plan.restart_workers = True
+        verb = "install" if config.environment_type == FMBenchEnvType.dev else "remove"
+        plan.changes.append(f"dev packages  {verb} and restart web/worker processes")
+
     if python_version and python_version != config.python_version:
         plan.python_version = python_version
         plan.changes.append(f"python  {config.python_version or 'not set'} -> {python_version}")
@@ -588,6 +641,12 @@ def plan_update(
         plan.recreate_services.clear()
         plan.restart_web = False
         plan.restart_workers = False
+
+    # Sets it for every worker-touching arm that did not already (today only the python/node
+    # rebuild path does): `worker_work`'s no-drain report and the no-drain warning both need a
+    # real number, not the 0 a plan with nothing else touching workers defaults to.
+    if plan.touches_workers and not plan.kill_timeout:
+        plan.kill_timeout = (config.workers or WorkersConfig()).kill_timeout
 
     return plan
 

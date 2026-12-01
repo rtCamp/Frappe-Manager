@@ -191,6 +191,41 @@ class TestRestartWorkersContainerPath:
         ]
 
 
+# --------------------------------------------------------- recreate path
+
+
+class TestRestartWorkersRecreatePath:
+    """`restart --recreate` must REPLACE the containers (`compose up --force-recreate`), not
+    bounce them in place -- the only way a new image pulled under the same tag, or a
+    compose/env change, actually takes effect. Takes priority over `use_container_restart`."""
+
+    @pytest.mark.timeout(15)
+    def test_schedule_and_workers_are_force_recreated_on_their_own_compose(self, harness):
+        h = harness()
+
+        h.coordinator.restart_workers_containers_services(recreate=True)
+
+        h.main_client.compose.up.assert_called_once_with(
+            services=[SCHEDULE], detach=True, pull="never", force_recreate=True
+        )
+        assert [c.kwargs for c in h.workers_client.compose.up.call_args_list] == [
+            {"services": ["long-worker"], "detach": True, "pull": "never", "force_recreate": True},
+            {"services": ["short-worker"], "detach": True, "pull": "never", "force_recreate": True},
+        ]
+        h.docker_ops.restart_services.assert_not_called()
+        h.workers_client.compose.restart.assert_not_called()
+        h.restart_supervisor.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_recreate_wins_over_use_container_restart(self, harness):
+        h = harness()
+
+        h.coordinator.restart_workers_containers_services(use_container_restart=True, recreate=True)
+
+        h.main_client.compose.up.assert_called_once()
+        h.docker_ops.restart_services.assert_not_called()
+
+
 # --------------------------------------------------------- supervisor restart path
 
 

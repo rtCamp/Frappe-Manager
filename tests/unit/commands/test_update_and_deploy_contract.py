@@ -43,6 +43,7 @@ from frappe_manager import EnableDisableOptionsEnum
 from frappe_manager.commands.deploy import switch
 from frappe_manager.commands.prune import prune
 from frappe_manager.commands.update import update
+from frappe_manager.exceptions import NonInteractiveError
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.site_manager.bench_config import (
@@ -945,6 +946,10 @@ class DeployWorld:
     def effects(self) -> list[str]:
         return [c.args[0] for c in self.output.effect.call_args_list if c.args]
 
+    @property
+    def warnings(self) -> list[str]:
+        return [c.args[0] for c in self.output.warning.call_args_list if c.args]
+
     def _ctx(self):
         ctx = MagicMock(spec=typer.Context)
         ctx.obj = {"services": self.services, "fm_config_manager": self.fm_config}
@@ -978,13 +983,27 @@ class TestMountRuntimeIsRefused:
 SHOP = "shop.mybench.localhost"
 
 
-def _deploy_state(current="local/mybench:t2", previous="local/mybench:t1", backups=None, in_progress=None):
+def _deploy_state(
+    current="local/mybench:t2",
+    previous="local/mybench:t1",
+    backups=None,
+    in_progress=None,
+    current_migrate_status="migrated",
+    previous_migrate_status="migrated",
+):
     if backups is None:
         backups = {BENCH: "/b/db.sql"}
-    current_record = SimpleNamespace(app_image=current, nginx_image=None, backups=backups)
+    current_record = SimpleNamespace(
+        app_image=current, nginx_image=None, backups=backups, migrate_status=current_migrate_status
+    )
     return SimpleNamespace(
         current=current_record,
-        previous=SimpleNamespace(app_image=previous, nginx_image=f"{previous}-nginx" if previous else None, backups={}),
+        previous=SimpleNamespace(
+            app_image=previous,
+            nginx_image=f"{previous}-nginx" if previous else None,
+            backups={},
+            migrate_status=previous_migrate_status,
+        ),
         history=[current_record],
         in_progress=in_progress,
     )
@@ -1036,9 +1055,12 @@ class TestSwitchTargetImageResolution:
         assert "Rollback: migrate disabled for this run (override with --migrate)" in ship.effects
 
     def test_an_explicit_migrate_flag_survives_a_rollback(self, ship):
+        # Also the backward-migrate case (target == previous, current already migrated): the
+        # warning gate is covered on its own in TestBackwardMigrateWarning, so this answers it
+        # up front to keep pinning the unrelated migrate-flag passthrough.
         ship.config.deployments = _deploy_state()
 
-        ship.switch(previous=True, migrate=True)
+        ship.switch(previous=True, migrate=True, allow_backward_migrate=True)
 
         assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
         assert ship.prints == []
@@ -1106,6 +1128,109 @@ class TestSwitchTargetImageResolution:
 
         assert exc.value.exit_code == 1
         assert exc.value.suggestions == ["fmx logs mybench"]
+
+
+class TestBackwardMigrateWarning:
+    """Backward migrate: ``target`` is ``deployments.previous.app_image`` and this switch
+    migrates while ``current.migrate_status == 'migrated'`` -- older code about to sync the
+    schema from its own definitions and delete doctypes it never knew about. AGENTS.md flag
+    law: the decision gets its own flag (``--allow-backward-migrate``), never ``--yes``."""
+
+    def _state(self, **kwargs):
+        return _deploy_state(**kwargs)
+
+    def test_interactive_decline_exits_nonzero_and_deploys_nothing(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "no"
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, migrate=True)
+
+        assert exc.value.exit_code == 1
+        ship.output.prompt_ask.assert_called_once_with(
+            prompt="Proceed with the migration? (default: no)",
+            choices=["yes", "no"],
+            default="no",
+            required_flag="--allow-backward-migrate",
+        )
+        assert any("schema is ahead of local/mybench:t1" in w for w in ship.warnings)
+        assert any("migrated by local/mybench:t2" in p for p in ship.prints)
+        assert any("/b" in p and "Backups taken before that migration" in p for p in ship.prints)
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_interactive_accept_proceeds_with_the_migrate(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "yes"
+
+        ship.switch(previous=True, migrate=True)
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t1",)
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_non_interactive_without_the_flag_refuses_naming_it(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.side_effect = NonInteractiveError(
+            "Cannot prompt in non-interactive mode: Proceed with the migration? (default: no)",
+            suggestions=["Use: --allow-backward-migrate"],
+        )
+
+        with pytest.raises(NonInteractiveError) as exc:
+            ship.switch(previous=True, migrate=True)
+
+        assert "--allow-backward-migrate" in exc.value.suggestions[0]
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_the_flag_proceeds_without_asking(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True, migrate=True, allow_backward_migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        ship.output.warning.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_plain_previous_with_migrate_disabled_by_default_never_warns(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is False
+
+    def test_a_forward_switch_never_warns_even_while_migrating(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+
+        ship.switch(image="local/mybench:t9", migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
+
+    def test_yes_alone_does_not_bypass_the_prompt(self, ship):
+        ship.config.deployments = self._state()
+        ship.config.site_names = [BENCH]
+        ship.output.prompt_ask.return_value = "no"
+
+        with pytest.raises(typer.Exit):
+            ship.switch(previous=True, migrate=True, yes=True)
+
+        ship.output.prompt_ask.assert_called_once()
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_current_not_yet_migrated_never_warns(self, ship):
+        # The schema is NOT ahead: current itself never migrated, so older code at `target`
+        # cannot be reverting anything.
+        ship.config.deployments = self._state(current_migrate_status="skipped")
+        ship.config.site_names = [BENCH]
+
+        ship.switch(previous=True, migrate=True)
+
+        ship.output.prompt_ask.assert_not_called()
 
 
 def _in_progress(app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir=None):

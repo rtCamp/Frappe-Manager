@@ -124,6 +124,32 @@ class DockerClient:
         pairs = (line.split("\t", 1) for line in result.stdout.splitlines() if "\t" in line)
         return {name.strip(): image.strip() for name, image in pairs}
 
+    def container_labels(self, containers: list[str]) -> dict[str, dict]:
+        """``{container name: labels}`` for every name in ``containers`` that exists, one
+        ``docker inspect`` call rather than one per container. A missing name makes the whole
+        call exit nonzero, but the other names' lines are already on stdout by then, so the exit
+        code is ignored rather than used to discard everything.
+        """
+        if not containers:
+            return {}
+        result = subprocess.run(  # noqa: S603
+            [*self.docker_cmd, "inspect", *containers, "--format", "{{.Name}} {{json .Config.Labels}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        labels: dict[str, dict] = {}
+        for line in result.stdout.splitlines():
+            name, _, raw = line.partition(" ")
+            if not name:
+                continue
+            try:
+                parsed = json.loads(raw) or {}
+            except (ValueError, TypeError):
+                parsed = {}
+            labels[name.lstrip("/")] = parsed
+        return labels
+
     def container_image_digest(self, container: str) -> tuple[str | None, str | None]:
         """``(image reference, registry digest)`` of what ``container`` is actually running.
 

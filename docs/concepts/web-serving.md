@@ -63,8 +63,7 @@ The Gunicorn command line lives in a generated script, `config/fm-web-server.sh`
 
 ```bash
 fmx shell mybench -c "bench set-config -g gunicorn_workers 4"
-fmx start mybench --reconfigure-supervisor   # rewrite config/fm-web-server.sh
-fmx restart mybench --web --no-workers       # re-exec it
+fmx update mybench --reconfigure-supervisor --yes   # rewrites config/fm-web-server.sh and re-execs it
 ```
 
 !!! warning "Too few = slow, too many = OOM"

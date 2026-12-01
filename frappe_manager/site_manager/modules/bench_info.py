@@ -15,6 +15,7 @@ from frappe_manager.site_manager.bench_config import (
     resolve_primary_site,
 )
 from frappe_manager.site_manager.exceptions import BenchException
+from frappe_manager.site_manager.modules.leftovers import check_leftovers, mismatch_label
 from frappe_manager.site_manager.modules.maintenance_state import domains_in_maintenance
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme, public_url
 from frappe_manager.site_manager.modules.telemetry_state import telemetry_state
@@ -29,6 +30,7 @@ from frappe_manager.utils.site import (
 )
 
 if TYPE_CHECKING:
+    from frappe_manager.docker import ComposeFile
     from frappe_manager.services_manager.services import ServicesManager
     from frappe_manager.site_manager.bench_config import BenchConfig
     from frappe_manager.site_manager.modules.bench_admin_tools import BenchAdminTools
@@ -68,6 +70,7 @@ class BenchInfo:
         bench_path: Path,
         bench_config: "BenchConfig",
         services: "ServicesManager",
+        compose_file_manager: "ComposeFile",
         workers: "BenchWorkers",
         admin_tools: "BenchAdminTools",
         certificate_manager: "SSLCertificateManager",
@@ -83,28 +86,17 @@ class BenchInfo:
         Initialize BenchInfo module.
 
         Args:
-            bench_name: Name of the bench
-            bench_path: Path to bench directory
-            bench_config: Bench configuration object
-            services: Services manager instance
-            workers: Workers manager instance
-            admin_tools: Admin tools instance
-            certificate_manager: SSL certificate manager
-            get_db_connection_info_fn: Callable to get DB connection info
-            has_certificate_fn: Callable to check if certificate exists
-            is_running_fn: Callable to check if bench is running
-            get_services_running_status_fn: Callable to get services status
             unmanaged_site_dirs_fn: Callable returning the site directories on disk that
                 `[sites]` does not record. Required, with no default: a default would let a
                 construction path that forgets it silently stop reporting drift, and a drift
                 report that quietly does not happen is the failure this reporting exists to
                 prevent.
-            output_handler: Optional output handler for displaying information
         """
         self.bench_name = bench_name
         self.bench_path = bench_path
         self.bench_config = bench_config
         self.services = services
+        self.compose_file_manager = compose_file_manager
         self.workers = workers
         self.admin_tools = admin_tools
         self.certificate_manager = certificate_manager
@@ -620,6 +612,8 @@ class BenchInfo:
             "actionable": bool(releases_beyond or stale_backup_sessions or log_plan.rotations),
         }
 
+        leftovers = check_leftovers(self, lock_held_by_caller=False)
+
         return {
             "name": self.bench_name,
             "status": "active" if active else "inactive",
@@ -656,6 +650,11 @@ class BenchInfo:
                 "tools": running_bench_admin_tools,
             },
             "disk": disk,
+            "leftovers": {
+                "jobs_paused": leftovers.jobs_paused,
+                "maintenance_on": leftovers.maintenance_on,
+                "mismatched_containers": leftovers.mismatched_services,
+            },
         }
 
     def display_info(self) -> None:
@@ -713,6 +712,8 @@ class BenchInfo:
             getattr(config.deployments, "in_progress", None) if config.runtime == BenchRuntime.image else None
         )
 
+        leftovers = check_leftovers(self, lock_held_by_caller=False)
+
         # The bench NAME titles the card, because that is what every command takes. Every URL below
         # is a site's DOMAIN, because that is what nginx routes and what a browser can open: a bench
         # `shop` printed `http://shop`, which resolves nowhere, while the site it serves is at
@@ -726,10 +727,21 @@ class BenchInfo:
                 config.restart_policy.value,
                 maintenance=bool(in_maintenance),
                 parked=bool(in_progress),
+                leftovers=leftovers.any,
             ),
             active,
             link=public_url(domain, protocol, http_port, https_port),
         )
+
+        if leftovers.any:
+            card.section("leftovers")
+            if leftovers.jobs_paused:
+                card.fact("jobs", "paused, no command running")
+            if leftovers.maintenance_on:
+                card.fact("maintenance", "on (Frappe flag)")
+            if leftovers.mismatched:
+                count = len(leftovers.mismatched_services)
+                card.fact("containers", f"{count} do not match their compose file{mismatch_label(leftovers.mismatched)}")
 
         card.section("site")
         if not sites:

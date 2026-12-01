@@ -80,7 +80,7 @@ def restart(
         bool,
         typer.Option(
             "--recreate",
-            help="Restart whole containers instead of the supervisor processes inside them: slower, and every consumer of the restarted service reconnects. The bench nginx is restarted with them, because it resolves its upstreams once and caches the addresses a recreate changes.",
+            help="Replace the containers (compose up --force-recreate) instead of restarting the supervisor processes inside them: the only way a new image pulled under the same tag, or a compose/env change, actually takes effect. Slower, and every consumer of the restarted service reconnects. The bench nginx is restarted with them, because it resolves its upstreams once and caches the addresses a recreate changes.",
             rich_help_panel=_PANEL_ADVANCED,
         ),
     ] = False,
@@ -234,14 +234,14 @@ def restart(
         )
         raise typer.Exit(code=1)
 
-    def _restart_workers(use_container_restart: bool) -> None:
+    def _restart_workers(recreate: bool) -> None:
         if not drain:
             kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
             output.warning(
                 f"Restarting workers WITHOUT draining: in-flight jobs are interrupted "
                 f"(SIGUSR1, force-stop after {kill_timeout}s)"
             )
-        bench.restart_workers_containers_services(use_container_restart=use_container_restart, force=force)
+        bench.restart_workers_containers_services(recreate=recreate, force=force)
 
     if service:
         bench_services = set(bench.compose_file_manager.get_services_list())
@@ -321,10 +321,8 @@ def restart(
                 raise typer.Exit(1) from e
             if workers:
                 with spinner(output, f"Restarting workers for {benchname}"):
-                    _restart_workers(use_container_restart=False)
+                    _restart_workers(recreate=False)
         return
-
-    use_container_restart = recreate
 
     with spinner(output, f"Restarting {benchname}"):
         # Gate first: on drain timeout the restart aborts before ANY leg
@@ -336,7 +334,7 @@ def restart(
         )
         with suspend:
             if web:
-                bench.restart_web_containers_services(use_container_restart=use_container_restart, force=force)
+                bench.restart_web_containers_services(force=force, recreate=recreate)
 
             # Inside the drained window, before the workers come back: a redis
             # bounce after resume_workers() kills the jobs the just-resumed
@@ -345,7 +343,7 @@ def restart(
                 bench.restart_redis_services_containers()
 
             if workers:
-                _restart_workers(use_container_restart=use_container_restart)
+                _restart_workers(recreate=recreate)
 
         if nginx:
             bench.restart_nginx_service(force=force)

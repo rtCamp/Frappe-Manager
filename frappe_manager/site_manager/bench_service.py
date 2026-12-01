@@ -6,6 +6,7 @@ from frappe_manager.logger import bind, get_logger, set_context
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.services import ServicesManager
 from frappe_manager.site_manager.bench_config import BenchConfig, FMBenchEnvType
+from frappe_manager.site_manager.modules.leftovers import check_leftovers
 from frappe_manager.site_manager.modules.public_scheme import (
     host_has_trusted_front,
     host_proxy_state,
@@ -259,6 +260,7 @@ class BenchService:
                         apps = [a.name for a in config.apps_list]
 
                     deployments = config.deployments
+                    bench_has_leftovers = check_leftovers(bench).any
                     rows.append(
                         {
                             "name": bench.name,
@@ -287,6 +289,7 @@ class BenchService:
                             # `in_progress` is extra="allow" territory until the deploy-record side
                             # of this work lands.
                             "parked": getattr(deployments, "in_progress", None) is not None,
+                            "leftovers": bench_has_leftovers,
                             "apps_from": config.apps_from,
                             # The certificate check backing the printed URL's scheme (see
                             # `list_benches_view`); `public_scheme` also needs whether a trusted
@@ -360,7 +363,12 @@ class BenchService:
             card = railcard.Card(
                 row["name"],
                 railcard.bench_meta(
-                    active, row["runtime"], row["environment"], row["restart_policy"], parked=row.get("parked", False)
+                    active,
+                    row["runtime"],
+                    row["environment"],
+                    row["restart_policy"],
+                    parked=row.get("parked", False),
+                    leftovers=row.get("leftovers", False),
                 ),
                 active,
                 link=public_url(row["name"], scheme, http_port, https_port),

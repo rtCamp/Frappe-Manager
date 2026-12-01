@@ -6,7 +6,7 @@ Not bench update: app code ships with fmx bake then fmx switch. Apps are managed
 
 Most options change the whole bench. --db-ca is the one Site Option below, and a plain fmx update BENCH applies it to the bench's primary site; name the site with fmx update BENCH/SITE when the bench serves more than one. --upload-limit follows the same address: fmx update BENCH sets the bench-wide default, which a site that has set its own survives, and fmx update BENCH/SITE sets only that site's limit, naming the sites a bench-wide change left alone.
 
-The whole update is decided before any of it is applied, so an invalid flag changes nothing and a value that already matches is reported instead of reapplied. The plan is printed and confirmed before anything is touched; --yes skips the question and --dry-run prints the plan and exits without touching the bench. An update with nothing to do never asks.
+The whole update is decided before any of it is applied, so an invalid flag changes nothing and a value that already matches is reported instead of reapplied. The plan is printed and confirmed before anything is touched; --yes skips the question and --dry-run prints the plan and exits without touching the bench. An update with nothing to do never asks. --reconfigure-supervisor, --reconfigure-common-site-config, --reconfigure-workers and --sync-dev-packages rewrite config or the workers compose and bounce only what each one touched; 'fmx start' only starts what is stopped and never rewrites or recreates anything.
 
 **Usage**:
 
@@ -34,6 +34,12 @@ $ fmx update BENCH(/SITE) [OPTIONS]
 * `--no-redis-queue`: Bring the queue and realtime back to fmx's own per-bench redis container, leaving the cache as it is.  [default: false]
 * `--abandon-queued`: Switch the redis queue even though jobs are still pending, leaving them on the old server instead of pausing producers and waiting for the backlog to drain. Those jobs are never run.  [default: false]
 * `--no-redis`: Bring BOTH sides back to fmx's own per-bench redis containers.  [default: false]
+* `--reconfigure-supervisor`: Regenerate the supervisord config, then restart the affected processes after a drain.  [default: false]
+* `--reconfigure-common-site-config`: Rewrite common_site_config.json with fmx's defaults, then restart web.  [default: false]
+* `--reconfigure-workers`: Regenerate the workers compose file from the bench config and recreate the workers, after a drain.  [default: false]
+* `--include-default-workers`: Include the default workers when regenerating. Needs --reconfigure-workers.  [default: true]
+* `--include-custom-workers`: Include custom workers when regenerating. Needs --reconfigure-workers.  [default: true]
+* `--sync-dev-packages`: Install dev packages on a dev bench, remove them on a prod one, then restart web/workers.  [default: false]
 * `--upload-limit TEXT`: Set the maximum file upload size, e.g. 100M or 1G. BENCH/SITE sets that site's own limit; BENCH alone sets the bench default that sites without one inherit.
 * `--db-ca PATH`: Reinstall the external database CA after a rotation: the site PEM, the bench ca-bundle.pem the dumps use, and the recorded path are refreshed together.
 * `--default-site`: Make the addressed site this bench's default, the one bench commands use when none is named.  [default: false]
@@ -82,6 +88,18 @@ No version change: recreates the venv on the bench's recorded Python/Node and re
 
 ```bash
 fmx update mybench --recreate-python-env
+```
+
+### Pick up worker config changes
+
+```bash
+fmx update mybench --reconfigure-workers
+```
+
+### Sync dev packages after an environment change
+
+```bash
+fmx update mybench --sync-dev-packages
 ```
 
 ## See also

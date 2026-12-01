@@ -82,6 +82,31 @@ def read_holder(path: Path) -> str | None:
     return text or None
 
 
+def _check_bench_leftovers(bench_name: str, kwargs: dict) -> None:
+    """Hook for `site_manager.modules.leftovers`, run right after an exclusive grip, so a
+    mutating command never has to call it itself. `ctx` comes from `kwargs` the same way
+    `bench_lock` reads the bench name: typer passes every declared parameter by name.
+
+    Never raises and never refuses the command: whatever breaks here, the command's own work
+    hits the same failure on its own terms moments later.
+    """
+    try:
+        ctx = kwargs.get("ctx")
+        services_manager = ctx.obj.get("services") if ctx is not None and ctx.obj else None
+        if services_manager is None:
+            return
+        from frappe_manager.output_manager import get_global_output_handler
+        from frappe_manager.site_manager.modules import leftovers
+        from frappe_manager.site_manager.site import Bench
+
+        bench = Bench.get_object(bench_name, services_manager)
+        leftovers.check_and_warn(bench, get_global_output_handler(), lock_held_by_caller=True)
+    except Exception as e:
+        from frappe_manager.logger import get_logger
+
+        get_logger(component="leftovers").debug(f"leftovers check skipped for {bench_name}: {e}")
+
+
 def bench_lock(param: str = "benchname", shared: bool = False, operation: str | None = None):
     """Hold this bench's lock for the decorated command's whole run.
 
@@ -111,6 +136,8 @@ def bench_lock(param: str = "benchname", shared: bool = False, operation: str | 
                     culprit = read_holder(path) or "another fmx operation"
                     get_global_output_handler().display_error(f"Bench {bench_name} is busy: {culprit} is running on it. Let it finish, then re-run.")
                     raise typer.Exit(1)
+                if not shared:
+                    _check_bench_leftovers(str(bench_name), kwargs)
             try:
                 return fn(*args, **kwargs)
             finally:

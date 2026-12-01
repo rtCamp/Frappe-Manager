@@ -16,6 +16,7 @@ maintenance window. Supervisor stays.
 """
 
 import contextlib
+import json
 import re
 import shlex
 import shutil
@@ -44,6 +45,7 @@ from frappe_manager.site_manager.bench_config import (
     DatabaseEngine,
     Deployment,
     Deployments,
+    FMBenchEnvType,
     InProgressDeploy,
     SiteMigration,
     SwitchConfig,
@@ -83,6 +85,28 @@ PROXY_POLL_INTERVAL = 0.2
 # Where jwilder/nginx-proxy (container `fm_nginx-proxy`) writes its rendered vhost config --
 # the only ground truth for which container IPs it is actually routing to right now.
 PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
+# Frappe 16 caches the merged common/site config per web worker process for 60s (frappe/config.py
+# site_cache), so a `set-config` write is invisible to a request landing in the wrong worker until
+# either the reload below lands or the cache ages out -- and the same release made GETs survive
+# maintenance_mode by default (`allow_reads_during_maintenance` default True), so without the
+# companion key below a health poll would see 200s through an active maintenance window.
+ALLOW_READS_DURING_MAINTENANCE_KEY = "allow_reads_during_maintenance"
+# Frappe's own maintenance page body (frappe/utils/response.py handle_session_stopped); the
+# ground truth that maintenance_mode actually reached the running worker, not just the file.
+MAINTENANCE_PAGE_MARKER = "The system is being updated"
+# 15 * 2s = 30s, matching the bounded poll the operator decided on for the maintenance toggle.
+MAINTENANCE_POLL_RETRIES = 15
+MAINTENANCE_POLL_INTERVAL = 2
+SUPERVISORD_CONF = "/opt/user/supervisord.conf"
+# Literal, not bench-derived: BenchSupervisor.generate_supervisor_config renders `bench_name`
+# as the fixed string "frappe-bench" regardless of this fm bench's own name.
+PROD_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-web"
+# Docker/frappe/frappe-dev.conf: autorestart=false, so HUP (werkzeug's default disposition is to
+# die) would leave it dead rather than reloaded -- a plain restart is the only safe reload here.
+DEV_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-dev"
+# Marks "no prior value" distinctly from a real `allow_reads_during_maintenance` of None/False,
+# so clearing maintenance can tell "operator never set this key" from "operator set it to None".
+_UNSET = object()
 
 
 def external_dump_tls_hint(site: str) -> str:
@@ -325,6 +349,15 @@ class DeployOrchestrator:
         self.docker_ops = bench.docker_ops
         self.output = output_handler or get_global_output_handler()
         self.logger = get_logger(component="deploy")
+        # Set by `set_maintenance_mode(1)`, consumed by the matching `set_maintenance_mode(0)`:
+        # `_UNSET` means the key was absent (so clearing REMOVES it); any other value is what an
+        # operator had there themselves (so clearing RESTORES it, never leaves fm's own 0 behind).
+        self._allow_reads_prior: object = _UNSET
+        # True only between a `set_maintenance_mode(1)` that touched the companion key and the
+        # `set_maintenance_mode(0)` that undoes it -- a bare `(0)` with no matching `(1)` in this
+        # instance's lifetime (an operator's own pre-existing maintenance_mode) must leave the key
+        # alone entirely, never remove or restore something this run never touched.
+        self._allow_reads_touched = False
 
 
     def _require_image_mode(self) -> None:
@@ -418,8 +451,115 @@ class DeployOrchestrator:
         `is_scheduler_inactive` true (frappe/utils/scheduler.py), so it stops the scheduler
         enqueuing -- which is what lets a backlog drain to zero instead of being topped up every
         minute. `fm maintenance` writes only the nginx 503 block and does NOT set this.
+
+        Turning ON also forces `allow_reads_during_maintenance` to 0 (Frappe 16 defaults it to
+        True, which would otherwise serve 200s straight through the window) and reloads the web
+        process so the write is not stuck behind Frappe's 60s per-worker config cache (see the
+        module-level comment above `ALLOW_READS_DURING_MAINTENANCE_KEY`). A bounded poll then
+        confirms the site actually answers the maintenance page before this returns; failing that
+        raises, so a caller mid-switch aborts before anything schema-level runs instead of
+        trusting a page that was never really up. Turning OFF restores whatever
+        `allow_reads_during_maintenance` held before THIS call set it (or removes the key if it
+        added it fresh), reloads the web process again, and polls for a real 200/404 -- but only
+        WARNS if that poll never succeeds, since the maintenance window is already over either way.
         """
         self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g maintenance_mode {value}")
+        if value:
+            prior = self.bench.get_common_bench_config().get(ALLOW_READS_DURING_MAINTENANCE_KEY, _UNSET)
+            self._allow_reads_prior = prior
+            self._allow_reads_touched = True
+            self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: 0})
+            self._reload_frappe_web()
+            if not self._wait_for_maintenance_state(enabled=True):
+                raise DeployError(
+                    f"{self.site} never answered the maintenance page within "
+                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of enabling maintenance mode; "
+                    "aborting before anything schema-level runs."
+                )
+        else:
+            if self._allow_reads_touched:
+                if self._allow_reads_prior is _UNSET:
+                    self._remove_common_config_key(ALLOW_READS_DURING_MAINTENANCE_KEY)
+                else:
+                    self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: self._allow_reads_prior})
+                self._allow_reads_touched = False
+                self._allow_reads_prior = _UNSET
+            self._reload_frappe_web()
+            if not self._wait_for_maintenance_state(enabled=False):
+                self.output.warning(
+                    f"{self.site} did not answer 200/404 within "
+                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of clearing maintenance mode; "
+                    "it may still be warming up."
+                )
+
+    def _reload_frappe_web(self) -> None:
+        """Make the running web process see the config write just made, instead of waiting out
+        Frappe's 60s per-worker cache. Prod's gunicorn master (program
+        `frappe-bench-frappe-web`) takes a graceful HUP: it forks fresh workers with an empty
+        cache while draining the old ones under `fm-web-server.sh`'s `--graceful-timeout`, so the
+        master and supervisor's own state are untouched. Dev's werkzeug server (program
+        `frappe-bench-frappe-dev`) does not survive HUP -- `autorestart=false` there means it
+        would stay dead -- so it gets a plain supervisor restart instead. Best-effort: a failure
+        here is logged, not raised, since the poll right after this is the real gate.
+        """
+        if self.config.environment_type == FMBenchEnvType.dev:
+            command = f"supervisorctl -c {SUPERVISORD_CONF} restart {DEV_WEB_SUPERVISOR_PROGRAM}"
+        else:
+            command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
+        try:
+            self._exec_frappe(command)
+        except Exception as e:
+            self.output.warning(
+                f"Could not reload the web process for {self.site} ({e}); it may take up to 60s "
+                "to see the maintenance-mode change."
+            )
+
+    def _curl_maintenance_probe(self) -> tuple[str, str]:
+        """(body, http_code) off the in-container curl probe, with the `Host:` header a
+        multi-site prod vhost needs to route to THIS site (the same rule `Bench.is_bench_created`
+        uses for its own curl check)."""
+        headers = (
+            f"-H 'Host: {self.bench.primary_domain}'" if self.config.environment_type == FMBenchEnvType.prod else ""
+        )
+        command = f"curl -s --max-time 5 {headers} -w '\\nFM_MAINTENANCE_CODE:%{{http_code}}' http://localhost:80"
+        result = self._exec_frappe(command)
+        code = ""
+        body_lines: list[str] = []
+        for line in getattr(result, "stdout", None) or []:
+            if line.startswith("FM_MAINTENANCE_CODE:"):
+                code = line[len("FM_MAINTENANCE_CODE:") :].strip()
+            else:
+                body_lines.append(line)
+        return "\n".join(body_lines), code
+
+    def _wait_for_maintenance_state(self, enabled: bool) -> bool:
+        """Poll until the site's own answer matches `enabled`: Frappe's maintenance page body
+        (``MAINTENANCE_PAGE_MARKER``) when turning on, a plain 200/404 when turning off."""
+        for i in range(MAINTENANCE_POLL_RETRIES):
+            try:
+                body, code = self._curl_maintenance_probe()
+                if enabled and MAINTENANCE_PAGE_MARKER in body:
+                    return True
+                if not enabled and code in ("200", "404"):
+                    return True
+            except Exception as e:
+                self.logger.debug(f"maintenance poll attempt {i + 1}: {e}")
+            time.sleep(MAINTENANCE_POLL_INTERVAL)
+        return False
+
+    def _remove_common_config_key(self, key: str) -> None:
+        """Delete `key` from `common_site_config.json` outright. `bench set-config` has no
+        unset, and `set_common_bench_config`'s merge (`save_dict_to_file`) can only add/overwrite
+        a key, never drop one -- restoring "absent" needs a direct host-side rewrite."""
+        path = host_bench_dir(self.bench_path) / "sites" / COMMON_SITE_CONFIG_FILE
+        try:
+            data = json.loads(path.read_text())
+        except Exception as e:
+            self.output.warning(f"Could not read {COMMON_SITE_CONFIG_FILE} to drop '{key}' ({e}); leaving it in place.")
+            return
+        if key in data:
+            del data[key]
+            path.write_text(json.dumps(data))
 
     def set_scheduler_paused(self, value: int) -> None:
         """Frappe's `pause_scheduler`, the other half of `is_scheduler_inactive`.
@@ -2693,32 +2833,34 @@ class DeployOrchestrator:
                 self.output.warning(str(declined))
 
         self.docker.compose.up(services=[], detach=True, pull="never", stream=False)
-        self._up_workers()
 
         if not self._health_check():
             # The compose IS pinned to previous_image at this point; record reality
             # so deployments matches what a later `compose up` would run.
             self._record(previous_image, "rollback", nginx_image=nginx_image)
-            # Maintenance mode is deliberately LEFT ON: fm cannot tell a slow boot from a broken
-            # one, and serving a half-migrated site is worse than a 503. What was missing is the
-            # way out -- this raise skips the clear below, so the site stayed 503 with nothing
-            # naming the command that ends it, on a bench whose containers may simply have been
-            # slower than the gate.
+            # Maintenance mode is deliberately LEFT ON and the worker containers deliberately
+            # left DOWN (job processing stays suspended): fm cannot tell a slow boot from a
+            # broken one, and serving a half-migrated site -- or letting queued jobs run against
+            # it -- is worse than a 503. What was missing is the way out -- this raise skips the
+            # `_up_workers`/clear below, so the site stayed 503 with nothing naming the command
+            # that ends it, on a bench whose containers may simply have been slower than the gate.
             raise DeployError(
                 f"Rollback to {previous_image} failed health check (last answer: "
                 f"{self._health_check_answer_text()}); bench halted on {previous_image} "
-                f"with maintenance mode ON, so the site serves 503 until you clear it.",
+                f"with maintenance mode ON and worker containers DOWN, so the site serves 503 "
+                "and no background job runs until you clear it.",
                 suggestions=[
                     f"Check the containers: 'fmx logs {self.config.name}'",
                     f"If they are healthy, clear it: fmx shell {self.config.name} -c "
                     f"'{BENCH_BIN} --site {self.site} set-config -g maintenance_mode 0'",
                 ],
             )
+        self._up_workers()
         self._ensure_nginx()
 
         self.resume_workers()
         try:
-            self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g maintenance_mode 0")
+            self.set_maintenance_mode(0)
         except Exception as e:
             self.output.warning(f"Could not clear maintenance mode (continuing): {e}")
 
