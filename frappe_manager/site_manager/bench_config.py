@@ -2837,10 +2837,6 @@ class BenchConfig(BaseModel):
                 # `Bench.update_upload_limit` writes (the proxy's `vhost.d/<domain>` directive, the
                 # bench's own `custom/upload-limit.conf`, and `max_file_size` in site_config).
             },
-            "worker": {
-                "USERID": self.userid,
-                "USERGROUP": self.usergroup,
-            },
             "schedule": {
                 "USERID": self.userid,
                 "USERGROUP": self.usergroup,
