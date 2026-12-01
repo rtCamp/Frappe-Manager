@@ -410,12 +410,17 @@ def _emit_json_exit(ok: bool, code: int) -> None:
         pass
 
 
-def _emit_json_error(error: Exception, output, exit_code: int = 1) -> bool:
+def _emit_json_error(error: Exception, output, exit_code: int | None = None) -> bool:
     """Print the failure as the same envelope a success takes. False when nobody asked for one.
 
     `suggestions` already exist on fm's own exceptions, rendered as bullets for a human; they are
     the `next` field here, so a program is told what to run instead of having to read prose.
+
+    A caller that knows the code passes it -- a usage error's is click's, not the wrapper's.
+    Otherwise fm's own exceptions carry theirs, and anything else exits 1.
     """
+    if exit_code is None:
+        exit_code = getattr(error, "exit_code", 1)
     try:
         if not getattr(output, "wants_structured_data", False):
             return False

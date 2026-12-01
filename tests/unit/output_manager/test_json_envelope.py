@@ -53,7 +53,7 @@ class TestBothAnswersShareAShape:
 
 @pytest.mark.unit
 class TestTheFailureIsMachineReadable:
-    def _emitted(self, error: Exception, exit_code: int = 1) -> dict:
+    def _emitted(self, error: Exception, exit_code: int | None = None) -> dict:
         handler = SinkOutputHandler(terminal=RichOutputHandler())
         handler.set_json_results()
         printed: list[str] = []

@@ -51,12 +51,14 @@ READERS = frozenset(
 # command counts are measured by tests against the live app, so a renamed metavar or an
 # abandoned flag fails `docslint.py` rather than going stale here.
 CONCEPTS: dict[str, Any] = {
+    # No command counts here: they are a fact about the CLI that changes every time a command is
+    # added, and nothing checks them. The docs linter verifies the SHAPES against the live app.
     "addresses": {
-        "BENCH": "one bench, by name (17 commands)",
-        "BENCH(/SITE)": "bare bench = primary site; BENCH/SITE = one site (12 commands)",
-        "BENCH(/DOMAIN)": "bare bench = primary site; BENCH/DOMAIN = one hostname (4 commands)",
-        "BENCH(/SITE|all)": "BENCH/SITE = one site; BENCH/all = every site (3 commands)",
-        "BENCH|all": "a bench, or 'all' for every bench fmx manages (2 commands)",
+        "BENCH": "one bench, by name",
+        "BENCH(/SITE)": "bare bench = primary site; BENCH/SITE = one site",
+        "BENCH(/DOMAIN)": "bare bench = primary site; BENCH/DOMAIN = one hostname",
+        "BENCH(/SITE|all)": "BENCH/SITE = one site; BENCH/all = every site",
+        "BENCH|all": "a bench, or 'all' for every bench fmx manages",
         "BENCH(/DOMAIN)|all": "one bench's domain, one bench, or every bench (fmx ssl renew)",
         "PROVIDER": "a DNS provider's credential set (fmx ssl dns-config)",
         "APP:REF...": "appname:ref or org/repo:ref[#subdir], repeatable",
