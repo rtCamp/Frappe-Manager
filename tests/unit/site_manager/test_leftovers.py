@@ -68,6 +68,17 @@ def test_jobs_suspended_false_with_no_docker_client(tmp_path):
     assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused is False
 
 
+def test_a_recorded_pause_is_not_reported_as_a_leftover(tmp_path):
+    """`[jobs].paused_at` -- set by `fmx jobs pause` -- means a suspended queue is deliberate,
+    not a kill -9's leftover, even though an un-asked probe would still say "suspended"."""
+    bench = _bench(tmp_path)
+    bench.bench_config.jobs = SimpleNamespace(paused_at="2026-12-01T10:00:00+00:00")
+    bench.docker_client.compose.exec.return_value = None
+    leftovers = check_leftovers(bench, lock_held_by_caller=True)
+    assert leftovers.jobs_paused is False
+    assert leftovers.any is False
+
+
 # --------------------------------------------------------------------------- maintenance_mode
 
 
@@ -254,7 +265,7 @@ def test_warn_names_the_resume_command_for_paused_jobs(tmp_path):
 
     warn(_bench(tmp_path), output, warn_leftovers)
     message = output.warning.call_args.args[0]
-    assert f"fmx restart {BENCH}" in message
+    assert f"fmx jobs resume {BENCH}" in message
     assert "paused" in message
 
 

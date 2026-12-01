@@ -101,9 +101,19 @@ SUPERVISORD_CONF = "/opt/user/supervisord.conf"
 # Literal, not bench-derived: BenchSupervisor.generate_supervisor_config renders `bench_name`
 # as the fixed string "frappe-bench" regardless of this fm bench's own name.
 PROD_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-web"
+# templates/supervisor.conf.tmpl wraps the web program in `[group:{bench_name}-web]`, so
+# supervisorctl only resolves it as `group:program` -- the bare program name raises "no such
+# process" and `restart`/`signal` becomes a silent no-op (B33's alok E6 failure: the dev reload
+# below hit the equivalent dev bug, the write never reached the running worker, and the 30s poll
+# below timed out seeing the OLD config's 200s instead of the maintenance page).
+PROD_WEB_SUPERVISOR_GROUP = "frappe-bench-web"
 # Docker/frappe/frappe-dev.conf: autorestart=false, so HUP (werkzeug's default disposition is to
 # die) would leave it dead rather than reloaded -- a plain restart is the only safe reload here.
 DEV_WEB_SUPERVISOR_PROGRAM = "frappe-bench-frappe-dev"
+# Same frappe-dev.conf: `[group:frappe-bench-dev]` wraps both the dev server and the watch
+# program under a group name distinct from either, so this needs the same `group:program`
+# qualification as prod.
+DEV_WEB_SUPERVISOR_GROUP = "frappe-bench-dev"
 # Marks "no prior value" distinctly from a real `allow_reads_during_maintenance` of None/False,
 # so clearing maintenance can tell "operator never set this key" from "operator set it to None".
 _UNSET = object()
@@ -469,12 +479,18 @@ class DeployOrchestrator:
             self._allow_reads_prior = prior
             self._allow_reads_touched = True
             self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: 0})
-            self._reload_frappe_web()
+            reloaded = self._reload_frappe_web()
             if not self._wait_for_maintenance_state(enabled=True):
+                reload_blame = (
+                    " (the web process reload itself failed, so the config write never reached "
+                    "the running worker)"
+                    if not reloaded
+                    else ""
+                )
                 raise DeployError(
                     f"{self.site} never answered the maintenance page within "
-                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of enabling maintenance mode; "
-                    "aborting before anything schema-level runs."
+                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of enabling maintenance "
+                    f"mode{reload_blame}; aborting before anything schema-level runs."
                 )
         else:
             if self._allow_reads_touched:
@@ -484,12 +500,13 @@ class DeployOrchestrator:
                     self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: self._allow_reads_prior})
                 self._allow_reads_touched = False
                 self._allow_reads_prior = _UNSET
-            self._reload_frappe_web()
+            reloaded = self._reload_frappe_web()
             if not self._wait_for_maintenance_state(enabled=False):
+                reload_blame = " (the web process reload itself failed)" if not reloaded else ""
                 self.output.warning(
                     f"{self.site} did not answer 200/404 within "
-                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of clearing maintenance mode; "
-                    "it may still be warming up."
+                    f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of clearing maintenance "
+                    f"mode{reload_blame}; it may still be warming up."
                 )
 
 
@@ -501,20 +518,35 @@ class DeployOrchestrator:
         """
         return bool(self.bench.get_common_bench_config().get("maintenance_mode"))
 
-    def _reload_frappe_web(self) -> None:
+    def _reload_frappe_web(self) -> bool:
         """Make the running web process see the config write just made, instead of waiting out
         Frappe's 60s per-worker cache. Prod's gunicorn master (program
         `frappe-bench-frappe-web`) takes a graceful HUP: it forks fresh workers with an empty
         cache while draining the old ones under `fm-web-server.sh`'s `--graceful-timeout`, so the
         master and supervisor's own state are untouched. Dev's werkzeug server (program
         `frappe-bench-frappe-dev`) does not survive HUP -- `autorestart=false` there means it
-        would stay dead -- so it gets a plain supervisor restart instead. Best-effort: a failure
-        here is logged, not raised, since the poll right after this is the real gate.
+        would stay dead -- so it gets a plain supervisor restart instead. Best-effort in the
+        sense that a failure here does not itself raise -- the poll right after this is the real
+        gate -- but it IS surfaced: logged via `output.warning` here, and the caller's own return
+        value tells `set_maintenance_mode` whether a subsequent poll failure traces back to this
+        reload never landing, so that failure is named in its error instead of swallowed into an
+        identical-looking timeout.
+
+        Both programs live inside a supervisor `[group:...]` whose name differs from the
+        program's own, so supervisorctl needs the full `group:program` spec -- the bare program
+        name resolves to "no such process", `supervisorctl` exits non-zero, and the write never
+        reaches the running worker (B33's alok E6 abort).
         """
         if self.config.environment_type == FMBenchEnvType.dev:
-            command = f"supervisorctl -c {SUPERVISORD_CONF} restart {DEV_WEB_SUPERVISOR_PROGRAM}"
+            command = (
+                f"supervisorctl -c {SUPERVISORD_CONF} restart "
+                f"{DEV_WEB_SUPERVISOR_GROUP}:{DEV_WEB_SUPERVISOR_PROGRAM}"
+            )
         else:
-            command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
+            command = (
+                f"supervisorctl -c {SUPERVISORD_CONF} signal HUP "
+                f"{PROD_WEB_SUPERVISOR_GROUP}:{PROD_WEB_SUPERVISOR_PROGRAM}"
+            )
         try:
             self._exec_frappe(command)
         except Exception as e:
@@ -522,15 +554,22 @@ class DeployOrchestrator:
                 f"Could not reload the web process for {self.site} ({e}); it may take up to 60s "
                 "to see the maintenance-mode change."
             )
+            return False
+        return True
 
     def _curl_maintenance_probe(self) -> tuple[str, str]:
-        """(body, http_code) off the in-container curl probe, with the `Host:` header a
-        multi-site prod vhost needs to route to THIS site (the same rule `Bench.is_bench_created`
-        uses for its own curl check)."""
-        headers = (
-            f"-H 'Host: {self.bench.primary_domain}'" if self.config.environment_type == FMBenchEnvType.prod else ""
+        """(body, http_code) off the in-container curl probe for THIS site. Both environments'
+        web process route by `Host:` header to pick a site -- gunicorn in prod, werkzeug's
+        `bench serve` in dev on anything but a single-site bench pinned to `default_site` -- the
+        same rule `_settle_proxy_upstream`'s front-proxy probe already follows, so the header is
+        unconditional, not prod-only. Reads `self.site`, the one THIS call is toggling
+        maintenance for, rather than `bench.primary_domain`: the two happen to be the same bench
+        attribute today, but naming the actual site here keeps this probe honest if that ever
+        stops being true on a multi-site bench."""
+        command = (
+            f"curl -s --max-time 5 -H 'Host: {self.site}' "
+            "-w '\\nFM_MAINTENANCE_CODE:%{http_code}' http://localhost:80"
         )
-        command = f"curl -s --max-time 5 {headers} -w '\\nFM_MAINTENANCE_CODE:%{{http_code}}' http://localhost:80"
         result = self._exec_frappe(command)
         code = ""
         body_lines: list[str] = []
@@ -1563,6 +1602,20 @@ class DeployOrchestrator:
             self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
         except Exception as e:
             self.output.warning(f"Could not resume RQ workers (continuing): {e}")
+
+    def suspend_workers_now(self) -> None:
+        """Set RQ's suspend flag without waiting for in-flight jobs. `drain_workers` combines the
+        same suspend with a bounded wait; this is `fmx jobs pause --no-drain`'s path, which skips
+        the wait but still must leave the flag set -- unlike a restart's `--no-drain`, nothing here
+        kills a container to interrupt a job, so the flag is the only thing the command does.
+        """
+        if not self._frappe_running():
+            return
+        py = "from fmx.rq_controller import control_rq_workers, ActionEnum; control_rq_workers(ActionEnum.suspend)"
+        try:
+            self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
+        except Exception as e:
+            self.output.warning(f"Could not suspend RQ workers (continuing): {e}")
 
     def rq_already_suspended(self) -> bool:
         """Whether `rq:suspended` is set before THIS run's own `drain_workers` touches it -- a

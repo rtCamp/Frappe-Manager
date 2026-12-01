@@ -513,6 +513,19 @@ def format_ssl_certificate_time_remaining(expiry_date: datetime) -> str:
     return f"{text} ago" if expired else text
 
 
+def format_short_timestamp(iso: str) -> str:
+    """ISO timestamp -> 'D Mon HH:MM' (e.g. '1 Dec 22:10'; raw string on parse failure).
+
+    Shared by `fm info`'s "paused by you" row and `fm jobs pause`'s "already paused" message, so
+    the two cannot drift onto different formats for the same fact.
+    """
+    try:
+        dt = datetime.fromisoformat(str(iso))
+    except (ValueError, TypeError):
+        return str(iso)
+    return f"{dt.day} {dt.strftime('%b %H:%M')}"
+
+
 def get_certificate_expiry_date(fullchain_path: Path) -> datetime:
     cert_content = fullchain_path.read_bytes()
     cert = x509.load_pem_x509_certificate(cert_content, default_backend())

@@ -879,6 +879,22 @@ def test_display_info_has_no_leftovers_section_on_a_clean_bench(tmp_path, monkey
     assert "leftovers" not in card.sections
 
 
+def test_display_info_shows_a_recorded_pause_outside_the_leftovers_section(tmp_path, monkeypatch, card_spy):
+    """A recorded `fmx jobs pause` is not a leftover (no `· leftovers` token, no leftovers
+    section), but its own "paused by you" row still shows."""
+    from frappe_manager.site_manager.modules import bench_info
+    from frappe_manager.site_manager.modules.leftovers import BenchLeftovers
+
+    monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
+    info = _displayable(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
+    info.display_info()
+
+    (card,) = card_spy.made
+    assert "· leftovers" not in card.meta
+    assert "leftovers" not in card.sections
+    assert card.facts["jobs"] == "paused by you, 1 Dec 22:10"
+
+
 # =========================================================================== transport: presence
 
 

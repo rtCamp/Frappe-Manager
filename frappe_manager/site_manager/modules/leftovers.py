@@ -76,6 +76,15 @@ def _is_parked(bench) -> bool:
     return getattr(deployments, "in_progress", None) is not None
 
 
+def _jobs_recorded_pause(bench) -> bool:
+    """Whether `[jobs].paused_at` is set -- a deliberate `fmx jobs pause`, not a leftover. Checked
+    independently of `_is_parked`: the two can coexist, and neither implies the other.
+    """
+    config = getattr(bench, "bench_config", None)
+    jobs = getattr(config, "jobs", None) if config is not None else None
+    return bool(getattr(jobs, "paused_at", None))
+
+
 def _primary_site(bench) -> str | None:
     config = getattr(bench, "bench_config", None)
     bench_path = _bench_path(bench)
@@ -209,10 +218,12 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False) -> BenchLeftove
 
     jobs_paused = False
     maintenance_on = False
+    recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
         try:
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
-                jobs_paused = _jobs_suspended(bench)
+                if not recorded_pause:
+                    jobs_paused = _jobs_suspended(bench)
                 maintenance_on = _maintenance_mode_on(bench)
         except Exception as e:
             get_logger(component="leftovers").warning(f"leftovers check failed for {_bench_name(bench)}: {e}")
@@ -245,7 +256,7 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
         output.warning(
             f"Background jobs on {bench_name} are paused, and no fmx command is running on it.\n"
             "  Nothing is being processed: emails, scheduled jobs, backups.\n"
-            f"  Resume them: fmx restart {bench_name}"
+            f"  Resume them: fmx jobs resume {bench_name}"
         )
     if leftovers.maintenance_on:
         site = _primary_site(bench) or bench_name

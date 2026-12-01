@@ -5,13 +5,22 @@ These pin that turning maintenance ON also zeroes the companion key and reloads 
 process for prod vs dev, that turning it OFF restores (never clobbers) whatever an operator had
 there, touches nothing when this instance never turned it on, and that the before/after poll
 aborts (ON) or only warns (OFF) depending on which side of the window failed to show up.
+
+The reload itself has its own history (B33's alok E6 abort): both web programs live inside a
+supervisor `[group:...]` whose name differs from the program's own, so the bare program name
+silently no-ops. The group names here are PARSED off the real `Docker/frappe/frappe-dev.conf`
+and a real render of `templates/supervisor.conf.tmpl` -- not re-typed -- so a future rename on
+either side fails this file instead of the two silently drifting apart again.
 """
 
+import configparser
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from jinja2 import Template
 
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.site_manager.bench_config import BenchRuntime, FMBenchEnvType, SwitchConfig, WorkersConfig
@@ -23,6 +32,58 @@ from frappe_manager.site_manager.modules.deploy_orchestrator import (
     DeployError,
     DeployOrchestrator,
 )
+from frappe_manager.utils.helpers import get_template_path
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _supervisor_group_for(conf_text: str, program: str) -> str:
+    """The `[group:...]` section name that wraps `program` in a real supervisor conf. Raises if
+    `program` is not inside any group -- i.e. would be addressable by its bare name, which would
+    mean there is no bug left here to guard against."""
+    config = configparser.ConfigParser(allow_no_value=True, strict=False, interpolation=None)
+    config.read_string(conf_text)
+    for section in config.sections():
+        if not section.startswith("group:"):
+            continue
+        programs = [p.strip() for p in config[section].get("programs", "").split(",")]
+        if program in programs:
+            return section.split(":", 1)[1]
+    raise AssertionError(f"{program} is not inside any [group:...] section")
+
+
+def _dev_web_supervisor_group() -> str:
+    """Off the real dev image's own conf file -- not a copy that could drift from it."""
+    conf_path = _REPO_ROOT / "Docker" / "frappe" / "frappe-dev.conf"
+    return _supervisor_group_for(conf_path.read_text(), DEV_WEB_SUPERVISOR_PROGRAM)
+
+
+def _prod_web_supervisor_group() -> str:
+    """Rendered from the real `templates/supervisor.conf.tmpl` with the SAME context
+    `BenchSupervisor.generate_supervisor_config` uses in production (`bench_name` is a literal
+    there, not bench-derived -- see that method's own comment), then parsed the same way."""
+    context = {
+        "bench_dir": "/workspace/frappe-bench",
+        "sites_dir": "/workspace/frappe-bench/sites",
+        "user": "frappe",
+        "use_rq": True,
+        "http_timeout": 120,
+        "node": "/workspace/frappe-bench/.fnm/aliases/default/bin/node",
+        "webserver_port": 80,
+        "gunicorn_workers": 1,
+        "gunicorn_max_requests": 1000,
+        "gunicorn_max_requests_jitter": 100,
+        "gunicorn_threads": 1,
+        "bench_name": "frappe-bench",
+        "background_workers": 1,
+        "bench_cmd": "/opt/user/.bin/bench",
+        "workers": {},
+        "multi_queue_consumption": True,
+        "supervisor_startretries": 10,
+    }
+    rendered = Template(get_template_path("supervisor.conf.tmpl").read_text()).render(**context)
+    return _supervisor_group_for(rendered, PROD_WEB_SUPERVISOR_PROGRAM)
+
 
 SITE = "shop.localhost"
 MAINTENANCE_BODY = f"<html>{MAINTENANCE_PAGE_MARKER}</html>"
@@ -52,6 +113,18 @@ class FakeExec:
             self._curl_count += 1
             return _probe_result(*self.probe_responses[idx])
         return SubprocessOutput(stdout=[], stderr=[], combined=[], exit_code=0)
+
+
+class FailingReloadExec(FakeExec):
+    """Same curl-probe behaviour as `FakeExec`, but the supervisorctl reload command itself
+    raises -- proving `set_maintenance_mode` names a failed reload in its own error instead of
+    reporting an identical-looking plain timeout when the page never appears either way."""
+
+    def __call__(self, command, user="frappe"):
+        if command.startswith("supervisorctl"):
+            self.calls.append(command)
+            raise RuntimeError("frappe-bench-frappe-dev: ERROR (no such process)")
+        return super().__call__(command, user=user)
 
 
 def make_orch(tmp_path, environment_type=FMBenchEnvType.prod, common_config=None):
@@ -128,9 +201,11 @@ class TestEnabling:
 
         orch.set_maintenance_mode(1)
 
-        assert any(
-            f"signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}" in c for c in orch._exec_frappe.calls
-        )
+        # Group-qualified with the group PARSED off the real rendered template: the bare program
+        # name raises "no such process" (B33's alok E6 failure), so a hardcoded expected string
+        # here would not have caught the template and this command drifting apart again.
+        group = _prod_web_supervisor_group()
+        assert any(f"signal HUP {group}:{PROD_WEB_SUPERVISOR_PROGRAM}" in c for c in orch._exec_frappe.calls)
         assert not any(DEV_WEB_SUPERVISOR_PROGRAM in c for c in orch._exec_frappe.calls)
 
     def test_reloads_the_dev_web_process_with_a_plain_restart(self, tmp_path):
@@ -141,7 +216,9 @@ class TestEnabling:
 
         orch.set_maintenance_mode(1)
 
-        assert any(f"restart {DEV_WEB_SUPERVISOR_PROGRAM}" in c for c in orch._exec_frappe.calls)
+        # Same group-qualification requirement as prod, parsed off the real dev conf file.
+        group = _dev_web_supervisor_group()
+        assert any(f"restart {group}:{DEV_WEB_SUPERVISOR_PROGRAM}" in c for c in orch._exec_frappe.calls)
         assert not any("signal HUP" in c for c in orch._exec_frappe.calls)
 
     def test_aborts_before_migrate_when_the_page_never_appears(self, tmp_path):
@@ -151,6 +228,19 @@ class TestEnabling:
 
         with pytest.raises(DeployError, match="never answered the maintenance page"):
             orch.set_maintenance_mode(1)
+
+    def test_blames_a_failed_reload_in_its_own_abort_message(self, tmp_path):
+        """A reload that itself failed (B33's alok E6 shape) must be named in the abort, not
+        reported as an identical-looking plain timeout."""
+        orch, _ = make_orch(tmp_path, environment_type=FMBenchEnvType.dev)
+        orch._exec_frappe = FailingReloadExec([("", "200")])
+
+        with pytest.raises(DeployError, match="reload itself failed"):
+            orch.set_maintenance_mode(1)
+
+        assert any(
+            "Could not reload the web process" in str(c.args) for c in orch.output.warning.call_args_list
+        )
 
     def test_probe_carries_the_site_host_header_in_prod(self, tmp_path):
         orch, _ = make_orch(tmp_path, environment_type=FMBenchEnvType.prod)
@@ -162,7 +252,9 @@ class TestEnabling:
         assert curl_calls
         assert all(f"Host: {SITE}" in c for c in curl_calls)
 
-    def test_dev_probe_carries_no_host_header(self, tmp_path):
+    def test_dev_probe_carries_the_site_host_header_too(self, tmp_path):
+        """A dev bench routes by `Host:` exactly like prod once it serves more than one site --
+        it only looked optional on a single-site bench pinned to `default_site`."""
         orch, _ = make_orch(tmp_path, environment_type=FMBenchEnvType.dev)
         orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
 
@@ -170,7 +262,7 @@ class TestEnabling:
 
         curl_calls = [c for c in orch._exec_frappe.calls if c.startswith("curl")]
         assert curl_calls
-        assert all("Host:" not in c for c in curl_calls)
+        assert all(f"Host: {SITE}" in c for c in curl_calls)
 
 
 class TestDisabling:
@@ -220,3 +312,17 @@ class TestDisabling:
         orch.set_maintenance_mode(0)  # must not raise
 
         assert any("did not answer 200/404" in str(c.args) for c in orch.output.warning.call_args_list)
+
+    def test_warns_with_the_reload_blame_when_clearing_also_failed_to_reload(self, tmp_path):
+        orch, _ = make_orch(tmp_path)
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)
+
+        # The clearing reload itself fails AND the page still looks like maintenance either way.
+        orch._exec_frappe = FailingReloadExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(0)  # must not raise
+
+        assert any(
+            "did not answer 200/404" in str(c.args) and "reload itself failed" in str(c.args)
+            for c in orch.output.warning.call_args_list
+        )

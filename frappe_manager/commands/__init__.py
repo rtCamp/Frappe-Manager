@@ -264,6 +264,7 @@ _PANEL_GLOBAL = "GLOBAL address commands"
 from frappe_manager.commands.apps import apps_app
 from frappe_manager.commands.auth import auth_app
 from frappe_manager.commands.domain import domain_app
+from frappe_manager.commands.jobs import jobs_app
 from frappe_manager.commands.maintenance import maintenance_app
 from frappe_manager.commands.telemetry import telemetry_app
 from frappe_manager.commands.tools import tools_app
@@ -299,6 +300,12 @@ app.add_typer(
     maintenance_app,
     name="maintenance",
     help="Put a bench's domains, aliases included, behind a maintenance page.",
+    rich_help_panel=_PANEL_SITE,
+)
+app.add_typer(
+    jobs_app,
+    name="jobs",
+    help="Pause and resume a bench's background job processing (RQ workers).",
     rich_help_panel=_PANEL_SITE,
 )
 app.add_typer(
