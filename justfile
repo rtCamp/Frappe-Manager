@@ -127,15 +127,16 @@ deadcode:
 # or per-invocation: FM_SYNC_SSH=user@host just sync
 
 _remote     := env_var_or_default("FM_SYNC_SSH", "")
-_remote_dir := "fm-src/"
+_remote_dir := env_var_or_default("FM_SYNC_DIR", "fm-src/")
 _rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120' --exclude .git --exclude .venv --exclude .env --exclude .direnv --exclude htmlcov --exclude node_modules --exclude .omp --exclude __pycache__ --exclude .pytest_cache --exclude .ruff_cache"
 
 _require_remote:
     @test -n "{{_remote}}" || { echo "FM_SYNC_SSH is not set (user@host). Put it in .env or pass it inline."; exit 1; }
 
-# Push the working tree to $FM_SYNC_SSH's ~/fm-src (its direnv venv is an
-# EDITABLE install, so synced edits take effect there immediately; the uv-tool
-# fm on its PATH stays frozen until `uv tool install --force .` is re-run)
+# Push the working tree to $FM_SYNC_SSH:$FM_SYNC_DIR (default ~/fm-src; set
+# FM_SYNC_DIR=fm-src-<prefix>/ when another session shares the host). Its direnv
+# venv is an EDITABLE install, so synced edits take effect there immediately; the
+# uv-tool fm on its PATH stays frozen until `uv tool install --force .` is re-run
 sync: _require_remote
     {{_rsync}} ./ {{_remote}}:{{_remote_dir}}
 
