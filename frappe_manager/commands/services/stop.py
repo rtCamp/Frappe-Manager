@@ -9,9 +9,14 @@ from frappe_manager.services_manager.services import ServicesManager
 
 
 @example(
+    "Stop one shared service",
+    "mariadb",
+    detail="Bench containers that depend on it stay up, but unreachable and without a database, until it is running again.",
+)
+@example(
     "Take the global stack down",
     "all",
-    detail="Services already stopped are left alone.",
+    detail="Stops nginx-proxy and mariadb together, so every bench on this host loses its route in and its database at once; there is no per-bench version of this command. Services already stopped are left alone.",
 )
 def stop_services(
     ctx: typer.Context,

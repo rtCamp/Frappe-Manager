@@ -95,6 +95,14 @@ The stored license key and your config/newrelic.ini are kept, so enabling again 
 fmx telemetry disable mybench newrelic
 ```
 
+#### Does not touch any other bench
+
+Disabling is per bench, not host-wide: a second bench with NewRelic enabled keeps reporting until you run this against it by name too.
+
+```bash
+fmx telemetry disable otherbench newrelic
+```
+
 ## `fmx telemetry status`
 
 Report which APM providers are configured on a bench and whether they are reporting.
@@ -120,6 +128,16 @@ $ fmx telemetry status BENCH [OPTIONS]
 
 #### Show APM state for a bench
 
+Whether this bench reports to NewRelic, and whether a licence key is recorded -- never the key itself.
+
 ```bash
 fmx telemetry status mybench
+```
+
+#### Check one bench, not the whole host
+
+There is no host-wide APM switch: every bench records and reports its own newrelic state independently, so this only ever answers for otherbench -- a second bench reporting to NewRelic needs its own fmx telemetry status.
+
+```bash
+fmx telemetry status otherbench --json
 ```

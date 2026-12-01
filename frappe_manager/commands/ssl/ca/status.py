@@ -14,6 +14,12 @@ from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 @example(
     "Is fmx's dev CA trusted on this host?",
     "",
+    detail="Which of this host's trust stores carry fmx's development CA, and where the certificate itself lives.",
+)
+@example(
+    "Check it as data",
+    "--json",
+    detail="trusted_stores is the same list the plain-text view calls trusted, but the JSON result skips the prose warnings: on a host with Firefox installed and no certutil, fmx silently skipped the NSS store, so Firefox still shows an untrusted-certificate page even though this JSON reports every other store as trusting the CA.",
 )
 def ca_status(json_results: JsonResultOption = False, fields: JsonFieldsOption = None):
     """

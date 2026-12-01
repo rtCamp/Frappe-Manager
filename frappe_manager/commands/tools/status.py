@@ -10,6 +10,13 @@ from frappe_manager.site_manager.site import Bench
 @example(
     "Show admin tools state for a bench",
     "{benchname}",
+    detail="Whether Mailpit and the database console are configured and enabled on this bench, and which sites they are routed to.",
+    benchname="mybench",
+)
+@example(
+    "Read one site's own route, not the bench headline",
+    "{benchname} --json --fields sites",
+    detail="The headline answers for the bench as a whole (containers configured and enabled); whether one particular site is actually routed to them is its own row, and status takes a bench, never a site, the way 'fmx tools enable BENCH/SITE' does.",
     benchname="mybench",
 )
 def status(

@@ -11,6 +11,7 @@ from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 @example(
     "Trust the dev CA on this host",
     "",
+    detail="Only THIS host's stores: its keychain, its CA directories, its own NSS databases. Reaching the bench over SSH and browsing from a laptop leaves the laptop untouched, which is why it still warns -- copy the certificate ('fmx ssl ca status' prints its path) and trust it there too.",
 )
 def ca_install():
     """

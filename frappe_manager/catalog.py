@@ -131,10 +131,13 @@ def _examples(command: Command) -> list[dict[str, str]]:
     caller copying an example needs the line it would actually type."""
     found = []
     for ex in getattr(command.callback, "_typer_examples", []) or []:
-        argv = ex.code
+        argv, detail = ex.code, ex.detail or ""
+        # Both, not just argv: a `{benchname}` left in the prose reaches the reader as a literal
+        # brace, and a catalogue entry naming a bench that does not exist is worse than no prose.
         for name, value in (ex.vars or {}).items():
             argv = argv.replace("{" + name + "}", value)
-        found.append({"title": ex.desc, "argv": argv, "detail": ex.detail})
+            detail = detail.replace("{" + name + "}", value)
+        found.append({"title": ex.desc, "argv": argv, "detail": detail or None})
     return found
 
 

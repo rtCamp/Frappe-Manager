@@ -69,11 +69,15 @@ $ fmx self update-images [OPTIONS]
 
 #### Pull the images fmx's stack runs on
 
+Pulls the tags this installed fmx version pins. A running container keeps the image it started with, so nothing in flight changes until it is recreated: 'fmx restart mybench --recreate'.
+
 ```bash
 fmx self update-images
 ```
 
-#### Say which images have a newer build published, without pulling any
+#### Ask whether this host is behind, and pull nothing
+
+fmx republishes a release's tags when their base picks up fixes, and a pull is skipped while the tag is already on disk, so this is how a host learns an image moved under it.
 
 ```bash
 fmx self update-images --check

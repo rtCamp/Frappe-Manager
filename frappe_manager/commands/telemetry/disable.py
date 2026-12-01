@@ -20,6 +20,12 @@ from ._helpers import apply_newrelic, describe_newrelic
     detail="The stored license key and your config/newrelic.ini are kept, so enabling again is one command.",
     benchname="mybench",
 )
+@example(
+    "Does not touch any other bench",
+    "{benchname} newrelic",
+    detail="Disabling is per bench, not host-wide: a second bench with NewRelic enabled keeps reporting until you run this against it by name too.",
+    benchname="otherbench",
+)
 @bench_lock(param="benchname", operation="telemetry disable")
 def disable(
     ctx: typer.Context,

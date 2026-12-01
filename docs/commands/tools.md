@@ -135,6 +135,16 @@ $ fmx tools status BENCH [OPTIONS]
 
 #### Show admin tools state for a bench
 
+Whether Mailpit and the database console are configured and enabled on this bench, and which sites they are routed to.
+
 ```bash
 fmx tools status mybench
+```
+
+#### Read one site's own route, not the bench headline
+
+The headline answers for the bench as a whole (containers configured and enabled); whether one particular site is actually routed to them is its own row, and status takes a bench, never a site, the way 'fmx tools enable BENCH/SITE' does.
+
+```bash
+fmx tools status mybench --json --fields sites
 ```

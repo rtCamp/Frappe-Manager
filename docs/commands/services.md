@@ -37,6 +37,24 @@ $ fmx services info [OPTIONS]
 * `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
 * `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
+### Examples
+
+#### Show this host's shared services
+
+The proxy and database every bench shares, fmx's own version, where its home and log live, and how many benches exist and are running.
+
+```bash
+fmx services info
+```
+
+#### Pull just the bench count, not the database password
+
+Every other form of this card, plain or --json, prints the root database password in cleartext; naming only the fields you need is the one way to leave it off the screen or out of a log.
+
+```bash
+fmx services info --json --fields benches
+```
+
 ## `fmx services migrate`
 
 Bring fmx's global services & configuration up to the current version.
@@ -139,9 +157,17 @@ $ fmx services stop SERVICE_NAME
 
 ### Examples
 
+#### Stop one shared service
+
+Bench containers that depend on it stay up, but unreachable and without a database, until it is running again.
+
+```bash
+fmx services stop mariadb
+```
+
 #### Take the global stack down
 
-Services already stopped are left alone.
+Stops nginx-proxy and mariadb together, so every bench on this host loses its route in and its database at once; there is no per-bench version of this command. Services already stopped are left alone.
 
 ```bash
 fmx services stop all
@@ -344,6 +370,14 @@ Prints the rendered configuration, not the setting that produced it, which is wh
 fmx services trusted-proxies status
 ```
 
+##### Check this before blaming the redirect or the cookie
+
+This is not a logging setting: whether a range is trusted here decides whether gunicorn believes the X-Forwarded-Proto header at all, which is what the post-login redirect, the session cookie's Secure flag and OAuth's advertised endpoints read to pick http or https.
+
+```bash
+fmx services trusted-proxies status --json
+```
+
 ### `fmx services trusted-proxies set`
 
 Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop.
@@ -407,7 +441,7 @@ $ fmx services trusted-proxies clear
 
 ##### Stop trusting anything in front
 
-Every request is then judged on the connection fmx itself received, which is the right setting whenever nothing sits in front.
+Run it the moment a CDN or load balancer is retired: its range stays trusted until this does, and until then anyone reaching fmx directly can forge the client IP and scheme that range was allowed to set, for every bench on the host. After it, every request is judged on the connection fmx itself received.
 
 ```bash
 fmx services trusted-proxies clear

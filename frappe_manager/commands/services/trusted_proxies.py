@@ -91,6 +91,11 @@ def _apply_downstream_trust(services, output) -> None:
     "",
     detail="Prints the rendered configuration, not the setting that produced it, which is what a trust problem needs.",
 )
+@example(
+    "Check this before blaming the redirect or the cookie",
+    "--json",
+    detail="This is not a logging setting: whether a range is trusted here decides whether gunicorn believes the X-Forwarded-Proto header at all, which is what the post-login redirect, the session cookie's Secure flag and OAuth's advertised endpoints read to pick http or https.",
+)
 def status(ctx: typer.Context, json_results: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
     Show which proxies this host trusts and what is read from them.
@@ -286,7 +291,7 @@ def set_trusted(
 @example(
     "Stop trusting anything in front",
     "",
-    detail="Every request is then judged on the connection fmx itself received, which is the right setting whenever nothing sits in front.",
+    detail="Run it the moment a CDN or load balancer is retired: its range stays trusted until this does, and until then anyone reaching fmx directly can forge the client IP and scheme that range was allowed to set, for every bench on the host. After it, every request is judged on the connection fmx itself received.",
 )
 def clear(ctx: typer.Context):
     """
