@@ -1,13 +1,14 @@
 """The quiet things a bench can be left holding after a kill -9 or a crash releases its lock
 without undoing what the dead command started: background jobs still paused, Frappe's own
-maintenance page still up, or containers a crash left out of step with their compose file. None
-of the three self-heals, so every bench-mutating command checks once, right after it takes the
-bench lock, and reports what it finds without touching any of it.
+maintenance page still up, its scheduler still paused, or containers a crash left out of step
+with their compose file. None of the four self-heals, so every bench-mutating command checks
+once, right after it takes the bench lock, and reports what it finds without touching any of it.
 
-A PARKED bench (``deployments.in_progress``, see ``deploy_progress.py``) skips the jobs and
-maintenance checks: there both are deliberate, and `fmx switch` -- not this module -- owns
-clearing them. Container drift is checked regardless of lock or parked state: it needs neither
-gate, and the next `compose up` (plain `fmx restart`, or `--recreate`) fixes it as a side effect.
+A PARKED bench (``deployments.in_progress``, see ``deploy_progress.py``) skips the jobs,
+maintenance and scheduler checks: there all three are deliberate, and `fmx switch` -- not this
+module -- owns clearing them. Container drift is checked regardless of lock or parked state: it
+needs neither gate, and the next `compose up` (plain `fmx restart`, or `--recreate`) fixes it as a
+side effect.
 """
 
 from __future__ import annotations
@@ -49,6 +50,12 @@ class BenchLeftovers:
     parked: bool = False
     jobs_paused: bool = False
     maintenance_on: bool = False
+    # Frappe's `pause_scheduler` config key -- distinct from `jobs_paused` (RQ's own
+    # `rq:suspended` redis key). A killed restart/update/apps-add/stop can leave this at 1 with
+    # nothing holding the bench's lock to show for it: `maintenance_mode` alone already stops the
+    # scheduler, so an operator checking only the maintenance page would see it clear and assume
+    # jobs are running again.
+    scheduler_paused: bool = False
     # project label ("bench"/"workers"/"admin_tools") -> drifted service names.
     mismatched: dict[str, list[str]] = field(default_factory=dict)
 
@@ -58,7 +65,7 @@ class BenchLeftovers:
 
     @property
     def any(self) -> bool:
-        return self.jobs_paused or self.maintenance_on or bool(self.mismatched)
+        return self.jobs_paused or self.maintenance_on or self.scheduler_paused or bool(self.mismatched)
 
 
 def _bench_name(bench) -> str:
@@ -113,16 +120,29 @@ def _jobs_suspended(bench) -> bool:
         return True
 
 
-def _maintenance_mode_on(bench) -> bool:
+def _common_site_config(bench) -> dict:
+    """`common_site_config.json`, read once and shared by every flag that lives in it
+    (`maintenance_mode`, `pause_scheduler`) -- one file read instead of one per flag."""
     bench_path = _bench_path(bench)
     if bench_path is None:
-        return False
+        return {}
     path = host_bench_dir(bench_path) / "sites" / COMMON_SITE_CONFIG_FILE
     try:
-        value = json.loads(path.read_text()).get("maintenance_mode")
+        return json.loads(path.read_text())
     except Exception:
-        return False
-    return bool(value)
+        return {}
+
+
+def _maintenance_mode_on(config: dict) -> bool:
+    return bool(config.get("maintenance_mode"))
+
+
+def _scheduler_paused_on(config: dict) -> bool:
+    """Whether Frappe's `pause_scheduler` is set with no fmx command holding the bench's lock to
+    account for it -- the stray this leaves behind is `set_scheduler_paused`'s own docstring
+    describes, consumed here rather than re-derived: a plain config key, read the same way
+    `maintenance_mode` already is."""
+    return bool(config.get("pause_scheduler"))
 
 
 def _compose_projects(bench) -> list[tuple[str, object, object]]:
@@ -218,17 +238,26 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False) -> BenchLeftove
 
     jobs_paused = False
     maintenance_on = False
+    scheduler_paused = False
     recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
         try:
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
                 if not recorded_pause:
                     jobs_paused = _jobs_suspended(bench)
-                maintenance_on = _maintenance_mode_on(bench)
+                common_config = _common_site_config(bench)
+                maintenance_on = _maintenance_mode_on(common_config)
+                scheduler_paused = _scheduler_paused_on(common_config)
         except Exception as e:
             get_logger(component="leftovers").warning(f"leftovers check failed for {_bench_name(bench)}: {e}")
 
-    return BenchLeftovers(parked=parked, jobs_paused=jobs_paused, maintenance_on=maintenance_on, mismatched=mismatched)
+    return BenchLeftovers(
+        parked=parked,
+        jobs_paused=jobs_paused,
+        maintenance_on=maintenance_on,
+        scheduler_paused=scheduler_paused,
+        mismatched=mismatched,
+    )
 
 
 def mismatch_label(mismatched: dict[str, list[str]]) -> str:
@@ -264,6 +293,13 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"Maintenance mode is on for {bench_name}, and no fmx command set it in this run.\n"
             "  Visitors see the maintenance page.\n"
             f"  Turn it off: fmx shell {bench_name} -c 'bench --site {site} set-config -g maintenance_mode 0'"
+        )
+    if leftovers.scheduler_paused:
+        site = _primary_site(bench) or bench_name
+        output.warning(
+            f"The scheduler is paused for {bench_name}, and no fmx command holds its lock.\n"
+            "  Scheduled jobs (emails, backups, reports) are not running.\n"
+            f"  Resume it: fmx shell {bench_name} -c 'bench --site {site} set-config -g pause_scheduler 0'"
         )
     if leftovers.mismatched:
         count = len(leftovers.mismatched_services)

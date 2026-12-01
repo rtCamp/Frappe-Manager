@@ -28,11 +28,19 @@ from frappe_manager.site_manager.modules.worker_drain import (
 pytestmark = pytest.mark.timeout(15)
 
 
-def _orchestrator(*, drained=True, unavailable=False, rq_already_suspended=False, maintenance_already_on=False):
+def _orchestrator(
+    *,
+    drained=True,
+    unavailable=False,
+    rq_already_suspended=False,
+    maintenance_already_on=False,
+    scheduler_paused_already_on=False,
+):
     orchestrator = MagicMock()
     orchestrator.workers_config.drain_timeout = 300
     orchestrator.rq_already_suspended.return_value = rq_already_suspended
     orchestrator.maintenance_mode_already_on.return_value = maintenance_already_on
+    orchestrator.scheduler_paused_already_on.return_value = scheduler_paused_already_on
     if unavailable:
         orchestrator.drain_workers.side_effect = DrainUnavailable("no fmx in this image.")
     else:
@@ -158,15 +166,41 @@ def test_rq_suspended_still_resumes_a_hold_it_set_itself():
     orchestrator.resume_workers.assert_called_once_with()
 
 
-def test_frappe_maintenance_mode_leaves_a_pre_existing_flag_on():
-    """Same rule as `rq_suspended`: an operator's own `maintenance_mode` or an earlier leftover
-    is not this call's to clear."""
-    orchestrator = _orchestrator(maintenance_already_on=True)
+def test_frappe_maintenance_mode_leaves_both_pre_existing_flags_on():
+    """Same rule as `rq_suspended`: an operator's own `maintenance_mode`/`pause_scheduler`, or an
+    earlier leftover, is not this call's to clear."""
+    orchestrator = _orchestrator(maintenance_already_on=True, scheduler_paused_already_on=True)
 
     with frappe_maintenance_mode(orchestrator, MagicMock()):
         pass
 
     assert [c.args for c in orchestrator.set_maintenance_mode.call_args_list] == [(1,)]
+    assert [c.args for c in orchestrator.set_scheduler_paused.call_args_list] == [(1,)]
+
+
+def test_frappe_maintenance_mode_clears_pause_scheduler_independently_of_maintenance_mode():
+    """`maintenance_mode` already on must not stop `pause_scheduler` from clearing when IT was
+    not already on -- the two used to share one already-on decision, keyed off maintenance_mode
+    alone, so a bench with maintenance_mode on but pause_scheduler off got pause_scheduler left
+    on (never cleared) by this call."""
+    orchestrator = _orchestrator(maintenance_already_on=True, scheduler_paused_already_on=False)
+
+    with frappe_maintenance_mode(orchestrator, MagicMock()):
+        pass
+
+    assert [c.args for c in orchestrator.set_maintenance_mode.call_args_list] == [(1,)]
+    assert [c.args for c in orchestrator.set_scheduler_paused.call_args_list] == [(1,), (0,)]
+
+
+def test_frappe_maintenance_mode_leaves_maintenance_mode_independently_of_pause_scheduler():
+    """The reverse: `pause_scheduler` already on must not stop `maintenance_mode` from clearing
+    when IT was not already on."""
+    orchestrator = _orchestrator(maintenance_already_on=False, scheduler_paused_already_on=True)
+
+    with frappe_maintenance_mode(orchestrator, MagicMock()):
+        pass
+
+    assert [c.args for c in orchestrator.set_maintenance_mode.call_args_list] == [(1,), (0,)]
     assert [c.args for c in orchestrator.set_scheduler_paused.call_args_list] == [(1,)]
 
 

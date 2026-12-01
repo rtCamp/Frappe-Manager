@@ -24,7 +24,13 @@ import pytest
 from jinja2 import Template
 
 from frappe_manager.docker.subprocess_output import SubprocessOutput
-from frappe_manager.site_manager.bench_config import BenchRuntime, FMBenchEnvType, SwitchConfig, WorkersConfig
+from frappe_manager.site_manager.bench_config import (
+    BenchRuntime,
+    FMBenchEnvType,
+    InProgressDeploy,
+    SwitchConfig,
+    WorkersConfig,
+)
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     ALLOW_READS_DURING_MAINTENANCE_KEY,
     DEV_WEB_SUPERVISOR_PROGRAM,
@@ -340,3 +346,148 @@ class TestDisabling:
             "did not answer 200/404" in str(c.args) and "reload itself failed" in str(c.args)
             for c in orch.output.warning.call_args_list
         )
+
+
+def _park(app_image="new:v2") -> InProgressDeploy:
+    return InProgressDeploy(app_image=app_image, started_at="2026-01-01T00:00:00+00:00", phase="prepare")
+
+
+class TestParkRecordedRestore:
+    """`[deployments.in_progress]` records what THIS park's own FIRST `set_maintenance_mode(1)`
+    found, so a clear (dismiss/finish/go-back/rollback) restores exactly that even from a BRAND
+    NEW orchestrator: a kill between the `(1)` and the matching `(0)` loses the first instance's
+    own `_allow_reads_prior`/`_allow_reads_touched`, but not the persisted record.
+    """
+
+    def test_dismiss_in_a_fresh_orchestrator_restores_the_operators_prior_allow_reads(self, tmp_path):
+        orch, common_path = make_orch(tmp_path, common_config={ALLOW_READS_DURING_MAINTENANCE_KEY: True})
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)  # the switch enabling maintenance -- "killed" right after
+
+        # A brand new orchestrator: its OWN `_allow_reads_prior`/`_allow_reads_touched` are back at
+        # their defaults, carrying forward only what the first call PERSISTED onto the park record.
+        carried = InProgressDeploy(**orch._in_progress().model_dump())
+        orch2, _ = make_orch(tmp_path, common_config=json.loads(common_path.read_text()))
+        orch2.config.deployments = SimpleNamespace(in_progress=carried)
+        orch2._exec_frappe = FakeExec([("ok", "200")])
+
+        orch2.set_maintenance_mode(0)  # --dismiss, in the new process
+
+        assert json.loads(common_path.read_text())[ALLOW_READS_DURING_MAINTENANCE_KEY] is True
+
+    def test_dismiss_in_a_fresh_orchestrator_removes_allow_reads_when_it_was_absent(self, tmp_path):
+        orch, common_path = make_orch(tmp_path, common_config={})
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)
+
+        carried = InProgressDeploy(**orch._in_progress().model_dump())
+        orch2, _ = make_orch(tmp_path, common_config=json.loads(common_path.read_text()))
+        orch2.config.deployments = SimpleNamespace(in_progress=carried)
+        orch2._exec_frappe = FakeExec([("ok", "200")])
+
+        orch2.set_maintenance_mode(0)
+
+        assert ALLOW_READS_DURING_MAINTENANCE_KEY not in json.loads(common_path.read_text())
+
+    def test_a_finish_retry_does_not_mistake_its_own_earlier_writes_for_the_operators(self, tmp_path):
+        """A finish/go-back retry on an already-parked switch calls `set_maintenance_mode(1)`
+        again -- by then `maintenance_mode`/`pause_scheduler`/`allow_reads` are already fm's OWN
+        writes from the first (killed) attempt. The retry must not re-read those as if they were
+        the operator's, or finishing after it would leave fm's own values behind instead of the
+        operator's."""
+        orch, common_path = make_orch(tmp_path, common_config={ALLOW_READS_DURING_MAINTENANCE_KEY: True})
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)  # first attempt, "killed" right after
+
+        # Retry: a fresh orchestrator carrying the recorded park forward, same as `_begin_in_progress`
+        # does for a finish/go-back -- calls set_maintenance_mode(1) AGAIN.
+        carried = InProgressDeploy(**orch._in_progress().model_dump())
+        orch2, _ = make_orch(tmp_path, common_config=json.loads(common_path.read_text()))
+        orch2.config.deployments = SimpleNamespace(in_progress=carried)
+        orch2._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+
+        orch2.set_maintenance_mode(1)  # the retry's OWN enable call
+
+        assert orch2._in_progress().allow_reads_prior is True  # still the operator's, not fm's own 0
+
+        orch2._exec_frappe = FakeExec([("ok", "200")])
+        orch2.set_maintenance_mode(0)  # this retry succeeds and clears
+
+        assert json.loads(common_path.read_text())[ALLOW_READS_DURING_MAINTENANCE_KEY] is True
+
+
+class TestParkCouplesScheduler:
+    """A switch's own park window now pauses `pause_scheduler` alongside `maintenance_mode`, the
+    same belt `set_scheduler_paused` describes for `worker_drain.frappe_maintenance_mode` --
+    and clears it on the same found/restore rule as `maintenance_mode` and `allow_reads`."""
+
+    def test_the_switch_pauses_the_scheduler_too_and_clears_it_on_dismiss(self, tmp_path):
+        orch, _ = make_orch(tmp_path)
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+
+        orch.set_maintenance_mode(1)
+        assert any(c.endswith("set-config -g pause_scheduler 1") for c in orch._exec_frappe.calls)
+
+        orch._exec_frappe = FakeExec([("ok", "200")])
+        orch.set_maintenance_mode(0)
+        assert any(c.endswith("set-config -g pause_scheduler 0") for c in orch._exec_frappe.calls)
+
+    def test_no_park_means_no_scheduler_pause_from_set_maintenance_mode(self, tmp_path):
+        """Non-switch callers (`fm update`'s redis-queue cutover) already get `pause_scheduler`
+        from `worker_drain.frappe_maintenance_mode` itself; `set_maintenance_mode` pausing it too
+        with no park open would double it."""
+        orch, _ = make_orch(tmp_path)
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+
+        orch.set_maintenance_mode(1)
+
+        assert not any("pause_scheduler" in c for c in orch._exec_frappe.calls)
+
+    def test_dismiss_leaves_pause_scheduler_on_when_the_operator_had_it_on(self, tmp_path):
+        orch, _ = make_orch(tmp_path, common_config={"pause_scheduler": 1})
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)
+
+        orch._exec_frappe = FakeExec([("ok", "200")])
+        orch.set_maintenance_mode(0)
+
+        assert not any(c.endswith("set-config -g pause_scheduler 0") for c in orch._exec_frappe.calls)
+
+    def test_dismiss_leaves_maintenance_mode_on_when_the_operator_had_it_on(self, tmp_path):
+        """Symmetric with `pause_scheduler`: an operator's own pre-existing `maintenance_mode` is
+        not this switch's to clear either -- not just the allow-reads companion key."""
+        orch, _ = make_orch(tmp_path, common_config={"maintenance_mode": 1})
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)
+
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(0)
+
+        assert not any(c.endswith("set-config -g maintenance_mode 0") for c in orch._exec_frappe.calls)
+        # No clearing poll either: the page is SUPPOSED to stay up, so a 503 there is not a failure.
+        assert not any(c.startswith("curl") for c in orch._exec_frappe.calls)
+
+    def test_nothing_changes_when_the_operator_set_everything_themselves(self, tmp_path):
+        """`maintenance_mode`, `pause_scheduler` and `allow_reads` all already set by the operator
+        before the switch ever ran: the whole enable/dismiss cycle must leave all three exactly
+        where they started."""
+        common_config = {
+            "maintenance_mode": 1,
+            "pause_scheduler": 1,
+            ALLOW_READS_DURING_MAINTENANCE_KEY: False,
+        }
+        orch, common_path = make_orch(tmp_path, common_config=dict(common_config))
+        orch.config.deployments = SimpleNamespace(in_progress=_park())
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(1)
+
+        orch._exec_frappe = FakeExec([(MAINTENANCE_BODY, "503")])
+        orch.set_maintenance_mode(0)
+
+        assert json.loads(common_path.read_text()) == common_config

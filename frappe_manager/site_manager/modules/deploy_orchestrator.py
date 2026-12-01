@@ -255,7 +255,7 @@ def pin_workers_to_current_deployment(workers) -> list[str]:
 
     Every bring-up path that runs ``compose up`` against an EXISTING workers compose -- `fm
     start`, worker autostart, adding a site to a live bench, `fm update`'s lighter recreate
-    arm, `fm telemetry enable/disable` -- must call this FIRST. ``compose up`` recreates a
+    arm -- must call this FIRST. ``compose up`` recreates a
     drifted container onto whatever the FILE says, not onto the recorded deployment, so a
     stale pin (a rolling swap that failed mid-flight, an `fm ssl add` that pinned without
     bringing up) silently moves the workers onto the wrong image the next time any of those
@@ -355,9 +355,13 @@ class DeployOrchestrator:
         self.docker_ops = bench.docker_ops
         self.output = output_handler or get_global_output_handler()
         self.logger = get_logger(component="deploy")
-        # Set by `set_maintenance_mode(1)`, consumed by the matching `set_maintenance_mode(0)`:
-        # `_UNSET` means the key was absent (so clearing REMOVES it); any other value is what an
-        # operator had there themselves (so clearing RESTORES it, never leaves fm's own 0 behind).
+        # In-memory fallback for a NON-parked `set_maintenance_mode` (no `[deployments.in_progress]`
+        # open, e.g. `fm update`'s redis-queue cutover): when a park IS open, the SAME found value
+        # is instead persisted onto its `InProgressDeploy`, which survives a kill between the `(1)`
+        # and `(0)` calls -- this instance's own fields do not. Set by `set_maintenance_mode(1)`,
+        # consumed by the matching `set_maintenance_mode(0)`: `_UNSET` means the key was absent (so
+        # clearing REMOVES it); any other value is what an operator had there themselves (so
+        # clearing RESTORES it, never leaves fm's own 0 behind).
         self._allow_reads_prior: object = _UNSET
         # True only between a `set_maintenance_mode(1)` that touched the companion key and the
         # `set_maintenance_mode(0)` that undoes it -- a bare `(0)` with no matching `(1)` in this
@@ -459,22 +463,56 @@ class DeployOrchestrator:
         minute. `fm maintenance` writes only the nginx 503 block and does NOT set this.
 
         Turning ON also forces `allow_reads_during_maintenance` to 0 (Frappe 16 defaults it to
-        True, which would otherwise serve 200s straight through the window) and reloads the web
+        True, which would otherwise serve 200s straight through the window), reloads the web
         process so the write is not stuck behind Frappe's 60s per-worker config cache (see the
-        module-level comment above `ALLOW_READS_DURING_MAINTENANCE_KEY`). A bounded poll then
-        confirms the site actually answers the maintenance page before this returns; failing that
-        raises, so a caller mid-switch aborts before anything schema-level runs instead of
-        trusting a page that was never really up. Turning OFF restores whatever
-        `allow_reads_during_maintenance` held before THIS call set it (or removes the key if it
-        added it fresh), reloads the web process again, and polls for a real 200/404 -- but only
-        WARNS if that poll never succeeds, since the maintenance window is already over either way.
+        module-level comment above `ALLOW_READS_DURING_MAINTENANCE_KEY`), and -- ONLY while a
+        switch has a park open (`self._in_progress()`) -- also pauses `pause_scheduler` alongside
+        it, the belt `set_scheduler_paused` describes: a switch's OWN maintenance window needs
+        that same protection against an operator clearing `maintenance_mode` by hand mid-migrate.
+        Every non-switch caller (restart/update/apps add/stop) already gets that from
+        `worker_drain.frappe_maintenance_mode`, which would otherwise pause it a second time. A
+        bounded poll then confirms the site actually answers the maintenance page before this
+        returns; failing that raises, so a caller mid-switch aborts before anything schema-level
+        runs instead of trusting a page that was never really up.
+
+        What this call finds BEFORE touching anything -- `allow_reads_during_maintenance`'s prior
+        value (or its absence), and whether `maintenance_mode`/`pause_scheduler` were already on --
+        is recorded onto `[deployments.in_progress]`, if a park is open, the FIRST time this runs
+        for it; a finish/go-back retry on an already-parked switch calls this again and must NOT
+        re-read fm's own earlier writes as if they were the operator's, so a retry reuses what got
+        recorded instead. That record is what lets turning OFF restore exactly what was found EVEN
+        FROM A DIFFERENT PROCESS: a kill between the ON call and the OFF call loses this instance's
+        `_allow_reads_prior`/`_allow_reads_touched`, but not the persisted copy. Turning OFF with no
+        park open (or one this run never actually toggled) falls back to this instance's own
+        in-memory record, exactly as before.
+
+        Turning OFF restores whatever `allow_reads_during_maintenance` held (or removes the key if
+        it was added fresh), leaves `maintenance_mode`/`pause_scheduler` ALONE if either was already
+        on when found (an operator's own flag is not this call's to drop), reloads the web process
+        again, and polls for a real 200/404 -- but only when `maintenance_mode` is actually being
+        cleared, and only WARNS if that poll never succeeds, since the maintenance window is
+        already over either way.
         """
-        self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g maintenance_mode {value}")
+        ip = self._in_progress()
         if value:
-            prior = self.bench.get_common_bench_config().get(ALLOW_READS_DURING_MAINTENANCE_KEY, _UNSET)
-            self._allow_reads_prior = prior
-            self._allow_reads_touched = True
+            if ip is not None and ip.maintenance_recorded:
+                self._allow_reads_prior = ip.allow_reads_prior if ip.allow_reads_prior_present else _UNSET
+                self._allow_reads_touched = True
+            else:
+                prior = self.bench.get_common_bench_config().get(ALLOW_READS_DURING_MAINTENANCE_KEY, _UNSET)
+                self._allow_reads_prior = prior
+                self._allow_reads_touched = True
+                if ip is not None:
+                    ip.maintenance_recorded = True
+                    ip.maintenance_mode_already_on = self.maintenance_mode_already_on()
+                    ip.pause_scheduler_already_on = self.scheduler_paused_already_on()
+                    ip.allow_reads_prior_present = prior is not _UNSET
+                    ip.allow_reads_prior = None if prior is _UNSET else prior
+                    self._save_in_progress()
+            self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g maintenance_mode {value}")
             self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: 0})
+            if ip is not None:
+                self.set_scheduler_paused(1)
             reloaded = self._reload_frappe_web()
             if not self._wait_for_maintenance_state(enabled=True):
                 reload_blame = (
@@ -489,6 +527,15 @@ class DeployOrchestrator:
                     f"mode{reload_blame}; aborting before anything schema-level runs."
                 )
         else:
+            restore_maintenance = True
+            restore_scheduler = True
+            if ip is not None and ip.maintenance_recorded:
+                self._allow_reads_touched = True
+                self._allow_reads_prior = ip.allow_reads_prior if ip.allow_reads_prior_present else _UNSET
+                restore_maintenance = not ip.maintenance_mode_already_on
+                restore_scheduler = not ip.pause_scheduler_already_on
+            if restore_maintenance:
+                self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g maintenance_mode {value}")
             if self._allow_reads_touched:
                 if self._allow_reads_prior is _UNSET:
                     self._remove_common_config_key(ALLOW_READS_DURING_MAINTENANCE_KEY)
@@ -496,8 +543,10 @@ class DeployOrchestrator:
                     self.bench.set_common_bench_config({ALLOW_READS_DURING_MAINTENANCE_KEY: self._allow_reads_prior})
                 self._allow_reads_touched = False
                 self._allow_reads_prior = _UNSET
+            if ip is not None and restore_scheduler:
+                self.set_scheduler_paused(0)
             reloaded = self._reload_frappe_web()
-            if not self._wait_for_maintenance_state(enabled=False):
+            if restore_maintenance and not self._wait_for_maintenance_state(enabled=False):
                 reload_blame = " (the web process reload itself failed)" if not reloaded else ""
                 self.output.warning(
                     f"{self.site} did not answer 200/404 within "
@@ -513,6 +562,15 @@ class DeployOrchestrator:
         key, so `frappe_maintenance_mode` can tell whether clearing it at the end is this run's to do.
         """
         return bool(self.bench.get_common_bench_config().get("maintenance_mode"))
+
+    def scheduler_paused_already_on(self) -> bool:
+        """Whether `pause_scheduler` was already on before THIS run's own set -- `maintenance_mode`'s
+        own already-on state does NOT answer this: a bench can have either key on independently of
+        the other, so each needs its own prior-state read (`worker_drain.frappe_maintenance_mode`
+        used to decide both keys' clears off `maintenance_mode_already_on` alone, wrongly coupling
+        them). Read off the same cached common_site_config.json the maintenance-mode twin reads.
+        """
+        return bool(self.bench.get_common_bench_config().get("pause_scheduler"))
 
     def _reload_frappe_web(self) -> bool:
         """Make the running web process see the config write just made, instead of waiting out
@@ -604,12 +662,14 @@ class DeployOrchestrator:
     def set_scheduler_paused(self, value: int) -> None:
         """Frappe's `pause_scheduler`, the other half of `is_scheduler_inactive`.
 
-        Set alongside `maintenance_mode` wherever fm needs the scheduler to stop enqueuing.
-        `maintenance_mode` alone already satisfies that predicate
-        (frappe/utils/scheduler.py), so this is belt AND a statement of intent: pausing the
-        scheduler is the part fm actually wants, while the 503 is a side effect it tolerates.
-        It also survives an operator clearing `maintenance_mode` by hand mid-operation, which
-        would otherwise silently let the scheduler refill a queue fm is trying to empty.
+        Set alongside `maintenance_mode` wherever fm needs the scheduler to stop enqueuing: by
+        `worker_drain.frappe_maintenance_mode` for restart/update/apps add/stop, and by
+        `set_maintenance_mode` itself for a switch's own park window. `maintenance_mode` alone
+        already satisfies that predicate (frappe/utils/scheduler.py), so this is belt AND a
+        statement of intent: pausing the scheduler is the part fm actually wants, while the 503 is
+        a side effect it tolerates. It also survives an operator clearing `maintenance_mode` by
+        hand mid-operation, which would otherwise silently let the scheduler refill a queue fm is
+        trying to empty.
 
         Cleared the same way it is set. Note frappe REFUSES to re-enable the scheduler through
         `enable_scheduler` while maintenance_mode is on, but `pause_scheduler` is a plain config

@@ -134,6 +134,7 @@ def add_apps(
         if apps_stash:
             output.warning(f"Replaced app code moved to {apps_stash} -- review and delete it.")
 
+        migrated: list[str] = []
         failed: list[str] = []
         for site in targets:
             try:
@@ -143,12 +144,33 @@ def add_apps(
                 output.change_head(f"Running bench migrate on {site}")
                 migrate_cmd = " ".join(bench.app_manager.bench_cli_cmd + ["--site", site, "migrate"])
                 bench.app_manager._container_run(migrate_cmd)
+            except KeyboardInterrupt:
+                # Ctrl-C (and a scoped SIGTERM/SIGHUP inside `rq_suspended`, which converts to
+                # this -- a `BaseException`, not caught by the `except Exception` below) must
+                # still get the web/worker restart the success path below runs: otherwise sites
+                # already migrated keep serving old code over new app files and a new schema.
+                # `rq_suspended` lifts its own pause on the way out (B2) regardless; this only
+                # owns the restart and the report, then re-raises so the exit stays an interrupt.
+                not_done = [s for s in targets if s not in migrated]
+                output.change_head("Restarting services to load grafted apps")
+                bench.restart_web_containers_services(use_container_restart=False)
+                bench.restart_workers_containers_services(use_container_restart=False)
+                done = f"migrated {', '.join(migrated)}" if migrated else "no site migrated"
+                rest = not_done[0] if len(not_done) == 1 else "SITE"
+                output.warning(
+                    f"Interrupted: {done}; not migrated {', '.join(not_done)}\n"
+                    "  Web and workers were restarted onto the new code\n"
+                    f"  Finish it: fmx apps add {bench.name}/{rest} ... (safe to re-run)"
+                )
+                raise
             except Exception as e:
                 # Report and continue, like `fm ssl renew all`: stopping here would leave the
                 # sites already migrated on the new code and the rest on the old, with no
                 # record of which is which.
                 output.warning(f"{site}: {e}")
                 failed.append(site)
+            else:
+                migrated.append(site)
 
         # Bare-BENCH fetches code only, installs it into nothing: nothing new is running, so
         # nothing needs a restart. A restart here used to be unconditional.
