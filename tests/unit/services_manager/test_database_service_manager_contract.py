@@ -770,3 +770,79 @@ def test_a_failed_import_is_reported_as_an_import_failure_and_still_cleans_up(tm
 
     logs_dir = bench_path / "workspace" / "frappe-bench" / "logs"
     assert list(logs_dir.iterdir()) == []  # staged dump removed despite the failed import
+
+
+# --- retry_on_connection_refused: readiness means the next query gets through (gap b) ---
+
+
+def test_a_refused_connection_is_retried_until_the_query_gets_through():
+    """The exact race wait_till_db_start's own ping cannot see: a ping run INSIDE the server's
+    own container can go green before a SIBLING container's connection to it succeeds, so the
+    real query that follows still has to survive that window on its own."""
+    manager = make_manager(running=True)
+    refused = docker_error(stderr=["ERROR 2003 (HY000): Can't connect to MySQL server on 'global-db' (115)"])
+    manager.docker_client.compose.exec.side_effect = [refused, refused, make_output(["row1"])]
+
+    with mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep:
+        result = manager.db_run_query("'SELECT 1;'", capture_output=True)
+
+    assert result.stdout == ["row1"]
+    assert manager.docker_client.compose.exec.call_count == 3
+    assert sleep.call_count == 2
+
+
+def test_a_refused_db_export_all_is_retried_until_it_gets_through(tmp_path):
+    """Pins the exact failure measured in a real upgrade: `mariadb-dump --all-databases` hit
+    "Can't connect ... (115)" ~0.3s after the server started, because the wait that preceded it
+    had no-op'd (gap a) -- this is the second, independent guard."""
+    manager = make_manager(running=True)
+    refused = docker_error(stderr=["Can't connect to server on 'global-db' (115)"])
+    manager.docker_client.compose.exec.side_effect = [refused, make_output()]
+
+    with mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep:
+        manager.db_export_all(tmp_path / "all.sql")
+
+    assert manager.docker_client.compose.exec.call_count == 2
+    sleep.assert_called_once()
+
+
+def test_a_non_connection_failure_is_never_retried():
+    """Bad SQL, access denied, disk full: none of these are the server still starting up, and
+    retrying them would just delay a failure that was never going to resolve itself."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.side_effect = docker_error(stderr=["boom"])
+
+    with (
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+        pytest.raises(DockerException),
+    ):
+        manager.db_run_query("'SELECT 1;'")
+
+    assert manager.docker_client.compose.exec.call_count == 1
+    sleep.assert_not_called()
+
+
+def test_exhausting_the_retry_window_raises_the_same_timeout_wait_till_db_start_does():
+    """Not the raw docker error: the caller already knows "connection refused" from the error
+    text, what it does not know is whether that was a transient startup race or a server that is
+    genuinely never coming up -- and bounding it the same way wait_till_db_start does answers
+    with the same, familiar exception either way."""
+    from frappe_manager.services_manager.database_service_manager import (
+        MARIADB_CONNECTION_REFUSED_MARKERS,
+        retry_on_connection_refused,
+    )
+
+    refused = docker_error(stderr=["Can't connect to server on 'global-db' (115)"])
+
+    def always_refuses():
+        raise refused
+
+    with pytest.raises(DatabaseServiceStartTimeout, match="mariadb"):
+        retry_on_connection_refused(
+            always_refuses,
+            markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+            service_name="mariadb",
+            total_timeout=0,
+            interval=0,
+        )
+

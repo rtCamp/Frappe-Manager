@@ -13,7 +13,7 @@ answer echoed back.
 """
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -312,3 +312,42 @@ class TestDumps:
 
         logs_dir = tmp_path / "bench" / "workspace" / "frappe-bench" / "logs"
         assert list(logs_dir.iterdir()) == []  # staged dump removed despite the failed import
+
+
+class TestRetryOnConnectionRefused:
+    """Readiness means the next query gets through, not that a ping answered (gap b): libpq's
+    "connection refused" is retried bounded, the same transient window `wait_till_db_start`'s own
+    `pg_isready` probe can miss -- a server replaying WAL can answer a sibling container later
+    than it answers one run inside its own."""
+
+    def test_a_refused_connection_is_retried_until_the_query_gets_through(self, manager):
+        refused = DockerException(["psql"], _output("psql: error: connection to server failed: Connection refused"))
+        manager.docker_client.compose.exec.side_effect = [refused, _output("shop_app")]
+
+        with patch("frappe_manager.services_manager.postgres_service_manager.time.sleep") as sleep:
+            assert manager.get_all_databases() == ["shop_app"]
+
+        assert manager.docker_client.compose.exec.call_count == 2
+        sleep.assert_called_once()
+
+    def test_a_refused_db_export_all_is_retried_until_it_gets_through(self, manager, tmp_path):
+        refused = DockerException(["pg_dumpall"], _output("could not connect to server: Connection refused"))
+        manager.docker_client.compose.exec.side_effect = [refused, _output()]
+
+        with patch("frappe_manager.services_manager.postgres_service_manager.time.sleep") as sleep:
+            manager.db_export_all(tmp_path / "all.sql")
+
+        assert manager.docker_client.compose.exec.call_count == 2
+        sleep.assert_called_once()
+
+    def test_a_non_connection_failure_is_never_retried(self, manager):
+        manager.docker_client.compose.exec.side_effect = DockerException(["psql"], _output("syntax error"))
+
+        with (
+            patch("frappe_manager.services_manager.postgres_service_manager.time.sleep") as sleep,
+            pytest.raises(DockerException),
+        ):
+            manager.db_run_query("select 1")
+
+        assert manager.docker_client.compose.exec.call_count == 1
+        sleep.assert_not_called()

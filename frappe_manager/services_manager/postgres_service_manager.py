@@ -32,6 +32,7 @@ from frappe_manager.output_manager import OutputHandler, get_global_output_handl
 from frappe_manager.services_manager.database_service_manager import (
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
+    retry_on_connection_refused,
 )
 from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBCreateFailed,
@@ -48,6 +49,12 @@ from frappe_manager.site_manager.modules.compose_shape import container_transit_
 # The database every server has and that nothing owns, used purely as a place to stand while
 # asking about other databases. Postgres has no "connect to the server itself".
 MAINTENANCE_DATABASE = "postgres"
+
+# libpq prints no errno the way the mariadb client does, so the marker set is pure prose: both
+# phrasings psql/pg_dump use for a refused TCP connect, which is the race this retries -- a
+# query racing the server's own startup, same as wait_till_db_start's own ping can win too early
+# from inside the server's own container.
+POSTGRES_CONNECTION_REFUSED_MARKERS = ("connection refused", "could not connect to server")
 
 
 class PostgresManager(DatabaseServiceManager):
@@ -125,7 +132,11 @@ class PostgresManager(DatabaseServiceManager):
 
     def db_run_query(self, query: str, on_failure=None, capture_output: bool = False):
         try:
-            return self._psql(query, capture_output=capture_output)
+            return retry_on_connection_refused(
+                lambda: self._psql(query, capture_output=capture_output),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             if on_failure:
                 raise on_failure() from e
@@ -233,7 +244,11 @@ class PostgresManager(DatabaseServiceManager):
             f"--clean --if-exists --no-owner --no-privileges --file={destination}"
         )
         try:
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
 
@@ -247,7 +262,11 @@ class PostgresManager(DatabaseServiceManager):
         destination = str(Path(export_file_path).absolute())
         command = f"/usr/bin/pg_dumpall {self.client_flags} --clean --file={destination}"
         try:
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
 
@@ -272,7 +291,11 @@ class PostgresManager(DatabaseServiceManager):
 
         command = f"/usr/bin/psql {self.client_flags} -d {db_name} -v ON_ERROR_STOP=1 --file={container_path}"
         try:
-            self._compose_exec_or_run(command)
+            retry_on_connection_refused(
+                lambda: self._compose_exec_or_run(command),
+                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                service_name=self.run_on_compose_service,
+            )
         except DockerException as e:
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e
         finally:
