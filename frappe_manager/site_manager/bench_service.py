@@ -286,7 +286,14 @@ class BenchService:
                             # The certificate check backing the printed URL's scheme (see
                             # `list_benches_view`); `public_scheme` also needs whether a trusted
                             # front is configured, which is host-wide and read once there.
-                            "has_certificate": _domain_has_certificate(config, bench.name),
+                            #
+                            # Against every SITE the bench serves, never the bench NAME: a bench
+                            # called `shop` serves `shop.localhost`, so matching the name reported
+                            # `has_certificate: false` on a bench whose certificate was measurably
+                            # live and whose own `fmx info` said https.
+                            "has_certificate": any(
+                                _domain_has_certificate(config, site) for site in (config.site_names if config.sites else [])
+                            ),
                             # Every alias across the bench's sites. `fm list` is the overview, so it
                             # names the extra hostnames without saying which site each serves; the
                             # attribution is `fm info`'s job, the same split the `sites` row uses.
