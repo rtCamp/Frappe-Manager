@@ -1125,7 +1125,7 @@ There are three ways out of a parked bench:
 
 While parked, a switch to a *different* image refuses, and `--previous` without `--restore-db` refuses too. `fmx start`/`fmx restart` warn once and proceed; a restart leaves a parked bench's job suspension in place.
 
-A parked bench skips the lighter **leftovers** check every other bench-changing command runs (paused jobs, a stray `maintenance_mode` flag, drifted containers, reported in `fmx info` and on `fmx list` but never repaired) and shows this parked warning instead, since paused jobs and maintenance are deliberate here. See [Key properties](../deploy/index.md#the-switch-pipeline).
+A parked bench skips the lighter **leftovers** check every other bench-changing command runs (paused jobs, a stray `maintenance_mode` flag, a stray scheduler pause, drifted containers, and web/worker processes running different Pythons, reported in `fmx info` and on `fmx list` but never repaired) and shows this parked warning instead, since paused jobs, maintenance and the scheduler pause are deliberate here. See [Key properties](../deploy/index.md#the-switch-pipeline).
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -114,6 +114,8 @@ The `schedule` container runs `bench schedule`, Frappe's scheduler tick (a singl
 
 At each tick it checks the `scheduler_events` declared in every installed app's `hooks.py` (hourly, daily, weekly, monthly, cron expressions) and **enqueues** the due jobs onto the RQ queues. The short/long workers pick up and run what it enqueues.
 
+**A bench left with the scheduler paused says so too.** `maintenance_mode` already stops the scheduler, so a switch, restart, update, `apps add` or stop pauses Frappe's `pause_scheduler` config key alongside it as a belt; a kill that leaves it set with no fmx command holding the bench's lock is reported the same way jobs-paused is: "The scheduler is paused for BENCH, and no fmx command holds its lock." Emails, scheduled jobs and backups stop until you run the fix it names: `fmx shell BENCH -c 'bench --site SITE set-config -g pause_scheduler 0'`. `fmx info` lists it under `leftovers`, same as the other checks on this page.
+
 ---
 
 ## Draining workers safely

@@ -37,7 +37,7 @@ Three ways out:
 
 While parked, a switch to a different image refuses, and `--previous` without `--restore-db` refuses too (old code must not run against a schema it may not match). `fmx info mybench` shows `parked` on the headline plus an **unfinished switch** section with the target image, phase and backup location.
 
-A parked bench is one of two things fmx reports but never fixes for you; the other is **leftovers**: background jobs paused, a `maintenance_mode` flag left on, or containers drifted from their compose file after a kill -9 or crash, checked by every bench-changing command and shown in `fmx info`'s leftovers section and on `fmx list` (see [Key properties](index.md#the-switch-pipeline)). A parked bench skips that check and shows the warning above instead, since the paused jobs and the maintenance flag here are deliberate.
+A parked bench is one of two things fmx reports but never fixes for you; the other is **leftovers**: background jobs paused, a `maintenance_mode` flag left on, the scheduler's `pause_scheduler` left on, containers drifted from their compose file, or web/worker processes running different Pythons, all after a kill -9 or crash, checked by every bench-changing command and shown in `fmx info`'s leftovers section and on `fmx list` (see [Key properties](index.md#the-switch-pipeline)). A parked bench skips that check and shows the warning above instead, since the paused jobs, the maintenance flag and the scheduler pause here are deliberate.
 
 
 ## What to check after

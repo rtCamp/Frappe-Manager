@@ -128,13 +128,17 @@ Work through these in order:
 
 ### fmx warns about paused jobs, maintenance mode, or mismatched containers before I asked it to. What does that mean?
 
-An earlier command was killed, crashed, or lost its lock before it finished undoing what it started, and `fmx` reports what it left rather than touching it for you. Every command that changes a bench checks for three things, right after it takes the bench's lock:
+An earlier command was killed, crashed, or lost its lock before it finished undoing what it started, and `fmx` reports what it left rather than touching it for you. Every command that changes a bench checks for these, right after it takes the bench's lock:
 
 - **Jobs paused, nothing holding them.** "Background jobs on BENCH are paused, and no fmx command is running on it." Fix: `fmx restart BENCH`.
-- **Maintenance mode on, nothing holding it.** "Maintenance mode is on for BENCH, and no fmx command set it in this run." Fix: `fmx shell BENCH -c 'bench --site SITE set-config -g maintenance_mode 0'`.
+- **Maintenance mode on, nothing holding it.** "Maintenance mode is on for BENCH, and no fmx command set it in this run." The fix also reloads the web process, so the site comes back within seconds instead of up to a minute later when Frappe's own config cache expires:
+    - prod: `fmx shell BENCH -c 'bench --site SITE set-config -g maintenance_mode 0 && supervisorctl -c /opt/user/supervisord.conf signal HUP frappe-bench-frappe-web'`
+    - dev: `fmx shell BENCH -c 'bench --site SITE set-config -g maintenance_mode 0 && supervisorctl -c /opt/user/supervisord.conf restart frappe-bench-dev:frappe-bench-frappe-dev'`
+- **The scheduler paused, nothing holding it.** "The scheduler is paused for BENCH, and no fmx command holds its lock." Emails, backups and scheduled reports stop running. Fix: `fmx shell BENCH -c 'bench --site SITE set-config -g pause_scheduler 0'`.
 - **Containers drifted from their compose file.** "N container(s) on BENCH do not match their compose file." Fix: `fmx restart BENCH --recreate`, which drains in-flight jobs first (same as any restart, unless you add `--force`) and then recreates the containers from scratch instead of just restarting them in place.
+- **Web and workers on different Pythons.** A `fmx update --python` killed between restarting the two leaves them running different interpreters. "BENCH's processes run different Python versions (web ..., workers ...)." Fix: `fmx restart BENCH`.
 
-`fmx info BENCH` lists whichever of these apply under a `leftovers` section, and `fmx list` marks the bench, so you do not have to run a command and get warned to notice. A bench still parked mid-switch shows its own parked warning instead of these three, since there the paused jobs and maintenance page are deliberate and `fmx switch` is what clears them.
+`fmx info BENCH` lists whichever of these apply under a `leftovers` section, and `fmx list` marks the bench, so you do not have to run a command and get warned to notice. A bench still parked mid-switch shows its own parked warning instead of these, since there the paused jobs and maintenance page are deliberate and `fmx switch` is what clears them.
 
 ### Docker images fail to pull. What can I try?
 
