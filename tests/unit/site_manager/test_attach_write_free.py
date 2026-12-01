@@ -7,7 +7,7 @@ would start writing to a customer's database with no test noticing. Hence two la
 
 Layer 1 (structural, no Docker) drives `BenchOrchestrator` down the attach path with fakes and
 asserts on every command the container runners were handed: no `bench new-site` in any form, no
-`migrate`, no `install-app`, `_phase6_install_apps` and `_run_bench_migrate` never called, and
+`migrate`, no `install-app`, `_phase6_install_apps` never called, and
 `[switch].migrate = false` persisted at the end. `new-site` is called out in *any* form on
 purpose: `bootstrap_database` runs outside `new-site`'s `if setup:` block and opens with a
 `DROP TABLE IF EXISTS` per core doctype, so `--no-setup-db` does not make it safe -- there is no
@@ -184,7 +184,6 @@ class _Harness:
 
         # The two writing steps. Recorded rather than executed: being called at all is the failure.
         orchestrator._phase6_install_apps = self._forbidden("_phase6_install_apps")
-        orchestrator._run_bench_migrate = self._forbidden("_run_bench_migrate")
 
         # `create_bench` funnels every exception here, which swallows it and cleans up. Re-raise so
         # a broken fake surfaces as a failure instead of a silently truncated pipeline.
@@ -265,7 +264,7 @@ def test_attach_never_reaches_a_writing_step(tmp_path, monkeypatch, _probe_says_
     # …and the attach path really ran: Frappe's own make_site_dirs, which is what replaces new-site.
     assert "make_site_dirs" in harness.transcript
 
-    assert harness.forbidden == []  # neither _phase6_install_apps nor _run_bench_migrate
+    assert harness.forbidden == []  # _phase6_install_apps, which install-app and migrate both live inside
     for fragment in WRITING_FRAGMENTS:
         assert fragment not in harness.transcript, f"attach issued a writing command: {fragment}"
     assert harness.bench.app_manager.install_apps_to_site.called is False
