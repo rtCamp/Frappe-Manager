@@ -52,6 +52,32 @@ class TestDataRawIsVerbatimOnStdout:
 
 
 @pytest.mark.unit
+class TestRelayUnderAResultFlag:
+    def test_a_childs_stdout_moves_to_stderr_so_the_document_is_alone(self):
+        """Measured on `fmx create --json`: 640 lines of yarn and esbuild landed in front of the
+        result, because a relayed line otherwise keeps the child's own stream split."""
+        output = RichOutputHandler()
+        output.stdout = Console(file=io.StringIO())
+        output.stderr = Console(file=io.StringIO())
+        output.set_json_results()
+
+        output.relay("=> yarn install v1.22.22")
+
+        assert output.stdout.file.getvalue() == ""
+        assert "yarn install" in output.stderr.file.getvalue()
+
+    def test_without_the_flag_the_split_is_preserved(self):
+        """A person watching a build wants the child's stdout on stdout."""
+        output = RichOutputHandler()
+        output.stdout = Console(file=io.StringIO())
+        output.stderr = Console(file=io.StringIO())
+
+        output.relay("=> yarn install v1.22.22")
+
+        assert "yarn install" in output.stdout.file.getvalue()
+
+
+@pytest.mark.unit
 class TestDataRawReachesEveryDestination:
     def test_json_mode_emits_one_parseable_event(self):
         """In --events json the JSONL stream owns stdout; a raw write there corrupts it."""
