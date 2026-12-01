@@ -242,12 +242,19 @@ class SinkOutputHandler(OutputHandler):
         return self.terminal.is_interactive()
 
     def set_json_results(self, enabled: bool = True) -> None:
+        # On THIS handler as well: with `--events json` there is no terminal to hold the flag, and
+        # the verbs that build a payload ask this handler whether anyone wants one.
+        self._json_results = enabled
         if self.terminal is not None:
             self.terminal.set_json_results(enabled)
 
     @property
     def wants_structured_data(self) -> bool:
-        return self.terminal is not None and self.terminal.wants_structured_data
+        """Asked for on THIS handler as well as on the terminal: `--events json` detaches the
+        terminal, so delegating alone answered False for every `fmx --events json CMD --json`, and
+        the verbs that build their payload behind this guard emitted nothing. The stream is a
+        reader of the result too -- it carries it as a `result` event."""
+        return self._json_results or (self.terminal is not None and self.terminal.wants_structured_data)
 
     @contextmanager
     def handoff(self):
