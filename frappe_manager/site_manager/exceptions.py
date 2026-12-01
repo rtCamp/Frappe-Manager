@@ -242,6 +242,7 @@ class BenchOperationException(BenchException):
         print_combined: bool = True,
         print_stdout: bool = False,
         print_stderr: bool = False,
+        *,
         suggestions: list[str] | None = None,
     ):
         self.bench_name = bench_name

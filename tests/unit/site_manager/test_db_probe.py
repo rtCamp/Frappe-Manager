@@ -686,3 +686,27 @@ def test_unreachable_genuine_external_host_keeps_its_plain_error():
     decision = decide_flow(result, attach=False, schema=SCHEMA, host="db.example.com")
     assert decision.refused
     assert decision.suggestions == ()
+
+
+def test_fm_managed_mariadb_host_gets_the_hint_when_it_resolves_and_refuses_the_login():
+    """The failure an operator actually sees: on a host where `mariadb` DOES resolve, the probe
+    reaches a server and is refused (1045), not 2005 -- keyed on the branch, the guidance would
+    never reach the mistake it was written for."""
+    error = "ERROR 1045 (28000): Access denied for user 'root'@'172.18.0.4' (using password: YES)"
+    result = stage_one(lambda _: error, host="mariadb")
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert connect.hint is not None
+
+    decision = decide_flow(result, attach=False, schema=SCHEMA, host="mariadb")
+    assert decision.refused
+    assert "--db-host" in decision.suggestions[0]
+
+
+def test_a_genuine_external_host_refusing_the_login_still_gets_no_hint():
+    """Credentials refused by someone else's server is an ordinary wrong password."""
+    error = "ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.9' (using password: YES)"
+    result = stage_one(lambda _: error, host="db.example.com")
+
+    assert result.check(CHECK_CONNECT).hint is None
+    assert decide_flow(result, attach=False, schema=SCHEMA, host="db.example.com").suggestions == ()

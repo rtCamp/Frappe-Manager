@@ -206,13 +206,12 @@ def _connect_failure(text: str, *, host: str, port: int, user: str, secrets: tup
     the probe reads the same prose rather than pretending to a code it never receives.
     """
     lowered = text.lower()
-    hint = None
+    # Same rule as the MariaDB probe: the hint belongs to the hostname, not to one failure mode.
+    hint = MANAGED_DB_HOST_HINT if is_fm_managed_db_host(host, MANAGED_DB_HOST) else None
     if any(marker in lowered for marker in AUTH_FAILURE_MARKERS):
         reason = f"{user} was refused by {host}:{port}"
     elif any(marker in lowered for marker in UNREACHABLE_MARKERS):
         reason = f"{host}:{port} is not reachable from the bench container"
-        if is_fm_managed_db_host(host, MANAGED_DB_HOST):
-            hint = MANAGED_DB_HOST_HINT
     elif MISSING_DATABASE_MARKER in lowered:
         reason = f"{host}:{port} answered, but the database named does not exist on it"
     else:

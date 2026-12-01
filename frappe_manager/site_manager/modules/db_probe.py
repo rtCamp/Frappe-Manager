@@ -582,7 +582,10 @@ def probe_stage_one(
 
 def _connect_failure(reply: _Reply, *, host: str, port: int, user: str, secrets: tuple[str | None, ...]) -> ProbeCheck:
     detail = summarize(reply.text, *secrets)
-    hint = None
+    # Keyed on the HOSTNAME, not on which check caught it first: pointing --db-host at fm's own
+    # service is the same mistake whether the name fails to resolve or resolves and rejects the
+    # credentials (measured: on a host where the name resolves, this is a 1045, not a 2005).
+    hint = MANAGED_DB_HOST_HINT if is_fm_managed_db_host(host, MANAGED_DB_HOST) else None
     if reply.code == ER_ACCESS_DENIED:
         reason = (
             f"the server refused the credentials for {user!r} (1045). Note that MySQL returns the"
@@ -598,8 +601,6 @@ def _connect_failure(reply: _Reply, *, host: str, port: int, user: str, secrets:
         reason = "the TLS handshake failed"
     else:
         reason = f"{host}:{port} is not reachable from the bench container"
-        if is_fm_managed_db_host(host, MANAGED_DB_HOST):
-            hint = MANAGED_DB_HOST_HINT
     return ProbeCheck(CHECK_CONNECT, CheckStatus.fail, f"{reason}: {detail}", hint=hint)
 
 
