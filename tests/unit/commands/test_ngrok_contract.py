@@ -59,6 +59,21 @@ def test_a_setup_failure_raises_once_instead_of_printing_it(monkeypatch):
     sdk.forward.assert_not_called()
 
 
+def test_an_interrupted_tunnel_exits_130(monkeypatch):
+    """A tunnel runs until stopped, so a Ctrl-C is the command not finishing; at 0 a script read
+    a tunnel killed a second in as one that served traffic."""
+    sdk = MagicMock(name="ngrok-sdk")
+    sdk.forward.return_value.url.return_value = "https://probe.ngrok.io"
+    monkeypatch.setattr(ngrok_helper, "ngrok", sdk)
+    monkeypatch.setattr(ngrok_helper.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(SystemExit) as exit_info:
+        create_tunnel(BENCH, "a-token")
+
+    assert exit_info.value.code == 130
+    sdk.forward.return_value.close.assert_called_once()
+
+
 def test_the_auth_token_never_reaches_the_error_message(monkeypatch):
     """ngrok echoes the token back inside its own error text ("Your authtoken: <value>"), and fm
     printed and logged that verbatim -- measured as three copies of a real token in fm.log.
