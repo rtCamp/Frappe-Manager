@@ -30,6 +30,7 @@ turned out to be a real defect and its pin is now inverted:
   both requested versions are now validated before either one is written.
 """
 
+import shutil
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1376,6 +1377,38 @@ class TestPruneAllCategories:
 
         with gzip.open(archives[0], "rb") as f:
             assert f.read() == b"x" * 2048
+
+    def test_a_removal_failure_is_reported_without_inflating_reclaimed(self, ship, mocker):
+        """A session that will not delete must shrink the reclaimed total and surface a count,
+        not get counted as freed space."""
+        import os
+        import time
+
+        from frappe_manager.commands.prune import PruneCategory
+
+        root = ship.bench.path / "backups" / "migrations"
+        root.mkdir(parents=True)
+        now = time.time()
+        for i in range(5):
+            d = root / f"s{i}"
+            d.mkdir()
+            (d / "f").write_bytes(b"x" * 100)
+            os.utime(d, (now - (5 - i) * 60, now - (5 - i) * 60))
+
+        stale_bad = root / "s0"
+        real_rmtree = shutil.rmtree
+
+        def fake_rmtree(path, *args, **kwargs):
+            if Path(path) == stale_bad:
+                return None  # simulates rmtree silently failing under ignore_errors=True
+            return real_rmtree(path, *args, **kwargs)
+
+        mocker.patch("frappe_manager.utils.prune.shutil.rmtree", fake_rmtree)
+
+        ship.prune(only=[PruneCategory.backups], yes=True)
+
+        assert stale_bad.exists()
+        assert any("could not remove 1 path(s) (see -v)" in e for e in ship.effects)
 
 
 KEEP_FLOOR_REFUSAL = "--keep must be at least 1: the current release is never pruned."

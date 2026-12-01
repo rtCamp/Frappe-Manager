@@ -33,12 +33,15 @@ from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
     DatabaseServerServiceInfo,
+    DatabaseServiceManager,
     MariaDBManager,
 )
+from frappe_manager.services_manager.postgres_service_manager import PostgresManager
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceException
 from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     DatabaseConfig,
+    DatabaseEngine,
     Deployment,
     Deployments,
     InProgressDeploy,
@@ -480,6 +483,7 @@ class DeployOrchestrator:
 
     def _health_check(self, retries: int | None = None, interval: int = 2) -> bool:
         retries = self._startup_retries(interval) if retries is None else retries
+        self._last_health_answer = None
         for i in range(retries):
             try:
                 result = self.docker.compose.exec(
@@ -489,6 +493,8 @@ class DeployOrchestrator:
                     stream=False,
                 )
                 code = "".join(result.stdout).strip()
+                if code:
+                    self._last_health_answer = code
                 # 503 = maintenance page (server up, migrate window); finalize clears it after the gate passes.
                 if code in ("200", "404", "503"):
                     return True
@@ -497,12 +503,20 @@ class DeployOrchestrator:
             time.sleep(interval)
         return False
 
+    def _health_check_answer_text(self) -> str:
+        """What a give-up health-check message names as evidence: the last HTTP code curl got
+        back from any attempt, or "no answer" when every attempt raised or timed out before one
+        came back."""
+        code = getattr(self, "_last_health_answer", None)
+        return f"HTTP {code}" if code else "no answer"
+
     def _ensure_nginx(self) -> None:
         """(Re)start nginx once frappe is up. nginx aborts with ``[emerg] host
         not found in upstream "frappe:80"`` if it wins the startup race, so this
         re-runs ``up`` for nginx after the frappe upstream resolves."""
         with contextlib.suppress(Exception):
             self.docker.compose.up(services=["nginx"], detach=True, pull="never", stream=False)
+            self.output.effect("Started nginx")
         time.sleep(3)
 
 
@@ -811,7 +825,14 @@ class DeployOrchestrator:
         it left, or a Ctrl-C landed once retirement began): it cannot resume, so unwind FORWARD
         instead of back onto it. Finish retiring whatever OLD replicas are still around and land
         on the NEW ones. Every call below already swallows its own failures, so this never
-        raises; the caller re-raises the ORIGINAL failure once this returns."""
+        raises; the caller re-raises the ORIGINAL failure once this returns.
+
+        The bench now actually runs ``new_image``, so ``deployments.current`` is updated to
+        match it here -- the same ``_record(new_image, "halted", ...)`` the health-gate halt
+        path takes -- UNLESS a schema migration is still mid-flight (``_schema_moved()``): that
+        case parks instead, and parking's own contract is that ``current`` keeps naming the OLD
+        image while ``in_progress`` names the target, which ``_record`` would overwrite.
+        """
         for cid in old_ids["nginx"]:
             self._quit_nginx(cid)
         self._settle_proxy_upstream(cycle=len(old_ids["nginx"]) + 1)
@@ -828,6 +849,13 @@ class DeployOrchestrator:
         self._rename(new_frappe, canonical["frappe"])
         self._rename(new_nginx, canonical["nginx"])
         self.docker_ops.render_image_compose(new_image, new_nginx_image, rolling=False)
+        if not self._schema_moved():
+            try:
+                self._record(new_image, "halted", nginx_image=new_nginx_image)
+            except Exception as e:
+                # Never let a recording failure replace the ORIGINAL swap failure the caller is
+                # about to re-raise.
+                self.output.warning(f"Could not record the forced switch to {new_image}: {e}")
 
     def _rolling_swap(
         self,
@@ -1058,24 +1086,42 @@ class DeployOrchestrator:
         """
         return self.config.get_database_config(site)
 
-    def _db_manager(self, site: str) -> tuple[MariaDBManager, str | None]:
+    def _db_manager(self, site: str) -> tuple[DatabaseServiceManager, str | None]:
+        """The client for `site`'s OWN schema: `PostgresManager` when the site's engine is
+        postgres, `MariaDBManager` otherwise -- the same per-engine dispatch
+        `Services.database_manager_for` uses for fm's own servers, applied here per SITE
+        because one bench can serve a mariadb site and a postgres site side by side.
+        """
         db_info = DatabaseServerServiceInfo.import_from_bench(
             site_name=site,
             bench_path=self.bench_path,
             raise_exception=False,
         )
         db_name = db_info.name or self.config.db_name
-        # MYSQL_HOME is the only way the client learns a CA: it reads <dir>/my.cnf.
-        # None for mariadb, whose certificate an external CA would not describe.
-        mysql_home = db_tls.site_mysql_home(site) if self._external_db(site) else None
-        manager = MariaDBManager(
-            db_info,
-            self.compose,
-            self.docker,
-            run_on_compose_service=FRAPPE_SERVICE,
-            output_handler=self.output,
-            mysql_home=mysql_home,
-        )
+        external = self._external_db(site)
+        if self.config.get_database(site).type is DatabaseEngine.postgres:
+            manager: DatabaseServiceManager = PostgresManager(
+                db_info,
+                self.compose,
+                self.docker,
+                run_on_compose_service=FRAPPE_SERVICE,
+                output_handler=self.output,
+                # Same CA material `install_site_ca` writes regardless of engine; only read
+                # back when one was actually installed, or a non-TLS external server would be
+                # forced into PGSSLMODE=verify-full against a certificate that never existed.
+                sslrootcert=db_tls.site_ca_container_path(site) if external and external.ca else None,
+            )
+        else:
+            # MYSQL_HOME is the only way the client learns a CA: it reads <dir>/my.cnf.
+            # None for mariadb, whose certificate an external CA would not describe.
+            manager = MariaDBManager(
+                db_info,
+                self.compose,
+                self.docker,
+                run_on_compose_service=FRAPPE_SERVICE,
+                output_handler=self.output,
+                mysql_home=db_tls.site_mysql_home(site) if external else None,
+            )
         return manager, db_name
 
     def _backup_all(self, backup_dir: Path) -> dict[str, Path]:
@@ -1174,7 +1220,7 @@ class DeployOrchestrator:
     def _confirm_restore(
         self,
         site: str,
-        manager: MariaDBManager,
+        manager: DatabaseServiceManager,
         schema: str,
         db_dump: Path,
         *,
@@ -1254,7 +1300,7 @@ class DeployOrchestrator:
         if answer.strip() != schema:
             raise refuse("the schema name was not typed.")
 
-    def _live_schema_state(self, site: str, manager: MariaDBManager, schema: str) -> tuple[bool, int] | None:
+    def _live_schema_state(self, site: str, manager: DatabaseServiceManager, schema: str) -> tuple[bool, int] | None:
         """``(schema exists, table count)`` read from the server now, None if unreadable.
 
         Same query the create-time probe uses, run through the client the restore
@@ -2099,13 +2145,6 @@ class DeployOrchestrator:
 
         snaps = self._snapshot_compose()
 
-        # Render image-mode compose pinned to the new image. From here until the swap, every
-        # abort path restores the snapshots (old stack keeps serving).
-        self.output.change_head("Rendering image-mode compose")
-        self.docker_ops.render_image_compose(new_image, new_nginx_image)
-        pinned = self._pin_workers(new_image, new_nginx_image)
-        if pinned:
-            self.output.print(f"Pinned workers ({', '.join(pinned)}) to {new_image}")
         # Captured before `_begin_in_progress` carries the record forward (which overwrites
         # `app_image` to `new_image` either way): a FINISH run is the SAME target image as the
         # park already in progress, which is the one case where the dumps already on disk under
@@ -2119,9 +2158,13 @@ class DeployOrchestrator:
         # recorded dir: a second failure's `--previous --restore-db` reads `in_progress.backup_dir`
         # again, and only the original dumps still match the sites not yet migrated back.
         already_parked_backup_dir = pre_ip.backup_dir if pre_ip is not None else None
-        # From here, a kill is recorded rather than invisible: see Parking (notes/
-        # restarting-and-deploying-a-bench). Cleared on success or on an unwind where no
-        # schema moved; left in place -- the bench PARKED -- on anything else.
+        # Recorded BEFORE the compose re-render/worker pin below touch disk, and the render
+        # moves inside the try right after this: a kill or a disk-full during the render itself
+        # must land on one of two known states, never a silently re-pinned compose with nothing
+        # recorded. Either the render never ran (old compose, no park -- `deploy()`'s wrapper
+        # clears this park since no schema moved) or it is mid-way and the try's handler below
+        # restores the snapshots, again leaving no schema-moved park behind. See Parking (notes/
+        # restarting-and-deploying-a-bench).
         self._begin_in_progress(new_image, new_nginx_image, old_image)
 
         requested = self.switch_config.migrate if migrate_override is None else migrate_override
@@ -2152,6 +2195,15 @@ class DeployOrchestrator:
 
         migrate_status = "skipped"
         try:
+            # Render image-mode compose pinned to the new image. From here until the swap,
+            # every abort path restores the snapshots (old stack keeps serving) -- including a
+            # failure in the render/pin itself, now that both run inside this try.
+            self.output.change_head("Rendering image-mode compose")
+            self.docker_ops.render_image_compose(new_image, new_nginx_image)
+            pinned = self._pin_workers(new_image, new_nginx_image)
+            if pinned:
+                self.output.print(f"Pinned workers ({', '.join(pinned)}) to {new_image}")
+
             if maintenance and self._frappe_running():
                 self.output.change_head("Enabling maintenance mode")
                 self.set_maintenance_mode(1)
@@ -2202,18 +2254,20 @@ class DeployOrchestrator:
                             self.output.info(f"in_progress.backup_dir stays {already_parked_backup_dir}")
                         else:
                             self._record_backup_dir(backup_dir)
-                    incomplete = [s for s in self.sites if s not in db_dumps]
-                    if incomplete and migrate:
-                        # A dump was asked for (explicitly, or via auto + a real schema change) and
-                        # bench migrate is about to run for every site. Abort while still free:
-                        # nothing has been migrated or swapped, and the handler below drops the
-                        # page and resumes the workers.
-                        raise DeployError(
-                            f"No database backup for {', '.join(incomplete)}, and this switch migrates. "
-                            "Nothing was migrated or swapped; the old image keeps serving. Fix the dump "
-                            "(see the warning above), or set \\[switch].backup_db = false to migrate "
-                            "without one.",
-                        )
+                incomplete = [s for s in self.sites if s not in db_dumps]
+                if incomplete and migrate:
+                    # A dump was asked for (explicitly, or via auto + a real schema change) and
+                    # bench migrate is about to run for every site. Abort while still free:
+                    # nothing has been migrated or swapped, and the handler below drops the
+                    # page and resumes the workers. Applies the same whether this run just took
+                    # a fresh dump or is reusing a carried `backup_dir` from an earlier parked
+                    # attempt: a finish run that migrates with no insurance is refused either way.
+                    raise DeployError(
+                        f"No database backup for {', '.join(incomplete)}, and this switch migrates. "
+                        "Nothing was migrated or swapped; the old image keeps serving. Fix the dump "
+                        "(see the warning above), or set \\[switch].backup_db = false to migrate "
+                        "without one.",
+                    )
             elif requested_backup == "auto":
                 self.output.effect("Backup skipped (backup_db=auto: no schema change)", changed=False)
 
@@ -2358,6 +2412,9 @@ class DeployOrchestrator:
         self._set_phase("health")
         self.output.change_head("Health-gating new containers")
         if not self._health_check():
+            # Captured now: `rollback()` below runs its OWN health check and would overwrite
+            # `_last_health_answer` with ITS result, which is not what failed here.
+            last_answer = self._health_check_answer_text()
             if self._schema_moved():
                 # A migrating deploy never gets its image rolled back here UNLESS restoring every
                 # touched site's dump brings the schema back in step with the old code -- otherwise
@@ -2380,9 +2437,14 @@ class DeployOrchestrator:
                     self.rollback(old_image, old_nginx_image, restore_db_dumps=None)
                     self._deploy_outcome = "rolled_back"
                     self._rollback_reason = "health_check_failed"
-                    raise DeployError(f"Deploy of {new_image} failed health check; rolled back to {old_image}.")
+                    raise DeployError(
+                        f"Deploy of {new_image} failed health check (last answer: {last_answer}); "
+                        f"rolled back to {old_image}.",
+                    )
                 self._deploy_outcome = "halted"
-                raise self._unfinished_switch_error(f"the new containers on {new_image} failed the health check")
+                raise self._unfinished_switch_error(
+                    f"the new containers on {new_image} failed health check (last answer: {last_answer})",
+                )
             # Unchanged: a deploy that never migrated has nothing to park, so it keeps today's
             # rollback/halt behaviour exactly.
             if self.switch_config.rollback_image and old_image:
@@ -2396,7 +2458,8 @@ class DeployOrchestrator:
                 self._deploy_outcome = "rolled_back"
                 self._rollback_reason = "health_check_failed"
                 raise DeployError(
-                    f"Deploy of {new_image} failed health check; rolled back to {old_image}.",
+                    f"Deploy of {new_image} failed health check (last answer: {last_answer}); "
+                    f"rolled back to {old_image}.",
                 )
             # The compose IS pinned to new_image and its containers are running it, so record that
             # before raising: `rollback()` already does, and skipping it here left `fm info` naming
@@ -2409,7 +2472,8 @@ class DeployOrchestrator:
             else:
                 reason = "there is no previous image to roll back to"
             raise DeployError(
-                f"Deploy of {new_image} failed health check and is halted in maintenance mode: {reason}.",
+                f"Deploy of {new_image} failed health check (last answer: {last_answer}) and is halted "
+                f"in maintenance mode: {reason}.",
                 suggestions=[
                     f"Check the new containers: 'fmx logs {self.config.name}'",
                     *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
@@ -2641,7 +2705,8 @@ class DeployOrchestrator:
             # naming the command that ends it, on a bench whose containers may simply have been
             # slower than the gate.
             raise DeployError(
-                f"Rollback to {previous_image} failed health check; bench halted on {previous_image} "
+                f"Rollback to {previous_image} failed health check (last answer: "
+                f"{self._health_check_answer_text()}); bench halted on {previous_image} "
                 f"with maintenance mode ON, so the site serves 503 until you clear it.",
                 suggestions=[
                     f"Check the containers: 'fmx logs {self.config.name}'",

@@ -715,6 +715,30 @@ class Bench:
                 "configs/nginx/conf/nginx.conf"
             )
 
+    def ensure_sites_assets_symlink(self) -> None:
+        """Re-heal the image bench's `sites/assets -> CONTAINER_BENCH_DIR/assets` symlink on the
+        way into a start.
+
+        `generate_compose`/`render_image_compose` already ensure this symlink on every write of
+        the image compose, but a bench whose compose has not been regenerated since the
+        whole-sites layout landed never reaches either path on a plain `fmx start` -- this is the
+        same healer slot `ensure_nginx_conf_seeded` uses, for the asset link instead of the base
+        nginx config. No-op on mount runtime (`BenchDockerOps.ensure_sites_assets_symlink`).
+
+        Best effort: a start must still proceed if the link cannot be made, with the failure
+        surfaced as a warning rather than swallowed.
+        """
+        extra = {"operation": "sites_assets_symlink", "bench_name": self.name}
+        try:
+            self.docker_ops.ensure_sites_assets_symlink()
+        except Exception as e:
+            extra["error"] = str(e)
+            self.logger.warning(f"Failed to ensure sites/assets symlink for bench: {self.name}", extra_fields=extra)
+            self.output.warning(
+                f"Could not ensure the sites/assets symlink ({e!s}); the desk may serve with no "
+                "CSS/JS until this is fixed"
+            )
+
     def start(
         self,
         force: bool = False,
@@ -737,6 +761,7 @@ class Bench:
         self.logger.debug(f"Starting bench: {self.name}", extra_fields=extra)
         try:
             self.ensure_nginx_conf_seeded()
+            self.ensure_sites_assets_symlink()
             # The fm-managed overlay (real-ip, auth) is written by generate_compose, so a
             # bench whose compose has not been regenerated since that landed never receives
             # it. Without real-ip.conf every request reaches the app carrying the global

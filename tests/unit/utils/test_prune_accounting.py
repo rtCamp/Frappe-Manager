@@ -2,10 +2,15 @@
 
 The `Done : ~N reclaimed` line summed only the LIVE files being rotated. Those files shrink
 rather than disappear, so a run whose entire job was deleting stale archives reported
-"~0 B reclaimed" while really freeing megabytes.
+"~0 B reclaimed" while really freeing megabytes. It also used to sum sizes BEFORE deleting,
+so a path `shutil.rmtree(ignore_errors=True)` silently failed to remove was still reported as
+reclaimed.
 """
 
-from frappe_manager.utils.prune import LogPrune, LogRotation
+import shutil
+from pathlib import Path
+
+from frappe_manager.utils.prune import LogPrune, LogRotation, SessionPrune, execute_log_prune, execute_session_prune
 
 
 def _archive(tmp_path, name: str, size: int):
@@ -40,3 +45,53 @@ def test_an_archive_already_gone_does_not_break_the_total(tmp_path):
     plan = LogPrune(archives_to_drop=[tmp_path / "vanished.log.1.gz"])
 
     assert plan.drop_size == 0
+
+
+def test_execute_session_prune_counts_only_sessions_that_actually_go(tmp_path, mocker):
+    """A session whose rmtree is swallowed by ignore_errors must not inflate the reclaimed total."""
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "f").write_bytes(b"x" * 100)
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "f").write_bytes(b"y" * 200)
+
+    real_rmtree = shutil.rmtree
+
+    def fake_rmtree(path, *args, **kwargs):
+        if Path(path) == bad:
+            return None  # simulates rmtree silently failing under ignore_errors=True
+        return real_rmtree(path, *args, **kwargs)
+
+    mocker.patch("frappe_manager.utils.prune.shutil.rmtree", fake_rmtree)
+
+    plan = SessionPrune(root=tmp_path, kept=0, stale=[good, bad], size=300)
+    reclaimed, failed = execute_session_prune(plan)
+
+    assert reclaimed == 100
+    assert failed == [bad]
+    assert not good.exists()
+    assert bad.exists()
+
+
+def test_execute_log_prune_counts_only_archives_that_actually_go(tmp_path, mocker):
+    """A dropped archive that fails its own unlink must not be counted as space freed."""
+    good = _archive(tmp_path, "fm.log.1.gz", 500)
+    bad = _archive(tmp_path, "fm.log.2.gz", 700)
+
+    real_unlink = Path.unlink
+
+    def fake_unlink(self, *args, **kwargs):
+        if self == bad:
+            raise OSError("permission denied")
+        return real_unlink(self, *args, **kwargs)
+
+    mocker.patch.object(Path, "unlink", fake_unlink)
+
+    plan = LogPrune(archives_to_drop=[good, bad])
+    reclaimed, failed = execute_log_prune(plan)
+
+    assert reclaimed == 500
+    assert failed == [bad]
+    assert not good.exists()
+    assert bad.exists()

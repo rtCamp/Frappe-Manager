@@ -36,6 +36,8 @@ from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.exceptions import NonInteractiveError
 from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
+    DatabaseConfig,
+    DatabaseEngine,
     Deployment,
     Deployments,
     InProgressDeploy,
@@ -109,6 +111,10 @@ class FakeConfig:
         self.base_image = None
         self.registry = None
         self.database = {}
+        # Engine override for a site on fm's OWN server (no external record): keyed by site,
+        # absent means mariadb. Separate from `self.database` because an internal postgres
+        # site must still answer None from `get_database_config` (fm's own server).
+        self.internal_engines = {}
         # None (the default for every test that does not ask) is a bench with no external
         # `[redis]` -- fm's managed redis-cache/redis-queue containers, which can never
         # collide, so `_refuse_redis_identity_collision` no-ops without touching `_exec_frappe`
@@ -118,6 +124,15 @@ class FakeConfig:
 
     def get_database_config(self, site):
         return self.database.get(site)
+
+    def get_database(self, site=None):
+        """The engine question `get_database_config` cannot answer for an fm-managed site:
+        an external entry (set via ``self.database``) already carries it; an internal site
+        defaults to mariadb unless ``self.internal_engines`` names otherwise."""
+        entry = self.database.get(site)
+        if entry is not None:
+            return entry
+        return SimpleNamespace(type=self.internal_engines.get(site, DatabaseEngine.mariadb))
 
 
 def make_bench(tmp_path, config):
@@ -921,6 +936,32 @@ class TestPreSwapAbort:
         r.orch._migrate.assert_not_called()
 
 
+class TestRenderInsideTheRestoreWindow:
+    """Should-fix 4: the compose re-render/worker pin used to write the new image to disk
+    BEFORE the park was recorded and OUTSIDE the try whose handler restores the snapshots. A
+    kill or error in that exact window left a silently re-pinned compose with nothing on disk
+    saying so. The render now runs inside that try, and the park is recorded before it."""
+
+    def test_a_render_failure_is_caught_by_the_compose_restore_handler(self, rig):
+        """What this fixes: a render that used to run OUTSIDE the try would propagate an
+        exception straight past `_restore_compose`, leaving the new image pinned with no
+        revert at all."""
+        r = rig()
+        r.orch.docker_ops.render_image_compose.side_effect = OSError("disk full")
+        with pytest.raises(OSError, match="disk full"):
+            r.orch.deploy(NEW_TAG)
+        r.orch._restore_compose.assert_called_once_with({"snap": b"x"})
+        r.orch.resume_workers.assert_called()
+
+    def test_the_park_is_recorded_before_the_render_touches_disk(self, rig):
+        order: list[str] = []
+        r = rig()
+        r.orch.config.export_to_toml = MagicMock(side_effect=lambda *_a, **_k: order.append("begin_in_progress"))
+        r.orch.docker_ops.render_image_compose.side_effect = lambda *_a, **_k: order.append("render")
+        r.orch.deploy(NEW_TAG)
+        assert order[:2] == ["begin_in_progress", "render"]
+
+
 # ================================================== deploy: migrate failure
 
 
@@ -990,6 +1031,26 @@ class TestMigrateFailure:
             r.orch.deploy(NEW_TAG)
         r.orch._migrate.assert_not_called()
         r.orch._restore_db.assert_not_called()
+
+    def test_an_incomplete_carried_backup_dir_also_refuses_to_migrate(self, rig):
+        """Should-fix 6: finishing a parked switch (same target image, reusing the dumps
+        under its carried ``in_progress.backup_dir``) applies the SAME 'no dump for a site
+        + this switch migrates -> refuse' check the fresh-dump branch already had -- before
+        this fix, a finish run with an incomplete carried set sailed straight into migrate."""
+        ip = InProgressDeploy(
+            app_image=NEW_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="prepare",
+            backup_dir="/backups/deploy-old",
+        )
+        r = rig(switch=SwitchConfig(migrate=True, backup_db=True), deployments=Deployments(in_progress=ip))
+        r.orch.backups_from = MagicMock(return_value={})
+        with pytest.raises(DeployError, match=f"No database backup for {SITE}, and this switch migrates"):
+            r.orch.deploy(NEW_TAG)
+        r.orch.backups_from.assert_called_once_with("/backups/deploy-old")
+        r.orch._migrate.assert_not_called()
+        r.orch._backup_all.assert_not_called()
 
     def test_a_migrate_killed_by_its_timeout_takes_the_migrate_failure_path(self, rig):
         """``_migrate`` reports a ``migrate_timeout`` kill as a DeployError, not a
@@ -1443,7 +1504,8 @@ class TestInterruptUnwind:
 class TestHealthGate:
     def test_unhealthy_new_image_rolls_back_to_the_previous_image(self, rig):
         r = rig(deployments=_current_state(OLD_TAG), _health_check=False)
-        with pytest.raises(DeployError, match=f"failed health check; rolled back to {OLD_TAG}"):
+        pattern = rf"failed health check \(last answer: no answer\); rolled back to {OLD_TAG}"
+        with pytest.raises(DeployError, match=pattern):
             r.orch.deploy(NEW_TAG)
         r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
 
@@ -2496,6 +2558,38 @@ class TestRollingSwap:
         assert orch._pin_workers.call_args_list[-1].args == (NEW_TAG, NEW_NGINX_TAG)
         assert any("after old left" in str(c.args) for c in orch.output.warning.call_args_list)
 
+    def test_finishing_forward_records_the_new_image_as_current(self, tmp_path):
+        """Should-fix 5: landing forward onto the new image must update
+        deployments.current to match it -- otherwise the next bring-up re-pins the workers
+        to the OLD image while web already runs the new one."""
+        orch = self._swap(tmp_path)
+        orch._wait_for_proxy_ip = MagicMock(side_effect=[True, False])  # new added, old never dropped
+        with pytest.raises(DeployError, match="still lists old nginx replica"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        assert orch.config.deployments.current.app_image == NEW_TAG
+        assert orch.config.deployments.current.nginx_image == NEW_NGINX_TAG
+
+    def test_a_schema_moved_finish_forward_does_not_overwrite_the_park(self, tmp_path):
+        """When a migrate already moved a site's schema, parking's own contract keeps
+        deployments.current naming the OLD image while in_progress names the target;
+        _record would overwrite both and must not run in this case."""
+        orch = self._swap(tmp_path)
+        orch.config.deployments = Deployments(
+            current=Deployment(app_image=OLD_TAG, deployed_at="t0", migrate_status="migrated"),
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                sites={SITE: SiteMigration(status="done", image=NEW_TAG)},
+            ),
+        )
+        orch._wait_for_proxy_ip = MagicMock(side_effect=[True, False])
+        with pytest.raises(DeployError, match="still lists old nginx replica"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        assert orch.config.deployments.current.app_image == OLD_TAG
+        assert orch.config.deployments.in_progress is not None
+
     def test_a_ctrl_c_before_old_starts_retiring_aborts_and_restores_old(self, tmp_path):
         """Ctrl-C is a BaseException like any other failure point here: before OLD starts
         retiring it is still fully alive, so the interrupt unwinds exactly like a timeout --
@@ -3006,6 +3100,30 @@ class TestHealthAndRunningProbes:
         orch = self._probe(tmp_path, [docker_error("not up yet"), "200"])
         assert orch._health_check(retries=2) is True
 
+    def test_the_last_bad_code_is_named_for_the_give_up_message(self, tmp_path):
+        """B39: a give-up message must name the last HTTP answer rather than drop it."""
+        orch = self._probe(tmp_path, ["502", "502"])
+        assert orch._health_check(retries=2) is False
+        assert orch._health_check_answer_text() == "HTTP 502"
+
+    def test_no_code_ever_answered_is_named_no_answer(self, tmp_path):
+        orch = self._probe(tmp_path, [docker_error("not up yet"), docker_error("still not up")])
+        assert orch._health_check(retries=2) is False
+        assert orch._health_check_answer_text() == "no answer"
+
+    def test_ensure_nginx_announces_the_restart(self, tmp_path):
+        """B39: `_ensure_nginx` used to (re)start nginx with zero output; a successful
+        restart must now be said with an effect line."""
+        orch = make_orch(tmp_path)
+        orch._ensure_nginx()
+        orch.output.effect.assert_called_once_with("Started nginx")
+
+    def test_ensure_nginx_says_nothing_when_the_restart_itself_fails(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.docker.compose.up.side_effect = docker_error("compose unreachable")
+        orch._ensure_nginx()
+        orch.output.effect.assert_not_called()
+
     def test_frappe_running_matches_the_canonical_container_by_name_and_state(self, tmp_path):
         orch = make_orch(tmp_path)
         orch.compose.get_container_names.return_value = {"frappe": "shop-frappe"}
@@ -3044,7 +3162,7 @@ class TestPerSiteDatabaseResolution:
     def _mixed_bench(self, tmp_path, external_site):
         """A two-site bench where exactly ``external_site`` lives on an external server."""
         orch = make_orch(tmp_path, site_names=[SITE, SITE2])
-        entry = SimpleNamespace(host="db.example", port=3306)
+        entry = DatabaseConfig(host="db.example", port=3306)
         orch.config.database[external_site] = entry
         return orch, entry
 
@@ -3079,6 +3197,62 @@ class TestPerSiteDatabaseResolution:
             None,
             db_tls.site_mysql_home(SITE2),
         ]
+
+    def test_a_postgres_sites_manager_is_postgres(self, tmp_path):
+        """BLOCKER 3: a site whose engine is postgres (fm's own server, no external record)
+        must be dumped/restored through `PostgresManager`, never `MariaDBManager` -- the
+        latter shells out `mariadb-dump` against a port nothing but postgres is listening on,
+        and the switch's backup step silently gives up.
+        """
+        orch = make_orch(tmp_path)
+        orch.config.internal_engines[SITE] = DatabaseEngine.postgres
+        with (
+            patch(
+                "frappe_manager.site_manager.modules.deploy_orchestrator"
+                ".DatabaseServerServiceInfo.import_from_bench",
+                return_value=SimpleNamespace(name="sitedb"),
+            ),
+            patch("frappe_manager.site_manager.modules.deploy_orchestrator.MariaDBManager") as mariadb,
+            patch("frappe_manager.site_manager.modules.deploy_orchestrator.PostgresManager") as postgres,
+        ):
+            manager, db_name = orch._db_manager(SITE)
+        mariadb.assert_not_called()
+        postgres.assert_called_once()
+        assert manager is postgres.return_value
+        assert db_name == "sitedb"
+
+    def test_an_external_postgres_site_gets_its_installed_ca(self, tmp_path):
+        """A CA installed for an external postgres site (same `install_site_ca` path every
+        engine shares) is handed to `PostgresManager` as `sslrootcert`; one with no CA on
+        file must not be forced into `PGSSLMODE=verify-full` against nothing."""
+        orch = make_orch(tmp_path)
+        orch.config.database[SITE] = DatabaseConfig(
+            host="pg.example", port=5432, type=DatabaseEngine.postgres, ca="/host/ca.pem",
+        )
+        with (
+            patch(
+                "frappe_manager.site_manager.modules.deploy_orchestrator"
+                ".DatabaseServerServiceInfo.import_from_bench",
+                return_value=SimpleNamespace(name="sitedb"),
+            ),
+            patch("frappe_manager.site_manager.modules.deploy_orchestrator.PostgresManager") as postgres,
+        ):
+            orch._db_manager(SITE)
+        assert postgres.call_args.kwargs["sslrootcert"] == db_tls.site_ca_container_path(SITE)
+
+    def test_an_external_postgres_site_with_no_ca_is_not_forced_into_tls(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.database[SITE] = DatabaseConfig(host="pg.example", port=5432, type=DatabaseEngine.postgres)
+        with (
+            patch(
+                "frappe_manager.site_manager.modules.deploy_orchestrator"
+                ".DatabaseServerServiceInfo.import_from_bench",
+                return_value=SimpleNamespace(name="sitedb"),
+            ),
+            patch("frappe_manager.site_manager.modules.deploy_orchestrator.PostgresManager") as postgres,
+        ):
+            orch._db_manager(SITE)
+        assert postgres.call_args.kwargs["sslrootcert"] is None
 
 
 # ==================================================================== backup

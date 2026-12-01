@@ -129,14 +129,16 @@ def renew(
                 domain = target
 
                 with spinner(output, f"Renewing certificate for {domain}"):
-                    bench.ssl.renew_certificate(domain, test_ca=test_ca, force=force)
-                if not test_ca:
-                    output.effect(f"Certificate renewed for {domain}", emoji_code=":white_check_mark:")
+                    renewed = bench.ssl.renew_certificate(domain, test_ca=test_ca, force=force)
+                if not test_ca and not renewed:
+                    failed.append(address)
             else:
                 # No domain, or `BENCH/all`: every certificate the bench holds. The two mean the
                 # same thing, because a bench's certificates ARE its domains' certificates.
                 with spinner(output, f"Renewing certificates for {address}"):
-                    bench.ssl.renew_all_certificates(test_ca=test_ca, force=force)
+                    all_renewed = bench.ssl.renew_all_certificates(test_ca=test_ca, force=force)
+                if not test_ca and not all_renewed:
+                    failed.append(address)
         except (
             BenchSSLCertificateNotIssued,
             SSLCertificateNotDueForRenewalError,

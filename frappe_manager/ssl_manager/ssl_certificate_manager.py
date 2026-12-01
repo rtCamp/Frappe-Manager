@@ -524,9 +524,9 @@ class SSLCertificateManager:
                 # The link is what puts the NEW certificate where nginx reads it. Swallowing this
                 # and printing success told the operator the renewal landed while nginx carried
                 # on serving the old certificate until it expired.
+                self.logger.warning(f"Certificate link failed for {certificate.domain}: {e}")
                 self.output_handler.warning(
-                    f"Renewed {certificate.domain}, but could not update the certificate link ({e}); "
-                    "nginx is still serving the previous certificate."
+                    f"Renewed {certificate.domain}, but could not link it; nginx still serves the old certificate."
                 )
                 return False
 
@@ -538,7 +538,7 @@ class SSLCertificateManager:
 
         return False
 
-    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False):
+    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False) -> bool:
         self.logger.info(
             "Renewing certificate",
             extra_fields={"domain": domain or "primary", "test_ca": test_ca, "force": force},
@@ -582,14 +582,12 @@ class SSLCertificateManager:
             )
             if renewed:
                 self.logger.info("Certificate renewed successfully", extra_fields={"domain": certificate.domain})
+            return renewed
 
-    def renew_all_certificates(self, test_ca: bool = False, force: bool = False):
+    def renew_all_certificates(self, test_ca: bool = False, force: bool = False) -> bool:
         """
-        Renew all SSL certificates that are due for renewal.
-
-        This method iterates through all configured certificates and renews
-        those that are due for renewal. Certificates not due for renewal are
-        skipped with a warning. After all renewals, nginx is restarted once.
+        Certificates not due for renewal are skipped with a warning instead of failing the run;
+        nginx is restarted once at the end, batched rather than per domain.
 
         Args:
             test_ca: If True, uses Let's Encrypt staging server and skips system modifications
@@ -597,6 +595,10 @@ class SSLCertificateManager:
 
         Raises:
             SSLCertificateNotFoundError: If any certificate doesn't exist
+
+        Returns:
+            True unless a real (non-test_ca) renewal came back from acme.sh but could not be
+            relinked, in which case nginx keeps serving the old certificate for that domain.
         """
         if not self.certificates:
             raise ValueError("No certificates configured")
@@ -614,17 +616,23 @@ class SSLCertificateManager:
 
         renewed_count = 0
         skipped_count = 0
+        link_failed_domains: list[str] = []
 
         with _letsencrypt_staging(test_ca):
             for certificate in self.certificates:
                 try:
-                    self._renew_single_certificate(
+                    renewed = self._renew_single_certificate(
                         certificate=certificate,
                         test_ca=test_ca,
                         force=force,
                         skip_nginx_restart=True,
                     )
-                    renewed_count += 1
+                    if test_ca or renewed:
+                        renewed_count += 1
+                    else:
+                        # The warning already named the domain; this only keeps the tally and
+                        # the overall exit code from claiming a renewal that never reached nginx.
+                        link_failed_domains.append(certificate.domain)
 
                 except SSLCertificateNotDueForRenewalError as e:
                     self.output_handler.print(f"{e}", emoji_code="⏭️ ")
@@ -644,6 +652,8 @@ class SSLCertificateManager:
                 else:
                     self.nginx_controller.restart()
                 self.output_handler.print(f"Renewal complete: {renewed_count} renewed, {skipped_count} skipped")
+
+        return not link_failed_domains
 
     def remove_certificate(self, domain: str | None = None):
         """

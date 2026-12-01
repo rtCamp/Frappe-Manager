@@ -577,6 +577,22 @@ class TestLifecycleSequencing:
         with pytest.raises(RuntimeError, match="nope"):
             harness.bench.start()
 
+    def test_start_ensures_the_sites_assets_symlink(self, harness):
+        """`fmx start` re-heals the image-bench assets symlink on every start, not only at create."""
+        harness.bench.docker_ops = MagicMock()
+        harness.bench.orchestrator = MagicMock()
+        harness.bench.start()
+        harness.bench.docker_ops.ensure_sites_assets_symlink.assert_called_once_with()
+
+    def test_start_surfaces_a_symlink_failure_as_a_warning_but_still_starts(self, harness):
+        """A start must still proceed if the assets symlink cannot be made."""
+        harness.bench.docker_ops = MagicMock()
+        harness.bench.docker_ops.ensure_sites_assets_symlink.side_effect = OSError("read-only fs")
+        harness.bench.orchestrator = MagicMock()
+        harness.bench.start()
+        harness.bench.orchestrator.start_bench.assert_called_once()
+        assert "sites/assets symlink" in harness.output.warning.call_args.args[0]
+
     def _stoppable(self, harness, *, workers=True, admin=True):
         bench = harness.bench
         bench.docker_ops = MagicMock(name="docker_ops")

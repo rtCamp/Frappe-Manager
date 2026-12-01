@@ -19,6 +19,7 @@ lock: it deletes state a concurrent switch/bake would be reading.
 """
 
 from enum import Enum
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -291,6 +292,7 @@ def prune(
             raise typer.Exit(1)
 
     reclaimed = 0
+    failed_paths: list[Path] = []
     if release_summary is not None and release_summary["entries"]:
         try:
             DeployOrchestrator(bench, output_handler=output).prune_releases(keep=keep_releases, dry_run=False)
@@ -298,13 +300,23 @@ def prune(
             output.display_error(str(e))
             raise typer.Exit(1) from e
     for plan in session_plans:
-        reclaimed += plan.size
-        execute_session_prune(plan)
+        freed, failed = execute_session_prune(plan)
+        reclaimed += freed
+        failed_paths += failed
     if log_plan is not None:
-        # Measured BEFORE the delete, and including the dropped archives: counting only the live
-        # files being rotated reported "~0 B reclaimed" for a run whose whole job was deleting old
-        # archives, since those files shrink rather than vanish.
-        reclaimed += log_plan.rotate_size + log_plan.drop_size
-        execute_log_prune(log_plan)
+        freed, failed = execute_log_prune(log_plan)
+        # The live files being rotated shrink rather than vanish, so their size is always
+        # reclaimed; only the dropped archives need the post-delete check above.
+        reclaimed += freed + log_plan.rotate_size
+        failed_paths += failed
 
-    output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")
+    for path in failed_paths:
+        output.info(f"Could not remove {path}")
+
+    if failed_paths:
+        output.effect(
+            f"Done     : ~{format_size(reclaimed)} reclaimed; could not remove {len(failed_paths)} path(s) (see -v)",
+            emoji_code="",
+        )
+    else:
+        output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")

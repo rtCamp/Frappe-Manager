@@ -321,9 +321,23 @@ def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...]) -> None:
     targets are stripped and re-added, and all other mounts pass through untouched.
     A spec with no managed binds (the redis suppression specs) leaves the service's
     volumes alone. Does NOT write the file -- callers batch their own write.
+
+    Image mode additionally strips any EXISTING bind whose container path sits
+    under ``CONTAINER_SITES_DIR`` (not just the four exact managed targets): a
+    compose written before the whole-sites layout still carries the old per-site
+    directory binds plus the ``common_site_config.json``/``apps.txt`` file binds
+    that layout replaced, and a directory bind cannot coexist with a bind on one
+    of its own children (EBUSY on the next container start). Detected from the
+    specs themselves (ImageShape is the only shape whose binds include the whole
+    ``CONTAINER_SITES_DIR`` entry) rather than threaded through as a parameter, so
+    a mount-mode call -- whose binds never include that path -- never strips
+    anything beyond its own four exact targets, leaving any user bind elsewhere
+    (including under ``/workspace`` on a mount bench) untouched.
     """
     services = compose_file_manager.get_services_list()
     stripped = managed_targets()
+    image_mode = any(b.container == CONTAINER_SITES_DIR for spec in specs for b in spec.managed_binds)
+    legacy_sites_prefix = f"{CONTAINER_SITES_DIR}/"
     images: dict = {}
     for spec in specs:
         if spec.name not in services:
@@ -344,7 +358,12 @@ def apply_specs(compose_file_manager, specs: tuple[ServiceSpec, ...]) -> None:
         if not spec.managed_binds:
             continue
         existing = compose_file_manager.get_service_volumes(spec.name)
-        kept = [v for v in existing if str(v.container) not in stripped]
+        kept = [
+            v
+            for v in existing
+            if str(v.container) not in stripped
+            and not (image_mode and str(v.container).startswith(legacy_sites_prefix))
+        ]
         binds = [
             DockerVolumeMount(
                 host=b.host,
