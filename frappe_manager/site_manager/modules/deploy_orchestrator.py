@@ -492,6 +492,15 @@ class DeployOrchestrator:
                     "it may still be warming up."
                 )
 
+
+    def maintenance_mode_already_on(self) -> bool:
+        """Whether `maintenance_mode` was already on before THIS run's own `set_maintenance_mode(1)`
+        -- an operator's own flag, or an earlier leftover. Read off the same cached
+        common_site_config.json `set_maintenance_mode` already reads for the allow-reads companion
+        key, so `frappe_maintenance_mode` can tell whether clearing it at the end is this run's to do.
+        """
+        return bool(self.bench.get_common_bench_config().get("maintenance_mode"))
+
     def _reload_frappe_web(self) -> None:
         """Make the running web process see the config write just made, instead of waiting out
         Frappe's 60s per-worker cache. Prod's gunicorn master (program
@@ -1554,6 +1563,21 @@ class DeployOrchestrator:
             self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
         except Exception as e:
             self.output.warning(f"Could not resume RQ workers (continuing): {e}")
+
+    def rq_already_suspended(self) -> bool:
+        """Whether `rq:suspended` is set before THIS run's own `drain_workers` touches it -- a
+        parked switch's hold, or an earlier leftover. Never raises: a probe that cannot run is not
+        grounds to steal someone else's hold or to refuse the drain.
+        """
+        if not (self.workers_config.drain and self._frappe_running()):
+            return False
+        py = "from fmx.rq_controller import is_rq_suspended; import sys; sys.exit(0 if is_rq_suspended() else 1)"
+        try:
+            self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
+        except Exception:
+            return False
+        else:
+            return True
 
     def _unwind_maintenance(self) -> None:
         """Drop the maintenance 503 and un-suspend RQ after an aborted deploy.

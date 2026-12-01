@@ -28,9 +28,11 @@ from frappe_manager.site_manager.modules.worker_drain import (
 pytestmark = pytest.mark.timeout(15)
 
 
-def _orchestrator(*, drained=True, unavailable=False):
+def _orchestrator(*, drained=True, unavailable=False, rq_already_suspended=False, maintenance_already_on=False):
     orchestrator = MagicMock()
     orchestrator.workers_config.drain_timeout = 300
+    orchestrator.rq_already_suspended.return_value = rq_already_suspended
+    orchestrator.maintenance_mode_already_on.return_value = maintenance_already_on
     if unavailable:
         orchestrator.drain_workers.side_effect = DrainUnavailable("no fmx in this image.")
     else:
@@ -123,6 +125,58 @@ def test_nothing_to_suspend_is_not_a_resume_debt():
     orchestrator = _orchestrator(drained=True)
 
     assert drain_gate(orchestrator, MagicMock(), action="app install") is True
+
+
+def test_a_timeout_does_not_lift_a_hold_it_never_placed():
+    """A parked switch's hold or an earlier leftover looks identical to a flag this call just
+    set, once it's set -- the only way to tell them apart is reading it BEFORE the drain."""
+    orchestrator = _orchestrator(drained=False, rq_already_suspended=True)
+
+    with pytest.raises(typer.Exit):
+        drain_gate(orchestrator, MagicMock(), action="restart")
+
+    orchestrator.resume_workers.assert_not_called()
+
+
+def test_rq_suspended_leaves_a_pre_existing_hold_suspended():
+    """`rq_suspended` resumes at the end ONLY if it is the one that suspended: a parked switch's
+    hold or an earlier leftover is not this call's to lift."""
+    orchestrator = _orchestrator(drained=True, rq_already_suspended=True)
+
+    with rq_suspended(orchestrator, MagicMock(), action="restart"):
+        pass
+
+    orchestrator.resume_workers.assert_not_called()
+
+
+def test_rq_suspended_still_resumes_a_hold_it_set_itself():
+    orchestrator = _orchestrator(drained=True, rq_already_suspended=False)
+
+    with rq_suspended(orchestrator, MagicMock(), action="restart"):
+        pass
+
+    orchestrator.resume_workers.assert_called_once_with()
+
+
+def test_frappe_maintenance_mode_leaves_a_pre_existing_flag_on():
+    """Same rule as `rq_suspended`: an operator's own `maintenance_mode` or an earlier leftover
+    is not this call's to clear."""
+    orchestrator = _orchestrator(maintenance_already_on=True)
+
+    with frappe_maintenance_mode(orchestrator, MagicMock()):
+        pass
+
+    assert [c.args for c in orchestrator.set_maintenance_mode.call_args_list] == [(1,)]
+    assert [c.args for c in orchestrator.set_scheduler_paused.call_args_list] == [(1,)]
+
+
+def test_frappe_maintenance_mode_signal_leaves_a_pre_existing_flag_on():
+    orchestrator = _orchestrator(maintenance_already_on=True)
+
+    with pytest.raises(KeyboardInterrupt):
+        _signal_during(frappe_maintenance_mode(orchestrator, MagicMock()), signal.SIGTERM)
+
+    assert [c.args for c in orchestrator.set_maintenance_mode.call_args_list] == [(1,)]
 
 
 def _signal_during(context, sig) -> None:

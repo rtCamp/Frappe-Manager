@@ -915,6 +915,12 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 
     A bench file that still carries the removed `"auto"` value for this key fails validation. Set it to `true` or `false`.
 
+!!! info "The maintenance page is instant and verified"
+    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache, then polls the site until it actually answers with Frappe's maintenance page (or, once cleared, a normal response) before the step returns; a site that never confirms aborts the switch before anything schema-level runs. On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down. A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
+
+!!! warning "A backward migrate warns before it runs"
+    `fmx switch` keys a "backward" migrate off the deploy record, not off `--previous` itself: whenever the target image is the one [`[deployments].previous`](#deployments) already points to and `[deployments].current.migrate_status` is `migrated`, that image's older code would sync the schema from ITS OWN definitions on migrate, reverting type/index changes and deleting doctypes it does not know, whether reached via `--previous --migrate` or an explicit older image with `--migrate`. fmx warns and asks before running it; `--allow-backward-migrate` answers that question up front for an unattended run, `--yes` does not (it only ever answers `--restore-db`), and a run with no terminal to ask on refuses, naming `--allow-backward-migrate`.
+
 !!! info "There is no `[registry]` table"
     Registry authentication is docker's. Run `docker login` once on each machine that pushes or pulls, or add a login step in CI: `~/.docker/config.json` stores credentials per registry and supports credential helpers (osxkeychain, `pass`, `ecr-login`) that fmx cannot reach. The registry host is already part of the [`image`](#images) ref. The table existed until 1.0.0 and did nothing but run `docker login` for you; a bench that still carries it loads fine, and the 1.0.0 migration strips it.
 
@@ -1108,6 +1114,8 @@ There are three ways out of a parked bench:
 - `fmx switch BENCH --dismiss` clears the record, turns maintenance off, and resumes jobs.
 
 While parked, a switch to a *different* image refuses, and `--previous` without `--restore-db` refuses too. `fmx start`/`fmx restart` warn once and proceed; a restart leaves a parked bench's job suspension in place.
+
+A parked bench skips the lighter **leftovers** check every other bench-changing command runs (paused jobs, a stray `maintenance_mode` flag, drifted containers, reported in `fmx info` and on `fmx list` but never repaired) and shows this parked warning instead, since paused jobs and maintenance are deliberate here. See [Key properties](../deploy/index.md#the-switch-pipeline).
 
 | Key | Default | Meaning |
 |---|---|---|

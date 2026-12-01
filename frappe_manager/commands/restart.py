@@ -309,7 +309,7 @@ def restart(
         # `rq_suspended` owns the resume, signals included: `rq:suspended` is a redis key that
         # outlives this process, so a leaked one leaves workers alive and consuming nothing.
         suspend = (
-            rq_suspended(orchestrator, output, action="restart", resume=not parked)
+            rq_suspended(orchestrator, output, action="restart")
             if (workers and drain)
             else nullcontext()
         )
@@ -328,7 +328,7 @@ def restart(
         # Gate first: on drain timeout the restart aborts before ANY leg
         # (web included) is touched.
         suspend = (
-            rq_suspended(orchestrator, output, action="restart", resume=not parked)
+            rq_suspended(orchestrator, output, action="restart")
             if (workers and drain)
             else nullcontext()
         )
