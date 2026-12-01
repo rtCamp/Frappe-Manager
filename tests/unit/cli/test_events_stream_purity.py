@@ -149,6 +149,22 @@ class TestTheErrorEvent:
         assert with_hint["exception"] == "MissingParameter"
         assert "next" not in without_hint
 
+    def test_a_commands_own_json_still_answers_under_the_stream(self):
+        """`--events json` detaches the terminal, and asking it alone whether anyone wanted a
+        document answered no -- so every verb built behind that guard emitted nothing, and the
+        two flags together lost the result they are meant to compose into."""
+        buffer = io.StringIO()
+        handler = SinkOutputHandler(terminal=None, sinks=[EventSink(buffer)])
+        handler.set_json_results()
+
+        assert handler.wants_structured_data is True
+
+        handler.print_data({"bench": "mybench"})
+
+        event = json.loads(buffer.getvalue().splitlines()[-1])
+        assert event["event"] == "result"
+        assert event["data"] == {"bench": "mybench"}
+
     def test_fms_own_failure_carries_its_recovery_onto_the_stream(self, monkeypatch, stream):
         """It carried only the reason, so one failure was actionable as a `--json` result and a
         dead end as an event -- the reader `--events json` exists for."""
