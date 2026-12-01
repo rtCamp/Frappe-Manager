@@ -90,6 +90,7 @@ class TestUseRunCapture:
             "stream": False,
             "entrypoint": ENTRYPOINT,
             "env": None,
+            "expected_failure": False,
         }
 
     def test_workdir_is_folded_into_the_command_not_passed_as_an_option(self):
@@ -166,6 +167,7 @@ class TestUseRunStream:
             "rm": True,
             "entrypoint": ENTRYPOINT,
             "env": None,
+            "expected_failure": False,
             "stream": True,
         }
 
@@ -212,6 +214,7 @@ class TestExecCapture:
             "user": "frappe",
             "workdir": DEFAULT_WORKDIR,
             "env": None,
+            "expected_failure": False,
             "stream": False,
         }
 
@@ -280,6 +283,7 @@ class TestExecStream:
             "workdir": "/opt/elsewhere",
             "user": "root",
             "env": None,
+            "expected_failure": False,
             "stream": True,
         }
 

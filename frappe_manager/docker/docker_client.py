@@ -439,7 +439,12 @@ class DockerClient:
         """
         cmd: list[str] = ["image", "inspect", image, "--format", "{{.Id}}"]
         try:
-            output: SubprocessOutput = run_command_with_exit_code(self.docker_cmd + cmd, stream=False)
+            # Every caller uses this purely as a presence check: a miss here is docker answering
+            # "not pulled yet", not a fault, so the exit is expected rather than left for a watcher
+            # to flag.
+            output: SubprocessOutput = run_command_with_exit_code(
+                self.docker_cmd + cmd, stream=False, expected_failure=True
+            )
         except DockerException:
             return False
         return bool(output.stdout)
