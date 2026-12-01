@@ -84,26 +84,21 @@ def test_restart_prints_nothing_on_a_clean_bench(cli):
 
 @pytest.mark.timeout(15)
 def test_restart_on_a_parked_bench_does_not_resume_workers(cli):
-    with (
-        wired(parked=True),
-        patch("frappe_manager.site_manager.modules.worker_drain.rq_suspended") as rq_suspended_mock,
-    ):
+    """A parked switch already suspended RQ; `restart` must not lift that hold."""
+    with wired(parked=True) as (bench, orchestrator):
+        orchestrator.rq_already_suspended.return_value = True
         runner.invoke(cli, ["restart", "x.localhost"])
 
-    rq_suspended_mock.assert_called_once()
-    assert rq_suspended_mock.call_args.kwargs["resume"] is False
+    orchestrator.resume_workers.assert_not_called()
 
 
 @pytest.mark.timeout(15)
 def test_restart_on_a_clean_bench_still_resumes_workers(cli):
-    with (
-        wired(parked=False),
-        patch("frappe_manager.site_manager.modules.worker_drain.rq_suspended") as rq_suspended_mock,
-    ):
+    with wired(parked=False) as (bench, orchestrator):
+        orchestrator.rq_already_suspended.return_value = False
         runner.invoke(cli, ["restart", "x.localhost"])
 
-    rq_suspended_mock.assert_called_once()
-    assert rq_suspended_mock.call_args.kwargs["resume"] is True
+    orchestrator.resume_workers.assert_called_once_with()
 
 
 @pytest.mark.timeout(15)

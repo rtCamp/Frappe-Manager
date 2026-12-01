@@ -17,6 +17,8 @@ fmx switch mybench local/mybench:<older-tag> --no-migrate   # further than one r
 
 Rollbacks run the same [switch pipeline](index.md#the-switch-pipeline) as forward deploys, pointed backwards. The same snapshots and health gate apply; migrate is off by default, so the usual abort-before-migrate safety covers a rollback too. Pass `--migrate` to let a rollback migrate, and the same [parking](#if-a-switch-is-parked) rule applies if that migrate fails.
 
+If that migrate would run this image's OLDER code against a schema a NEWER image already migrated, whether reached via `--previous --migrate` or an explicit older `IMAGE --migrate`, fmx warns and asks before running it: Frappe has no direction check, so the migrate would sync the schema from the older image's own definitions, reverting type and index changes, and delete doctypes it doesn't know about. `--allow-backward-migrate` answers that question up front for an unattended run; `--yes` does not, since it only ever answers `--restore-db`; and a run with no terminal to ask on refuses, naming `--allow-backward-migrate` as the fix.
+
 ## What the flags do
 
 - **`--previous`** disables migrate for the run: old code must never migrate a newer schema. Override with an explicit `--migrate`. It's exclusive with an explicit IMAGE: pass one or the other. On a parked bench it targets the image the switch started from, not the last completed deploy, and is refused unless combined with `--restore-db`; see [If a switch is parked](#if-a-switch-is-parked).
@@ -34,6 +36,8 @@ Three ways out:
 - **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page and resumes jobs, leaving the new image live as is.
 
 While parked, a switch to a different image refuses, and `--previous` without `--restore-db` refuses too (old code must not run against a schema it may not match). `fmx info mybench` shows `parked` on the headline plus an **unfinished switch** section with the target image, phase and backup location.
+
+A parked bench is one of two things fmx reports but never fixes for you; the other is **leftovers**: background jobs paused, a `maintenance_mode` flag left on, or containers drifted from their compose file after a kill -9 or crash, checked by every bench-changing command and shown in `fmx info`'s leftovers section and on `fmx list` (see [Key properties](index.md#the-switch-pipeline)). A parked bench skips that check and shows the warning above instead, since the paused jobs and the maintenance flag here are deliberate.
 
 
 ## What to check after

@@ -164,6 +164,8 @@ class UpdateWorld:
         # Drain is a real collaborator now (`fm update` gates on it like `fm restart` and
         # `fm apps add`), so the harness owns it: drained by default, per-test overridable.
         self.orchestrator = MagicMock(name="DeployOrchestrator")
+        self.orchestrator.rq_already_suspended.return_value = False
+        self.orchestrator.maintenance_mode_already_on.return_value = False
         self.orchestrator.drain_workers.return_value = True
         self.orchestrator.workers_config.drain_timeout = 300
         # Queue depth the redis cutover probes. A tuple is a fixed answer, a list is a sequence of
@@ -867,6 +869,54 @@ class TestPythonAndNodeVersions:
 
         world.bench.app_manager.install_apps.assert_not_called()
         world.bench.restart_web_containers_services.assert_called_once()
+
+    def test_a_failed_reinstall_restores_the_env_and_config(self, world):
+        """A reinstall that fails puts `env.bak` back AND reverts the version it just wrote to
+        `bench_config.toml`: the restored venv was built on the OLD interpreter, so a config
+        still naming the NEW one would make a flagless re-run see nothing to do and leave the
+        bench on a venv its own config no longer asks to rebuild."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = RuntimeError("clone failed")
+
+        with pytest.raises(RuntimeError):
+            world.run(python_version="3.12")
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 2  # the pre-container-work save, then the revert
+        world.bench.app_manager.commit_venv_backup.assert_not_called()
+
+    def test_an_interrupted_reinstall_restores_the_env_and_config(self, world):
+        """Ctrl-C (`KeyboardInterrupt`) is a `BaseException`, not an `Exception` -- it must get
+        the identical restore the error path above runs, and still come out the other side as a
+        bare `KeyboardInterrupt` so the process exits 130."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(python_version="3.12")
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 2
+        world.bench.app_manager.commit_venv_backup.assert_not_called()
+
+    def test_an_interrupted_reinstall_with_no_version_change_leaves_the_config_alone(self, world):
+        """`--recreate-python-env` alone never wrote a new version, so the restore has nothing
+        to revert and must not force an extra save."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+        world.bench.app_manager.install_apps.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            world.run(recreate_python_env=True)
+
+        world.bench.app_manager.restore_venv_backup.assert_called_once_with(use_run=True)
+        assert world.config.python_version == "3.11"
+        assert world.saves == 0
+
 
 
 class TestNoOptions:
@@ -1828,6 +1878,15 @@ class TestWorkerDrainGate:
         world.orchestrator.drain_workers.assert_called_once_with()
         world.orchestrator.resume_workers.assert_called_once_with()
 
+    def test_a_pre_existing_suspension_survives_the_update(self, world):
+        """RQ was already suspended before this run -- a parked switch's hold, or an earlier
+        leftover -- so `update` must not be the one to lift it."""
+        world.orchestrator.rq_already_suspended.return_value = True
+
+        world.run(python_version="3.12")
+
+        world.orchestrator.resume_workers.assert_not_called()
+
     def test_a_restart_policy_change_drains_too(self, world):
         """The path that used to kill jobs silently: recreating the workers project never gives
         RQ the SIGUSR1 courtesy at all."""
@@ -2079,6 +2138,17 @@ class TestExternalRedis:
 
         assert world.orchestrator.set_maintenance_mode.call_args_list[0].args == (1,)
         assert world.orchestrator.set_maintenance_mode.call_args_list[-1].args == (0,)
+        assert world.config.redis.queue == self.QUEUE
+
+    def test_a_pre_existing_maintenance_window_survives_the_move(self, world):
+        """`maintenance_mode` was already on before this run -- an operator's own flag, or an
+        earlier leftover -- so the redis move must not be the one to clear it."""
+        world.orchestrator.maintenance_mode_already_on.return_value = True
+        world.queue_depth = [(41, 2), (12, 0), (0, 0)]
+
+        world.run(redis_queue=self.QUEUE)
+
+        assert world.orchestrator.set_maintenance_mode.call_args_list == [call(1)]
         assert world.config.redis.queue == self.QUEUE
 
     def test_the_plan_says_a_window_is_coming_before_anything_changes(self, world):

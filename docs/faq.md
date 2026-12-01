@@ -126,6 +126,16 @@ Work through these in order:
 - On Windows 10, `*.localhost` may not resolve; add a `hosts` entry as described in [Installation](getting-started/installation.md#windows)
 - Still stuck? Read the log: `fmx logs mybench -f`, then [Reading logs](reference/logs.md)
 
+### fmx warns about paused jobs, maintenance mode, or mismatched containers before I asked it to. What does that mean?
+
+An earlier command was killed, crashed, or lost its lock before it finished undoing what it started, and `fmx` reports what it left rather than touching it for you. Every command that changes a bench checks for three things, right after it takes the bench's lock:
+
+- **Jobs paused, nothing holding them.** "Background jobs on BENCH are paused, and no fmx command is running on it." Fix: `fmx restart BENCH`.
+- **Maintenance mode on, nothing holding it.** "Maintenance mode is on for BENCH, and no fmx command set it in this run." Fix: `fmx shell BENCH -c 'bench --site SITE set-config -g maintenance_mode 0'`.
+- **Containers drifted from their compose file.** "N container(s) on BENCH do not match their compose file." Fix: `fmx restart BENCH --recreate`, which drains in-flight jobs first (same as any restart, unless you add `--force`) and then recreates the containers from scratch instead of just restarting them in place.
+
+`fmx info BENCH` lists whichever of these apply under a `leftovers` section, and `fmx list` marks the bench, so you do not have to run a command and get warned to notice. A bench still parked mid-switch shows its own parked warning instead of these three, since there the paused jobs and maintenance page are deliberate and `fmx switch` is what clears them.
+
 ### Docker images fail to pull. What can I try?
 
 fmx reads the registry's own answer and names the fix in the error it prints, so start there. The causes it tells apart:

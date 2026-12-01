@@ -60,6 +60,7 @@ def wired():
     bench.workers.compose_file_manager.get_services_list.return_value = ["worker-short"]
 
     orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = False
     orchestrator.drain_workers.return_value = True
 
     with (

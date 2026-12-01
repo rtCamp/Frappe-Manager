@@ -78,6 +78,7 @@ class AppsWorld:
         self.check_migration = MagicMock(name="check_bench_migration_required")
 
         self.orchestrator = MagicMock(name="DeployOrchestrator instance")
+        self.orchestrator.rq_already_suspended.return_value = False
         self.orchestrator.drain_workers.return_value = True
         self.orchestrator.workers_config.drain_timeout = 300
         orchestrator_cls = MagicMock(name="DeployOrchestrator class", return_value=self.orchestrator)
@@ -167,6 +168,15 @@ class TestDrainGate:
 
         world.orchestrator.drain_workers.assert_called_once()
         world.orchestrator.resume_workers.assert_called_once()
+
+    def test_a_pre_existing_suspension_survives_the_install(self, world):
+        """RQ was already suspended before this run -- a parked switch's hold, or an earlier
+        leftover -- so `apps add` must not be the one to lift it."""
+        world.orchestrator.rq_already_suspended.return_value = True
+
+        world.run(site="site-a")
+
+        world.orchestrator.resume_workers.assert_not_called()
 
 
 class TestAddressScope:

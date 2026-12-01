@@ -136,9 +136,11 @@ The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only
 
 **An image without fmx cannot be drained.** The drain runs inside the frappe container, so an image predating fmx has nothing to run: fmx warns and restarts undrained instead of reporting a phantom timeout. `fmx self update-images` installs an image that can drain.
 
-**Where docker fits.** These paths restart processes inside running containers. Only `fmx restart mybench --recreate` restarts the containers themselves; there docker's stop timeout applies to everything inside (100 seconds, or 0 with `--force`) before SIGKILL.
+**Where docker fits.** These paths restart processes inside running containers. `fmx restart mybench --recreate` is the one that replaces the containers themselves, rather than restarting the process in place, which is the only way a new image pulled under the same tag, or a compose/env change, actually takes effect. It drains first, same as a plain restart and subject to the same table above, unless combined with `--force`; docker's own stop timeout then applies to everything inside the old container (100 seconds, or 0 with `--force`) before SIGKILL.
 
 **Interrupted jobs are visible.** A job killed by `--no-drain`/`--force` lands in RQ's failed-job registry; `fmx shell mybench -c "fmx rq status"` reports the failed count per queue.
+
+**A bench left with jobs paused says so.** If a command that suspends workers is killed before it resumes them (a crash, `kill -9`, or a Ctrl-C past the point of no return), the next bench-changing command (`fmx start`, `fmx restart`, `fmx update`, `fmx switch`, and the rest) reports it rather than silently draining an already-suspended queue: "Background jobs on BENCH are paused, and no fmx command is running on it." Nothing is lost, but nothing is being processed either, emails, scheduled jobs and backups included, until you run the fix it names: `fmx restart BENCH`. `fmx info` shows this under a `leftovers` section, and `fmx list` marks the bench, so a stuck bench does not go unnoticed between runs.
 
 !!! tip "Combine with database migrations"
     ```bash

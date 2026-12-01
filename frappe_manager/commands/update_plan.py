@@ -108,6 +108,13 @@ class UpdatePlan:
     upload_limit_site: str | None = None
     python_version: str | None = None
     node_version: str | None = None
+    # The recorded value BEFORE this plan's change, captured at planning time -- the only place
+    # that still has it, since `_apply_plan` overwrites `bench_config.python_version`/`node_version`
+    # in place before the container work that can fail or be interrupted. An interrupted reinstall
+    # restores `env.bak`, so the config must go back to naming this version too, or it would claim
+    # a Python/Node the restored venv was never built on.
+    previous_python_version: str | None = None
+    previous_node_version: str | None = None
     recreate_python_env: bool = True
     # `redis` carries None both for "not changing" and for "revert to the fm-managed
     # containers", so the intent needs its own flag. Everything else on this list can say
@@ -603,12 +610,14 @@ def plan_update(
 
     if python_version and python_version != config.python_version:
         plan.python_version = python_version
+        plan.previous_python_version = config.python_version
         plan.changes.append(f"python  {config.python_version or 'not set'} -> {python_version}")
     elif python_version:
         plan.already.append(f"python is already '{python_version}'")
 
     if node_version and node_version != config.node_version:
         plan.node_version = node_version
+        plan.previous_node_version = config.node_version
         plan.changes.append(f"node  {config.node_version or 'not set'} -> {node_version}")
     elif node_version:
         plan.already.append(f"node is already '{node_version}'")

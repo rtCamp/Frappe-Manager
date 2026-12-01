@@ -851,11 +851,32 @@ def _setup_runtime(bench: Bench, plan: UpdatePlan, output) -> None:
                 output.effect("All apps reinstalled")
             else:
                 output.warning("No apps.txt found, skipping app reinstallation")
-        except Exception:
+        except BaseException:
+            # `BaseException`, not `Exception`: Ctrl-C (`KeyboardInterrupt`) and a scoped SIGTERM/
+            # SIGHUP handler's converted signal (see `rq_suspended`/`frappe_maintenance_mode`,
+            # which install one around this call whenever the plan touches workers) must restore
+            # exactly like a real failure does -- an operator who hits Ctrl-C mid-reinstall gets
+            # the same half-built venv a crash would leave, and deserves the same recovery.
             output.warning("Environment rebuild failed; restoring the previous environment")
             bench.app_manager.restore_venv_backup(use_run=True)
+            # `_apply_plan` already saved `bench_config.toml` with the NEW python/node version
+            # before any container was touched (see its docstring). That is fine when the
+            # container half merely failed to apply the recorded config -- a re-run finishes the
+            # job. Here the venv itself just went back to the OLD one, so leaving the config
+            # naming the NEW version would not self-heal: a parameterless re-run would see nothing
+            # to do and leave the bench on an env built for a version its own config no longer
+            # requests a rebuild for. Revert the fields this plan changed back to what planning
+            # captured as `previous_python_version`/`previous_node_version`, and save again.
+            reverted = False
+            if plan.python_version is not None:
+                bench.bench_config.python_version = plan.previous_python_version
+                reverted = True
+            if plan.node_version is not None:
+                bench.bench_config.node_version = plan.previous_node_version
+                reverted = True
+            if reverted:
+                bench.save_bench_config()
             raise
-        bench.app_manager.commit_venv_backup(use_run=True)
 
     if plan.restart_web:
         output.change_head("Restarting web services (frappe, socketio)")
