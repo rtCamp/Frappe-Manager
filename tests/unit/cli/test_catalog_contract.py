@@ -66,6 +66,16 @@ class TestTheIndex:
         assert _summary(_Help("Add alias domains to a bench's site.")) == "Add alias domains to a bench's site."
         assert _summary(_Help("")) == ""
 
+    def test_the_index_carries_the_root_options_too(self):
+        """Declared on no command, so an agent reading only the index went back to the rendered
+        help page to find `--events` and `--log-level` -- the one thing this exists to stop."""
+        from frappe_manager.commands import app
+
+        found = catalog(typer.main.get_command(app), [])
+
+        assert found["global_options"]["events"]["flag"] == "--events"
+        assert "log-level" in found["global_options"]
+
     def test_the_summary_comes_from_the_commands_own_docstring(self):
         """A caller pays for the index by the token; the rest is in the entry."""
         rows = {row["name"]: row for row in index(_cli(_probe_app()))}

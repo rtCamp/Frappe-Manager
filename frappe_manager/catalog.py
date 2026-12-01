@@ -182,11 +182,20 @@ def catalog(group: Command, path: list[str]) -> dict[str, Any] | None:
     """The whole index for an empty path, one command for a leaf, a group's own commands for a
     group. None when the path names nothing, which the caller reports as a usage error."""
     if not path:
-        return {"commands": index(group)}
+        # The ROOT's own options travel with the index: they are declared on no command, so an
+        # agent reading only this had no way to learn `--events`, `--log-level` or `-v` and went
+        # back to the rendered help page to find them -- the one thing the catalogue exists to
+        # stop.
+        return {"commands": index(group), "global_options": _input_schema(group)["properties"]}
     target = resolve(group, path)
     if target is None:
         return None
     name = " ".join(path)
     if getattr(target, "commands", None):
-        return {"name": name, "summary": _summary(target), "commands": index(target, name)}
+        return {
+            "name": name,
+            "summary": _summary(target),
+            "options": _input_schema(target)["properties"],
+            "commands": index(target, name),
+        }
     return entry(target, name)

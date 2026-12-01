@@ -442,6 +442,15 @@ class BenchInfo:
                 (row["days_until_expiry"] for row in rows if row["days_until_expiry"] is not None), default=None
             )
             https["days_until_expiry"] = soonest
+            # `expires_at` above collapses every domain's certificate into the primary site's one
+            # timestamp; a bench serving two domains with separately issued certificates could not
+            # tell them apart without a second call to `fmx ssl list`. This is that detail, not a
+            # replacement: orphaned domains are left out because the bench no longer serves them.
+            https["certificates"] = [
+                {"domain": row["domain"], "expires_at": row["expiry"]}
+                for row in rows
+                if row["expiry"] is not None and not row["orphaned"]
+            ]
 
         own_upload_limit_sites = set(config.sites_with_own_upload_limit())
         site_rows = []
