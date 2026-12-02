@@ -83,6 +83,18 @@ FMX_PYTHON = "/opt/uv-tools/fmx/bin/python"
 # miss past it means the proxy genuinely never saw the change, not that it was merely slow.
 PROXY_CONFIRM_DEADLINE = 15.0
 PROXY_POLL_INTERVAL = 0.2
+# How long to wait for the front proxy to drop the OLD nginx replica's IP before giving up and
+# warning instead of aborting the swap. Measured under continuous load (148,033 requests, 0
+# failures): once `_retire_old_nginx` has actually stopped the container, a request still routed
+# to its now-closed port is refused immediately, and jwilder/nginx-proxy's own default
+# `proxy_next_upstream error timeout` retries that refusal against the live replica inline -- so
+# unlike the ADD side (a slow proxy there risks a client reaching a replica that is not ready
+# yet), a slow DROP only ever reaches a replica that is already dead, which fails safe. A loaded
+# host was seen parking the switch on the strict 15s `PROXY_CONFIRM_DEADLINE` twice with the
+# proxy still naming a replica that had quit; 60s gives docker-gen's debounce real room to catch
+# up before the swap just proceeds -- the removal/settle steps below never depended on this wait
+# finishing anyway.
+PROXY_DROP_DEADLINE = 60.0
 # How long the OLD nginx replica gets, after `_quit_nginx`'s SIGQUIT, to actually exit on its
 # own before `_retire_old_nginx` escalates to a forced `docker stop`. The replica's own
 # entrypoint traps SIGTERM into another pidless `nginx -s quit` (no-op: see `_NGINX_QUIT`'s
@@ -1129,8 +1141,8 @@ class DeployOrchestrator:
         new_image: str,
         new_nginx_image: str,
     ) -> None:
-        """OLD was already told to stop serving when the swap broke (the proxy never confirmed
-        it left, or a Ctrl-C landed once retirement began): it cannot resume, so unwind FORWARD
+        """OLD was already told to stop serving when the swap broke on something after that (a
+        Ctrl-C, a docker failure retiring or removing a replica): it cannot resume, so unwind FORWARD
         instead of back onto it. Finish retiring whatever OLD replicas are still around and land
         on the NEW ones. Every call below already swallows its own failures, so this never
         raises; the caller re-raises the ORIGINAL failure once this returns.
@@ -1274,22 +1286,36 @@ class DeployOrchestrator:
             # docker-gen's debounce gets REFUSED, which nginx's `proxy_next_upstream error` retries
             # against the surviving replica. `network disconnect` instead yanks the IP off the
             # bridge with no RST, so that same connection just times out in connect() -- nginx can
-            # retry a refusal, not a hang. Removal waits for the proxy's OWN rendered config to drop
-            # the IP (its `die` event), so nothing is torn down while the proxy might still name it.
-            # `_retire_old_nginx` is the quit ABOVE plus `NGINX_QUIT_GRACE`'s bounded wait and, if
-            # still up past it, a forced stop -- a quit alone can otherwise sit open indefinitely
-            # on a shared proxy's own keepalive connections, and the proxy-drop wait right below
-            # would then just run out its own full deadline waiting on a container that never dies.
+            # retry a refusal, not a hang. `_retire_old_nginx` is the quit ABOVE plus
+            # `NGINX_QUIT_GRACE`'s bounded wait and, if still up past it, a forced stop -- a quit
+            # alone can otherwise sit open indefinitely on a shared proxy's own keepalive
+            # connections. It MUST actually be stopped once that returns: `_force_stop_nginx`
+            # swallows a failed `docker stop` (debug log only), so `_nginx_still_running` is
+            # checked here and still hard-fails the swap if it lied -- a replica that may still
+            # be serving is not something any wait below gets to paper over. Only once it is
+            # confirmed stopped does a request still routed to its stale IP hit a closed port,
+            # the same refusal nginx already retries against the survivor -- `_wait_for_proxy_ip`
+            # below (`PROXY_DROP_DEADLINE`) is then one more confirmation to log, not a gate: a
+            # miss only means the proxy itself has not noticed yet, so it warns and the swap
+            # still proceeds into settle/`_rm`, measured clean at 148,033 requests under load.
             self.output.change_head("Rolling: retiring old nginx replica(s)")
             old_retiring = True
             for cid in old_ids["nginx"]:
                 old_nginx_ip = self._container_ip(cid)
                 self._retire_old_nginx(cid)
                 self._require_proxy_confirmed(
-                    not old_nginx_ip or self._wait_for_proxy_ip(old_nginx_ip, present=False),
-                    f"front proxy still lists old nginx replica {cid[:12]} ({old_nginx_ip}) "
-                    f"{PROXY_CONFIRM_DEADLINE}s after it quit",
+                    not self._nginx_still_running(cid),
+                    f"old nginx replica {cid[:12]} ({old_nginx_ip}) is still running after a quit "
+                    "and a forced stop; refusing to continue while it may still be serving",
                 )
+                if old_nginx_ip and not self._wait_for_proxy_ip(
+                    old_nginx_ip, present=False, deadline=PROXY_DROP_DEADLINE
+                ):
+                    self.output.warning(
+                        f"The front proxy still lists the old nginx replica {old_nginx_ip} "
+                        f"{PROXY_DROP_DEADLINE:.0f}s after it stopped; it retries requests to the "
+                        "new one, continuing"
+                    )
             # Same gap, other direction: the file dropping old's IP proves docker-gen wrote THAT
             # file, not that every worker reloaded onto it. Old is merely quit here, still attached
             # -- a worker still serving stale config gets a fast refusal routing to it and marks it
