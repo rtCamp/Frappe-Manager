@@ -1923,6 +1923,63 @@ class TestParkedMessage:
         assert text.startswith(f"The switch to {NEW_TAG} stopped while migrating {SITE2}; {SITE} was migrated.")
         assert "What failed: bench migrate exited 1" in text
 
+    def test_all_sites_wildcard_done_says_the_migration_finished(self, rig):
+        """``[switch].migrate_command`` marks the single '*' entry 'done' when the one-shot
+        run completes; the parked report must say so, not the generic 'during' wording."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={"*": SiteMigration(status="done", image=NEW_TAG)},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("after_restart hook exited 1"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped after the migration finished.")
+
+    def test_all_sites_wildcard_started_says_during_the_migration(self, rig):
+        """The one-shot run was still in progress when it failed -- the '*' entry reads
+        'started', and the unchanged 'during the migration' wording still applies."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={"*": SiteMigration(status="started", image=NEW_TAG)},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("bench migrate exited 1"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped during the migration.")
+
+    def test_all_sites_wildcard_absent_says_before_the_migration(self, rig):
+        """Nothing ever marked the '*' entry -- the one-shot run never started -- so the
+        report must say the switch stopped before the migration, not during it."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("drain unavailable"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped before the migration.")
+
 
 class TestParkCarryOver:
     """Re-entering `deploy()` while `[deployments.in_progress]` is already set -- finishing a

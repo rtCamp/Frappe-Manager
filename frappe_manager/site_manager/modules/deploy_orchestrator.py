@@ -2273,7 +2273,13 @@ class DeployOrchestrator:
             return f"{', '.join(names)} {'was' if len(names) == 1 else 'were'}"
 
         if ip.all_sites:
-            first = f"The switch to {ip.app_image} stopped during the migration."
+            mark = ip.sites.get("*")
+            if mark is not None and mark.status == "done":
+                first = f"The switch to {ip.app_image} stopped after the migration finished."
+            elif mark is not None and mark.status == "started":
+                first = f"The switch to {ip.app_image} stopped during the migration."
+            else:
+                first = f"The switch to {ip.app_image} stopped before the migration."
         else:
             done = sorted(s for s, m in ip.sites.items() if m.status == "done")
             partial = sorted(s for s, m in ip.sites.items() if m.status == "started")
