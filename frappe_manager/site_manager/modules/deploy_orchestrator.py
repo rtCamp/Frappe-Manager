@@ -1668,9 +1668,9 @@ class DeployOrchestrator:
 
         Args:
             escape: how THIS caller's operator gets past an unreachable queue, named in the
-                `DrainQueueUnreachable` message below. `fm restart`/`stop`/`update`/`apps add`/
-                `jobs pause` all expose `--no-drain`; `fmx switch` does not, so it passes its own
-                escape (`[workers].drain = false`) instead of a flag that does not exist there.
+                `DrainQueueUnreachable` message below. Every caller of this gate now exposes
+                `--no-drain`, including `fmx switch`, which names it alongside its own permanent
+                escape (`[workers].drain = false`) since that key also disables the drain entirely.
 
         Returns True when it is safe to restart (fully drained, drain disabled,
         or frappe not running); False when the drain ran and timed out with
@@ -2453,6 +2453,7 @@ class DeployOrchestrator:
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
+        drain: bool = True,
     ) -> None:
         """Run the image deploy to ``new_image``, firing the terminal ``after_switch`` hook.
 
@@ -2463,7 +2464,8 @@ class DeployOrchestrator:
         imported at the quiesced point before the swap -- code and data go back together, for every
         site the rollback covers. A restore is a schema-grade step: it gates maintenance/rolling
         exactly like a migrate, and each one is confirmed before it runs unless ``restore_confirmed``
-        (``--yes``).
+        (``--yes``). ``drain`` is the ``--drain/--no-drain`` override of ``[workers].drain`` for
+        THIS run only (see ``_deploy_impl``'s drain-gate comment for what ``--no-drain`` does).
 
         Thin wrapper over ``_deploy_impl``: it captures the pre-deploy image and, whatever happens,
         fires ``after_switch`` exactly once with the classified ``DEPLOY_OUTCOME`` -- succeeded |
@@ -2487,6 +2489,7 @@ class DeployOrchestrator:
                 restore_db_dumps=restore_db_dumps,
                 prune_keep=prune_keep,
                 restore_confirmed=restore_confirmed,
+                drain=drain,
             )
             if self._deploy_outcome is None:
                 self._deploy_outcome = "succeeded"
@@ -2517,6 +2520,7 @@ class DeployOrchestrator:
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
+        drain: bool = True,
     ) -> None:
         """Run the switch pipeline; ``deploy`` wraps this to fire the terminal after_switch hook.
 
@@ -2651,8 +2655,27 @@ class DeployOrchestrator:
             # the dump would not match step 7's quiesced state. Nothing irreversible has happened
             # yet, so abort. The resume is NOT done here -- the pre-swap abort handler resumes on
             # every abort path, so doing it here too would cost a second container exec.
-            if not self.drain_workers(
-                escape="set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+            #
+            # --no-drain suspends immediately instead of waiting (the same suspend `fmx jobs pause
+            # --no-drain` uses) and interrupts whatever is running. A migrating switch interrupts
+            # NOW, before `_migrate` runs below, so nothing keeps writing against a schema that is
+            # about to change; a non-migrating switch leaves the interrupt to the swap, which
+            # already replaces the worker containers.
+            if not drain and self.workers_config.drain and self._frappe_running():
+                self.output.warning(
+                    "Switching WITHOUT draining: running jobs are interrupted "
+                    + (
+                        f"before migration starts (SIGUSR1, force-stop after {self.workers_config.kill_timeout}s)"
+                        if migrate
+                        else "when the containers are replaced in the swap"
+                    )
+                )
+                self.suspend_workers_now()
+                if migrate:
+                    self.bench.restart_workers_containers_services(recreate=False, force=False)
+            elif not self.drain_workers(
+                escape="re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+                "interrupt whatever the workers are doing."
             ):
                 busy = f"Drain timed out after {self.workers_config.drain_timeout}s: workers still busy."
                 # A carried park stays parked: the handler below resumes nothing, so say only what failed.
@@ -2660,8 +2683,8 @@ class DeployOrchestrator:
                     busy
                     if self._schema_moved()
                     else f"{busy} Deploy aborted before backup/migrate/swap; workers resumed, the old stack keeps "
-                    "serving. Raise \\[workers].drain_timeout, or set \\[workers].drain = false to deploy without "
-                    "waiting (in-flight jobs die when the worker containers are replaced)."
+                    "serving. Raise \\[workers].drain_timeout, re-run with --no-drain to interrupt them, or set "
+                    "\\[workers].drain = false to deploy without waiting (in-flight jobs die when interrupted)."
                 )
 
             # Backup at the quiesced point: requests are already 503'd (when migrating) and

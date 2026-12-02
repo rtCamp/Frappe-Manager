@@ -219,6 +219,12 @@ def _switch_result(bench: Bench) -> dict:
     benchname="mybench",
 )
 @example(
+    "Switch without draining",
+    "{benchname} local/mybench:20260721-abc123 --no-drain",
+    detail="Interrupted jobs land in the failed-jobs registry.",
+    benchname="mybench",
+)
+@example(
     "Roll back the last deploy",
     "{benchname} --previous",
     benchname="mybench",
@@ -278,6 +284,14 @@ def switch(
             show_default=False,
         ),
     ] = None,
+    drain: Annotated[
+        bool,
+        typer.Option(
+            "--drain/--no-drain",
+            help="Wait for in-flight RQ jobs before migrating or swapping, and abort the switch if they outlast \\[workers].drain_timeout; --no-drain suspends new jobs immediately and interrupts the ones already running instead -- before migrate when this switch migrates, otherwise when the swap replaces the containers.",
+            show_default=True,
+        ),
+    ] = True,
     allow_backward_migrate: Annotated[
         bool,
         typer.Option(
@@ -330,6 +344,8 @@ def switch(
     Switch a bench to an already-built image, or roll back.
 
     A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \\[switch] config key and can be turned off there.
+
+    Jobs are drained first: fmx waits for in-flight RQ jobs and lifts the suspend once the switch finishes. --no-drain suspends new jobs immediately instead and interrupts whatever is already running -- before migrate when this switch migrates (SIGUSR1, force-stop after \\[workers].kill_timeout), otherwise when the containers are replaced in the swap; \\[workers].drain = false keeps today's no-suspend-at-all behaviour.
     """
     output = get_global_output_handler()
     if json_result:
@@ -446,6 +462,7 @@ def switch(
         restore_db_dumps=dumps,
         prune_keep=keep,
         restore_confirmed=yes,
+        drain=drain,
     )
     if output.wants_structured_data:
         output.print_data(_switch_result(bench))

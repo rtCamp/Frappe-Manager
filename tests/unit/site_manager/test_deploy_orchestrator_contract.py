@@ -162,6 +162,7 @@ def make_bench(tmp_path, config):
         set_common_bench_config=MagicMock(),
         set_bench_site_config=MagicMock(),
         unmanaged_site_dirs=MagicMock(return_value=[]),
+        restart_workers_containers_services=MagicMock(),
     )
 
 
@@ -198,6 +199,7 @@ SPIED = (
     "_pin_workers",
     "set_maintenance_mode",
     "drain_workers",
+    "suspend_workers_now",
     "resume_workers",
     "_backup_all",
     "_restore_db",
@@ -295,6 +297,7 @@ def rig(tmp_path):
             (orch.docker, "run", "preflight_run"),
             (orch.docker.compose, "up", "compose_up"),
             (orch.docker_ops, "render_image_compose", "render_image_compose"),
+            (orch.bench, "restart_workers_containers_services", "restart_workers_containers_services"),
         ):
             spy = MagicMock(**results.get(label, {}))
             manager.attach_mock(spy, label)
@@ -478,10 +481,10 @@ class TestDrainWorkers:
         assert "timed out" not in str(exc.value)
         assert "fmx self update-images" not in str(exc.value), "not the missing-fmx remedy"
 
-    def test_a_caller_can_name_its_own_escape_instead_of_no_drain(self, tmp_path):
-        """`fmx switch` has no `--no-drain` flag, so it passes its own escape text rather than
-        the `--no-drain` default every other caller (restart/stop/update/apps add/jobs pause)
-        keeps."""
+    def test_a_caller_can_name_its_own_escape_text(self, tmp_path):
+        """A caller can pass its own escape wording instead of the `--no-drain` default --
+        `fmx switch` names both its own `--no-drain` flag and the permanent `[workers].drain =
+        false` escape."""
         orch = self._drainable(tmp_path)
         orch._exec_frappe = MagicMock(
             side_effect=docker_error(
@@ -492,10 +495,11 @@ class TestDrainWorkers:
 
         with pytest.raises(DrainQueueUnreachable) as exc:
             orch.drain_workers(
-                escape="set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+                escape="re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+                "interrupt whatever the workers are doing."
             )
 
-        assert "--no-drain" not in str(exc.value)
+        assert "--no-drain" in str(exc.value)
         assert "\\[workers].drain = false" in str(exc.value)
 
     def test_resume_is_a_noop_when_drain_is_disabled(self, tmp_path):
@@ -920,17 +924,57 @@ class TestDrainAbortGate:
         r.orch._restore_compose.assert_called_once_with({"snap": b"x"})
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
 
-    def test_switch_names_bench_config_as_its_own_drain_escape(self, rig):
-        """Unlike restart/stop/update, `fmx switch` has no `--no-drain` flag -- it must pass
-        `[workers].drain = false` as the escape so a `DrainQueueUnreachable` raised mid-switch
-        never tells the operator to re-run with a flag `switch` does not accept."""
+    def test_switch_names_both_no_drain_and_bench_config_as_its_escape(self, rig):
+        """A full drain (`drain=True`) that hits an unreachable queue names both the per-run
+        escape (`--no-drain`) and the permanent one (`[workers].drain = false`)."""
         r = rig()
         r.orch.deploy(NEW_TAG)
         _, kwargs = r.orch.drain_workers.call_args
         assert kwargs["escape"] == (
-            "set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+            "re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+            "interrupt whatever the workers are doing."
         )
-        assert "--no-drain" not in kwargs["escape"]
+
+
+class TestSwitchNoDrain:
+    """``--no-drain`` suspends immediately (no wait) instead of draining, and only when
+    ``[workers].drain`` allows a drain at all -- ``[workers].drain = false`` keeps today's
+    no-suspend-at-all behaviour regardless of the flag."""
+
+    def test_no_drain_suspends_without_waiting_and_leaves_the_interrupt_to_the_swap(self, rig):
+        r = rig(switch=SwitchConfig(migrate=False))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.drain_workers.assert_not_called()
+        r.orch.suspend_workers_now.assert_called_once()
+        r.orch.bench.restart_workers_containers_services.assert_not_called()
+        warning = r.orch.output.warning.call_args[0][0]
+        assert "WITHOUT draining" in warning
+        assert "swap" in warning
+
+    def test_no_drain_interrupts_workers_before_migrate_starts(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=False)
+        order = r.order
+        assert order.index("suspend_workers_now") < order.index("restart_workers_containers_services")
+        assert order.index("restart_workers_containers_services") < order.index("_migrate")
+        warning = r.orch.output.warning.call_args[0][0]
+        assert "before migration starts" in warning
+        assert "SIGUSR1" in warning
+
+    def test_no_drain_is_a_noop_when_the_config_disables_drain_entirely(self, rig):
+        r = rig(workers=WorkersConfig(drain=False))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.suspend_workers_now.assert_not_called()
+        r.orch.bench.restart_workers_containers_services.assert_not_called()
+        r.orch.drain_workers.assert_called_once()
+
+    def test_drain_true_takes_the_full_drain_path_unchanged(self, rig):
+        r = rig()
+        r.orch.deploy(NEW_TAG)
+        r.orch.drain_workers.assert_called_once()
+        r.orch.suspend_workers_now.assert_not_called()
+
 
 
 # ================================================ deploy: pre-swap abort path

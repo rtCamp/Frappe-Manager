@@ -1075,6 +1075,7 @@ class TestSwitchTargetImageResolution:
             # False because no --yes was passed: a restore that would overwrite fm's own mariadb
             # has to be confirmed, not just requested.
             "restore_confirmed": False,
+            "drain": True,
         }
 
     def test_rolling_and_keep_are_forwarded_to_the_orchestrator(self, ship):
@@ -1084,6 +1085,13 @@ class TestSwitchTargetImageResolution:
 
         assert ship.orchestrator.deploy.call_args.kwargs["rolling"] is False
         assert ship.orchestrator.deploy.call_args.kwargs["prune_keep"] == 3
+
+    def test_no_drain_is_forwarded_to_the_orchestrator(self, ship):
+        ship.config.deployments = _deploy_state()
+
+        ship.switch(image="local/mybench:t9", drain=False)
+
+        assert ship.orchestrator.deploy.call_args.kwargs["drain"] is False
 
     def test_a_resolution_failure_is_surfaced_verbatim(self, ship):
         ship.config.deployments = _deploy_state()
