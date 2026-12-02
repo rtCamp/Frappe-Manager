@@ -622,7 +622,7 @@ class BakeManager:
                 # image is fm's; without this nothing says whose, so deleting a bench could not
                 # offer its images without guessing from the reference. A standalone bake belongs
                 # to no bench and carries no name here.
-                "fm.bench": getattr(self.bench_config, "name", None),
+                "fm.bench": getattr(getattr(self, "bench_config", None), "name", None),
             }
             extra = ["--build-arg", f"BASE_IMAGE={base_image}"]
             for _k, _v in labels.items():
@@ -760,12 +760,20 @@ class BakeManager:
                 shutil.copy2(src, staging / fname)
 
             self.output.change_head(f"Building app-nginx image {nginx_tag}")
+            companion_labels = ["--label", f"{BAKED_LABEL}=true"]
+            # The owner goes on the companion as well as the app image. Reading it off the app
+            # image's `fm.nginx.image` is the normal route, but that route disappears the moment
+            # someone removes the app image by hand, and an unattributable companion is exactly
+            # what nothing can reclaim.
+            bench_name = getattr(getattr(self, "bench_config", None), "name", None)
+            if bench_name:
+                companion_labels += ["--label", f"fm.bench={bench_name}"]
             self._buildx(
                 dockerfile=nginx_dockerfile,
                 tag=nginx_tag,
                 context=staging,
                 platform=platform,
-                extra=["--target", "app-assets", "--label", f"{BAKED_LABEL}=true"],
+                extra=["--target", "app-assets", *companion_labels],
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)
