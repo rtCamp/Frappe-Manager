@@ -1560,7 +1560,9 @@ def create(
 
     if dry_run:
         if output.wants_structured_data:
-            output.print_data(_resolved_config_data(bench_config))
+            # "config", not "plan": nothing exists yet, so there is no before-and-after to list.
+            # A plan here would mean inventing an action list create never computes.
+            output.print_data({"kind": "config", "config": _resolved_config_data(bench_config)})
         else:
             _print_resolved_config(output, address, bench_config)
         return

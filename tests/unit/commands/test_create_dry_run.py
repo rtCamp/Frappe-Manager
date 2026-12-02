@@ -118,4 +118,7 @@ def test_json_dry_run_reflects_the_flag_that_overrode_the_file(cli, benches):
 
     assert result.exit_code == 0, result.output
     payload = _json_result(result.output)
-    assert payload["environment"] == "dev"
+    # "config", not "plan": create builds nothing that exists yet, so there is no before-and-after
+    # to list, and a reader branches on this rather than on knowing which command it called.
+    assert payload["kind"] == "config"
+    assert payload["config"]["environment"] == "dev"

@@ -166,7 +166,7 @@ def prune_services(
 
     from frappe_manager.commands.prune import log_plan_payload, session_plan_rows
 
-    plan_payload: dict = {"categories": [], "total_bytes": total}
+    plan_payload: dict = {"kind": "plan", "categories": [], "total_bytes": total}
     if only in (None, "backups"):
         plan_payload["categories"].append(
             {

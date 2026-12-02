@@ -195,6 +195,7 @@ class MigrationExecutor:
         def plan_data(running: list[str]) -> dict:
             """Every field is one of the locals the card below prints -- never a second computation that could drift from it."""
             return {
+                "kind": "plan",
                 "from_version": str(effective_prev_version),
                 "to_version": str(self.current_version),
                 "migrations": [str(migration.version) for migration in self.migrations],

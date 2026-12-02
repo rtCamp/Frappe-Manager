@@ -152,7 +152,7 @@ def migrate(
 
     if not target_benches:
         if output.wants_structured_data:
-            output.print_data({"migrations": [], "benches": []})
+            output.print_data({"kind": "plan", "migrations": [], "benches": []})
         output.print("✓ No benches to migrate. fmx's global services & configuration are handled by fmx services migrate.")
         raise typer.Exit(0)
 
@@ -201,6 +201,7 @@ def migrate(
             if output.wants_structured_data and not output.result_emitted:
                 output.print_data(
                     {
+                        "kind": "plan",
                         "migrations": [],
                         "benches": [
                             {"bench": name, "from_version": str(version) if version else None}

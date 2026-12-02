@@ -101,7 +101,7 @@ def migrate_services(
 
     if not rerun and not global_services_version < current_version:
         if output.wants_structured_data:
-            output.print_data({"status": "up_to_date", "from_version": str(global_services_version), "migrations": []})
+            output.print_data({"kind": "plan", "status": "up_to_date", "from_version": str(global_services_version), "migrations": []})
         output.print(f"✓ Global services & configuration already at v{global_services_version}")
         raise typer.Exit(0)
 

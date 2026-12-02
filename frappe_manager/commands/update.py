@@ -421,6 +421,7 @@ def update(
         if output.wants_structured_data:
             output.print_data(
                 {
+                    "kind": "plan",
                     "bench": bench.name,
                     "settings": _update_settings_report(
                         plan,

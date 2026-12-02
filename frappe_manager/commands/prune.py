@@ -328,7 +328,9 @@ def prune(
     if total:
         output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
 
-    plan_payload: dict = {"bench": benchname, "categories": [], "total_bytes": total}
+    # `kind` tells a reader WHICH document this is without consulting documentation: every
+    # `--dry-run --json` answers "plan" except `fmx create`, whose dry run is the resolved config.
+    plan_payload: dict = {"kind": "plan", "bench": benchname, "categories": [], "total_bytes": total}
     if PruneCategory.releases in categories:
         release_row = {"category": "releases", **_release_plan_payload(release_summary, release_applicable)}
         plan_payload["categories"].append(release_row)

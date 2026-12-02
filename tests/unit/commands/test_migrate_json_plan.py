@@ -57,7 +57,7 @@ def test_migrate_with_no_target_benches_reports_an_empty_plan(migrate_cli):
         )
 
     assert result.exit_code == 0, result.output
-    assert _json_result(result.output) == {"migrations": [], "benches": []}
+    assert _json_result(result.output) == {"kind": "plan", "migrations": [], "benches": []}
 
 
 def test_services_migrate_already_up_to_date_reports_its_version_not_an_empty_stdout(services_migrate_cli):
@@ -70,4 +70,4 @@ def test_services_migrate_already_up_to_date_reports_its_version_not_an_empty_st
         )
 
     assert result.exit_code == 0, result.output
-    assert _json_result(result.output) == {"status": "up_to_date", "from_version": "1.0.0", "migrations": []}
+    assert _json_result(result.output) == {"kind": "plan", "status": "up_to_date", "from_version": "1.0.0", "migrations": []}

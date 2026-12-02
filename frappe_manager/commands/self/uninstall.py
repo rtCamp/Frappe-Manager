@@ -73,6 +73,7 @@ def _plan_data(plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> 
     """The `--dry-run --json` payload: the same `plan` fields `_print_plan` renders as prose,
     split into what goes (`removed`) and what the flags leave behind (`kept`)."""
     return {
+        "kind": "plan",
         "removed": {
             "benches": plan.benches,
             "incomplete": plan.incomplete,

@@ -388,7 +388,7 @@ def delete(
         if dry_run:
             output.print("Dry run: nothing deleted.", emoji_code="")
             if output.wants_structured_data:
-                data: dict = {"bench": address, "site": site}
+                data: dict = {"kind": "plan", "bench": address, "site": site}
                 if site_entry is not None:
                     rows = _database_rows([site_entry], delete_fm_managed_db)
                     if rows:
@@ -450,6 +450,7 @@ def delete(
         output.print("Dry run: nothing deleted.", emoji_code="")
         if output.wants_structured_data:
             data: dict = {
+                "kind": "plan",
                 "bench": address,
                 "dir": str(CLI_BENCHES_DIRECTORY / address),
                 "sites": [s.site for s in schemas],

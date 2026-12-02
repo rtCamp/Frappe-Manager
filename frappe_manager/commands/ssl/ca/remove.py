@@ -69,6 +69,7 @@ def ca_remove(
         if output.wants_structured_data:
             output.print_data(
                 {
+                    "kind": "plan",
                     # Same key names as `ssl ca status`'s `trusted_stores`, so the two agree.
                     "trusted_stores": [
                         {
