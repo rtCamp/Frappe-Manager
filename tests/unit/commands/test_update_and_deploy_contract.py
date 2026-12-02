@@ -1314,6 +1314,24 @@ class TestParkedBench:
 
         assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t9",)
 
+    def test_finishing_with_restore_db_uses_the_parks_own_backup_dir_not_deployments_current(self, ship):
+        """s3: `current.backups` is still the PREVIOUS successful deploy's dumps -- the parked
+        switch never reached `_record`. Falling back to it silently restores an older deploy's
+        database instead of the parked switch's own pre-migrate snapshot."""
+        ship.config.deployments = _deploy_state(
+            backups={BENCH: "/old/db-mybench.sql"},
+            in_progress=_in_progress(app_image="local/mybench:t9", backup_dir="/park/deploy-x"),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/park/deploy-x/db-mybench.sql")}
+
+        ship.switch(image="local/mybench:t9", restore_db=True)
+
+        ship.orchestrator.backups_from.assert_called_once_with("/park/deploy-x")
+        assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
+            BENCH: Path("/park/deploy-x/db-mybench.sql")
+        }
+
     def test_previous_without_restore_db_refuses_naming_the_fix(self, ship):
         ship.config.deployments = _deploy_state(in_progress=_in_progress())
 

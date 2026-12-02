@@ -403,9 +403,12 @@ def switch(
 
     dumps: dict[str, Path] = {}
     if restore_db:
-        if in_progress is not None and previous:
+        if in_progress is not None:
             # A parked switch's dumps live under its OWN backup_dir, not `current.backups`:
-            # `current` is still the record of the switch BEFORE this one.
+            # `current` is still the record of the switch BEFORE this one -- true whether this
+            # run finishes the park (same target image) or goes back (`--previous`, target is
+            # `from_image`). Falling through to `current.backups` here silently restores an
+            # OLDER deploy's dump instead of the parked switch's own pre-migrate snapshot.
             if not in_progress.backup_dir:
                 output.display_error(
                     f"No DB backup recorded for the unfinished switch to {in_progress.app_image}. Dumps "

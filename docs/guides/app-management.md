@@ -71,7 +71,7 @@ fmx shell mybench -c "bench --site mybench.localhost remove-app erpnext"
 `fmx shell mybench` without `-c` drops you into an interactive shell with the same access. That is where anything the `fmx` commands do not cover belongs: `bench migrate`, `bench build`, `bench console`, and the rest.
 
 !!! tip
-    `fmx apps list mybench` prints what is actually installed on disk (`sites/apps.txt`). It also prints any `[[apps]]` recorded in `bench_config.toml`, normally nothing: fmx never writes that table, and it exists only in a config you wrote yourself for `fmx bake --config`. `fmx info mybench` lists the installed apps with the ref each one sits on and its commit.
+    `fmx apps list mybench` prints what is actually installed on disk (`sites/apps.txt`, rewritten from the deployed image by every `fmx switch`). It also prints any `[[apps]]` recorded in `bench_config.toml`, normally nothing: fmx never writes that table, and it exists only in a config you wrote yourself for `fmx bake --config`. `fmx info mybench` lists the installed apps with the ref each one sits on and its commit.
 
 ## Updating or switching an app's version
 
