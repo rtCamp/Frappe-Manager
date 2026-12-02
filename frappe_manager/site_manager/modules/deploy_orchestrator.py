@@ -95,14 +95,14 @@ PROXY_POLL_INTERVAL = 0.2
 # up before the swap just proceeds -- the removal/settle steps below never depended on this wait
 # finishing anyway.
 PROXY_DROP_DEADLINE = 60.0
-# How long the OLD nginx replica gets, after `_quit_nginx`'s SIGQUIT, to actually exit on its
-# own before `_retire_old_nginx` escalates to a forced `docker stop`. The replica's own
-# entrypoint traps SIGTERM into another pidless `nginx -s quit` (no-op: see `_NGINX_QUIT`'s
-# comment on why there is no `/run/nginx.pid` to point `-s` at), so the escalation only ever
-# buys a SIGKILL via `docker stop`'s own timeout -- it is there because the shared front
-# proxy's own keepalive connections to this replica can otherwise hold the graceful quit open
-# far longer than the proxy-drop wait that follows is willing to wait, and docker-gen only
-# drops a container from the proxy's config on its `die` event, never merely because it quit.
+# `docker stop -t` grace for the OLD nginx replica: its entrypoint traps SIGTERM into its own
+# graceful `nginx -s quit; wait` (Docker/nginx/entrypoint.sh), so `docker stop` alone performs
+# the graceful shutdown AND bounds it; past this many seconds still up, docker escalates to
+# SIGKILL. The shared front proxy's own keepalive connections to this replica are the usual
+# reason it does not exit well before then. MUST NOT be preceded by a separate exec'd quit: a
+# replica that exits on its own, rather than via `docker stop`, reads to Docker as a crash, and
+# the restart policy immediately revives it -- measured serving again for this whole grace a
+# second time before `docker stop` (which never triggers the restart policy) finally landed.
 NGINX_QUIT_GRACE = 8.0
 # Where jwilder/nginx-proxy (container `fm_nginx-proxy`) writes its rendered vhost config --
 # the only ground truth for which container IPs it is actually routing to right now.
@@ -907,64 +907,26 @@ class DeployOrchestrator:
                 "replaced container. Restart the bench if requests hang."
             )
 
-    # SIGQUIT is `nginx -s quit`'s graceful-shutdown signal: stop accepting new connections,
-    # finish in-flight ones, then exit. Found via /proc rather than `nginx -s quit` itself for
-    # the same reason `_NGINX_HUP` is: app-nginx's non-root supervisord setup never gets a
-    # `/run/nginx.pid` to point `-s` at.
-    _NGINX_QUIT = (
-        'for p in /proc/[0-9]*; do '
-        '[ "$(cat "$p/comm" 2>/dev/null)" = "nginx" ] || continue; '
-        'pp=$(awk "/^PPid:/{print \\$2}" "$p/status" 2>/dev/null); '
-        '[ "$(cat "/proc/$pp/comm" 2>/dev/null)" = "nginx" ] && continue; '
-        'kill -QUIT "${p#/proc/}" && exit 0; done; '
-        'nginx -s quit'
-    )
-
-    def _quit_nginx(self, container_id: str) -> None:
-        """Graceful shutdown of the OLD replica while it is STILL on the front proxy's
-        network: the listener closes immediately, so a connection the proxy still routes here
-        during docker-gen's debounce is REFUSED (and retried against the surviving replica),
-        not left hanging in connect() the way `docker network disconnect` leaves it."""
-        try:
-            self._raw_docker("exec", container_id, "sh", "-c", self._NGINX_QUIT)
-        except Exception as e:
-            self.logger.debug(f"could not quit nginx in {container_id}: {e}")
-
     def _nginx_still_running(self, container_id: str) -> bool:
         """Whether ``container_id`` is still up. An inspect failure (already removed, or never
-        existed) reads as NOT running -- there is nothing left to force-stop."""
+        existed) reads as NOT running."""
         try:
             out = self._raw_docker("inspect", "--format", "{{.State.Running}}", container_id)
             return any(ln.strip() == "true" for ln in out.stdout)
         except Exception:
             return False
 
-    def _force_stop_nginx(self, container_id: str) -> None:
-        """The OLD replica is still up past `NGINX_QUIT_GRACE`: `docker stop -t 2` so
-        docker-gen's `die`-event watch eventually fires regardless. The replica's entrypoint
-        traps `stop`'s SIGTERM into a pidless `nginx -s quit` that errors immediately (same
-        reason `_quit_nginx` does not use `-s quit` directly) and then blocks in `wait` on the
-        still-draining master our earlier SIGQUIT already signaled -- so this only ever buys
-        the SIGKILL at `stop`'s own ``-t`` timeout, which is the point, not a second indefinite
-        graceful wait."""
-        try:
-            self._raw_docker("stop", "-t", "2", container_id)
-        except Exception as e:
-            self.logger.debug(f"could not force-stop {container_id}: {e}")
-
     def _retire_old_nginx(self, container_id: str) -> None:
-        """Quit the OLD replica, then give it `NGINX_QUIT_GRACE` seconds to actually exit on
-        its own before forcing it: a graceful quit alone can sit open indefinitely while the
-        shared front proxy still holds keepalive connections to it (see `NGINX_QUIT_GRACE`),
-        and nothing downstream of this -- the proxy-drop wait, `_rm` -- can make progress until
-        the container's `die` event actually fires."""
-        self._quit_nginx(container_id)
-        if self._nginx_still_running(container_id):
-            end = time.monotonic() + NGINX_QUIT_GRACE
-            while self._nginx_still_running(container_id) and time.monotonic() < end:
-                time.sleep(PROXY_POLL_INTERVAL)
-            if self._nginx_still_running(container_id):
-                self._force_stop_nginx(container_id)
+        """`docker stop -t NGINX_QUIT_GRACE`: the replica's own entrypoint traps SIGTERM into a
+        graceful `nginx -s quit; wait`, so this one command both performs the graceful shutdown
+        and bounds it with a SIGKILL. It MUST NOT be preceded by a separate exec'd quit: that
+        exits the container on its own, which the restart policy reads as a crash and instantly
+        revives (`die` then `start`), serving again for this whole grace a second time before
+        `docker stop` -- never a restart trigger -- actually lands."""
+        try:
+            self._raw_docker("stop", "-t", str(int(NGINX_QUIT_GRACE)), container_id)
+        except Exception as e:
+            self.logger.debug(f"could not stop {container_id}: {e}")
 
     def _container_ip(self, container_id: str, network: str = DEFAULT_NETWORK_NAME) -> str | None:
         """``container_id``'s address on ``network``, or None once it is no longer attached."""
@@ -1013,8 +975,8 @@ class DeployOrchestrator:
         replica is confirmed present, to prove it is actually reachable THROUGH the proxy
         rather than merely named by it; and right after the old replica is confirmed absent
         but before it is torn down, so a worker still on stale config meets a fast refusal
-        (the old replica is merely quit, still attached) and marks it down itself -- instead of
-        later routing a live request to a container that is simply gone."""
+        (the old replica has already been `docker stop`ped) and marks it down itself -- instead
+        of later routing a live request to a container that is simply gone."""
         for _ in range(max(cycle, 1)):
             try:
                 self._raw_docker(
@@ -1253,9 +1215,9 @@ class DeployOrchestrator:
             self._abort_rolling(web, old_ids, old_image, old_nginx_image, snaps)
             raise
 
-        # `old_retiring` flips once OLD is told to stop serving (first `_quit_nginx` below): past
-        # that point it cannot resume, so a later failure or Ctrl-C must finish FORWARD onto the
-        # new replicas (`_finish_rolling_after_old_retired`) instead of trying to restore OLD.
+        # `old_retiring` flips once OLD is told to stop serving (first `_retire_old_nginx` below):
+        # past that point it cannot resume, so a later failure or Ctrl-C must finish FORWARD onto
+        # the new replicas (`_finish_rolling_after_old_retired`) instead of trying to restore OLD.
         old_retiring = False
         try:
             # Wait for the front proxy (jwilder/nginx-proxy, container `fm_nginx-proxy`) to actually
@@ -1280,18 +1242,18 @@ class DeployOrchestrator:
             # below, the same failure would not be.
             self._settle_proxy_upstream(cycle=len(old_ids["nginx"]) + 1)
 
-            # Retire OLD nginx replicas while STILL attached to the front proxy's network. A quit
-            # signal -- not `docker network disconnect`, which was tried here before and is WRONG --
-            # closes the listener immediately: a connection still routed to this IP during
-            # docker-gen's debounce gets REFUSED, which nginx's `proxy_next_upstream error` retries
-            # against the surviving replica. `network disconnect` instead yanks the IP off the
-            # bridge with no RST, so that same connection just times out in connect() -- nginx can
-            # retry a refusal, not a hang. `_retire_old_nginx` is the quit ABOVE plus
-            # `NGINX_QUIT_GRACE`'s bounded wait and, if still up past it, a forced stop -- a quit
-            # alone can otherwise sit open indefinitely on a shared proxy's own keepalive
-            # connections. It MUST actually be stopped once that returns: `_force_stop_nginx`
-            # swallows a failed `docker stop` (debug log only), so `_nginx_still_running` is
-            # checked here and still hard-fails the swap if it lied -- a replica that may still
+            # Retire OLD nginx replicas while STILL attached to the front proxy's network:
+            # `docker stop` SIGTERMs the entrypoint's own `nginx -s quit; wait` trap, so the
+            # listener closes immediately -- not `docker network disconnect`, which was tried
+            # here before and is WRONG: a connection still routed to this IP during docker-gen's
+            # debounce gets REFUSED (retried by nginx's `proxy_next_upstream error` against the
+            # surviving replica), where `network disconnect` instead yanks the IP off the bridge
+            # with no RST, so that same connection just times out in connect(). `_retire_old_nginx`
+            # is exactly that `docker stop`, bounded by `NGINX_QUIT_GRACE` before Docker SIGKILLs
+            # it -- it must NOT also exec a quit first: a replica that exits on its own instead of
+            # via `docker stop` reads to Docker as a crash and the restart policy immediately
+            # revives it. It MUST actually be stopped once that returns: `_nginx_still_running` is
+            # checked here and still hard-fails the swap if it is not -- a replica that may still
             # be serving is not something any wait below gets to paper over. Only once it is
             # confirmed stopped does a request still routed to its stale IP hit a closed port,
             # the same refusal nginx already retries against the survivor -- `_wait_for_proxy_ip`
@@ -1305,8 +1267,8 @@ class DeployOrchestrator:
                 self._retire_old_nginx(cid)
                 self._require_proxy_confirmed(
                     not self._nginx_still_running(cid),
-                    f"old nginx replica {cid[:12]} ({old_nginx_ip}) is still running after a quit "
-                    "and a forced stop; refusing to continue while it may still be serving",
+                    f"old nginx replica {cid[:12]} ({old_nginx_ip}) is still running after being "
+                    "stopped; refusing to continue while it may still be serving",
                 )
                 if old_nginx_ip and not self._wait_for_proxy_ip(
                     old_nginx_ip, present=False, deadline=PROXY_DROP_DEADLINE
@@ -1317,7 +1279,7 @@ class DeployOrchestrator:
                         "new one, continuing"
                     )
             # Same gap, other direction: the file dropping old's IP proves docker-gen wrote THAT
-            # file, not that every worker reloaded onto it. Old is merely quit here, still attached
+            # file, not that every worker reloaded onto it. Old is merely stopped here, not yet
             # -- a worker still serving stale config gets a fast refusal routing to it and marks it
             # down itself (jwilder's default `fail_timeout`), closing the race in every worker that
             # handles one of these before `_rm` turns that same refusal into a silent hang.

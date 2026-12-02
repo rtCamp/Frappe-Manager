@@ -163,7 +163,7 @@ sequenceDiagram
     NN->>NN: scale nginx to 2 (resolves BOTH frappe replicas)
     NN-->>NN: container health gate
     Note over P,NN: overlap: both versions serve (skew possible, 500s not)
-    ON->>ON: graceful quit (force-stopped if still up 8s later)
+    ON->>ON: docker stop (entrypoint's own graceful quit; SIGKILL after 8s)
     NN->>NN: nginx -s reload (re-resolve upstreams)
     ON->>ON: remove
     OF->>OF: stop old frappe
@@ -176,7 +176,7 @@ sequenceDiagram
 A socketio or schedule container that fails to come up on the new image during the rolling swap fails the switch, naming the service, rather than reporting success with it missing: it unwinds back to the previous image (or halts, if rollback is unavailable), or parks if a site had already migrated, the same recovery a failed health check uses.
 ```
 
-The stop then reload then remove order exists because app-nginx resolves its `upstream frappe` once at config load: killing a replica without a reload would leave a dead IP that black-holes connections. "Stop" here is a graceful quit first (finish in-flight requests, then exit); if the old nginx is still up 8 seconds later, fmx force-stops it, since the shared front proxy's own keepalive connections can otherwise hold a draining replica open indefinitely and stall the swap on a busy host -- and the swap still hard-fails if that somehow leaves it running, since nothing downstream is safe to run against a replica that may still be serving. Once it is genuinely stopped, fmx waits up to 60s for the front proxy to drop its address from the rendered config it actually serves from, since the proxy only reacts to the container's `die` event, never to the quit alone -- but that wait is confirmation for the log rather than a gate: a request still routed to the stale address now finds a closed port, and the proxy's own retry already sends it to the new replica, so a timeout past 60s just warns and the swap removes the container and finishes anyway.
+The stop then reload then remove order exists because app-nginx resolves its `upstream frappe` once at config load: killing a replica without a reload would leave a dead IP that black-holes connections. "Stop" here is `docker stop -t 8`: the old replica's own entrypoint traps that signal into a graceful `nginx -s quit; wait` (finish in-flight requests, then exit), with Docker sending SIGKILL if it is still up once the 8s grace runs out -- a separate quit issued before this `docker stop` let the replica exit on its own instead, which Docker's restart policy reads as a crash and immediately revives, serving again until the same grace ran out a second time for nothing -- and the swap still hard-fails if the replica is somehow still running once `docker stop` returns, since nothing downstream is safe to run against a replica that may still be serving. Once it is genuinely stopped, fmx waits up to 60s for the front proxy to drop its address from the rendered config it actually serves from, since the proxy only reacts to the container's `die` event, never to the quit alone -- but that wait is confirmation for the log rather than a gate: a request still routed to the stale address now finds a closed port, and the proxy's own retry already sends it to the new replica, so a timeout past 60s just warns and the swap removes the container and finishes anyway.
 
 **When is rolling eligible?** (`--rolling`/`--no-rolling` overrides the rules)
 

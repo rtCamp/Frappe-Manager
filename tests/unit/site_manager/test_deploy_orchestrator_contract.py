@@ -23,7 +23,6 @@ refactor is provably behaviour-preserving. Where the current behaviour looks
 surprising it is pinned as-is, not fixed.
 """
 
-import itertools
 import json
 import shlex
 from pathlib import Path
@@ -54,6 +53,7 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    NGINX_QUIT_GRACE,
     PROXY_DROP_DEADLINE,
     BackgroundTierSwapError,
     DeployError,
@@ -2709,7 +2709,7 @@ class TestRollingSwap:
         not there and the drain count would otherwise include it. That probe is not a step in
         the swap's order, so it is not recorded here.
         """
-        flag_arity = {"-f": 0, "-u": 1}
+        flag_arity = {"-f": 0, "-u": 1, "-t": 1}
         calls = []
         for c in orch._raw_docker.call_args_list:
             verb, *rest = c.args
@@ -2762,14 +2762,14 @@ class TestRollingSwap:
         assert orch._pin_workers.call_args_list[-1].args == (OLD_TAG, OLD_NGINX_TAG)
         assert any("before old left" in str(c.args) for c in orch.output.warning.call_args_list)
 
-    def test_old_nginx_is_quit_then_removed_once_the_proxy_drops_it(self, tmp_path):
+    def test_old_nginx_is_stopped_then_removed_once_the_proxy_drops_it(self, tmp_path):
         orch = self._swap(tmp_path)
         orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         assert self._docker_argv(orch) == [
             ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: new is reachable before old is touched
             ("exec", "fm_nginx-proxy"),  # proxy settle 2/2
-            ("exec", "oldN"),  # quit: closes the listener while still on the proxy's network
-            ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: marks the now-quit oldN down in
+            ("stop", "oldN"),  # the entrypoint's SIGTERM trap quits gracefully while still on
+            ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: marks the now-stopped oldN down in
             ("exec", "fm_nginx-proxy"),  # proxy settle 2/2: every worker before it is removed
             ("rm", "oldN"),
             ("exec", "oldF"),  # drain: fuser closes port 80 while oldF stays on the network
@@ -2789,57 +2789,42 @@ class TestRollingSwap:
         orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         assert not any("still lists the old nginx replica" in str(c.args) for c in orch.output.warning.call_args_list)
 
-    def test_old_nginx_that_exits_on_its_own_during_the_grace_is_not_force_stopped(self, tmp_path):
-        """The common case: the graceful SIGQUIT is enough on its own. `_retire_old_nginx` polls
-        `State.Running` a couple of times (still up, then gone) before the proxy-drop wait even
-        starts -- it must stop there and never reach for `docker stop`."""
+    def test_old_nginx_is_retired_via_a_single_docker_stop_with_the_grace(self, tmp_path):
+        """`_retire_old_nginx` is nothing but `docker stop -t NGINX_QUIT_GRACE`: the entrypoint's
+        own SIGTERM trap performs the graceful quit, so there is no separate exec'd quit to poll
+        around and no second escalating `docker stop` -- issuing one undid itself by exiting the
+        replica on its own, which the restart policy read as a crash and immediately revived."""
         orch = self._swap(tmp_path)
-        orch._nginx_still_running = MagicMock(side_effect=[True, False, False, False])
         orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
-        assert not any(c.args[:1] == ("stop",) and "oldN" in c.args for c in orch._raw_docker.call_args_list)
+        stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
+        assert not any(c.args[:2] == ("exec", "oldN") for c in orch._raw_docker.call_args_list)
         orch._wait_for_proxy_ip.assert_any_call("10.1.0.9", present=False, deadline=PROXY_DROP_DEADLINE)
 
-    def test_old_nginx_still_up_past_the_grace_is_force_stopped_then_the_proxy_wait_runs(self, tmp_path):
-        """Past `NGINX_QUIT_GRACE` (the shared proxy's own keepalive connections are the usual
-        reason a quit replica never exits on its own) `_retire_old_nginx` escalates to
-        `docker stop -t 2` -- the only thing docker-gen's `die`-event watch ever reacts to for
-        one stuck like this -- and only THEN does the existing proxy-drop wait run, with its own
-        full deadline starting from that point, not reduced by time already spent waiting."""
+    def test_old_nginx_still_running_after_the_stop_is_a_hard_failure(self, tmp_path):
+        """A replica `docker stop` could not actually bring down (its own SIGKILL fired and it
+        is STILL up, or the stop call itself failed) must hard-fail immediately -- the
+        proxy-drop wait never runs against a container that may still be serving."""
         orch = self._swap(tmp_path)
-        orch._nginx_still_running = MagicMock(
-            side_effect=itertools.chain([True, True, True, True], itertools.repeat(False))
-        )
-        with patch(
-            "frappe_manager.site_manager.modules.deploy_orchestrator.time.monotonic",
-            side_effect=itertools.cycle([0.0, 0.0, 100.0]),
-        ):
+        orch._nginx_still_running = MagicMock(return_value=True)
+        with pytest.raises(DeployError, match="is still running after being stopped"):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
-        assert ("stop", "-t", "2", "oldN") in stop_calls
-        assert orch._nginx_still_running.call_count >= 3  # actually polled, not a straight-to-stop shortcut
-        orch._wait_for_proxy_ip.assert_any_call("10.1.0.9", present=False, deadline=PROXY_DROP_DEADLINE)
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
+        assert not any(c.kwargs.get("present") is False for c in orch._wait_for_proxy_ip.call_args_list)
 
-    def test_finish_rolling_after_old_retired_also_force_stops_a_stuck_old_replica(self, tmp_path):
-        """Same grace-then-stop escalation applies to the unwind-FORWARD path, not just the
-        normal retiring loop: `_finish_rolling_after_old_retired` calls `_retire_old_nginx` on
-        its own old replicas too, and a stuck one must not be left running (and still on the
-        front proxy) just because the swap failed partway through. Triggered here by a plain
-        failure reading the old replica's own IP right as retirement begins -- a Ctrl-C or any
-        other BaseException at that point lands the same way, since old cannot resume once
-        told to quit."""
+    def test_finish_rolling_after_old_retired_also_stops_old_nginx_via_the_same_helper(self, tmp_path):
+        """`_finish_rolling_after_old_retired` retires its own old replicas through the same
+        `_retire_old_nginx` helper as the normal retiring loop, not a separate code path.
+        Triggered here by a plain failure reading the old replica's own IP right as retirement
+        begins -- a Ctrl-C or any other BaseException at that point lands the same way, since old
+        cannot resume once told to retire."""
         orch = self._swap(tmp_path)
         orch._container_ip = MagicMock(side_effect=["10.1.0.9", RuntimeError("died before retiring")])
-        orch._nginx_still_running = MagicMock(return_value=True)
-        with (
-            patch(
-                "frappe_manager.site_manager.modules.deploy_orchestrator.time.monotonic",
-                side_effect=itertools.cycle([0.0, 0.0, 100.0]),
-            ),
-            pytest.raises(RuntimeError, match="died before retiring"),
-        ):
+        with pytest.raises(RuntimeError, match="died before retiring"):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
-        assert ("stop", "-t", "2", "oldN") in stop_calls
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
         assert ("rm", "oldN") in self._docker_argv(orch)
 
     def test_frappe_drain_closes_port_80_directly_not_via_supervisorctl(self, tmp_path):
@@ -2954,10 +2939,10 @@ class TestRollingSwap:
 
     def test_a_ctrl_c_once_old_nginx_starts_retiring_keeps_new_as_the_normal_bench(self, tmp_path):
         """Same BaseException reasoning, the other side of the line: old nginx has already
-        been told to quit (cannot resume), so the SAME interrupt must land forward instead --
+        been told to retire (cannot resume), so the SAME interrupt must land forward instead --
         new survives, renamed to canonical, non-rolling compose for the new image."""
         orch = self._swap(tmp_path)
-        orch._quit_nginx = MagicMock(side_effect=[KeyboardInterrupt(), None])
+        orch._retire_old_nginx = MagicMock(side_effect=[KeyboardInterrupt(), None])
         with pytest.raises(KeyboardInterrupt):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         renames = [c.args for c in orch._raw_docker.call_args_list if c.args[0] == "rename"]
