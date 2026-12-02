@@ -177,6 +177,17 @@ class BenchInfo:
         except Exception:
             return None, None
 
+    def _newer_build(self, reference: str, running_digest: str | None) -> str | None:
+        """Digest the registry publishes for ``reference`` when it differs from the running one.
+
+        None when there is nothing to compare: a digest-pinned reference cannot move, and an
+        unreachable registry or a local build answers nothing rather than a guess.
+        """
+        if not running_digest or self.docker_client is None or "@" in reference:
+            return None
+        published = self.docker_client.registry_digest(reference)
+        return published if published and published != running_digest else None
+
     def _report_image_drift(
         self, card, reference: str, running_digest: str | None, nginx_reference: str | None, image_bench: bool
     ) -> None:
@@ -188,12 +199,8 @@ class BenchInfo:
         ``fmx switch`` deploys; a mount bench runs fm's stock image, which ``fmx self
         update-images`` does pull, and which only a recreate puts into the running containers.
         """
-        if not running_digest or self.docker_client is None:
-            return
-        if "@" in reference:
-            return
-        published = self.docker_client.registry_digest(reference)
-        if not published or published == running_digest:
+        published = self._newer_build(reference, running_digest)
+        if not published:
             return
         if image_bench:
             card.fact("newer", f"[fm.warn]{_short_digest(published)}[/fm.warn]  published, not deployed")
@@ -634,6 +641,7 @@ class BenchInfo:
         }
 
         leftovers = check_leftovers(self, lock_held_by_caller=False)
+        running_ref, running_digest = self.get_running_image()
 
         return {
             "name": self.bench_name,
@@ -656,7 +664,8 @@ class BenchInfo:
             "node_version": str(self.get_node_version()),
             "apps": apps,
             "image": image,
-            "running_image": dict(zip(("reference", "digest"), self.get_running_image(), strict=True)),
+            "running_image": {"reference": running_ref, "digest": running_digest},
+            "newer": self._newer_build(image or running_ref, running_digest) if (image or running_ref) else None,
             "previous_image": previous_image,
             "base_image": config.base_image,
             "apps_from": config.apps_from,

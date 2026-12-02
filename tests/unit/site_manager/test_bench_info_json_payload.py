@@ -327,3 +327,23 @@ def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp
 
     info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
     assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"
+
+
+def test_newer_carries_the_published_digest_when_it_differs_from_the_running_one(tmp_path):
+    """`--json` answers the same question as the card's `newer` row, as the bare digest."""
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
+
+    assert info.build_bench_info_data()["newer"] == "sha256:" + "ab" * 32
+
+
+def test_newer_is_null_when_up_to_date_or_pinned_by_digest(tmp_path):
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "11" * 32
+    assert info.build_bench_info_data()["newer"] is None
+
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe@sha256:" + "11" * 32, "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
+    assert info.build_bench_info_data()["newer"] is None
