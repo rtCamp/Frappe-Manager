@@ -81,12 +81,21 @@ _py_changed := "git diff --name-only HEAD -- '*.py' && git ls-files --others --e
 # Run Ruff linter on changed files only
 lint:
     #!/usr/bin/env bash
+    # Uncommitted work if there is any, else the last commit. The old version looked only at
+    # the working tree, so a committed branch linted NOTHING and printed a pass. The branch
+    # diff is deliberately not used: it drags in every file the branch ever touched.
     files=$(
         (git diff --name-only HEAD -- '*.py'
          git ls-files --others --exclude-standard -- '*.py') \
         | sort -u | xargs
     )
+    scope="uncommitted"
+    if [ -z "$files" ]; then
+        files=$(git diff --name-only HEAD~1 HEAD -- '*.py' | sort -u | xargs)
+        scope="in $(git log --format=%h -1)"
+    fi
     if [ -n "$files" ]; then
+        echo "linting $(echo "$files" | wc -w | tr -d ' ') file(s) $scope"
         uv run ruff check $files
     else
         echo "No changed Python files to lint"
@@ -105,6 +114,34 @@ lint-all:
     uv run ruff format --check . || rc=1
     uv run python scripts/docslint.py || rc=1
     uv run pytest tests/unit/scripts/test_shell_lint.py -q --no-cov || rc=1
+    exit $rc
+
+# Exactly what CI gates on, in CI's order, so a push cannot fail on a check you could not run.
+# Ruff is deliberately NOT here: CI does not gate on it, 556 findings predate this file, and a
+# red step nobody can clear teaches people to ignore the whole recipe. `just lint` covers yours.
+# Every step runs even after a failure; `--no-wheel` skips the slow last one for a fast loop.
+ci *FLAGS:
+    #!/usr/bin/env bash
+    rc=0
+    step() { printf '\n\033[1m== %s\033[0m\n' "$1"; shift; "$@" || rc=1; }
+    step "tests + coverage floor" uv run pytest tests/ -q --cov=frappe_manager --cov-fail-under=44
+    step "docs vs the CLI"  uv run python scripts/docslint.py
+    step "operator output"  uv run python scripts/outputlint.py
+    step "changelog"        uv run python scripts/changelog_check.py
+    if [[ " {{FLAGS}} " != *" --no-wheel "* ]]; then
+        step "wheel, fmx and the fm alias" bash -c '
+            set -e
+            tmp=$(mktemp -d)
+            uv build --wheel -o "$tmp/dist" >/dev/null 2>&1
+            uv venv "$tmp/venv" >/dev/null 2>&1
+            uv pip install --python "$tmp/venv/bin/python" "$tmp"/dist/*.whl >/dev/null 2>&1
+            cd /tmp && "$tmp/venv/bin/fmx" --version && "$tmp/venv/bin/fm" --version >/dev/null 2>&1
+            rm -rf "$tmp"'
+    fi
+    printf '\n'
+    uv run ruff check frappe_manager/ tests/ -q --statistics 2>/dev/null | tail -3 |
+        sed 's/^/ruff (not gated): /' || true
+    if (( rc )); then printf '\n\033[31mci: something above failed\033[0m\n'; else printf '\n\033[32mci: all green\033[0m\n'; fi
     exit $rc
 
 # Shellcheck scripts/ and the bash embedded in action.yml, which actionlint cannot reach
@@ -127,15 +164,16 @@ deadcode:
 # or per-invocation: FM_SYNC_SSH=user@host just sync
 
 _remote     := env_var_or_default("FM_SYNC_SSH", "")
-_remote_dir := "fm-src/"
+_remote_dir := env_var_or_default("FM_SYNC_DIR", "fm-src/")
 _rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120' --exclude .git --exclude .venv --exclude .env --exclude .direnv --exclude htmlcov --exclude node_modules --exclude .omp --exclude __pycache__ --exclude .pytest_cache --exclude .ruff_cache"
 
 _require_remote:
     @test -n "{{_remote}}" || { echo "FM_SYNC_SSH is not set (user@host). Put it in .env or pass it inline."; exit 1; }
 
-# Push the working tree to $FM_SYNC_SSH's ~/fm-src (its direnv venv is an
-# EDITABLE install, so synced edits take effect there immediately; the uv-tool
-# fm on its PATH stays frozen until `uv tool install --force .` is re-run)
+# Push the working tree to $FM_SYNC_SSH:$FM_SYNC_DIR (default ~/fm-src; set
+# FM_SYNC_DIR=fm-src-<prefix>/ when another session shares the host). Its direnv
+# venv is an EDITABLE install, so synced edits take effect there immediately; the
+# uv-tool fm on its PATH stays frozen until `uv tool install --force .` is re-run
 sync: _require_remote
     {{_rsync}} ./ {{_remote}}:{{_remote_dir}}
 
