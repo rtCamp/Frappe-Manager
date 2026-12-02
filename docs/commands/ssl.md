@@ -510,6 +510,8 @@ $ fmx ssl ca remove [OPTIONS]
 * `-y, --yes`: Remove without asking for confirmation.  [default: false]
 * `--dry-run`: Print the stores that would be touched and exit; never prompts.  [default: false]
 * `--delete-ca`: Also delete the CA key and certificate from disk.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 

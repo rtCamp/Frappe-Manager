@@ -204,8 +204,8 @@ def _build_bench_config(
     return bc
 
 
-def _print_resolved_config(output, address: str, bc: BenchConfig) -> None:
-    """Print the bench_config.toml this invocation WOULD write, and nothing else.
+def _resolved_config_text(bc: BenchConfig) -> str:
+    """The bench_config.toml text this invocation WOULD write, and nothing else.
 
     Answers the one question `fm create`'s flag surface cannot: after create defaults, then each
     ``--config``, then the explicit flags, what is the bench actually going to be? The layering is
@@ -233,10 +233,29 @@ def _print_resolved_config(output, address: str, bc: BenchConfig) -> None:
     if bc.github_token:
         text = text.replace(bc.github_token, "<redacted>")
 
-    # Plain lines, not a rich panel: this is a copy target (see commands/list.py:61 -- rich cells
-    # truncate or fold, both of which corrupt a pasted path or an image ref).
+    return text.rstrip()
+
+
+def _print_resolved_config(output, address: str, bc: BenchConfig) -> None:
+    """Print the bench_config.toml this invocation WOULD write, and nothing else.
+
+    Plain lines, not a rich panel: this is a copy target (see commands/list.py:61 -- rich cells
+    truncate or fold, both of which corrupt a pasted path or an image ref).
+    """
     output.data_raw(f"# {address}: resolved bench_config.toml (nothing was created)")
-    output.data_raw(text.rstrip())
+    output.data_raw(_resolved_config_text(bc))
+
+
+def _resolved_config_data(bc: BenchConfig) -> dict:
+    """The same resolved config `_print_resolved_config` renders as TOML, as data for `--json`.
+
+    Parsed off the identical rendered TOML rather than a second `model_dump`: `export_to_toml`
+    hand-reconciles several fields (`environment_type` -> `environment`, `apps_list` -> `apps`,
+    the `[ssl]` table built from `ssl_certificates`/`dns_providers`), all three of which are in
+    `NOT_WRITTEN_TO_DISK` under their model names, so a plain `model_dump` would silently drop
+    them. Parsing the writer's own output is the one way this cannot drift from what it wrote.
+    """
+    return tomlkit.parse(_resolved_config_text(bc)).unwrap()
 
 
 def _refuse_immutable_inputs(bc: BenchConfig) -> None:
@@ -1540,7 +1559,10 @@ def create(
         output.warning("    Containers will not auto-recover from failures or system reboots")
 
     if dry_run:
-        _print_resolved_config(output, address, bench_config)
+        if output.wants_structured_data:
+            output.print_data(_resolved_config_data(bench_config))
+        else:
+            _print_resolved_config(output, address, bench_config)
         return
 
     # The create path already ends by showing the bench's info card, which under `--json` is the

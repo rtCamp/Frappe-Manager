@@ -1801,6 +1801,20 @@ class TestDryRun:
 
         assert "  workers: interrupt in-flight jobs (SIGUSR1, force-stop after 15s)" in world.prints
 
+    def test_json_dry_run_carries_the_old_and_new_value(self, world):
+        """`--dry-run --json` must carry the same before/after `_update_settings_report` already
+        builds for `--json` after a real apply -- the setting, its old value and its new value."""
+        world.output.wants_structured_data = True
+        # `plan_update` snapshots via `model_copy(deep=True)`; the bare MagicMock does not, so the
+        # snapshot it reports FROM is pinned here to the same value the live config starts at.
+        world.bench.bench_config.model_copy.return_value.environment_type = FMBenchEnvType.dev
+        world.run(environment=FMBenchEnvType.prod, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        (row,) = [s for s in payload["settings"] if s["setting"] == "environment"]
+        assert row["before"] == "dev"
+        assert row["after"] == "prod"
+
 
 class TestStandaloneVenvRebuild:
     """`--recreate-python-env` with no version change is the explicit venv rebuild.

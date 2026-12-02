@@ -611,6 +611,7 @@ class TestDryRun:
         migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
 
         mock_output = Mock()
+        mock_output.wants_structured_data = False
 
         with (
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
@@ -645,3 +646,82 @@ class TestDryRun:
         assert "v0.19.0" in plan
         assert "opensource.rtcamp.com" in plan
         assert "Dry run: nothing migrated" in " ".join(str(c) for c in mock_output.print.call_args_list)
+
+
+class TestDryRunJsonPlan:
+    """`--dry-run --json` (both `fmx migrate` and `fmx services migrate` share this engine):
+    the plan dict must name the same from/to version, steps and benches the card prints."""
+
+    @pytest.mark.timeout(15)
+    def test_bench_migration_names_the_same_values_as_the_prose(self, mock_fm_config, mock_bench_path):
+        """`fmx migrate --dry-run --json`: the bench in scope and its version come from the
+        same lookup the card's "benches" fact uses, not a second re-derivation."""
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
+        benches_dir = mock_bench_path.parent
+
+        migration = Mock()
+        migration.version = Version("1.0.0")
+
+        mock_output = Mock()
+        mock_output.wants_structured_data = True
+
+        with (
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="1.0.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_logger"),
+            patch("frappe_manager.migration_manager.migration_executor.CLI_BENCHES_DIRECTORY", benches_dir),
+        ):
+            executor = MigrationExecutor(
+                mock_fm_config,
+                target_benches=["test-bench"],
+                rerun=True,
+                dry_run=True,
+                output_handler=mock_output,
+            )
+
+            with (
+                patch.object(executor.discovery, "discover_migrations", return_value=[migration]),
+                patch.object(executor, "_get_minimum_bench_version", return_value=Version("0.19.0")),
+                patch.object(executor, "_running_target_benches", return_value=[]),
+            ):
+                result = executor.execute()
+
+        assert result is True
+        plan = mock_output.print_data.call_args.args[0]
+        assert plan["from_version"] == "0.19.0"
+        assert plan["to_version"] == "1.0.0"
+        assert plan["migrations"] == ["1.0.0"]
+        assert plan["benches"] == [{"bench": "test-bench", "from_version": "0.0.0"}]
+
+    @pytest.mark.timeout(15)
+    def test_services_migration_names_the_same_values_as_the_prose(self, mock_fm_config):
+        """`fmx services migrate --dry-run --json`: no bench is ever in scope here, only the
+        services flag and the version span -- the same facts the card's "scope" section shows."""
+        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+
+        migration = Mock()
+        migration.version = Version("0.19.0")
+
+        mock_output = Mock()
+        mock_output.wants_structured_data = True
+
+        with (
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_logger"),
+        ):
+            executor = MigrationExecutor(
+                mock_fm_config,
+                migrate_global_services=True,
+                dry_run=True,
+                output_handler=mock_output,
+            )
+
+            with patch.object(executor.discovery, "discover_migrations", return_value=[migration]):
+                result = executor.execute()
+
+        assert result is True
+        plan = mock_output.print_data.call_args.args[0]
+        assert plan["from_version"] == "0.18.0"
+        assert plan["to_version"] == "0.19.0"
+        assert plan["migrations"] == ["0.19.0"]
+        assert plan["services"] is True
+        assert plan["benches"] == []

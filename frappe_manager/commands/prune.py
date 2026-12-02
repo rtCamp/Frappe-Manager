@@ -25,7 +25,12 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.commands.arguments import RequiredBenchNameArgument
+from frappe_manager.commands.arguments import (
+    JsonFieldsOption,
+    JsonResultOption,
+    RequiredBenchNameArgument,
+    _apply_fields,
+)
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import BenchRuntime
@@ -123,6 +128,46 @@ def report_log_plan(output, plan: LogPrune, dry_run: bool) -> int:
     return plan.rotate_size
 
 
+def session_plan_rows(plans: list[SessionPrune]) -> list[dict]:
+    """Root/kept/stale-path/byte rows for roots with something stale -- the same filter
+    `report_session_plans` prints, raw bytes instead of a formatted size."""
+    return [
+        {"root": str(p.root), "kept": p.kept, "paths": [str(s) for s in p.stale], "bytes": p.size}
+        for p in plans
+        if p.count
+    ]
+
+
+def log_plan_payload(plan: LogPrune) -> dict:
+    """Rotations (live file, its bytes, archives it drops) plus archives dropped standalone --
+    the same rows `report_log_plan` prints, raw bytes instead of a formatted size."""
+    return {
+        "rotations": [
+            {"path": str(r.path), "bytes": r.size, "archives_to_drop": [str(a) for a in r.archives_to_drop]}
+            for r in plan.rotations
+        ],
+        "archives_to_drop": [str(a) for a in plan.archives_to_drop],
+        "bytes": plan.rotate_size,
+    }
+
+
+def _release_plan_payload(summary: dict | None, applicable: bool) -> dict:
+    """Entries/kept counts plus the backup dirs and images a release prune would remove.
+
+    No bytes: `DeployOrchestrator.prune_releases` never sizes what it prunes, and neither does
+    the prose line built from it.
+    """
+    if not applicable or summary is None:
+        return {"applicable": False, "entries": 0, "kept": 0, "backups": [], "images": []}
+    return {
+        "applicable": True,
+        "entries": summary["entries"],
+        "kept": summary["kept"],
+        "backups": summary["backups"],
+        "images": summary["images"],
+    }
+
+
 @example(
     "See what a prune would remove, without removing it",
     "{benchname} --dry-run",
@@ -197,6 +242,8 @@ def prune(
         bool,
         typer.Option("--dry-run", help="Print the plan and exit without deleting anything; never prompts."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Reclaim this bench's disk: old deploy releases, old backup sessions, oversized logs.
@@ -207,6 +254,9 @@ def prune(
     from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     _reject_impossible_keep(output, keep_releases)
 
     services_manager = ctx.obj["services"]
@@ -225,10 +275,12 @@ def prune(
     total = 0
 
     release_summary = None
+    release_applicable = False
     if PruneCategory.releases in categories:
         if bench.bench_config.runtime != BenchRuntime.image:
             output.print("Releases : not an image-runtime bench, nothing to prune", emoji_code="")
         else:
+            release_applicable = True
             try:
                 release_summary = DeployOrchestrator(bench, output_handler=output).prune_releases(
                     keep=keep_releases, dry_run=True
@@ -254,30 +306,51 @@ def prune(
                     output.print(f"image       {image}", emoji_code="", prefix="  ")
 
     session_plans = []
+    backups_bytes = 0
     if PruneCategory.backups in categories:
         session_plans = [
             plan_session_prune(bench.path / "backups" / group, keep_sessions) for group in ("migrations", "workers")
         ]
-        total += report_session_plans(output, session_plans, dry_run=True)
+        backups_bytes = report_session_plans(output, session_plans, dry_run=True)
+        total += backups_bytes
 
     log_plan = None
+    logs_bytes = 0
     if PruneCategory.logs in categories:
         log_dirs = [
             bench.path / "workspace" / "frappe-bench" / "logs",
             bench.path / "configs" / "nginx" / "logs",
         ]
         log_plan = plan_log_prune(log_dirs, over_bytes, keep_archives)
-        total += report_log_plan(output, log_plan, dry_run=True)
+        logs_bytes = report_log_plan(output, log_plan, dry_run=True)
+        total += logs_bytes
 
     if total:
         output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
+
+    plan_payload: dict = {"bench": benchname, "categories": [], "total_bytes": total}
+    if PruneCategory.releases in categories:
+        release_row = {"category": "releases", **_release_plan_payload(release_summary, release_applicable)}
+        plan_payload["categories"].append(release_row)
+    if PruneCategory.backups in categories:
+        plan_payload["categories"].append(
+            {"category": "backups", "sessions": session_plan_rows(session_plans), "bytes": backups_bytes}
+        )
+    if PruneCategory.logs in categories:
+        plan_payload["categories"].append({"category": "logs", **log_plan_payload(log_plan)})
 
     nothing_to_do = (
         (release_summary is None or not release_summary["entries"])
         and not any(plan.count for plan in session_plans)
         and (log_plan is None or (not log_plan.rotations and not log_plan.drop_count))
     )
-    if nothing_to_do or dry_run:
+    if dry_run:
+        if output.wants_structured_data:
+            output.print_data(plan_payload)
+        return
+    if nothing_to_do:
+        if output.wants_structured_data:
+            output.print_data({"bench": benchname, "reclaimed_bytes": 0, "failed_paths": []})
         return
 
     if not yes:
@@ -320,3 +393,8 @@ def prune(
         )
     else:
         output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")
+
+    if output.wants_structured_data:
+        output.print_data(
+            {"bench": benchname, "reclaimed_bytes": reclaimed, "failed_paths": [str(p) for p in failed_paths]}
+        )

@@ -16,6 +16,8 @@ The engine half is mocked: `Bench.site_schemas`, `Bench.remove_site` and
 docker. `_Schema` stands in for `SiteSchema` so a failure here is always about the CLI.
 """
 
+import json
+
 from dataclasses import dataclass
 from importlib import import_module
 from unittest.mock import MagicMock, patch
@@ -52,6 +54,7 @@ class _Schema:
     schema: str | None = None
     external_host: str | None = None
     engine: DatabaseEngine = DatabaseEngine.mariadb
+    absent: bool = False
 
     @property
     def droppable(self) -> bool:
@@ -240,6 +243,24 @@ def test_dry_run_prints_the_plan_and_deletes_nothing(one_site):
     assert run.index("prompt") == -1
     assert run.index("delete_bench") == -1
     assert run.result.exit_code == 0
+
+
+def _json_result(output_text: str) -> dict:
+    """The one JSON document on stdout, after whatever prose the command also printed."""
+    start = output_text.index("{")
+    return json.JSONDecoder().raw_decode(output_text[start:])[0]["result"]
+
+
+def test_dry_run_json_reports_a_droppable_schema_as_droppable(one_site):
+    """`--dry-run --json` must carry the same `_database_rows` fact `--dry-run` alone shows in
+    prose: a droppable schema names its engine, which only a droppable row carries."""
+    schemas = [_Schema(SITE_A, "fm_shop_schema")]
+    run = _run([BENCH, "--dry-run", "--json"], root=one_site, sites=[SITE_A], schemas=schemas)
+
+    assert run.result.exit_code == 0, run.result.output
+    payload = _json_result(run.result.output)
+    (row,) = payload["database"]
+    assert row == {"site": SITE_A, "schema": "fm_shop_schema", "engine": "mariadb"}
 
 
 def test_a_bench_with_no_sites_left_deletes_without_all_sites(one_site):

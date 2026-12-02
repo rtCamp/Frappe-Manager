@@ -9,6 +9,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager import CLI_DIR
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerClient
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
@@ -66,6 +67,36 @@ def _print_plan(output, plan: TeardownPlan, *, keep_backups: bool, keep_images: 
     # it out from under a stopped container. Name the holder: that is what makes it checkable.
     for image, container in plan.images_in_use:
         output.print(f"Kept     : {image}  (container '{container}' still uses it)", emoji_code="")
+
+
+def _plan_data(plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> dict:
+    """The `--dry-run --json` payload: the same `plan` fields `_print_plan` renders as prose,
+    split into what goes (`removed`) and what the flags leave behind (`kept`)."""
+    return {
+        "removed": {
+            "benches": plan.benches,
+            "incomplete": plan.incomplete,
+            "containers": plan.containers,
+            "networks": plan.networks,
+            "volumes": plan.volumes,
+            "paths": [
+                {"path": str(entry.path), "bytes": entry.size, "privileged": entry.privileged}
+                for entry in plan.paths
+            ],
+            "total_bytes": plan.total_size,
+            "images": plan.images,
+            "trust": [
+                {"store": entry.store, "location": entry.location, "privileged": entry.privileged}
+                for entry in plan.trust
+            ],
+        },
+        "kept": {
+            "backups": str(CLI_DIR / "backups") if keep_backups else None,
+            "images": keep_images,
+            "networks_in_use": [{"network": name, "benches": benches} for name, benches in plan.networks_in_use],
+            "images_in_use": [{"image": image, "container": container} for image, container in plan.images_in_use],
+        },
+    }
 
 
 def _container_rm(docker, image: str, path: Path) -> bool:
@@ -177,6 +208,8 @@ def uninstall(
         bool,
         typer.Option("--dry-run", help="Print the plan and exit without removing anything; never prompts."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA.
@@ -198,6 +231,9 @@ def uninstall(
     fmx's own package is not uninstalled here: the command to do that is printed at the end, because a running process cannot reliably delete the environment it is executing from.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     scopes = set(only) if only else set(Scope)
 
     docker = DockerClient()
@@ -211,6 +247,8 @@ def uninstall(
         plan = plan_teardown(docker, scopes, keep_backups=keep_backups, include_images=not keep_images)
 
     if plan.is_empty():
+        if output.wants_structured_data:
+            output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
         output.print("Nothing of fmx's is on this host.", emoji_code="")
         return
 
@@ -218,6 +256,8 @@ def uninstall(
     _print_plan(output, plan, keep_backups=keep_backups, keep_images=keep_images)
 
     if dry_run:
+        if output.wants_structured_data:
+            output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
         output.print("Nothing was changed.", emoji_code="")
         return
 

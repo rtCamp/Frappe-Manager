@@ -23,6 +23,8 @@ $ fmx prune BENCH [OPTIONS]
 * `--rotate-over TEXT`: Rotate log files larger than this (e.g. '500K', '10M') instead of \[prune].rotate_logs_over.
 * `-y, --yes`: Prune without asking for confirmation.  [default: false]
 * `--dry-run`: Print the plan and exit without deleting anything; never prompts.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 

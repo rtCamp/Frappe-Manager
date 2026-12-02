@@ -6,7 +6,7 @@ from rich.table import Table
 from typer_examples import example
 
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_BENCHES_DIRECTORY, CLI_LOG_DIRECTORY
-from frappe_manager.commands.arguments import BenchAllArgument
+from frappe_manager.commands.arguments import BenchAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import (
     get_bench_migration_version,
@@ -104,6 +104,8 @@ def migrate(
             help="What to do when a bench fails: prompt (ask, the default), archive (set failed benches aside and keep the rest migrated), rollback (revert every bench). A single-bench run always rolls back.",
         ),
     ] = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Bring benches up to the current version. Benches only: fmx's own global services & configuration are migrated by fmx services migrate, never implicitly by this command, and this command refuses to run while they are behind.
@@ -112,6 +114,9 @@ def migrate(
     """
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     failure_action = on_failure.value if on_failure else "prompt"
 
@@ -146,6 +151,8 @@ def migrate(
     benches_failed = []
 
     if not target_benches:
+        if output.wants_structured_data:
+            output.print_data({"migrations": [], "benches": []})
         output.print("✓ No benches to migrate. fmx's global services & configuration are handled by fmx services migrate.")
         raise typer.Exit(0)
 
@@ -185,8 +192,23 @@ def migrate(
         # and read as a failed no-op; `--dry-run` is documented to print the plan, and "nothing to
         # migrate" is the plan. Saying it alongside a rendered plan would contradict it.
         if not migrations.migrations:
-            for bench_name in target_benches:
-                version = next((v for name, v in benches_checked if name == bench_name), None)
+            up_to_date = [
+                (bench_name, next((v for name, v in benches_checked if name == bench_name), None))
+                for bench_name in target_benches
+            ]
+            # `result_emitted`: the executor itself already printed a plan document when discovery
+            # found something to do but no step matched it -- a second one here would conflict.
+            if output.wants_structured_data and not output.result_emitted:
+                output.print_data(
+                    {
+                        "migrations": [],
+                        "benches": [
+                            {"bench": name, "from_version": str(version) if version else None}
+                            for name, version in up_to_date
+                        ],
+                    }
+                )
+            for bench_name, version in up_to_date:
                 already = f" (v{version})" if version else ""
                 output.print(f"{bench_name}: nothing to migrate{already}")
         return

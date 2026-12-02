@@ -161,6 +161,8 @@ $ fmx self uninstall [OPTIONS]
 * `--keep-backups`: Leave the backups directory in fmx's home (~/frappe/backups by default) on disk.  [default: false]
 * `-y, --yes`: Uninstall without asking, including the typed confirmation.  [default: false]
 * `--dry-run`: Print the plan and exit without removing anything; never prompts.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 

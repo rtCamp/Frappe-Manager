@@ -376,8 +376,30 @@ def delete(
         output.warning(
             f"Removing the site '{site}' from bench '{address}' drops its schema when the schema is fmx's to drop, removes its certificate and deletes its files. The bench and its other sites keep running."
         )
+
+        # Captured before any removal: the site's own schema row and its backup paths, read
+        # fresh off disk. Feeds the `--json` result below AND the `--dry-run --json` plan, so a
+        # dry run reports the exact facts the real run would act on. Computed only for `--json`,
+        # and never via `bench.site_schemas()`, which enumerates every site the bench serves --
+        # this address names exactly one, and the result must never say anything about the rest.
+        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
+        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
+
         if dry_run:
             output.print("Dry run: nothing deleted.", emoji_code="")
+            if output.wants_structured_data:
+                data: dict = {"bench": address, "site": site}
+                if site_entry is not None:
+                    rows = _database_rows([site_entry], delete_fm_managed_db)
+                    if rows:
+                        data["database"] = rows[0]
+                if backup_paths:
+                    data["backups"] = (
+                        {"kept": [], "deleted": backup_paths}
+                        if delete_backups
+                        else {"kept": backup_paths, "deleted": []}
+                    )
+                output.print_data(data)
             return
         if not yes:
             choice = output.prompt_ask(
@@ -389,14 +411,6 @@ def delete(
             if choice != "yes":
                 output.print("Cancelled.", emoji_code=":x:")
                 raise typer.Exit(1)
-
-        # Captured before the removal empties the records they are read from: the site's own
-        # schema row and its backup paths, the facts the result below reports. Both computed only
-        # for `--json`, and never via `bench.site_schemas()`, which enumerates every site the
-        # bench serves -- this address names exactly one, and the result must never say anything
-        # about the rest.
-        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
-        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
 
         bench.remove_site(
             site, delete_fm_managed_db=delete_fm_managed_db, delete_backups=delete_backups
@@ -434,6 +448,16 @@ def delete(
             output.print(f"image       {image}", emoji_code="", prefix="    ")
     if dry_run:
         output.print("Dry run: nothing deleted.", emoji_code="")
+        if output.wants_structured_data:
+            data: dict = {
+                "bench": address,
+                "dir": str(CLI_BENCHES_DIRECTORY / address),
+                "sites": [s.site for s in schemas],
+                "database": _database_rows(schemas, delete_fm_managed_db),
+            }
+            if delete_baked_images:
+                data["images"] = images
+            output.print_data(data)
         return
 
     # Asked here, before a single container is removed. The question used to surface per site
