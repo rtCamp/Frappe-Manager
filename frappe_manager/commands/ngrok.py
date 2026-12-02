@@ -24,6 +24,12 @@ from frappe_manager.utils.callbacks import sitename_callback, sites_autocompleti
     detail="Uses an auth token stored in FM configuration to create the tunnel without passing it on the command line.",
     benchname="mybench",
 )
+@example(
+    "Use a fixed ngrok domain",
+    "{benchname} --domain my-name.ngrok-free.app",
+    detail="Starts the tunnel on a fixed domain (your free ngrok dev domain or a reserved/custom domain on the same account as the auth token), so the public address stays the same across restarts.",
+    benchname="mybench",
+)
 def ngrok(
     ctx: typer.Context,
     benchname: Annotated[
@@ -37,6 +43,15 @@ def ngrok(
     auth_token: Annotated[
         str | None,
         typer.Option("--auth-token", "-t", help="Ngrok authentication token", envvar="NGROK_AUTHTOKEN"),
+    ] = None,
+    domain: Annotated[
+        str | None,
+        typer.Option(
+            "--domain",
+            "-d",
+            help="Fixed ngrok domain to use instead of a random address. Must belong to the ngrok account of the auth token.",
+            envvar="NGROK_DOMAIN",
+        ),
     ] = None,
     save_token: Annotated[
         bool | None,
@@ -95,7 +110,7 @@ def ngrok(
         output.print(f"Creating ngrok tunnel for {bench.name}", emoji_code=":link:")
 
         try:
-            create_tunnel(bench.name, auth_token)
+            create_tunnel(bench.name, auth_token, domain=domain)
         except Exception as e:
             output.display_error(f"Failed to create tunnel: {e!s}")
             raise
