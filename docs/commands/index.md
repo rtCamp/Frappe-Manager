@@ -94,7 +94,7 @@ fmx prune mybench --dry-run --json     # each category, its paths, and the bytes
 
 Sizes are raw byte counts, not the strings the human view formats, because `9583128576` can be compared and `~9.0 GB` cannot.
 
-Each document says which KIND it is, so a reader branches on the answer rather than on knowing which command produced it. `kind: "plan"` is a list of what would happen. `fmx create` answers `kind: "config"` instead: nothing exists yet, so there is no before-and-after to list, and what it returns is the bench_config your `--config` file and your flags resolved to.
+Each DRY-RUN document says which kind it is, so a reader branches on the answer rather than on knowing which command produced it. A real result carries no `kind`: `ok` already says the run finished, and the field exists only to separate the two things a dry run can return. `kind: "plan"` is a list of what would happen. `fmx create` answers `kind: "config"` instead: nothing exists yet, so there is no before-and-after to list, and what it returns is the bench_config your `--config` file and your flags resolved to.
 
 A failure carries its own facts the same way. `fmx switch` that cannot finish returns `details` beside `error_type` and `exit_code`: the outcome, whether the bench is parked, whether a maintenance page is still up, how far it got, and the image the bench is running NOW — which after a rollback is not the one you asked for.
 

@@ -84,7 +84,7 @@ CONCEPTS: dict[str, Any] = {
         "--events json": "the run, as it happens: one JSON line per event",
         "command --json": "the answer: one document on clean stdout",
         "command --dry-run --json": "the plan, BEFORE it happens: what would change, with sizes as raw bytes",
-        "kind": "every dry-run document says which it is: 'plan', or 'config' from fmx create, which resolves a config rather than listing changes",
+        "kind": "on a DRY-RUN document only, saying which it is: 'plan', or 'config' from fmx create, which resolves a config rather than listing changes. A real result carries none -- ok already says the run finished",
         "details": "a failure carries its own facts there, beside error_type and exit_code: a switch that could not finish says whether the bench is parked and what it is running now",
     },
 }

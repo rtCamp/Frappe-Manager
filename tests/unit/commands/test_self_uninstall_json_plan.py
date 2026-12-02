@@ -122,7 +122,8 @@ def test_a_real_teardown_answers_with_what_went(cli, tmp_path):
 
     assert result.exit_code == 0, result.output
     payload = _json_result(result.output)
-    assert payload["kind"] == "result"
+    # No `kind`: it discriminates the two dry-run shapes, and a real result is neither.
+    assert "kind" not in payload
     assert payload["removed"]["containers"] == 2
     assert payload["docker"] is True
     assert payload["failures"] == []

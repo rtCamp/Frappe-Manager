@@ -383,7 +383,10 @@ def uninstall(
         )
 
     if output.wants_structured_data:
-        output.print_data({"kind": "result", **teardown, "failures": []})
+        # No `kind` here: it discriminates the two DRY-RUN shapes, plan and config, which both
+        # describe something that has not happened. A real result needs none -- `ok` already says
+        # the run finished, and a field that appears on some results teaches a reader nothing.
+        output.print_data({**teardown, "failures": []})
 
     if scopes == set(Scope):
         if docker is None:
