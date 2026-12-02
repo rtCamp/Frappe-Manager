@@ -522,6 +522,9 @@ class BakeManager:
         tag = tag or self.resolve_tag()
         # Before the app image is built, because it is stamped INTO that image.
         nginx_tag = nginx_tag or self.default_nginx_image(tag)
+        # Exposed so a caller (fmx bake --json) reports the companion bake actually chose, instead
+        # of re-deriving it from the app tag -- which would silently diverge from --nginx-image.
+        self.nginx_tag = nginx_tag
         dockerfile = self._runtime_dockerfile()
 
         self.output.info(f"Baking image {tag}")
@@ -640,7 +643,10 @@ class BakeManager:
 
             self._build_nginx_image(frappe_bench_dir, nginx_tag, platform=platform)
 
-            if self._should_push(push):
+            # Exposed alongside nginx_tag: fmx bake --json reports whether THIS run reached the
+            # registry rather than re-deriving it from [build].push.
+            self.pushed = self._should_push(push)
+            if self.pushed:
                 self._push_images([tag, nginx_tag])
             else:
                 # The next host's `fm switch` depends on this, and the silence after "Built

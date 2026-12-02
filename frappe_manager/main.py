@@ -236,7 +236,12 @@ def _render_help_on_stderr() -> None:
 
 
 def _emit_event_failure(
-    message: str, next_commands: list[str], kind: str, subject: str | None = None, path: str | None = None
+    message: str,
+    next_commands: list[str],
+    kind: str,
+    subject: str | None = None,
+    path: str | None = None,
+    details: dict | None = None,
 ) -> bool:
     """A failure as one `error` event carrying everything the `--json` envelope carries.
 
@@ -246,7 +251,7 @@ def _emit_event_failure(
     emit = getattr(get_global_output_handler(), "emit_failure", None)
     if emit is None:
         return False
-    emit(message, next_commands, kind, subject=subject, path=path)
+    emit(message, next_commands, kind, subject=subject, path=path, details=details)
     return True
 
 
@@ -390,6 +395,7 @@ def cli_entrypoint():
             type(e).__name__,
             subject=getattr(e, "subject", None),
             path=str(getattr(e, "path", "")) or None,
+            details=_exception_details(e),
         )
 
         if not rendered_as_json and not streamed:
@@ -467,6 +473,14 @@ def _emit_json_exit(ok: bool, code: int) -> None:
         pass
 
 
+def _exception_details(error: Exception) -> dict:
+    """`.details` as a dict, or `{}`: `FrappeManagerException.__init__`'s second positional
+    parameter is typed as one, but at least one caller passes a plain string there instead, and a
+    non-dict must not reach `json_error_envelope`/`dict()`, which would raise on it."""
+    details = getattr(error, "details", None)
+    return details if isinstance(details, dict) else {}
+
+
 def _emit_json_error(error: Exception, output, exit_code: int | None = None) -> bool:
     """Print the failure as the same envelope a success takes. False when nobody asked for one.
 
@@ -503,6 +517,9 @@ def _emit_json_error(error: Exception, output, exit_code: int | None = None) -> 
             # carried its message in.
             error_type=getattr(error, "error_type", error.__class__.__name__),
             exit_code=exit_code,
+            # `fmx switch`'s DeployError carries outcome/parked/image/stage here on a failure;
+            # every other exception's `.details` is `{}` (FrappeManagerException's own default).
+            details=_exception_details(error),
         )
         print(json.dumps(envelope, indent=2, default=str))  # noqa: T201 -- stdout is the caller's here
         return True

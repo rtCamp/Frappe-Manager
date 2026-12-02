@@ -1512,6 +1512,60 @@ class TestBackgroundTierSwapFailure:
         assert r.orch._deploy_outcome == "halted"
 
 
+# =================================== deploy: --json failure details (outcome/parked/image/stage)
+
+
+class TestSwitchFailureJsonDetails:
+    """`fmx switch --json` on a failure: `main.py` renders whatever `.details` dict lands on the
+    propagating exception, built by `DeployOrchestrator._switch_failure_details` inside
+    `deploy()`'s own except block (see deploy_orchestrator.py). These pin the three shapes an
+    agent reading `--json` output needs to tell apart: rolled back, parked, and aborted before
+    anything changed.
+    """
+
+    def _failure(self, service="socketio", image=NEW_TAG):
+        return BackgroundTierSwapError(f"{service} failed to come up on {image}: boom")
+
+    def test_a_rollback_reports_the_restored_old_image_not_parked(self, rig):
+        """A rolled-back failure's `image` must name the OLD image now actually running, not NEW_TAG."""
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        with pytest.raises(DeployError) as exc:
+            r.orch.deploy(NEW_TAG)
+        assert exc.value.details == {
+            "outcome": "rolled_back",
+            "parked": False,
+            "maintenance": False,
+            "stage": "swap",
+            "image": OLD_TAG,
+        }
+
+    def test_a_park_reports_the_swapped_new_image_and_phase_not_the_recorded_current(self, rig):
+        """Parked mid-swap: `current` still names OLD_TAG (parking's own contract), but the web
+        containers already swapped -- `image` must say NEW_TAG, the one actually running now."""
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        r.orch._schema_moved = MagicMock(return_value=True)
+        with pytest.raises(DeployError) as exc:
+            r.orch.deploy(NEW_TAG)
+        assert exc.value.details == {
+            "outcome": "halted",
+            "parked": True,
+            "maintenance": True,
+            "stage": "swap",
+            "image": NEW_TAG,
+            "sites_migrated": {"done": [], "in_progress": []},
+        }
+
+    def test_an_early_abort_before_any_write_reports_no_stage_and_no_image(self, rig):
+        """The pre-flight boot check fails before `_begin_in_progress` ever runs: nothing to park,
+        nothing swapped, so `stage` is omitted and `image` is whatever `current` already was (here
+        nothing -- the bench had never deployed)."""
+        r = rig(preflight_run={"side_effect": docker_error("no such image")})
+        with pytest.raises(DeployError, match="Pre-flight boot check failed") as exc:
+            r.orch.deploy(NEW_TAG)
+        assert r.orch._deploy_outcome == "aborted"
+        assert exc.value.details == {"outcome": "aborted", "parked": False, "maintenance": False, "image": None}
+
+
 # ============================================ deploy: Ctrl-C mid-switch unwinds too
 
 
