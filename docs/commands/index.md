@@ -81,6 +81,23 @@ fmx info            # exit 2, caught by fmx
 
 A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect.
 
+**`--json` implies `--non-interactive`**, the way `--events json` does. A command that would otherwise confirm refuses instead, naming the flag that answers it, rather than asking a question nobody is there to read. `--yes` still answers permission.
+
+### Reading a plan before running it
+
+Every command that plans before it acts returns that plan under `--dry-run --json`, changing nothing and exiting 0: `create`, `delete`, `update`, `prune`, `services prune`, `migrate`, `services migrate`, `self uninstall`, `ssl ca remove`.
+
+```bash
+fmx delete mybench --dry-run --json    # the sites, each schema, the backups, the images
+fmx prune mybench --dry-run --json     # each category, its paths, and the bytes it frees
+```
+
+Sizes are raw byte counts, not the strings the human view formats, because `9583128576` can be compared and `~9.0 GB` cannot.
+
+Each document says which KIND it is, so a reader branches on the answer rather than on knowing which command produced it. `kind: "plan"` is a list of what would happen. `fmx create` answers `kind: "config"` instead: nothing exists yet, so there is no before-and-after to list, and what it returns is the bench_config your `--config` file and your flags resolved to.
+
+A failure carries its own facts the same way. `fmx switch` that cannot finish returns `details` beside `error_type` and `exit_code`: the outcome, whether the bench is parked, whether a maintenance page is still up, how far it got, and the image the bench is running NOW — which after a rollback is not the one you asked for.
+
 ### Help as data
 
 `--help --json` answers with what fmx can do instead of a page, so a program can discover the CLI without parsing one drawn for a terminal:

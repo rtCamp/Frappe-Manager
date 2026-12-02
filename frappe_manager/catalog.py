@@ -75,6 +75,7 @@ CONCEPTS: dict[str, Any] = {
         "a decision that changes behaviour gets its own named flag, never --yes alone",
         "--force selects a stronger action; never skips a question",
         "--dry-run prints the plan, changes nothing: exit 0, never prompts",
+        "--json implies --non-interactive: a command that would confirm refuses instead",
         "exit answers 'did the thing happen', not 'did anything go wrong'",
     ],
     "exit_codes": {"0": "done", "1": "fmx tried and could not", "2": "the command line was wrong"},
@@ -82,6 +83,9 @@ CONCEPTS: dict[str, Any] = {
     "channels": {
         "--events json": "the run, as it happens: one JSON line per event",
         "command --json": "the answer: one document on clean stdout",
+        "command --dry-run --json": "the plan, BEFORE it happens: what would change, with sizes as raw bytes",
+        "kind": "every dry-run document says which it is: 'plan', or 'config' from fmx create, which resolves a config rather than listing changes",
+        "details": "a failure carries its own facts there, beside error_type and exit_code: a switch that could not finish says whether the bench is parked and what it is running now",
     },
 }
 
