@@ -408,7 +408,15 @@ def app_callback(
     # result document, and the two are deliberately not the same flag (compose does the same
     # split with `--progress json` and `ps --format json`).
     stream_events = events is not None
-    ctx.obj["non_interactive"] = non_interactive or stream_events
+    # A command's own `--json` implies non-interactive too. It was harmless while every `--json`
+    # command was a reader, because readers do not prompt; now that verbs answer, the first one
+    # to reach a prompt with a pipe on stdout would ask a question nobody can see and wait for an
+    # answer that never comes. Read from argv rather than a parameter: the flag belongs to the
+    # child command, and this callback runs before it is parsed.
+    from frappe_manager.main import _argv_asks_for_json
+
+    wants_result = _argv_asks_for_json()
+    ctx.obj["non_interactive"] = non_interactive or stream_events or wants_result
     ctx.obj["json"] = stream_events
 
     # The mode decides which sinks ATTACH, not which handler replaces which. `--events json`
@@ -438,7 +446,7 @@ def app_callback(
     # an explicit mode wins over everything. `--non-interactive` and `--events json` already
     # meant plain before this flag existed, so neither changes behaviour by being named here.
     effective_progress = progress
-    if progress is ProgressMode.auto and (non_interactive or stream_events):
+    if progress is ProgressMode.auto and (non_interactive or stream_events or wants_result):
         effective_progress = ProgressMode.plain
     ctx.obj["progress"] = effective_progress.value
     basic_handler.set_progress_mode(effective_progress.value)
@@ -451,7 +459,7 @@ def app_callback(
     if asked_for_json_result(ctx):
         basic_handler.set_json_results()
     output = basic_handler
-    output.set_interactive_mode(non_interactive_flag=non_interactive or stream_events)
+    output.set_interactive_mode(non_interactive_flag=non_interactive or stream_events or wants_result)
 
     help_called = will_print_help(ctx)
     ctx.obj["is_help_called"] = help_called
