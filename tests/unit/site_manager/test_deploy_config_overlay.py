@@ -45,10 +45,8 @@ def test_overlay_adds_new_table():
 
 
 def test_list_value_overwrites_not_appends():
-    merged = merge_overlays(
-        '[switch]\nmaintenance_mode_phases = ["migrate"]\n', ["[switch]\nmaintenance_mode_phases = []\n"]
-    )
-    assert tomlkit.parse(merged)["switch"]["maintenance_mode_phases"] == []
+    merged = merge_overlays('[build]\ninclude = ["src/a"]\n', ["[build]\ninclude = []\n"])
+    assert tomlkit.parse(merged)["build"]["include"] == []
 
 
 def test_apply_persists_file_then_inline(tmp_path):

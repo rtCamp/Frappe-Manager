@@ -1070,6 +1070,7 @@ class TestSwitchTargetImageResolution:
             "nginx_image": None,
             "rolling": None,
             "migrate_override": None,
+            "maintenance_override": None,
             "restore_db_dumps": {},
             "prune_keep": None,
             # False because no --yes was passed: a restore that would overwrite fm's own mariadb
@@ -1092,6 +1093,13 @@ class TestSwitchTargetImageResolution:
         ship.switch(image="local/mybench:t9", drain=False)
 
         assert ship.orchestrator.deploy.call_args.kwargs["drain"] is False
+
+    def test_maintenance_override_is_forwarded_to_the_orchestrator(self, ship):
+        ship.config.deployments = _deploy_state()
+
+        ship.switch(image="local/mybench:t9", maintenance="never")
+
+        assert ship.orchestrator.deploy.call_args.kwargs["maintenance_override"] == "never"
 
     def test_a_resolution_failure_is_surfaced_verbatim(self, ship):
         ship.config.deployments = _deploy_state()

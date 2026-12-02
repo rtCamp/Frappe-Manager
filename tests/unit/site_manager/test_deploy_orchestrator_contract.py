@@ -805,10 +805,13 @@ class TestMaintenanceWindow:
         r.orch.deploy(NEW_TAG)
         r.orch.set_maintenance_mode.assert_not_called()
 
-    def test_maintenance_mode_false_migrates_without_the_page(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
+    def test_retired_maintenance_mode_key_has_no_effect_on_the_pipeline(self, rig):
+        """`maintenance_mode`/`maintenance_mode_phases` never shipped and are gone from the
+        model: a stray value under either name is a plain unrecognised extra, so it changes
+        nothing here -- `maintenance` still defaults to `drain` and the page still goes up."""
+        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False, maintenance_mode_phases=[]))
         r.orch.deploy(NEW_TAG)
-        r.orch.set_maintenance_mode.assert_not_called()
+        assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
         r.orch._migrate.assert_called_once()
 
     def test_a_migrating_switch_on_a_stopped_bench_refuses_before_touching_anything(self, rig):
@@ -827,23 +830,82 @@ class TestMaintenanceWindow:
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
         r.orch._restore_db.assert_called_once_with(SITE, dump, requested=True, confirmed=False)
 
-    def test_empty_maintenance_phases_skips_the_maintenance_window(self, rig):
-        """``maintenance_mode_phases = []`` is the operator asserting the migration is
-        backward-compatible, and the field's own description promises "no page". It used to
-        buy nothing but rolling eligibility (`rolling_eligible` is the only other reader):
-        the 503 still went up for the whole migrate + swap, so the operator who cleared
-        phases to get a page-less additive migrate took the downtime anyway."""
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=True, maintenance_mode_phases=[]))
-        r.orch.deploy(NEW_TAG)
-        assert r.calls("set_maintenance_mode") == []
-        r.orch._migrate.assert_called_once_with(NEW_TAG)
 
-    def test_a_populated_phases_list_still_opens_the_window_for_a_restore(self, rig, tmp_path):
-        """The list gates the window's EXISTENCE, not which steps it spans: 'restore' is not a
-        phase name, and a restore under the default ``["migrate"]`` still gets the page."""
-        r = rig(switch=SwitchConfig(migrate=False, maintenance_mode_phases=["migrate"]))
-        r.orch.deploy(NEW_TAG, restore_db_dumps={SITE: tmp_path / "old.sql"})
+class TestMaintenanceThreeValues:
+    """`[switch].maintenance`: 'drain' (page before the drain gate, today's order), 'migrate'
+    (page after the drain gate instead, while the site still served the drain), 'never' (no
+    page at all). Placement is the only thing that changes; the window's other guarantees
+    (TestMaintenanceWindow above) hold for every value that raises one at all."""
+
+    def test_drain_mode_raises_the_page_before_the_drain_gate(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="drain"))
+        r.orch.deploy(NEW_TAG)
+        on = r.order.index("set_maintenance_mode")
+        assert on < r.order.index("drain_workers")
+
+    def test_migrate_mode_raises_the_page_after_the_drain_gate_not_before(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
+        order = r.order
+        on = order.index("set_maintenance_mode")
+        assert order.index("drain_workers") < on < order.index("_backup_all")
+
+    def test_never_mode_raises_no_page_even_while_migrating(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="never"))
+        r.orch.deploy(NEW_TAG)
+        r.orch.set_maintenance_mode.assert_not_called()
+        r.orch._migrate.assert_called_once_with(NEW_TAG)
+        r.orch._rolling_swap.assert_called_once()
+
+    def test_no_drain_in_migrate_mode_suspends_and_interrupts_before_the_page(self, rig):
+        """Approved order for migrate + --no-drain: suspend + interrupt first (site still
+        serving), THEN the page goes up -- not the other way around."""
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG, drain=False)
+        order = r.order
+        on = order.index("set_maintenance_mode")
+        assert order.index("suspend_workers_now") < on
+        assert order.index("restart_workers_containers_services") < on
+
+    def test_per_run_flag_overrides_the_config_value(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG, maintenance_override="never")
+        r.orch.set_maintenance_mode.assert_not_called()
+
+
+class TestMaintenanceWindowReport:
+    """The one line "The maintenance window gets one name and three settings" promises before
+    the pipeline's own steps: silent for the default, otherwise names the value and its
+    source, with 'never' also naming what fmx cannot verify."""
+
+    def _lines(self, r):
+        return [c.args[0] for c in r.orch.output.print.call_args_list if c.args]
+
+    def test_default_drain_with_no_flag_prints_nothing(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
+        r.orch.deploy(NEW_TAG)
+        assert not any("Maintenance window" in line for line in self._lines(r))
+
+    def test_config_migrate_names_the_config_key_as_the_source(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
+        lines = [line for line in self._lines(r) if "Maintenance window" in line]
+        assert lines == ["  Maintenance window: migrate (from \\[switch].maintenance)"]
+
+    def test_flag_override_names_this_run_only_and_never_names_what_fmx_cannot_check(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="drain"))
+        r.orch.deploy(NEW_TAG, maintenance_override="never")
+        lines = [line for line in self._lines(r) if "Maintenance window" in line]
+        assert lines == [
+            "  Maintenance window: never (this run only); fmx cannot check that this "
+            "migration only adds things"
+        ]
+
+    def test_no_schema_step_prints_nothing_regardless_of_mode(self, rig):
+        r = rig(switch=SwitchConfig(migrate=False, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
+        assert not any("Maintenance window" in line for line in self._lines(r))
 
 
 # ======================================================== deploy: backup rule
@@ -1467,23 +1529,15 @@ class TestHookRunners:
 
 
 class TestSwapSelection:
-    def test_migrate_under_a_maintenance_window_still_rolls(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=True))
+    def test_migrate_under_the_maintenance_window_still_rolls(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once_with(NEW_TAG, NEW_NGINX_TAG, None, None, {"snap": b"x"})
         r.orch.docker.compose.up.assert_not_called()
         r.orch._ensure_nginx.assert_not_called()
 
-    def test_migrate_without_the_window_must_recreate(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
-        r.orch.deploy(NEW_TAG)
-        r.orch._rolling_swap.assert_not_called()
-        r.orch.docker.compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
-        r.orch._up_workers.assert_called_once()
-        r.orch._ensure_nginx.assert_called_once()
-
-    def test_additive_assertion_empty_phases_rolls_without_the_window(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False, maintenance_mode_phases=[]))
+    def test_never_mode_rolls_without_the_window(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="never"))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once()
 
@@ -1494,7 +1548,7 @@ class TestSwapSelection:
         r.orch.docker.compose.up.assert_called_once()
 
     def test_rolling_override_forces_rolling_for_a_bare_migrate(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
+        r = rig(switch=SwitchConfig(migrate=True))
         r.orch.deploy(NEW_TAG, rolling=True)
         r.orch._rolling_swap.assert_called_once()
 

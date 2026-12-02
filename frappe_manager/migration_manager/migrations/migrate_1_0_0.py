@@ -1006,6 +1006,7 @@ class MigrationV100(MigrationBase):
         # `image`/`backups` before it turns those flat keys into `Deployment` records.
         self._reshape_deploy_state_to_deployments(bench)
         self._rewrite_switch_migrate(bench)
+        self._rewrite_switch_maintenance(bench)
         # Last of the config rewrites: it resolves through `resolve_primary_site`, so the sites
         # table it reads has to be written already.
         self._backfill_default_site(bench)
@@ -1660,6 +1661,42 @@ class MigrationV100(MigrationBase):
         switch["migrate"] = True
         toml_document.save(config_path, doc)
         self.output.info(f'Rewrote \\[switch].migrate from "auto" to true for {bench.name}')
+
+    def _rewrite_switch_maintenance(self, bench: MigrationBench):
+        """Translate the retired `[switch].maintenance_mode`/`maintenance_mode_phases` (never
+        released -- added and removed within this cycle, absent from 0.19.0/0.20.0) into the
+        single `maintenance` key, then drop both.
+
+        `maintenance_mode = false` or an empty `maintenance_mode_phases` meant "no page", which
+        is exactly `maintenance = "never"`; translated only when `maintenance` is not already
+        set, since an explicit new-style key always wins over a stale old-style one. Every other
+        combination (the all-default case included) needs no key at all: the model's own default
+        is already `"drain"`. Both old keys are then removed regardless of whether anything was
+        translated, since they carry no meaning any more and a dev-build bench must not keep
+        tripping the unrecognised-key warning once it reaches the current version.
+        """
+        config_path = bench.path / "bench_config.toml"
+        if not config_path.exists():
+            return
+
+        doc = tomlkit.parse(config_path.read_text())
+        switch = doc.get("switch")
+        if not isinstance(switch, MutableMapping):
+            return
+        if "maintenance_mode" not in switch and "maintenance_mode_phases" not in switch:
+            return
+
+        if "maintenance" not in switch:
+            mode_val = switch.get("maintenance_mode", True)
+            phases_val = switch.get("maintenance_mode_phases", ["migrate"])
+            if not mode_val or list(phases_val) == []:
+                switch["maintenance"] = "never"
+
+        switch.pop("maintenance_mode", None)
+        switch.pop("maintenance_mode_phases", None)
+
+        toml_document.save(config_path, doc)
+        self.output.info(f"Translated \\[switch] maintenance_mode/maintenance_mode_phases for {bench.name}")
 
     def _rename_deploy_tag_keys(self, bench: MigrationBench):
         """Rename tag-era ``[deploy_state]`` keys to the image spelling the loader reads.

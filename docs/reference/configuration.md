@@ -897,8 +897,7 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 | `migrate_timeout` | `300` | seconds the one-shot migrate may run before it is killed, applied per site (`0` disables the budget) |
 | `migrate_command` | (none) | custom migrate command override; run once exactly as written, since it replaces the site selector too |
 | `startup_timeout` | `300` | seconds a newly started frappe container may take to answer before the deploy's health gate calls it failed; a boot budget, not a per-request timeout |
-| `maintenance_mode` | `true` | show the maintenance page during schema-changing steps |
-| `maintenance_mode_phases` | `["migrate"]` | `[]` asserts a backward-compatible migration (enables rolling with migrate) |
+| `maintenance` | `"drain"` | `"drain"` / `"migrate"` / `"never"`: the maintenance window for schema-changing steps (migrate or `--restore-db`). See [The maintenance window](../deploy/index.md#the-maintenance-window) below; `fmx switch --maintenance VALUE` overrides it for one run |
 | `backup_db` | `true` | `true` / `false` / `"auto"` (dump only when a schema step runs); one dump per site, since each site has its own schema. If a dump fails for a site a migrating switch is about to touch, the switch stops before migrating or swapping, regardless of `rollback_db`, and the old image keeps serving; `backup_db = false` is the only way to migrate without a dump |
 | `rollback_image` | `true` | on a failed health gate: re-pin the previous image, but only if this deploy never migrated a schema. Once a schema has moved, the bench parks instead (see [`[deployments.in_progress]`](#deployments)) rather than rolling back (code only, never touches the DB) |
 | `rollback_db` | `false` | on failure, also restore every touched site's DB dump (requires `backup_db`). The image only rolls back once every touched site's dump has been restored; if any restore is declined or fails, the bench parks instead |
@@ -910,8 +909,6 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 
 !!! info "Why `migrate` has no detect-it-for-me mode"
     The key is `true` or `false`. fmx cannot work out for you whether a given deploy needs a schema step: a DocType field change ships with no patch and no app version bump, so probing the new image for pending patches and app-version drift reports "clean" while `bench migrate` would still run `sync_schema` and alter the table. A mode that can silently skip a schema change it could not see is worse than no mode, so it was removed rather than patched.
-
-    If what you wanted was to skip the maintenance window on migrations that turn out to be cheap, keep `migrate = true` and set `maintenance_mode_phases = []`. That is the supported way to assert a migration is backward compatible: the maintenance page stays down and the deploy becomes eligible for the [rolling web swap](../deploy/index.md#the-rolling-web-swap).
 
     A bench file that still carries the removed `"auto"` value for this key fails validation. Set it to `true` or `false`.
 

@@ -39,7 +39,7 @@ license_key = "nrkey"
 
 [switch]
 migrate = true
-maintenance_mode_phases = ["migrate"]
+migrate_timeout = 600
 [switch.hooks]
 before_migrate = "bench pre"
 after_restart = "bench post"
@@ -71,7 +71,7 @@ def _assert_full(bc: BenchConfig):
     assert bc.telemetry.newrelic.enabled is True
     assert bc.telemetry.newrelic.license_key == "nrkey"
     assert bc.switch.migrate is True
-    assert bc.switch.maintenance_mode_phases == ["migrate"]
+    assert bc.switch.migrate_timeout == 600
     assert bc.switch.hooks.before_migrate == "bench pre"
     assert bc.switch.hooks.after_restart == "bench post"
     assert bc.switch.hooks.host.after_restart == "./ci/slack.sh"

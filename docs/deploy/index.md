@@ -80,7 +80,7 @@ flowchart TD
     PF --> SNAP[snapshot compose\nevery pre-swap abort restores it]
     SNAP --> PIN[re-render compose + workers\npinned to the new image]
     PIN --> M{migrate?}
-    M -->|config true| MAINT[maintenance page ON\nwhen maintenance_mode = true\nand maintenance_mode_phases is non-empty]
+    M -->|config true| MAINT["maintenance window (see below):\n'drain' here, 'migrate' after DRAIN,\n'never' skipped"]
     M -->|false / --no-migrate| DRAIN
     MAINT --> DRAIN[drain RQ workers]
     DRAIN --> BK[DB dump per backup_db\npath recorded in history]
@@ -97,6 +97,39 @@ flowchart TD
     GATE -->|unhealthy, migrated| PARKED
     GATE -->|unhealthy, not migrated| RB[auto-rollback to previous image\nrollback_image, optional rollback_db]
     PARKED -->|three ways out, see Key properties| EXIT[finish it, go back, or dismiss]
+```
+
+## The maintenance window
+
+The page does two jobs: it stops writes landing after the backup, which a restore would silently discard, and it stops the queue filling with work old code asked for, which would then run against the new schema. It only matters when the switch has a schema step at all (migrate or `--restore-db`); a `--no-migrate` run with no `--restore-db` never raises it, whatever `[switch].maintenance` says.
+
+`[switch].maintenance` picks where that window sits, and `fmx switch --maintenance drain|migrate|never` overrides it for one run:
+
+```mermaid
+flowchart LR
+    subgraph D["maintenance = drain  (default)"]
+        direction TB
+        D1[page UP] --> D2[drain] --> D3[dump] --> D4[migrate] --> D5[swap] --> D6[page DOWN]
+    end
+    subgraph M["maintenance = migrate"]
+        direction TB
+        M1[drain<br/>site still serving] --> M2[page UP] --> M3[dump] --> M4[migrate] --> M5[swap] --> M6[page DOWN]
+    end
+    subgraph N["maintenance = never"]
+        direction TB
+        N1[drain] --> N2[dump] --> N3[migrate] --> N4[rolling swap<br/>no page at any point]
+    end
+```
+
+`drain` is today's behaviour and what a non-additive migration should use. `migrate` suits a bench where the drain is the long part: the site keeps serving through it, and only pages right before the backup. `never` is you asserting the migration is additive, which is also what makes the deploy eligible for the [rolling web swap](#the-rolling-web-swap) with no page at all; fmx cannot check that assertion and says so once, naming it cannot check the migration only adds things. `--no-drain` under `migrate` still suspends and interrupts jobs first, while the site serves, then raises the page.
+
+With the default (`drain`) and no `--maintenance` flag, a switch prints nothing extra about the window. Anything else prints one line before the pipeline's own steps, naming the value and where it came from:
+
+```
+  Maintenance window: migrate (from [switch].maintenance)
+```
+```
+  Maintenance window: never (this run only); fmx cannot check that this migration only adds things
 ```
 
 Key properties:
@@ -150,9 +183,8 @@ The stop then reload then remove order exists because app-nginx resolves its `up
 | Situation | Swap |
 |---|---|
 | no migrate and no DB restore | rolling |
-| `maintenance_mode_phases = []` (operator asserts the migration is additive; also skips the maintenance page) | rolling |
-| migrate/restore **under** the maintenance page (both replicas serve the 503) | rolling |
-| migrate/restore with the maintenance page disabled | recreate |
+| migrate/restore under ANY `[switch].maintenance` value (`drain`/`migrate` cover it under the page, `never` asserts additive) | rolling |
+| `--no-rolling` | recreate |
 
 In every case rolling also needs the old web tier running to swap alongside; when nothing is serving, fmx falls back to the recreate swap even if `--rolling` was passed (with a warning).
 

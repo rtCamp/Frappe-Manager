@@ -4,15 +4,16 @@ Implements the decomposed image deploy (recreate-swap) that ``fmx restart
 --migrate`` cannot express in image mode:
 
     fetch -> pre-flight -> render image compose(new image) -> resolve migrate
-    -> maintenance(if migrate) -> drain(old) -> backup (at
-    the quiesced point) -> migrate(one-shot, new image) -> swap (rolling when
-    the overlap is safe, else recreate) -> finalize(resume + site DB ops +
-    maintenance off) -> record deployments
+    -> maintenance ('drain': before the drain gate; 'migrate': after it,
+    before backup, while the site still served the drain; 'never': no page
+    at all) -> drain(old) -> backup (at the quiesced point) -> migrate
+    (one-shot, new image) -> swap (rolling when the overlap is safe, else
+    recreate) -> finalize(resume + site DB ops + maintenance off) -> record
+    deployments
 
-Rolling scale-2 is the default web swap whenever the overlap is
-safe (no migrate, additive-asserted, or a maintenance window covering the
-migrate); recreate-swap remains for migrate deploys that disable the
-maintenance window. Supervisor stays.
+Rolling scale-2 is the default web swap whenever a schema step runs: `drain`
+and `migrate` both cover it under the maintenance page, `never` is the
+operator's own additive assertion. Supervisor stays.
 """
 
 import contextlib
@@ -25,7 +26,7 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from frappe_manager import COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
@@ -206,33 +207,21 @@ def _exec_error_text(exc: Exception) -> str:
     return text or str(exc)
 
 
-def rolling_eligible(
-    migrate: bool,
-    maintenance_mode: bool,
-    maintenance_mode_phases: list[str],
-    override: bool | None = None,
-) -> bool:
+def rolling_eligible(maintenance: str, override: bool | None = None) -> bool:
     """Decide whether a deploy may use the rolling web swap.
 
-    ``override`` is the CLI ``--rolling/--no-rolling`` flag (None = auto). In
-    auto mode a deploy is rolling-eligible whenever the replica overlap cannot
-    break old code that shares the DB:
-
-    * no migrate at all, or
-    * the operator asserted a backward-compatible (additive) migration by
-      clearing ``maintenance_mode_phases``, or
-    * the migrate runs under an active maintenance window -- both replicas
-      serve the maintenance 503 (``maintenance_mode`` lives in the shared
-      ``common_site_config.json``), so old code never executes real requests
-      against the migrated schema.
-
-    Only a migrate deploy with the maintenance window disabled must recreate.
+    ``override`` is the CLI ``--rolling/--no-rolling`` flag (None = auto). Auto mode is now
+    ALWAYS rolling-eligible: every ``[switch].maintenance`` value keeps a schema step's replica
+    overlap DB-compatible. ``drain`` and ``migrate`` both run the migrate and the swap under an
+    active maintenance window (both replicas serve the 503, so old code never executes a real
+    request against the migrated schema); ``never`` is the operator's own assertion that the
+    migration is additive, which is exactly what makes the overlap safe with no window at all.
+    The one case this used to force a recreate-swap for -- a migrate with the window disabled
+    while asserting nothing -- cannot be expressed by any of the three values any more, so
+    there is nothing left for auto mode to refuse. Only ``--no-rolling`` can still force one.
     """
-    if override is not None:
-        return override
-    if migrate is False or maintenance_mode_phases == []:
-        return True
-    return maintenance_mode
+    assert maintenance in ("drain", "migrate", "never"), maintenance
+    return override if override is not None else True
 
 
 def _apply_worker_pin(workers, ctx) -> list[str]:
@@ -2444,12 +2433,39 @@ class DeployOrchestrator:
             f"drained. That is what an interrupted removal leaves behind; finish it with: {repairs}",
         )
 
+
+    def _raise_maintenance_window(self) -> None:
+        """Turn Frappe's `maintenance_mode` on for THIS run and record that it did.
+
+        Shared by both placements the `drain`/`migrate` maintenance values use in
+        `_deploy_impl` -- before the drain gate for `drain`, after it for `migrate` -- so the
+        two call sites cannot drift on what "raising the page" actually does.
+        """
+        self.output.change_head("Enabling maintenance mode")
+        self._maintenance_touched_this_run = True
+        self.set_maintenance_mode(1)
+        self.output.print("Enabled maintenance mode")
+
+    def _report_maintenance_window(self, switch_maintenance: str, overridden: bool) -> None:
+        """Print the one line "The maintenance window gets one name and three settings" promises
+        before the pipeline's own steps start: silent for the default (`drain`, no `--maintenance`
+        flag this run), otherwise names the effective value and where it came from. `never` also
+        names what fmx cannot verify, since picking it is the operator's own assertion that the
+        migration is additive.
+        """
+        if switch_maintenance == "drain" and not overridden:
+            return
+        source = "this run only" if overridden else "from \\[switch].maintenance"
+        suffix = "; fmx cannot check that this migration only adds things" if switch_maintenance == "never" else ""
+        self.output.print(f"  Maintenance window: {switch_maintenance} ({source}){suffix}", emoji_code="")
+
     def deploy(
         self,
         new_image: str,
         nginx_image: str | None = None,
         rolling: bool | None = None,
         migrate_override: bool | None = None,
+        maintenance_override: Literal["drain", "migrate", "never"] | None = None,
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
@@ -2466,6 +2482,8 @@ class DeployOrchestrator:
         exactly like a migrate, and each one is confirmed before it runs unless ``restore_confirmed``
         (``--yes``). ``drain`` is the ``--drain/--no-drain`` override of ``[workers].drain`` for
         THIS run only (see ``_deploy_impl``'s drain-gate comment for what ``--no-drain`` does).
+        ``maintenance_override`` overrides ``[switch].maintenance`` for THIS run only
+        (``--maintenance drain|migrate|never``); ``None`` leaves the bench's own config in effect.
 
         Thin wrapper over ``_deploy_impl``: it captures the pre-deploy image and, whatever happens,
         fires ``after_switch`` exactly once with the classified ``DEPLOY_OUTCOME`` -- succeeded |
@@ -2486,6 +2504,7 @@ class DeployOrchestrator:
                 nginx_image=nginx_image,
                 rolling=rolling,
                 migrate_override=migrate_override,
+                maintenance_override=maintenance_override,
                 restore_db_dumps=restore_db_dumps,
                 prune_keep=prune_keep,
                 restore_confirmed=restore_confirmed,
@@ -2517,6 +2536,7 @@ class DeployOrchestrator:
         nginx_image: str | None = None,
         rolling: bool | None = None,
         migrate_override: bool | None = None,
+        maintenance_override: Literal["drain", "migrate", "never"] | None = None,
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
@@ -2606,12 +2626,15 @@ class DeployOrchestrator:
         # A DB restore changes schema/data under running code the same way a
         # migrate does: same maintenance window, same rolling-eligibility rules.
         schema_step = migrate or bool(restore_db_dumps)
-        # An EMPTY ``maintenance_mode_phases`` is the operator asserting the migration is
-        # backward-compatible, i.e. "no page" -- the same assertion that makes this deploy
-        # rolling-eligible below. Honour it here or the 503 goes up anyway.
-        maintenance = (
-            schema_step and self.switch_config.maintenance_mode and bool(self.switch_config.maintenance_mode_phases)
-        )
+        # The per-run --maintenance flag overrides [switch].maintenance for THIS run only, the
+        # same pattern as --migrate/--no-migrate and --drain/--no-drain.
+        switch_maintenance = self.switch_config.maintenance if maintenance_override is None else maintenance_override
+        # "never" is the operator asserting the migration is additive, i.e. "no page" -- the same
+        # assertion that makes this deploy rolling-eligible below. Honour it here or the 503 goes
+        # up anyway. The page matters only when there IS a schema step (migrate or --restore-db).
+        maintenance = schema_step and switch_maintenance != "never"
+        if schema_step:
+            self._report_maintenance_window(switch_maintenance, overridden=maintenance_override is not None)
         # Finishing a park with --no-migrate (or maintenance turned off) makes `maintenance`
         # False for THIS run, but the ORIGINAL park may have put the page up; clearing must
         # still happen at the end, or the park's 503 is orphaned with no record left to explain
@@ -2619,15 +2642,7 @@ class DeployOrchestrator:
         # own `set_maintenance_mode(1)` -- which sets this too -- is already covered by `maintenance`).
         park_maintenance = pre_ip is not None and pre_ip.maintenance_recorded
 
-        do_rolling = (
-            rolling_eligible(
-                schema_step,
-                self.switch_config.maintenance_mode,
-                self.switch_config.maintenance_mode_phases,
-                rolling,
-            )
-            and self._frappe_running()
-        )
+        do_rolling = rolling_eligible(switch_maintenance, rolling) and self._frappe_running()
         if (rolling or do_rolling) and not self._frappe_running():
             self.output.warning(
                 "Rolling swap requested but no running web to swap alongside; using recreate-swap.",
@@ -2644,11 +2659,12 @@ class DeployOrchestrator:
             if pinned:
                 self.output.print(f"Pinned workers ({', '.join(pinned)}) to {new_image}")
 
-            if maintenance and self._frappe_running():
-                self.output.change_head("Enabling maintenance mode")
-                self._maintenance_touched_this_run = True
-                self.set_maintenance_mode(1)
-                self.output.print("Enabled maintenance mode")
+            # 'drain' raises the page now, before the drain gate below; 'migrate' raises it AFTER
+            # that gate instead, while the site still serves the drain -- see "The maintenance
+            # window gets one name and three settings" (xdoc, What we will do). 'never' never
+            # reaches here: `maintenance` is already False for it.
+            if maintenance and self._frappe_running() and switch_maintenance != "migrate":
+                self._raise_maintenance_window()
 
             # Drain workers (old container); a gate like `fm restart`: proceeding past a
             # timed-out drain would take the backup while a still-busy worker keeps writing, so
@@ -2686,6 +2702,9 @@ class DeployOrchestrator:
                     "serving. Raise \\[workers].drain_timeout, re-run with --no-drain to interrupt them, or set "
                     "\\[workers].drain = false to deploy without waiting (in-flight jobs die when interrupted)."
                 )
+
+            if maintenance and self._frappe_running() and switch_maintenance == "migrate":
+                self._raise_maintenance_window()
 
             # Backup at the quiesced point: requests are already 503'd (when migrating) and
             # drained workers have finished writing, so the dump is the exact pre-migrate state --

@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from typer_examples import example
@@ -225,6 +225,12 @@ def _switch_result(bench: Bench) -> dict:
     benchname="mybench",
 )
 @example(
+    "Switch with a shorter maintenance window",
+    "{benchname} local/mybench:20260721-abc123 --maintenance migrate",
+    detail="Drains while the site still serves, then pages only right before the backup.",
+    benchname="mybench",
+)
+@example(
     "Roll back the last deploy",
     "{benchname} --previous",
     benchname="mybench",
@@ -292,6 +298,14 @@ def switch(
             show_default=True,
         ),
     ] = True,
+    maintenance: Annotated[
+        Literal["drain", "migrate", "never"] | None,
+        typer.Option(
+            "--maintenance",
+            help="Override \\[switch].maintenance for this run only. 'drain' pages before the drain and swap (today's order); 'migrate' drains while the site still serves, then pages before backup; 'never' never pages, asserting the migration is additive -- fmx cannot check that and says so.",
+            show_default=False,
+        ),
+    ] = None,
     allow_backward_migrate: Annotated[
         bool,
         typer.Option(
@@ -344,6 +358,8 @@ def switch(
     Switch a bench to an already-built image, or roll back.
 
     A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \\[switch] config key and can be turned off there.
+
+    The maintenance window has three shapes, set by \\[switch].maintenance or overridden for this run with --maintenance: 'drain' (default) pages before the drain and swap; 'migrate' drains while the site still serves, then pages before the backup; 'never' never pages, asserting the migration is additive, which fmx cannot check.
 
     Jobs are drained first: fmx waits for in-flight RQ jobs and lifts the suspend once the switch finishes. --no-drain suspends new jobs immediately instead and interrupts whatever is already running -- before migrate when this switch migrates (SIGUSR1, force-stop after \\[workers].kill_timeout), otherwise when the containers are replaced in the swap; \\[workers].drain = false keeps today's no-suspend-at-all behaviour.
     """
@@ -459,6 +475,7 @@ def switch(
         nginx_image=target_nginx_image,
         rolling=rolling,
         migrate_override=migrate,
+        maintenance_override=maintenance,
         restore_db_dumps=dumps,
         prune_keep=keep,
         restore_confirmed=yes,
