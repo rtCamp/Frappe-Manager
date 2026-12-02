@@ -89,3 +89,35 @@ def test_dry_run_changes_nothing(cli, tmp_path):
         assert result.exit_code == 0, result.output
         docker_cls.return_value.rm.assert_not_called()
         docker_cls.return_value.rmi.assert_not_called()
+
+
+def test_a_real_teardown_answers_with_what_went_and_what_failed(cli, tmp_path):
+    """The run that matters answered nothing at all: a caller that had just torn down its host
+    got an exit code and empty stdout. It is most urgent when something failed, so the document
+    is emitted on that path too, before the non-zero exit."""
+    plan = TeardownPlan(
+        benches=["erp"],
+        containers=["fm__erp__frappe", "fm__erp__nginx"],
+        networks=["fm__erp__site-network"],
+        volumes=["fm__erp__fm-sockets"],
+        paths=[PathEntry(tmp_path / "sites" / "erp", 2048)],
+        images=[],
+        trust=[],
+    )
+
+    with (
+        patch("frappe_manager.commands.self.uninstall.DockerClient") as docker_cls,
+        patch("frappe_manager.commands.self.uninstall.plan_teardown", return_value=plan),
+        patch("frappe_manager.commands.self.uninstall.CLI_DIR", tmp_path),
+    ):
+        docker_cls.return_value.server_running.return_value = True
+        # One container refuses, the rest go: the half that makes the payload worth having.
+        docker_cls.return_value.rm.side_effect = [None, RuntimeError("device busy")]
+        result = runner.invoke(cli, ["--json", "--yes", "--keep-backups"])
+
+    payload = _json_result(result.output)
+    assert payload["kind"] == "result"
+    assert payload["removed"]["containers"] == 1
+    assert payload["docker"] is True
+    assert any("device busy" in failure for failure in payload["failures"])
+    assert result.exit_code == 1, "a teardown that could not finish must still exit non-zero"

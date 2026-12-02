@@ -274,6 +274,9 @@ def uninstall(
             raise typer.Exit(1)
 
     failures: list[str] = []
+    # Counted here rather than at each block: every counter below lives inside its own `if`,
+    # so a result built from them would hit an unbound name on any host missing that scope.
+    removed_counts = {"containers": 0, "volumes": 0, "networks": 0, "images": 0, "trust_stores": 0, "bytes": 0}
 
     if docker is not None and plan.containers:
         removed_containers = 0
@@ -288,6 +291,7 @@ def uninstall(
         # What WENT, not what was planned: reporting len(plan.containers) told the operator eight
         # were removed while three of them sat in `failures` printed directly below.
         output.effect(f"Removed {removed_containers} container(s)")
+        removed_counts["containers"] = removed_containers
 
     # After the containers, never before: docker refuses to remove a volume or a network that is
     # still referenced, and `docker rm -v` above only took the anonymous ones.
@@ -301,6 +305,7 @@ def uninstall(
                 else:
                     failures.append(f"volume {name}: could not be removed")
         output.effect(f"Removed {removed_volumes} volume(s)")
+        removed_counts["volumes"] = removed_volumes
 
     if docker is not None and plan.networks:
         removed_networks = 0
@@ -312,6 +317,7 @@ def uninstall(
                 else:
                     failures.append(f"network {network}: could not be removed")
         output.effect(f"Removed {removed_networks} network(s)")
+        removed_counts["networks"] = removed_networks
 
     if plan.paths:
         freed = 0
@@ -328,6 +334,7 @@ def uninstall(
         # Summing only the entries that survived _remove_path: plan.total_size counted the
         # root-owned mariadb directory -- the documented failure -- as space reclaimed.
         output.effect(f"Removed {format_size(freed)} of files")
+        removed_counts["bytes"] = freed
 
     # CLI_DIR itself only goes when nothing was asked to be kept inside it; --only and
     # --keep-backups both leave a populated tree that must survive.
@@ -345,12 +352,28 @@ def uninstall(
                 except Exception as e:
                     failures.append(f"image {image}: {e}")
         output.effect(f"Removed {removed_images} image(s)")
+        removed_counts["images"] = removed_images
 
     if plan.trust:
         removed, trust_failures = TrustStoreManager(output).uninstall()
         failures += trust_failures
         if removed:
             output.effect(f"Removed fmx's dev CA from {len(removed)} trust store(s)")
+            removed_counts["trust_stores"] = len(removed)
+
+    if output.wants_structured_data:
+        # Emitted before the refusal below and on both paths: a caller that just tore down its
+        # host needs to know what went and what stayed, and that is most urgent when something
+        # failed. `docker: false` is not "nothing to remove" -- it means the daemon was
+        # unreachable and every container, volume, network and image was skipped wholesale.
+        output.print_data(
+            {
+                "kind": "result",
+                "removed": removed_counts,
+                "docker": docker is not None,
+                "failures": failures,
+            }
+        )
 
     if failures:
         for failure in failures:
