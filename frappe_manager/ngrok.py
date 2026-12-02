@@ -11,7 +11,7 @@ from frappe_manager.output_manager import get_global_output_handler, set_global_
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 
 
-def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
+def create_tunnel(site_name: str, auth_token: str, port: int = 80, domain: str | None = None) -> None:
     """
     Create an ngrok HTTP tunnel for the specified site name and keep it running.
 
@@ -19,6 +19,8 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
         site_name: The site name to use for host header
         auth_token: Ngrok authentication token
         port: The local port to tunnel to (default: 80)
+        domain: Fixed ngrok domain to use (e.g. your free dev domain or a reserved/custom domain).
+            When not set, ngrok assigns an address.
     """
     try:
         output = get_global_output_handler()
@@ -30,16 +32,26 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
         try:
             ngrok.set_auth_token(auth_token)
 
+            forward_options = {}
+            if domain:
+                forward_options["domain"] = domain
+
             listener = ngrok.forward(
                 port=port,
                 authtoken=auth_token,
                 request_header_add=[f"Host: {site_name}"],
                 opts={"addr": str(port), "host_header": site_name},
+                **forward_options,
             )
 
             tunnel_url = listener.url()
         except Exception as e:
             print(f"Error creating tunnel: {e}")
+            if domain:
+                print(
+                    f"Check that '{domain}' belongs to the ngrok account of this auth token "
+                    "and is not already in use by another ngrok session."
+                )
             return
 
     print(f"Ingress established at: {tunnel_url}")

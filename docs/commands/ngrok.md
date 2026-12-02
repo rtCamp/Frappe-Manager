@@ -17,6 +17,7 @@ $ fm ngrok BENCHNAME [OPTIONS]
 **Options**:
 
 * `-t, --auth-token`: Ngrok authentication token
+* `-d, --domain`: Fixed ngrok domain to use instead of a random address. Must belong to the ngrok account of the auth token.
 * `--save-token/--no-save-token`: Save or don't save the ngrok auth token to config for future use
 
 
@@ -38,3 +39,10 @@ Uses an auth token stored in FM configuration to create the tunnel without passi
 fm ngrok mybench
 ```
 
+### Use a fixed ngrok domain
+
+Starts the tunnel on a fixed domain (your free ngrok dev domain or a reserved/custom domain on the same account as the auth token), so the public address stays the same across restarts.
+
+```bash
+fm ngrok mybench --domain my-name.ngrok-free.app
+```
