@@ -77,6 +77,8 @@ fmx create          # exit 2, caught by the parser
 fmx info            # exit 2, caught by fmx
 ```
 
+**Exit 130 means interrupted, on a command that runs until you stop it.** `fmx ngrok` is the one today: a tunnel is asked to run until stopped, so a Ctrl-C is it finishing rather than failing, and a caller that reads 130 as an unknown failure retries a run that was healthy. Everywhere else an interrupt is a failure and exits 1, which is the same answer as "fmx tried and could not" — a caller cannot currently tell a cancelled deploy from one that broke. Where an interrupt leaves a bench half-changed, the command says so and names what clears it.
+
 **`--events` is the stream; a command's `--json` is the result.** They answer different questions and are deliberately not the same flag. `fmx --events json` describes what fmx did, as it happens: one JSON line per event, ending in a terminal exit event, useful for a CI log or a progress UI. A command's own `--json`, such as `fmx list --json`, returns the answer: one document on clean stdout, ready for `jq`. `--events` comes before the subcommand because it changes how everything is rendered; `--json` comes after it, because it belongs to that command. Docker Compose splits the same way, with `--progress json` against `ps --format json`.
 
 A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect.

@@ -89,11 +89,11 @@ class TestTheIndex:
             assert shape in concepts["addresses"]
         assert "APP:REF..." in concepts["addresses"]
         assert "DOMAIN..." in concepts["addresses"]
-        assert concepts["exit_codes"] == {
-            "0": "done",
-            "1": "fmx tried and could not",
-            "2": "the command line was wrong",
-        }
+        # The CODES, not their wording: a reader branches on the number, and pinning the sentence
+        # makes every rephrasing a test failure. 130 belongs here because an agent that reads it
+        # as an unknown failure retries a `fmx ngrok` that ended exactly as asked.
+        assert set(concepts["exit_codes"]) == {"0", "1", "2", "130"}
+        assert "ngrok" in concepts["exit_codes"]["130"]
 
     def test_the_summary_comes_from_the_commands_own_docstring(self):
         """A caller pays for the index by the token; the rest is in the entry."""
