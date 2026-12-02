@@ -11,6 +11,7 @@ from typer_examples import example
 from frappe_manager import CLI_DIR
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerClient
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 from frappe_manager.utils.prune import format_size
@@ -361,25 +362,28 @@ def uninstall(
             output.effect(f"Removed fmx's dev CA from {len(removed)} trust store(s)")
             removed_counts["trust_stores"] = len(removed)
 
-    if output.wants_structured_data:
-        # Emitted before the refusal below and on both paths: a caller that just tore down its
-        # host needs to know what went and what stayed, and that is most urgent when something
-        # failed. `docker: false` is not "nothing to remove" -- it means the daemon was
-        # unreachable and every container, volume, network and image was skipped wholesale.
-        output.print_data(
-            {
-                "kind": "result",
-                "removed": removed_counts,
-                "docker": docker is not None,
-                "failures": failures,
-            }
-        )
+    teardown = {
+        "removed": removed_counts,
+        # Not "nothing to remove": a false flag means the daemon was unreachable and every
+        # container, volume, network and image was skipped wholesale rather than removed.
+        "docker": docker is not None,
+    }
 
     if failures:
         for failure in failures:
             output.display_error(failure)
-        output.display_error("Some things could not be removed; they are listed above.")
-        raise typer.Exit(1)
+        # The SAME facts, on the error envelope rather than a success one. Emitting them through
+        # `print_data` here reported `ok: true` beside exit 1, and -- because a command that has
+        # already answered is never answered twice -- it also suppressed the failure envelope, so
+        # a caller branching on `ok` read a half-finished teardown as a success.
+        raise FrappeManagerException(
+            "Some things could not be removed.",
+            suggestions=[*failures, "Re-run once whatever holds them is stopped."],
+            details={**teardown, "failures": failures},
+        )
+
+    if output.wants_structured_data:
+        output.print_data({"kind": "result", **teardown, "failures": []})
 
     if scopes == set(Scope):
         if docker is None:

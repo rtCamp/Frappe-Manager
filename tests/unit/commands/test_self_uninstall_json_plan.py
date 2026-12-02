@@ -91,13 +91,10 @@ def test_dry_run_changes_nothing(cli, tmp_path):
         docker_cls.return_value.rmi.assert_not_called()
 
 
-def test_a_real_teardown_answers_with_what_went_and_what_failed(cli, tmp_path):
-    """The run that matters answered nothing at all: a caller that had just torn down its host
-    got an exit code and empty stdout. It is most urgent when something failed, so the document
-    is emitted on that path too, before the non-zero exit."""
-    plan = TeardownPlan(
+def _teardown(tmp_path, containers):
+    return TeardownPlan(
         benches=["erp"],
-        containers=["fm__erp__frappe", "fm__erp__nginx"],
+        containers=containers,
         networks=["fm__erp__site-network"],
         volumes=["fm__erp__fm-sockets"],
         paths=[PathEntry(tmp_path / "sites" / "erp", 2048)],
@@ -105,19 +102,42 @@ def test_a_real_teardown_answers_with_what_went_and_what_failed(cli, tmp_path):
         trust=[],
     )
 
+
+def _run(cli, tmp_path, plan, *, rm_side_effect=None):
     with (
         patch("frappe_manager.commands.self.uninstall.DockerClient") as docker_cls,
         patch("frappe_manager.commands.self.uninstall.plan_teardown", return_value=plan),
         patch("frappe_manager.commands.self.uninstall.CLI_DIR", tmp_path),
     ):
         docker_cls.return_value.server_running.return_value = True
-        # One container refuses, the rest go: the half that makes the payload worth having.
-        docker_cls.return_value.rm.side_effect = [None, RuntimeError("device busy")]
-        result = runner.invoke(cli, ["--json", "--yes", "--keep-backups"])
+        if rm_side_effect is not None:
+            docker_cls.return_value.rm.side_effect = rm_side_effect
+        return runner.invoke(cli, ["--json", "--yes", "--keep-backups"])
 
+
+def test_a_real_teardown_answers_with_what_went(cli, tmp_path):
+    """The run that matters answered nothing at all: a caller that had just torn down its host
+    got an exit code and empty stdout."""
+    result = _run(cli, tmp_path, _teardown(tmp_path, ["fm__erp__frappe", "fm__erp__nginx"]))
+
+    assert result.exit_code == 0, result.output
     payload = _json_result(result.output)
     assert payload["kind"] == "result"
-    assert payload["removed"]["containers"] == 1
+    assert payload["removed"]["containers"] == 2
     assert payload["docker"] is True
-    assert any("device busy" in failure for failure in payload["failures"])
-    assert result.exit_code == 1, "a teardown that could not finish must still exit non-zero"
+    assert payload["failures"] == []
+
+
+def test_a_teardown_that_could_not_finish_is_not_reported_as_a_success(cli, tmp_path):
+    """The facts ride the ERROR envelope. Printing them as a result said `ok: true` beside exit
+    1 and, because a command that already answered is never answered twice, it also suppressed
+    the failure envelope -- so a caller branching on `ok` read a half-finished teardown as done."""
+    result = _run(
+        cli,
+        tmp_path,
+        _teardown(tmp_path, ["fm__erp__frappe", "fm__erp__nginx"]),
+        rm_side_effect=[None, RuntimeError("device busy")],
+    )
+
+    assert result.exit_code == 1, "a teardown that could not finish must exit non-zero"
+    assert any("device busy" in line for line in result.output.splitlines())
