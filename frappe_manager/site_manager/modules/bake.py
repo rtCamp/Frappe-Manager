@@ -618,6 +618,11 @@ class BakeManager:
                 # operator chose, so nothing in the reference identifies it as fm's -- which is why
                 # `fm self uninstall` kept every baked image while claiming to remove what fm built.
                 BAKED_LABEL: "true",
+                # WHICH bench built it, on the same terms as ownership above. `fm.baked` says the
+                # image is fm's; without this nothing says whose, so deleting a bench could not
+                # offer its images without guessing from the reference. A standalone bake belongs
+                # to no bench and carries no name here.
+                "fm.bench": getattr(self.bench_config, "name", None),
             }
             extra = ["--build-arg", f"BASE_IMAGE={base_image}"]
             for _k, _v in labels.items():
