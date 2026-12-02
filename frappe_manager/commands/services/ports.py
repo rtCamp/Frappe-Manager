@@ -5,6 +5,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler
 
@@ -13,6 +14,12 @@ def _validate_port(output, flag: str, value: int) -> None:
     if not 1 <= value <= 65535:
         output.display_error(f"{flag} {value} is not a port (1-65535)")
         raise typer.Exit(code=2)
+
+
+def _ports_result(*, applied: bool, http: int, https: int, bind: str | None) -> dict:
+    """`applied` is read off which branch actually recreated the proxy, never re-derived from
+    whether a container exists: the same flag the command used to decide what to do."""
+    return {"applied": applied, "http": http, "https": https, "bind": bind}
 
 
 @example(
@@ -51,6 +58,8 @@ def ports(
         bool,
         typer.Option("--yes", "-y", help="Apply to a running stack without asking; the proxy is recreated."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Publish the global proxy on different host ports, so fmx can share a machine with another web server.
@@ -62,6 +71,9 @@ def ports(
     Let's Encrypt HTTP-01 needs port 80 reachable at the public name, so moving off 80 means using --challenge dns01, --dev or --custom for certificates fmx issues.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     _validate_port(output, "--http", http)
     _validate_port(output, "--https", https)
@@ -91,11 +103,15 @@ def ports(
         _record_ports()
         output.effect(f"Recorded: proxy publishes on {target}")
         output.print("No global services yet; the next command creates them on these ports.")
+        if output.wants_structured_data:
+            output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
         return
 
     if not services.apply_proxy_ports(http=http, https=https, bind=bind):
         _record_ports()
         output.print(f"Already published on {target}; nothing to apply.")
+        if output.wants_structured_data:
+            output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
         return
 
     if not yes:
@@ -114,6 +130,8 @@ def ports(
             output.effect(
                 f"Saved {target}; run 'fmx services restart nginx-proxy --recreate' to apply it.", emoji_code=""
             )
+            if output.wants_structured_data:
+                output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
             return
 
     _record_ports()
@@ -122,6 +140,9 @@ def ports(
     # Recreate, not restart: a published port is fixed when the container is created.
     services.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True, stream=False)
     output.effect(f"Proxy recreated on {target}")
+
+    if output.wants_structured_data:
+        output.print_data(_ports_result(applied=True, http=http, https=https, bind=bind))
 
     if http != 80:
         output.print(

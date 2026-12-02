@@ -5,19 +5,25 @@ from typer_examples import example
 
 from frappe_manager import TelemetryProviderEnum
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchNameArgument
+from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.process_lock import bench_lock
 
-from ._helpers import apply_newrelic, describe_newrelic, require_license_key
+from ._helpers import apply_newrelic, describe_newrelic, require_license_key, telemetry_result
 
 
 @example(
     "Start reporting to NewRelic",
     "{benchname} newrelic --license-key YOUR_INGEST_KEY",
     detail="Recreates the frappe container so the web process starts under the agent.",
+    benchname="mybench",
+)
+@example(
+    "Check whether it actually reports anything, as data",
+    "{benchname} newrelic --json",
+    detail="enabled, app_name (when fm can read newrelic.ini) and whether a license_key is recorded -- never its value.",
     benchname="mybench",
 )
 @example(
@@ -64,6 +70,8 @@ def enable(
             show_default=False,
         ),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Turn on APM reporting for a bench.
@@ -75,6 +83,9 @@ def enable(
 
     services_manager = ctx.obj["services"]
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     check_bench_migration_required(benchname)
 
     bench = Bench.get_object(benchname, services_manager, output_handler=output)
@@ -91,10 +102,16 @@ def enable(
     if enabled and not license_key and not force_config:
         # An already-enabled bench is this command's goal state already reached, so it stops
         # instead of recreating the container for nothing. `fm update --newrelic` had no such
-        # check and force-recreated the web container on every repeat invocation.
+        # check and force-recreated the web container on every repeat invocation. Answers too:
+        # empty stdout on a --json run cannot be told apart from a command that printed nothing.
+        if output.wants_structured_data:
+            output.print_data(telemetry_result(bench))
         return
 
     with spinner(output, f"Enabling {provider.value}"):
         apply_newrelic(bench, output, enabled=True, license_key=license_key, force_config=force_config)
 
     output.effect(f"Enabled {provider.value} on {bench.name}")
+
+    if output.wants_structured_data:
+        output.print_data(telemetry_result(bench))

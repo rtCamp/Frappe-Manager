@@ -439,6 +439,73 @@ class TestStatus:
         assert card.facts["admin tools"] == "disabled"
 
 
+class TestEnableJson:
+    def test_enabled_lists_the_compose_files_own_services(self, world):
+        """`enabled` is read off the compose file rather than hardcoded, so it tracks what this
+        bench's admin-tools compose actually defines."""
+        world.bench.admin_tools.compose_file_manager.get_services_list.return_value = ["mailpit", "adminer"]
+        world.bench.has_certificate.return_value = False
+        with patch("frappe_manager.commands.tools._helpers.host_proxy_state", return_value=(False, 80, 443)):
+            world.run_enable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload["bench"] == BENCH
+        assert payload["enabled"] == ["mailpit", "adminer"]
+
+    def test_the_url_names_the_same_site_status_reports_as_routed(self, world):
+        """`tools enable`'s URL must point at a site `tools status` itself marks routed, not a
+        domain the two commands could independently disagree about."""
+        world.bench.has_certificate.return_value = False
+        world.bench.bench_config.primary_site_or_none.return_value = BENCH
+        world.bench.bench_config.serves_admin_tools.return_value = True
+        with patch("frappe_manager.commands.tools._helpers.host_proxy_state", return_value=(False, 80, 443)):
+            world.run_enable(json_result=True)
+        enable_payload = world.output.print_data.call_args.args[0]
+
+        world.output.print_data.reset_mock()
+        status(world._ctx(None), benchname=BENCH, json_result=True)
+        status_payload = world.output.print_data.call_args.args[0]
+
+        routed_site = next(site for site, routed in status_payload["sites"].items() if routed)
+        assert enable_payload["urls"] == {
+            "adminer": f"http://{routed_site}/adminer",
+            "mailpit": f"http://{routed_site}/mailpit",
+        }
+
+    def test_no_recorded_site_omits_urls_rather_than_guessing_the_bench_name(self, world):
+        """No site means no hostname nginx actually routes the tools to; guessing the bench name
+        repeats the bug `fm info` already hit -- a URL that resolves nowhere."""
+        world.config.site_names = []
+        world.config.sites = {}
+
+        world.run_enable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert "urls" not in payload
+
+
+class TestDisableJson:
+    def test_disabled_lists_services_and_omits_containers_removed(self, world):
+        """`disable()` calls `compose stop`, never `compose down`, so the containers are left on
+        disk -- a `containers_removed` field would resolve that the wrong way, so it is absent."""
+        world.bench.admin_tools.compose_file_manager.get_services_list.return_value = ["mailpit", "adminer"]
+
+        world.run_disable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload == {"bench": BENCH, "disabled": ["mailpit", "adminer"]}
+
+    def test_already_disabled_answers_instead_of_empty_stdout(self, world):
+        """Empty stdout on a --json run cannot be told apart from a command that printed nothing,
+        so the already-reached goal state must answer too."""
+        world.config.admin_tools = False
+
+        world.run_disable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload == {"bench": BENCH, "disabled": []}
+
+
 def test_group_app_is_invokable_standalone_via_cli_runner():
     runner = CliRunner()
     result = runner.invoke(tools_app, [])

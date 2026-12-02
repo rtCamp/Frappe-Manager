@@ -37,6 +37,8 @@ $ fmx telemetry enable BENCH PROVIDER [OPTIONS]
 
 * `--license-key TEXT`: Ingest license key for the provider. Required the first time; reused from bench_config.toml afterwards.
 * `--force-config`: Overwrite the provider's on-disk agent config with fmx's generated one, discarding local edits.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -46,6 +48,14 @@ Recreates the frappe container so the web process starts under the agent.
 
 ```bash
 fmx telemetry enable mybench newrelic --license-key YOUR_INGEST_KEY
+```
+
+#### Check whether it actually reports anything, as data
+
+enabled, app_name (when fm can read newrelic.ini) and whether a license_key is recorded -- never its value.
+
+```bash
+fmx telemetry enable mybench newrelic --json
 ```
 
 #### Re-enable after a disable, reusing the stored key
@@ -77,13 +87,18 @@ The web process is recreated without the agent, and the provider's license key i
 **Usage**:
 
 ```console
-$ fmx telemetry disable BENCH PROVIDER
+$ fmx telemetry disable BENCH PROVIDER [OPTIONS]
 ```
 
 **Arguments**:
 
 * `BENCH`: Bench to act on. Omit to pick from the benches you have.
 * `PROVIDER`: APM backend to disable.
+
+**Options**:
+
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -93,6 +108,14 @@ The stored license key and your config/newrelic.ini are kept, so enabling again 
 
 ```bash
 fmx telemetry disable mybench newrelic
+```
+
+#### Check whether it actually stopped reporting, as data
+
+enabled comes back false; the recorded license_key and app_name are untouched, so re-enabling needs no arguments.
+
+```bash
+fmx telemetry disable mybench newrelic --json
 ```
 
 #### Does not touch any other bench

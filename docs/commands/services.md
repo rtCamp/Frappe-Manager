@@ -267,6 +267,8 @@ $ fmx services ports [OPTIONS]
 * `--https INTEGER`: Host port published to the proxy's :443.
 * `--bind TEXT`: Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.
 * `-y, --yes`: Apply to a running stack without asking; the proxy is recreated.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -406,6 +408,8 @@ $ fmx services trusted-proxies set [OPTIONS]
 * `--trust TEXT`: CIDR range or single IP of a proxy in front of fmx (repeatable).
 * `--local`: Trust a reverse proxy running on this machine.  [default: false]
 * `--client-ip-header TEXT`: Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 
@@ -433,6 +437,14 @@ Resolves the address a same-machine connection actually reaches fmx from; it is 
 fmx services trusted-proxies set --local
 ```
 
+##### Check the CIDR fmx actually resolved and wrote, as data
+
+Prose only logs a range count; `--local` resolves a gateway address that differs on every host, and `trusted_ranges` is the only place that CIDR comes back.
+
+```bash
+fmx services trusted-proxies set --local --json
+```
+
 ### `fmx services trusted-proxies clear`
 
 Trust nothing in front of fmx.
@@ -442,8 +454,13 @@ Use this whenever a front is removed: leaving its range trusted lets anyone reac
 **Usage**:
 
 ```console
-$ fmx services trusted-proxies clear
+$ fmx services trusted-proxies clear [OPTIONS]
 ```
+
+**Options**:
+
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 
