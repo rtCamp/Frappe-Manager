@@ -33,7 +33,7 @@ Three ways out:
 
 - **Finish it.** `fmx switch mybench <image>` with the same image continues the stuck switch; add `--restore-db` to import the park's own pre-migrate dumps before re-running. Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever `[deployments.in_progress]` recorded was there before the original switch: a `maintenance_mode`/`pause_scheduler` you had set yourself before switching is left as you set it.
 - **Go back.** `fmx switch mybench --previous --restore-db` returns to the image the switch started from and restores that switch's own dumps.
-- **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page it raised and resumes the jobs it suspended, leaving the new image live as is; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`.
+- **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page it raised and resumes the jobs it suspended, leaving the new image live as is; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start mybench` first.
 
 While parked, a switch to a different image refuses, and `--previous` without `--restore-db` refuses too (old code must not run against a schema it may not match). `fmx info mybench` shows `parked` on the headline plus an **unfinished switch** section with the target image, phase and backup location.
 

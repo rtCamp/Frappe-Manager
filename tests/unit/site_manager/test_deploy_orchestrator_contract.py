@@ -478,6 +478,26 @@ class TestDrainWorkers:
         assert "timed out" not in str(exc.value)
         assert "fmx self update-images" not in str(exc.value), "not the missing-fmx remedy"
 
+    def test_a_caller_can_name_its_own_escape_instead_of_no_drain(self, tmp_path):
+        """`fmx switch` has no `--no-drain` flag, so it passes its own escape text rather than
+        the `--no-drain` default every other caller (restart/stop/update/apps add/jobs pause)
+        keeps."""
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(
+            side_effect=docker_error(
+                "Error: Failed to connect to Redis: Error 111 connecting to r.example:6379.",
+                exit_code=3,
+            )
+        )
+
+        with pytest.raises(DrainQueueUnreachable) as exc:
+            orch.drain_workers(
+                escape="set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+            )
+
+        assert "--no-drain" not in str(exc.value)
+        assert "\\[workers].drain = false" in str(exc.value)
+
     def test_resume_is_a_noop_when_drain_is_disabled(self, tmp_path):
         orch = self._drainable(tmp_path, drain=False)
         orch.resume_workers()
@@ -899,6 +919,18 @@ class TestDrainAbortGate:
             r.orch.deploy(NEW_TAG)
         r.orch._restore_compose.assert_called_once_with({"snap": b"x"})
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
+
+    def test_switch_names_bench_config_as_its_own_drain_escape(self, rig):
+        """Unlike restart/stop/update, `fmx switch` has no `--no-drain` flag -- it must pass
+        `[workers].drain = false` as the escape so a `DrainQueueUnreachable` raised mid-switch
+        never tells the operator to re-run with a flag `switch` does not accept."""
+        r = rig()
+        r.orch.deploy(NEW_TAG)
+        _, kwargs = r.orch.drain_workers.call_args
+        assert kwargs["escape"] == (
+            "set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+        )
+        assert "--no-drain" not in kwargs["escape"]
 
 
 # ================================================ deploy: pre-swap abort path

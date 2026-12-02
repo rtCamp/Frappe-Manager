@@ -21,6 +21,8 @@ This page covers the image lifecycle: **bake** an image, **deploy** it, **roll b
 
     A bake produces a **pair**: the app image (`local/mybench:<timestamp>-<git sha>` by default, holding code, venv and assets) and its nginx counterpart `local/mybench-nginx:<same tag>`, the same tag with `-nginx` added to the repo, carrying the built bundles the bench's nginx serves. Only the app image needs naming on the command line; fmx derives the second name and stamps the pairing as an `fm.nginx.image` label on the app image, so the two travel, deploy and prune together.
 
+    If the nginx build (or its push) fails after the app image already built, the pair is half: the app image carries a label naming a companion that was never built. `fmx switch` catches this at fetch time, before anything on the bench changes, by failing to find or pull the companion the label names; re-run the same bake to rebuild both halves under the same ref, or switch with `--nginx-image` naming one that does exist.
+
 2. **Switch onto it.** The deploy pipeline migrates your existing site onto the image, and site data and the database carry over:
 
     ```bash
@@ -82,7 +84,8 @@ flowchart TD
     M -->|false / --no-migrate| DRAIN
     MAINT --> DRAIN[drain RQ workers]
     DRAIN --> BK[DB dump per backup_db\npath recorded in history]
-    BK -->|migrate on| MIG[bench migrate\none-shot new-image container]
+    BK -->|migrate on| APPSTXT[refresh apps.txt from the new image]
+    APPSTXT --> MIG[bench migrate\none-shot new-image container]
     BK -->|migrate off| SWAP
     MIG -->|ok| SWAP{swap}
     MIG -->|fail| PARKED[bench PARKED: maintenance stays on,\nworkers stay suspended, switch\nrecorded in deployments.in_progress]
@@ -99,9 +102,10 @@ flowchart TD
 Key properties:
 
 - **Aborts are safe before any site migrates.** Any failure before a site's schema has moved, including one *in* the swap (the swap paths restore their own compose), restores the compose snapshot, clears the maintenance page it raised, and resumes the RQ workers it suspended: a `maintenance_mode`/`pause_scheduler` you set yourself before the switch, or an `fmx jobs pause` hold, is left exactly as you set it. The old stack never stopped serving, a later plain `compose up` can't jump images, and the bench is never left silently processing no background jobs.
+- **A stopped bench refuses to migrate.** `fmx switch` checks before touching anything: a bench that is not running and a run that would migrate are refused outright, naming `fmx start BENCH` as the fix, since a schema step needs the bench it's changing to be serving.
 - **A failed migrate parks the bench.** Once any site's `bench migrate` has started, a failure or a Ctrl-C leaves the bench **parked**: the maintenance page stays up, RQ workers stay suspended (jobs wait in redis), and `[deployments.in_progress]` records the target image, the image the switch started from, the phase, and each site's migrate status. Three ways out: re-run the same switch (`fmx switch mybench <image>`), go back (`fmx switch mybench --previous --restore-db`), or accept it (`fmx switch mybench --dismiss`). The one exception is `[switch].rollback_db` restoring every touched site's dump: that still unwinds and clears the park like a pre-migrate abort.
 - **The DB dump is exact.** It's taken after the workers have drained, and, when a schema step put it up, with requests already on the maintenance page, so restoring it loses nothing that happened before the migrate.
-- **Drain and dump aren't migrate-only.** By default workers are drained and the DB dump is taken on every deploy, even with `--no-migrate`. If in-flight jobs don't finish within `[workers].drain_timeout`, the deploy aborts before backup, migrate and swap (workers resumed, old stack still serving), so the dump is never taken while a worker is mid-write. Raise the timeout, or set `[workers].drain = false` to deploy without waiting at all, accepting that in-flight jobs die when the worker containers are replaced. The drain is tuned in the [`[workers]` table](../reference/configuration.md#workers), and `backup_db` (including its `"auto"` mode) in the [`[switch]` table](../reference/configuration.md#deploy-tables).
+- **Drain and dump aren't migrate-only.** By default workers are drained and the DB dump is taken on every deploy, even with `--no-migrate`. If in-flight jobs don't finish within `[workers].drain_timeout`, the deploy aborts before backup, migrate and swap (workers resumed, old stack still serving), so the dump is never taken while a worker is mid-write. Raise the timeout, or set `[workers].drain = false` to deploy without waiting at all, accepting that in-flight jobs die when the worker containers are replaced. The drain is tuned in the [`[workers]` table](../reference/configuration.md#workers), and `backup_db` (including its `"auto"` mode) in the [`[switch]` table](../reference/configuration.md#deploy-tables). An image too old to carry fmx's own drain logic cannot be drained at all; unlike `restart`/`stop`/`update`, which warn and continue undrained, a switch aborts here too, before backup or migrate, since nothing would be keeping jobs off a schema about to change.
 - **The maintenance page is instant and verified.** Raising or clearing it reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache, then polls the site until it answers 503 (the maintenance response, regardless of the page's language or wording) or, once cleared, a normal response, before the step returns; a site that never confirms aborts the switch before anything schema-level runs. On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down. A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
 - **Auto-rollback starts workers only once the rolled-back image is healthy.** When the health gate fails a deploy that never migrated, fm re-pins the previous image and waits for ITS OWN health check before resuming workers. If that check also fails, the bench is left with maintenance ON and the worker containers DOWN, job processing stays suspended rather than running against containers nobody has confirmed are serving, with the error naming `fmx logs` to check them and the `set-config` command that clears maintenance once they look healthy.
 - **A halt with nothing to roll back to says only what actually happened.** When rollback is unavailable (`[switch].rollback_image = false`) or there's no previous image, a failed health gate on a deploy that never migrated halts outright instead of attempting a rollback: the error names `fmx logs` to check the new containers, `fmx jobs resume BENCH` if background jobs are still suspended (nothing on this path resumes them), and, when a previous image exists, the manual command to switch back to it by hand. It claims maintenance is ON only when this run actually raised it: a `--no-migrate` run halts with the site merely unreachable, not serving a maintenance page it never put up.
@@ -154,7 +158,7 @@ In every case rolling also needs the old web tier running to swap alongside; whe
 
 Honest caveat: rolling minimises downtime, it doesn't close it. A request can still land on an address the swap just removed, before the shared proxy's own config reload catches up: about one request per swap under continuous load. Nor is it zero-**skew**: during the overlap a request may see old assets with new code, or vice versa. Eligibility guarantees both versions are DB-compatible, so the skew can't 500. For zero request loss, use `--no-rolling` with a maintenance window.
 
-The same engine powers `fmx restart --rolling`: a minimal-downtime web-tier recreate on the *current* image (fresh containers, no release change), with the same request-drop caveat above. It needs an image bench; on a mount bench, web restarts already go through supervisor, which is faster.
+The same engine powers `fmx restart --rolling`: a minimal-downtime web-tier recreate on the *current* image (fresh containers, no release change), with the same request-drop caveat above. It needs an image bench; on a mount bench, web restarts already go through supervisor, which is faster. It also refuses when the compose file is pinned to a different image than the one recorded in `[deployments].current`, since that means a deploy or switch was left mid-flight: finish it with `fmx switch`, or force past it with `fmx restart --recreate`.
 
 ## Switch hooks
 
@@ -166,8 +170,8 @@ There are two kinds. **Phase hooks** bracket a step and run only if that step ru
 |---|---|---|
 | `before_migrate` | before `bench migrate`; a non-zero exit **aborts the deploy** before any change | none |
 | `after_migrate` | after `bench migrate`, on success **and** failure | `MIGRATE_STATUS` (`migrated`/`failed`), `MIGRATE_LOG_FILE`(`_HOST`) |
-| `before_restart` | before the container swap | none |
-| `after_restart` | after the swap, during finalize | none |
+| `before_restart` | before the container swap; a non-zero exit **aborts the deploy** (parks it if a site has already migrated) | none |
+| `after_restart` | after the swap, during finalize; a non-zero exit still lets the deploy **commit** (`DEPLOY_OUTCOME=succeeded`, recorded with `hook_failed`), but the `switch` command itself exits 1 | none |
 
 **The terminal hook** `after_switch` fires **once at the very end, always** (on success and on every failure), carrying how the deploy ended in `DEPLOY_OUTCOME`:
 
@@ -178,7 +182,7 @@ There are two kinds. **Phase hooks** bracket a step and run only if that step ru
 | `halted` | the bench parked: any failure or Ctrl-C after a site started migrating, with the new web tier kept if the swap had happened, maintenance on and jobs waiting in redis (see [If a switch is parked](rollback.md#if-a-switch-is-parked)); or, on a deploy that did not migrate, a health gate that failed with nothing to roll back to, claiming maintenance ON only if this run actually raised it | `FAILED_IMAGE` |
 | `aborted` | failed before anything changed; the old stack never stopped serving | `FAILED_IMAGE` |
 
-Every hook also gets `SITE_NAME`, `BENCH_PATH` and `DEPLOY_IMAGE` (the image being deployed). Only `before_migrate` is a gate; the rest are best-effort at the tail, so a broken `after_migrate`/`after_switch` is warned and the deploy's own result stands.
+Every hook also gets `SITE_NAME`, `BENCH_PATH` and `DEPLOY_IMAGE` (the image being deployed). `before_migrate` and `before_restart` are gates: a non-zero exit stops the deploy, parking it if a site has already migrated. `after_migrate`, `after_restart` and `after_switch` run at the tail and never block the deploy's own result, but a failing `after_restart` still makes the `switch` command exit 1 and is recorded as `hook_failed`, where a broken `after_migrate`/`after_switch` is simply warned.
 
 The mental model: `before_/after_migrate` and `before_/after_restart` bracket the two things that can go wrong, the **schema change** and the **code swap**, and `after_switch` fires last, telling you the **outcome**.
 
@@ -215,6 +219,12 @@ Nothing a running or rollback-reachable release needs can be pruned.
 ## Go deeper
 
 <div class="grid cards" markdown>
+
+-   :lucide-list-checks:{ .lg .middle } &nbsp; **[The bake and deploy cycle](cycle.md)**
+
+    ---
+
+    One screen: both flowcharts, and every way a bake or a switch can end.
 
 -   :lucide-undo-2:{ .lg .middle } &nbsp; **[Rollback](rollback.md)**
 

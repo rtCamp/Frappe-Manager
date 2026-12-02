@@ -1659,8 +1659,18 @@ class DeployOrchestrator:
                 continue
         return None
 
-    def drain_workers(self) -> bool:
+    def drain_workers(
+        self,
+        *,
+        escape: str = "re-run with --no-drain to proceed and interrupt whatever the workers are doing.",
+    ) -> bool:
         """Suspend RQ workers and wait for in-flight jobs.
+
+        Args:
+            escape: how THIS caller's operator gets past an unreachable queue, named in the
+                `DrainQueueUnreachable` message below. `fm restart`/`stop`/`update`/`apps add`/
+                `jobs pause` all expose `--no-drain`; `fmx switch` does not, so it passes its own
+                escape (`[workers].drain = false`) instead of a flag that does not exist there.
 
         Returns True when it is safe to restart (fully drained, drain disabled,
         or frappe not running); False when the drain ran and timed out with
@@ -1706,8 +1716,7 @@ class DeployOrchestrator:
                 raise DrainQueueUnreachable(
                     f"Cannot drain RQ workers: the queue at {self._queue_endpoint()} did not answer "
                     f"({cause}). No drain timeout can fix an endpoint fmx cannot reach, so nothing "
-                    f"was changed. Bring that redis up, or re-run with --no-drain to proceed and "
-                    f"interrupt whatever the workers are doing."
+                    f"was changed. Bring that redis up, or {escape}"
                 ) from e
             # Exit 3 is the wait above giving up: the drain ran, workers are still
             # busy, and callers treat it as the gate closing. Any other status
@@ -2642,7 +2651,9 @@ class DeployOrchestrator:
             # the dump would not match step 7's quiesced state. Nothing irreversible has happened
             # yet, so abort. The resume is NOT done here -- the pre-swap abort handler resumes on
             # every abort path, so doing it here too would cost a second container exec.
-            if not self.drain_workers():
+            if not self.drain_workers(
+                escape="set \\[workers].drain = false to proceed and interrupt whatever the workers are doing."
+            ):
                 busy = f"Drain timed out after {self.workers_config.drain_timeout}s: workers still busy."
                 # A carried park stays parked: the handler below resumes nothing, so say only what failed.
                 raise DeployError(

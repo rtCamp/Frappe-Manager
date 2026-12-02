@@ -893,7 +893,7 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 
 | Key | Default | Meaning |
 |---|---|---|
-| `migrate` | `true` | `true` / `false`: run `bench migrate` during the deploy, once per site the bench serves (there is no detect-it-for-me mode; see the note below) |
+| `migrate` | `true` | `true` / `false`: run `bench migrate` during the deploy, once per site the bench serves (there is no detect-it-for-me mode; see the note below). A stopped bench refuses a migrating switch outright, naming `fmx start` as the fix, since a schema step needs the bench it's changing to be up |
 | `migrate_timeout` | `300` | seconds the one-shot migrate may run before it is killed, applied per site (`0` disables the budget) |
 | `migrate_command` | (none) | custom migrate command override; run once exactly as written, since it replaces the site selector too |
 | `startup_timeout` | `300` | seconds a newly started frappe container may take to answer before the deploy's health gate calls it failed; a boot budget, not a per-request timeout |
@@ -1121,7 +1121,7 @@ There are three ways out of a parked bench:
 
 - `fmx switch BENCH IMAGE`, with the same image, re-runs the stopped switch; add `--restore-db` to import the park's own pre-migrate dumps first. Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever was recorded as there before the original switch: a pre-existing operator `maintenance_mode`/`pause_scheduler` is left on.
 - `fmx switch BENCH --previous --restore-db` returns to the image the switch started from and restores that switch's dumps.
-- `fmx switch BENCH --dismiss` clears the record, turns off the maintenance page it raised, and resumes the jobs it suspended; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`.
+- `fmx switch BENCH --dismiss` clears the record, turns off the maintenance page it raised, and resumes the jobs it suspended; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start BENCH` first.
 
 While parked, a switch to a *different* image refuses, and `--previous` without `--restore-db` refuses too. `fmx start`/`fmx restart` warn once and proceed; a restart leaves a parked bench's job suspension in place.
 
