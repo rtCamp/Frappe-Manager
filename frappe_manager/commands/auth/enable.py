@@ -78,7 +78,7 @@ def enable(
         str | None,
         typer.Option(
             "--user",
-            help="Basic auth username for the surface you named: --web's, --tools's, or that one site's. Naming neither surface sets one credential for both. Defaults to 'admin'.",
+            help="Basic auth username for the surface you named: --web's, --tools's, or that one site's. Naming neither surface sets one credential for both. Left unset, the first enable mints a random username and prints it; a later enable keeps whatever is stored.",
             show_default=False,
             rich_help_panel=PANEL_CREDENTIALS,
         ),
