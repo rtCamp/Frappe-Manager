@@ -986,6 +986,12 @@ class MigrationV100(MigrationBase):
         )
         template = _load_yaml(get_template_path(template_name).read_text())
         service = template["services"]["postgres"]
+        # The image is a placeholder too, and on exactly the same footing as the USER one below:
+        # `{{ images.postgres }}` is substituted by `generate_compose`, which this path does not
+        # run, so copying the service verbatim left docker refusing the literal braces with
+        # "invalid reference format" -- the first time an operator ever switched postgres on,
+        # long after the migration that wrote it.
+        service["image"] = upstream_images()["postgres"]
         # The template carries USER placeholders that only `ServicesManager.generate_compose`
         # substitutes, and it is not on this path: copying the service verbatim left
         # `user: REPLACE_WITH_CURRENT_USER`, which docker rejects with "no matching entries in

@@ -860,3 +860,28 @@ class TestProxyIpPin:
         migration._pin_proxy_ip(data)
 
         assert data["services"]["nginx-proxy"]["networks"]["frontend-network"] is None
+
+
+class TestThePostgresServiceIsUsable:
+    """The service 1.0.0 adds is switched off, so nothing starts it for weeks -- which is why a
+    template placeholder left in it surfaced only when an operator finally turned postgres on,
+    with docker refusing the literal braces as an invalid reference.
+    """
+
+    def test_the_added_service_names_a_real_image_not_the_template_placeholder(self, tmp_path, monkeypatch):
+        from frappe_manager.migration_manager.migrations import migrate_1_0_0 as mod
+
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        (services_dir / "docker-compose.yml").write_text("services:\n  mariadb: {}\n")
+        monkeypatch.setattr(mod, "CLI_SERVICES_DIRECTORY", services_dir, raising=False)
+        monkeypatch.setattr("frappe_manager.CLI_SERVICES_DIRECTORY", services_dir, raising=False)
+
+        migration = mod.MigrationV100.__new__(mod.MigrationV100)
+        migration.output = MagicMock()
+        migration.logger = MagicMock()
+        migration._add_postgres_service()
+
+        written = (services_dir / "docker-compose.yml").read_text()
+        assert "{{" not in written, "a template placeholder reached the services compose"
+        assert "postgres:" in written
