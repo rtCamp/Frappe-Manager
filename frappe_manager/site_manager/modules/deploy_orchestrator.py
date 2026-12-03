@@ -257,38 +257,34 @@ def _apply_worker_pin(workers, ctx) -> list[str]:
     return list(svcs)
 
 
-def pin_workers_to_image(workers, deploy_image: str, deploy_nginx_image: str) -> list[str]:
-    """Pin the workers compose to ``deploy_image`` + its companion ``deploy_nginx_image`` with
-    image-mode data binds.
-
-    Thin delegator over the compose_shape projection -- the same specs the
-    workers' own generate_compose uses, with ``deploy_image``/``deploy_nginx_image`` as the
-    candidate pair. No-op when the bench has no workers compose. Idempotent; user extras
-    (override.yml / non-managed mounts) pass through untouched. Returns the pinned service
-    names, empty when the no-op branches are taken.
-    """
-    from frappe_manager.site_manager.modules.compose_shape import RenderContext
-
-    return _apply_worker_pin(workers, RenderContext(deploy_image=deploy_image, deploy_nginx_image=deploy_nginx_image))
-
-
 def pin_workers_to_current_deployment(workers) -> list[str]:
-    """Pin the workers compose to the bench's RECORDED deployment (``deployments.current``),
-    regardless of whatever image the compose file on disk currently names.
+    """Pin the workers compose to what the bench's RECORD says they should run right now --
+    the single writer of the workers compose's ``image:`` (and nginx companion/data binds).
+    Derivation lives in ``compose_shape.record_pin``, shared with ``generate_compose``
+    (`fm add site`, `fm ssl add`/`remove`, `fm update`'s full recreate): both must resolve the
+    same image pair or a park open during one of those could disagree with this one.
 
-    Every bring-up path that runs ``compose up`` against an EXISTING workers compose -- `fm
-    start`, worker autostart, adding a site to a live bench, `fm update`'s lighter recreate
-    arm -- must call this FIRST. ``compose up`` recreates a
-    drifted container onto whatever the FILE says, not onto the recorded deployment, so a
-    stale pin (a rolling swap that failed mid-flight, an `fm ssl add` that pinned without
-    bringing up) silently moves the workers onto the wrong image the next time any of those
-    run. No candidate image is passed: the default ``RenderContext`` is the same fallback
-    ``worker_service_specs`` already uses for deploy/switch/rollback, so a bring-up's
-    re-affirmation and a deploy's own re-pin share one code path.
+    Called two ways, same derivation either way so the file can never disagree with the
+    record: a switch/rollback/abort records the image it wants (``DeployOrchestrator._pin_workers``
+    writes ``in_progress.worker_image`` first) and then calls this with no argument; every
+    bring-up path that runs ``compose up`` against an EXISTING workers compose -- `fm start`,
+    worker autostart, adding a site to a live bench, `fm update`'s lighter recreate arm --
+    calls this directly to re-affirm against whatever the record currently says, including a
+    park still in progress. ``compose up`` recreates a drifted container onto whatever the
+    FILE says, not onto the record, so a stale pin (a rolling swap that failed mid-flight, an
+    `fm ssl add` that pinned without bringing up) would otherwise silently move the workers
+    onto the wrong image the next time any of those run. No-op when the bench has no workers
+    compose -- checked BEFORE touching ``workers.bench``, so a double standing in for a
+    bench-less workers object still no-ops the same way ``_apply_worker_pin`` would. Idempotent;
+    user extras (override.yml / non-managed mounts) pass through untouched. Returns the pinned
+    service names, empty when the no-op branches are taken.
     """
-    from frappe_manager.site_manager.modules.compose_shape import RenderContext
+    from frappe_manager.site_manager.modules.compose_shape import RenderContext, record_pin
 
-    return _apply_worker_pin(workers, RenderContext())
+    if not workers.compose_path.exists():
+        return []
+    image, nginx_image = record_pin(workers.bench.bench_config)
+    return _apply_worker_pin(workers, RenderContext(deploy_image=image, deploy_nginx_image=nginx_image))
 
 
 def _parse_app_names(lines) -> set[str]:
@@ -426,6 +422,25 @@ class DeployOrchestrator:
             return any(s.get("Name") == target and s.get("State") == "running" for s in statuses)
         except Exception:
             return False
+
+    def _rolling_render_stuck(self) -> bool:
+        """Whether the main compose is still in the SCALED, ``container_name``-less shape a
+        rolling swap's render leaves on the web services while it runs -- the canonical render
+        restores it once the swap finishes, so finding it here means an EARLIER swap was killed
+        mid-flight.
+
+        Re-entering ``_rolling_swap`` on top of that cannot tell its own new replica apart from
+        the one the killed attempt already brought up (both already exist, so nothing reads as
+        "new") and aborts into a dead end that leaves the same stuck shape behind. The
+        recreate-swap has no such problem -- the canonical render it already always does reduces
+        straight to one correctly-named container per service -- so callers route to it instead
+        of retrying rolling. Thin wrapper over the shared check
+        (``compose_shape.rolling_render_stuck``) so this and `bench_orchestrator`'s own shape
+        heal cannot drift on what "stuck" means.
+        """
+        from frappe_manager.site_manager.modules.compose_shape import rolling_render_stuck
+
+        return rolling_render_stuck(self.compose)
 
     def _exec_frappe(self, command: str, user: str = "frappe"):
         return self.docker.compose.exec(
@@ -1091,8 +1106,11 @@ class DeployOrchestrator:
             if nid:
                 self._stop_rm(nid, drain=0)
         self._restore_compose(snaps)
-        if old_image and old_nginx_image:
-            self._pin_workers(old_image, old_nginx_image)
+        # Unconditional, including when old_image is None (no prior deployment to revert to):
+        # `_pin_workers` records the revert (or its absence) onto `in_progress.worker_image`
+        # either way, so a bring-up re-pin afterwards cannot still think this attempt's NEW
+        # image is what the workers should run.
+        self._pin_workers(old_image, old_nginx_image)
 
     def _finish_rolling_after_old_retired(
         self,
@@ -1365,8 +1383,15 @@ class DeployOrchestrator:
             return None
         return cfm, workers.docker_client, svcs
 
-    def _pin_workers(self, deploy_image: str, deploy_nginx_image: str) -> list[str]:
-        return pin_workers_to_image(self.bench.workers, deploy_image, deploy_nginx_image)
+    def _pin_workers(self, deploy_image: str | None, deploy_nginx_image: str | None) -> list[str]:
+        # Outside a park (no `in_progress` open) `_set_worker_pin_target` below no-ops, so
+        # whatever is passed here is ignored in favour of `deployments.current` -- safe only
+        # because every caller without an open park already passes CURRENT's own pin
+        # (`rolling_restart` resolves its image straight off `_current_deployed_image()`); a
+        # future caller passing something else while no park is open would be silently
+        # overridden, not honoured.
+        self._set_worker_pin_target(deploy_image, deploy_nginx_image)
+        return pin_workers_to_current_deployment(self.bench.workers)
 
     def _up_workers(self) -> None:
         info = self._worker_services()
@@ -2190,6 +2215,23 @@ class DeployOrchestrator:
     def _save_in_progress(self) -> None:
         self.config.export_to_toml(self._config_path())
 
+    def _set_worker_pin_target(self, image: str | None, nginx_image: str | None) -> None:
+        """Record `in_progress.worker_image`/`worker_nginx_image` -- what the workers compose
+        should be pinned to right now -- BEFORE `pin_workers_to_current_deployment` derives and
+        writes it, so a kill between the two leaves the record already naming what the file
+        either already shows or will show on the very next re-pin (bring-up or retry). `image`
+        may be None (a revert with no prior deployment to fall back to); `worker_pin_set` is what
+        tells that apart from "never recorded" (see `InProgressDeploy.pinned_image`). No-op
+        outside a park: a deploy with no `in_progress` open pins straight off `deployments.current`
+        once this run's own `_record` lands, with nothing in between to race.
+        """
+        ip = self._in_progress()
+        if ip is not None:
+            ip.worker_image = image
+            ip.worker_nginx_image = nginx_image
+            ip.worker_pin_set = True
+            self._save_in_progress()
+
     def _begin_in_progress(self, new_image: str, nginx_image: str | None, old_image: str | None) -> None:
         """Write `[deployments.in_progress]` the moment this switch could leave the bench parked:
         right after the compose re-pin, before maintenance/drain/backup/migrate run. A kill from
@@ -2210,6 +2252,13 @@ class DeployOrchestrator:
             carried.nginx_image = nginx_image
             carried.started_at = datetime.now(UTC).isoformat()
             carried.phase = "prepare"
+            # A fresh attempt re-pins forward immediately after this (the very next step in
+            # `_deploy_impl`); resetting here closes the narrow window between the two where a
+            # concurrent reader would otherwise see `pinned_image` still naming wherever the
+            # PRIOR attempt's abort/rollback left it rather than this run's own target.
+            carried.worker_image = None
+            carried.worker_nginx_image = None
+            carried.worker_pin_set = False
             deployments.in_progress = carried
         else:
             deployments.in_progress = InProgressDeploy(
@@ -2637,6 +2686,17 @@ class DeployOrchestrator:
         park_maintenance = pre_ip is not None and pre_ip.maintenance_recorded
 
         do_rolling = rolling_eligible(switch_maintenance, rolling) and self._frappe_running()
+        if do_rolling and self._rolling_render_stuck():
+            # An earlier rolling swap was killed mid-flight and left frappe/nginx scaled with no
+            # `container_name` -- `_rolling_swap` cannot resume cleanly onto that (see
+            # `_rolling_render_stuck`), but the recreate-swap's own canonical render reduces it
+            # back to one container per service as a side effect, so this run heals the bench
+            # instead of re-entering the same dead end.
+            do_rolling = False
+            self.output.warning(
+                "An earlier rolling switch was interrupted; finishing this one with a normal swap "
+                "instead (brief downtime)",
+            )
         if (rolling or do_rolling) and not self._frappe_running():
             self.output.warning(
                 "Rolling swap requested but no running web to swap alongside; using recreate-swap.",
@@ -2836,7 +2896,13 @@ class DeployOrchestrator:
             # BaseException, not Exception: KeyboardInterrupt derives from BaseException, so a
             # Ctrl-C after the compose has been re-pinned must unwind exactly like any other
             # failure here, not skip straight past this handler to deploy()'s bare `finally`.
+            # The web tier is back on OLD; the workers compose was already reverted to the SAME
+            # bytes by `_restore_compose` above (both are snapshotted together), but the record
+            # still names NEW from the forward pin a few steps back -- record the revert too, or
+            # a bring-up re-pin while parked (schema moved, below) would read `in_progress` and
+            # push the workers BACK onto NEW.
             self._restore_compose(snaps)
+            self._pin_workers(old_image, old_nginx_image)
             if self._schema_moved():
                 # Parking: leave the page up and the workers suspended (Parking, notes/
                 # restarting-and-deploying-a-bench) -- report that instead of today's message,
@@ -3094,6 +3160,13 @@ class DeployOrchestrator:
                 "or switch was left mid-flight. --rolling would silently revert it to the recorded "
                 "image; finish the switch with 'fmx switch', or replace the containers outright "
                 "with 'fmx restart --recreate'."
+            )
+        if self._rolling_render_stuck():
+            raise DeployError(
+                f"An earlier rolling restart of {self.bench.name} was interrupted, and its web containers "
+                "are still in the middle of the swap\n"
+                f"  Fix it:  fmx start {self.bench.name}\n"
+                f"  Then:    fmx restart {self.bench.name} --rolling"
             )
 
         nginx_image = self._resolve_nginx_image(image, self._current_deployed_nginx_image())

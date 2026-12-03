@@ -63,11 +63,36 @@ update_uid_gid() {
 	# Hand over the baked tree ONLY when /workspace is not a bind mount, i.e. the image runtime,
 	# where the workspace ships inside the image owned by the build uid. Under the mount runtime
 	# the host already owns every file here and this would be a no-op costing seconds per start.
-	# Only files whose owner differs: on overlayfs a chown copies the file up into the container's
-	# own layer even when the owner does not change, so a blanket `chown -R` duplicated the whole
-	# baked workspace (~4 GB) into every container and took minutes before supervisor started.
 	if ! grep -qE '^[^ ]+ /workspace ' /proc/self/mounts 2>/dev/null; then
-		find /workspace \( ! -user "$uid" -o ! -group "$gid" \) -exec chown -h "$uid:$gid" {} + 2>/dev/null || true
+		if [ -f /etc/fm-group-shared ]; then
+			# bake chmod g=u the whole tree before COPY (BakeManager._apply_group_share), so a
+			# container can join gid 1000 and write through the group instead of a walk. Only
+			# wire the container's account into that group when its primary gid differs --
+			# `docker exec -u frappe` (bench-console, ssh, anything NOT through this entrypoint)
+			# does a plain NSS lookup and only sees groups listed here, never the entrypoint's
+			# own setpriv --groups. Measured 123s / 15.3min under 8-core load and 4GB per
+			# container at a real uid mismatch, replaced by this: 4.4s at uid 1000, 12.4s quiet
+			# / 20.5s under 8-core load at uid 1001.
+			if [ "$gid" != "1000" ]; then
+				# Gate on the fm-shared LINE, not `getent group 1000`: the image's own frappe
+				# group already holds gid 1000 (named "frappe", built by useradd), so a lookup
+				# by number alone can resolve to THAT entry instead and never notice this one
+				# already carries the user -- appending a duplicate on every restart.
+				fm_shared_line="$(grep '^fm-shared:x:1000:' /etc/group || true)"
+				if [ -z "$fm_shared_line" ]; then
+					echo "fm-shared:x:1000:${username}" >>/etc/group
+				elif ! echo "$fm_shared_line" | cut -d: -f4 | tr ',' '\n' | grep -qx "$username"; then
+					sed -i -E "s|^(fm-shared:x:1000:.*)|\1,${username}|" /etc/group
+				fi
+			fi
+		else
+			# Only files whose owner differs: on overlayfs a chown copies the file up into the
+			# container's own layer even when the owner does not change, so a blanket `chown -R`
+			# duplicated the whole baked workspace (~4 GB) into every container and took minutes
+			# before supervisor started. An image baked before the marker existed has no choice
+			# but this path -- correct, just slow, exactly as before this change.
+			find /workspace \( ! -user "$uid" -o ! -group "$gid" \) -exec chown -h "$uid:$gid" {} + 2>/dev/null || true
+		fi
 	fi
 
 	echo "UID and GID updated successfully."

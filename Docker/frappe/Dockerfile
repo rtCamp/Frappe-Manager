@@ -95,6 +95,12 @@ RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked \
 RUN sed -i -e 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
     && dpkg-reconfigure --frontend=noninteractive locales
 
+# Group-shared images (see runtime.Dockerfile's /etc/fm-group-shared marker) run as whatever
+# host uid supervisor was given, which git's ownership check treats as "dubious" because it
+# does not match the tree's build-time owner -- every `bench version`/`bench migrate` git call
+# would otherwise refuse to run. System-wide so it applies under every uid, not just frappe's.
+RUN git config --system --add safe.directory '*'
+
 ENV WKHTMLTOPDF_VERSION=0.12.6.1-3
 RUN ARCH="$(uname -m)" && \
     if [ "$ARCH" = "aarch64" ]; then ARCH=arm64; fi && \

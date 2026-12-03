@@ -887,6 +887,18 @@ class InProgressDeploy(BaseModel):
 
     app_image: str = Field(..., description="Target of the unfinished switch.")
     nginx_image: str | None = Field(None, description="Its nginx companion, if resolved before the switch stopped.")
+    # Distinct from `app_image`/`nginx_image` above: those name the switch's TARGET, used for the
+    # "Finish it" suggestion even after a revert (see `unfinished_switch_suggestions`); these name
+    # what the workers compose should ACTUALLY be pinned to right now, which moves backward (to
+    # `from_image`) when an abort reverts the web tier while the park itself survives (a
+    # schema-moved rolling-swap abort: `_abort_rolling`), including to None when there was no
+    # prior deployment to revert to. `worker_pin_set` tells the two apart from "never written":
+    # False means either a fresh switch before its first pin, or a record from before this field
+    # existed -- both read as "not yet diverged", so `pinned_image`/`pinned_nginx_image` below
+    # fall back to the target pair instead of treating an unset None as an explicit no-image.
+    worker_image: str | None = Field(None, description="What the workers compose is pinned to right now, once it diverges from app_image.")
+    worker_nginx_image: str | None = Field(None, description="Its nginx companion, paired with worker_image.")
+    worker_pin_set: bool = Field(default=False, description="Whether worker_image/worker_nginx_image were ever explicitly recorded.")
     from_image: str | None = Field(None, description="What the bench ran when the switch began (the rollback target).")
     started_at: str = Field(..., description="ISO 8601 UTC timestamp the switch entered its unwind window.")
     phase: str = Field(
@@ -932,6 +944,18 @@ class InProgressDeploy(BaseModel):
         description="Its value, when allow_reads_prior_present is True (meaningless/absent otherwise). Any, "
         "not bool: an operator may have set it to something other than True/False.",
     )
+
+    @property
+    def pinned_image(self) -> str | None:
+        """The image the workers compose should be pinned to right now -- `worker_image` (which
+        may itself be None: no prior deployment to revert to) once `worker_pin_set` records an
+        explicit divergence, else `app_image`."""
+        return self.worker_image if self.worker_pin_set else self.app_image
+
+    @property
+    def pinned_nginx_image(self) -> str | None:
+        """`nginx_image` companion of `pinned_image`, same fallback rule."""
+        return self.worker_nginx_image if self.worker_pin_set else self.nginx_image
 
     @property
     def schema_moved(self) -> bool:

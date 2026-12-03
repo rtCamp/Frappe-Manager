@@ -196,14 +196,39 @@ class ComposeFile:
         """
         Returns a dictionary of container names for each service defined in the Compose file.
 
+        A rolling swap strips ``container_name`` off the scaled web services (``frappe``,
+        ``nginx``) so ``compose up --scale`` is accepted (``remove_container_name``); the
+        canonical render restores it once the swap finishes. A process killed mid-swap leaves
+        that stripped shape on disk, and every caller here -- status probes, drift checks,
+        ``fmx info``, the deploy pipeline's own ``_frappe_running`` -- used to KeyError the
+        instant it touched such a service, which is exactly the state a crash leaves behind and
+        the one time fm most needs to still answer. Every OTHER service's ``container_name`` is
+        untouched and follows the same ``"{prefix}{DELIMITER}{service}"`` fm has always named
+        containers with, so a stripped service's name is reconstructed from that pattern rather
+        than looked up -- the container running under it (the swap's old replica, never
+        touched while it keeps serving) is found by the same name a non-rolling render would
+        have written back, not silently dropped from the result.
+
         Returns:
             dict: A dictionary where the keys are service names and the values are container names.
         """
         container_names: dict = {}
         if self.exists():
             services = self.get_services_list()
+            missing: list[str] = []
             for service in services:
-                container_names[service] = self.yml["services"][service]["container_name"]
+                name = self.yml["services"][service].get("container_name")
+                if name:
+                    container_names[service] = name
+                else:
+                    missing.append(service)
+            if missing and container_names:
+                any_service, any_name = next(iter(container_names.items()))
+                suffix = CLI_DEFAULT_DELIMETER + any_service
+                if any_name.endswith(suffix):
+                    prefix = any_name[: -len(suffix)]
+                    for service in missing:
+                        container_names[service] = prefix + CLI_DEFAULT_DELIMETER + service
         return container_names
 
     def get_services_list(self, exclude_disabled: bool = False) -> list:

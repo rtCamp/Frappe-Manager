@@ -40,10 +40,21 @@ if ! getent passwd "${USERID}" >/dev/null 2>&1; then
 	echo "frappe:x:${USERID}:${USERGROUP}::/workspace:/bin/bash" >>/etc/passwd
 fi
 
-# Execute command using numeric UID:GID via gosu (NO usermod needed!)
-# gosu supports numeric UIDs without requiring /etc/passwd entries
-# Pass all critical environment variables explicitly since gosu may reset them
-exec gosu "${USERID}":"${USERGROUP}" env \
+# Execute command using numeric UID:GID (NO usermod needed!): no /etc/passwd rewrite happens on
+# this fast path, so the baked `frappe:x:1000:1000` passwd line still resolves `frappe` by NAME
+# to 1000 -- `gosu frappe` here would silently run as the image's build uid, not the host's.
+# Group-shared images (`/etc/fm-group-shared`) use setpriv instead of gosu: it sets groups
+# numerically (`--reuid`/`--regid`), picking up the baked gid-1000 group without any passwd
+# lookup, which gosu's own setgroups() call would otherwise wipe. Both entrypoints call gosu
+# as `uid:gid`, not by name, so it grants no supplementary groups beyond the primary one
+# either -- setpriv's explicit list below matches that exactly.
+if [ -f /etc/fm-group-shared ]; then
+	DROP_CMD=(setpriv --reuid="${USERID}" --regid="${USERGROUP}" --groups="${USERGROUP},1000" --)
+else
+	DROP_CMD=(gosu "${USERID}:${USERGROUP}")
+fi
+
+exec "${DROP_CMD[@]}" env \
 	HOME=/workspace \
 	USER=frappe \
 	GROUP=frappe \

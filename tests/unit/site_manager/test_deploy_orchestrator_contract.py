@@ -1278,6 +1278,17 @@ class TestMigrateInterrupt:
         assert "fmx switch mybench --previous --restore-db" in suggestions
         assert "fmx switch mybench --dismiss" in suggestions
 
+    def test_a_sigint_parked_abort_also_pins_workers_back_to_the_old_image(self, rig):
+        """The generic pre-swap handler (`except BaseException`) reverts the compose files via
+        `_restore_compose` AND re-pins the workers via `_pin_workers(old_image, ...)` -- the SAME
+        guard `_abort_rolling` applies, now here too: a park surviving this (schema moved) must
+        not leave the record still naming the image this attempt never actually brought up."""
+        error = DockerException(["docker", "compose", "run"], SubprocessOutput(["^C"], [], ["^C"], 130))
+        r = self._interrupt_rig(rig, error=error, deployments=_current_state(OLD_TAG))
+        with pytest.raises(KeyboardInterrupt):
+            r.orch.deploy(NEW_TAG)
+        assert r.orch._pin_workers.call_args_list[-1].args == (OLD_TAG, OLD_NGINX_TAG)
+
     def test_a_bare_keyboardinterrupt_in_this_thread_parks_identically(self, rig):
         r = self._interrupt_rig(rig, deployments=_current_state(OLD_TAG))
         with pytest.raises(KeyboardInterrupt):
@@ -1564,6 +1575,22 @@ class TestSwapSelection:
         r = rig(deployments=_current_state(OLD_TAG))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once_with(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"snap": b"x"})
+
+    def test_a_stuck_rolling_render_forces_recreate_swap_instead_of_resuming(self, rig):
+        """`fmx switch <bench> <image>` resuming a park an earlier rolling swap left mid-flight:
+        frappe/nginx are already scaled with no `container_name`, so `_rolling_swap` could not
+        tell its own new replica apart from the one already there. This run must route to the
+        recreate-swap instead -- its own canonical render reduces the stuck pair back to one
+        container per service -- rather than retrying into the same dead end."""
+        r = rig(deployments=_current_state(OLD_TAG))
+        r.orch.compose.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+        r.orch.compose.yml = {
+            "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "shop-socketio"}}
+        }
+        r.orch.deploy(NEW_TAG)
+        r.orch._rolling_swap.assert_not_called()
+        r.orch.docker.compose.up.assert_called_once()
+        assert any("rolling switch was interrupted" in str(c.args) for c in r.orch.output.warning.call_args_list)
 
 
 # ================================================ deploy: swap failure unwind
@@ -2010,6 +2037,30 @@ class TestParkCarryOver:
         assert ip.from_image == OLD_TAG
         assert ip.backup_dir == "/b/deploy-old"
 
+    def test_a_fresh_begin_in_progress_resets_a_carried_divergence(self, tmp_path):
+        """A prior attempt's abort recorded a divergence (`worker_image` reverted away from its
+        OWN target, `worker_pin_set=True`); a fresh finish/go-back run must start this run's own
+        forward pin from "not yet diverged", not carry the PRIOR attempt's revert forward as if
+        it were this run's."""
+        carried = InProgressDeploy(
+            app_image=OLD_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="swap",
+            sites={SITE: SiteMigration(status="done", image=OLD_TAG)},
+        )
+        carried.worker_image = OLD_TAG
+        carried.worker_nginx_image = OLD_NGINX_TAG
+        carried.worker_pin_set = True
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=carried))
+
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG)
+
+        ip = orch._in_progress()
+        assert ip.worker_pin_set is False
+        assert ip.worker_image is None
+        assert ip.pinned_image == NEW_TAG  # falls back to this run's OWN target, not the stale revert
+
     def test_a_finish_run_reuses_the_carried_dumps_instead_of_a_fresh_one(self, rig, tmp_path):
         """The dumps under the carried ``backup_dir`` are the pre-migrate state; a fresh
         ``_backup_all`` now would instead capture whatever this run's already-migrated sites
@@ -2101,6 +2152,34 @@ class TestParkCarryOver:
         r.orch.deploy(NEW_TAG, migrate_override=False)
 
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [0]
+
+
+class TestWorkerPinOrdering:
+    """`_pin_workers` must write `in_progress.worker_image` BEFORE deriving and writing the
+    file -- that ordering is the fix this ticket makes: a kill between the two must find the
+    record already naming what the file either already shows or will show on the next re-pin."""
+
+    def test_the_record_already_names_the_target_when_the_file_write_runs(self, tmp_path, monkeypatch):
+        ip = InProgressDeploy(app_image=OLD_TAG, started_at="t0", phase="prepare")
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=ip))
+        seen = {}
+
+        def _spy_write(workers):
+            # Read the SAME `in_progress` object `_pin_workers` is about to derive from, at the
+            # moment the file write would happen -- proving the record update already landed.
+            # `workers` is a bare MagicMock here (`make_bench`), so read straight off `orch`.
+            seen["worker_image"] = ip.worker_image
+            seen["worker_pin_set"] = ip.worker_pin_set
+            return []
+
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.deploy_orchestrator.pin_workers_to_current_deployment",
+            _spy_write,
+        )
+
+        orch._pin_workers(NEW_TAG, NEW_NGINX_TAG)
+
+        assert seen == {"worker_image": NEW_TAG, "worker_pin_set": True}
 
 
 class TestDismissUnfinishedSwitch:
@@ -2452,6 +2531,24 @@ class TestRollingRestart:
         with pytest.raises(DeployError, match="fmx switch") as excinfo:
             orch.rolling_restart()
         assert "fmx restart --recreate" in str(excinfo.value)
+        orch._rolling_swap.assert_not_called()
+        orch._fetch_image.assert_not_called()
+
+    def test_rolling_restart_refuses_a_stuck_rolling_render(self, tmp_path):
+        """A prior `--rolling` killed mid-swap leaves frappe/nginx scaled with no
+        `container_name` and the SAME image still in the file -- the image-pin guard above never
+        fires for it. `_rolling_swap` cannot tell its own new replica apart from the one the
+        killed attempt already brought up, so this must refuse rather than retry into that dead
+        end, naming the verb that actually recovers it -- `fmx restart --recreate` runs against
+        the stuck compose as found and would NOT restore the shape, so it is deliberately not
+        named here."""
+        orch = self._restart_rig(tmp_path, _current_state(OLD_TAG))
+        orch.compose.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+        orch.compose.yml = {"services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "shop-socketio"}}}
+        with pytest.raises(DeployError, match="rolling restart of .* was interrupted") as excinfo:
+            orch.rolling_restart()
+        assert "fmx start" in str(excinfo.value)
+        assert "restart --recreate" not in str(excinfo.value)
         orch._rolling_swap.assert_not_called()
         orch._fetch_image.assert_not_called()
 
@@ -3107,11 +3204,14 @@ class TestRollingSwap:
         assert ("rm", "newN") in argv
         assert ("stop", "oldN") not in argv
 
-    def test_abort_without_a_previous_image_leaves_the_worker_pin_alone(self, tmp_path):
+    def test_abort_without_a_previous_image_still_records_the_revert(self, tmp_path):
+        """No prior deployment to fall back to, but the abort must still tell the record the
+        forward pin no longer applies -- otherwise a park surviving this (schema moved) would
+        leave `in_progress` still naming NEW while nothing is actually running it."""
         orch = self._swap(tmp_path, frappe_ok=False)
         with pytest.raises(DeployError):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, None, None, {})
-        assert [c.args for c in orch._pin_workers.call_args_list] == [(NEW_TAG, NEW_NGINX_TAG)]
+        assert [c.args for c in orch._pin_workers.call_args_list] == [(NEW_TAG, NEW_NGINX_TAG), (None, None)]
 
     def test_scale_translates_a_failed_compose_into_a_deploy_error(self, tmp_path):
         """A non-zero ``compose`` exit raises DockerException from inside the wrapper -- the

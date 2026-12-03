@@ -58,6 +58,26 @@ BENCH_CODE_SERVICES: dict[str, dict] = {
     "schedule": {"rolling": False, "db_cli": True},
 }
 
+
+def rolling_render_stuck(compose_file_manager) -> bool:
+    """Whether a compose is still in the SCALED, ``container_name``-less shape a rolling swap's
+    render leaves on the web services while it runs (``remove_container_name``,
+    ``bench_docker.py``'s ``render_image_compose``) -- the canonical render restores it once the
+    swap finishes, so finding it here means an EARLIER swap was killed mid-flight. Shared by
+    `bench_orchestrator` (``start_bench``'s shape heal) and `deploy_orchestrator` (refusing to
+    resume ``_rolling_swap`` on top of it) so the one check cannot drift between the two. Never
+    raises: any failure in the probe itself is not evidence of anything.
+    """
+    try:
+        services = compose_file_manager.get_services_list()
+        return any(
+            meta["rolling"] and name in services and "container_name" not in compose_file_manager.yml["services"][name]
+            for name, meta in BENCH_CODE_SERVICES.items()
+        )
+    except Exception:
+        return False
+
+
 # Per-bench redis containers, started only when the bench has no external redis.
 BENCH_REDIS_SERVICES: tuple[str, ...] = ("redis-cache", "redis-queue")
 
@@ -222,6 +242,28 @@ def runtime_shape(config, ctx: RenderContext = DEFAULT_CONTEXT) -> RuntimeShape 
         # nothing chose.
         return ImageShape(image_ref=image_ref, nginx_image_ref=nginx_ref) if image_ref and nginx_ref else None
     return MountShape(base_image=config.base_image)
+
+
+def record_pin(config) -> tuple[str | None, str | None]:
+    """The image pair the bench's RECORD says the workers compose should be pinned to right
+    now: ``deployments.in_progress.pinned_image``/``pinned_nginx_image`` while a switch is
+    open (its own target, or wherever an abort/rollback recorded a divergence from it -- see
+    ``InProgressDeploy.pinned_image``), else ``deployments.current.app_image``/``nginx_image``.
+
+    The ONE derivation every writer of the workers compose's ``image:`` shares --
+    ``pin_workers_to_current_deployment`` (deploy_orchestrator.py) and ``generate_compose``
+    (bench_workers.py, reached by `fm add site`, `fm ssl add`/`remove`, and `fm update`'s full
+    recreate) -- so a park open during ANY of those cannot pin workers to a different image
+    than a deploy's own re-pin would. Deliberately NOT folded into ``runtime_shape``'s own
+    ``ctx.deploy_image`` fallback: that function also renders the main/web compose, which is
+    always given an explicit candidate and must stay untouched by this workers-only rule.
+    """
+    deployments = config.deployments
+    ip = deployments.in_progress if deployments else None
+    if ip is not None:
+        return ip.pinned_image, ip.pinned_nginx_image
+    current = deployments.current if deployments else None
+    return (current.app_image, current.nginx_image) if current else (None, None)
 
 
 
