@@ -36,6 +36,7 @@ import typer
 from pydantic import ValidationError
 
 from frappe_manager import EnableDisableOptionsEnum
+from frappe_manager.output_manager.plan import Hint, Plan
 from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
     FMBenchEnvType,
@@ -705,3 +706,119 @@ def report_plan(output, plan: UpdatePlan, *, dry_run: bool, drain: bool, drain_t
         output.print(f"  workers: {worker_work}", emoji_code="")
     for warning in plan.warnings:
         output.warning(warning)
+
+
+def build_plan(
+    plan: UpdatePlan,
+    config_before,
+    bench: Bench,
+    *,
+    drain: bool,
+    drain_timeout: int,
+    environment: FMBenchEnvType | None,
+    developer_mode: EnableDisableOptionsEnum | None,
+    restart_policy: RestartPolicyEnum | None,
+    upload_limit: str | None,
+    upload_limit_site: str | None,
+    python_version: str | None,
+    node_version: str | None,
+    default_site_target: str | None,
+    db_ca: Path | None,
+    redis_cache: str | None,
+    redis_queue: str | None,
+    no_redis_cache: bool,
+    no_redis_queue: bool,
+    no_redis: bool,
+) -> Plan:
+    """The one `Plan` behind `fmx update --json`: every setting this invocation named (changed
+    or not, with its before/after), which containers get recreated, how workers are treated,
+    and the plan's warnings -- so a script reading the document sees the destructive half the
+    card already names, instead of the settings-only payload this replaces.
+
+    `report_plan`'s card stays hand-printed rather than this `Plan`'s own `render()`: its lines
+    are pinned verbatim by existing tests, and this port is not a sign-off on changing them. It
+    reads `plan.container_work`/`plan.worker_work()`/`plan.warnings` -- the same `UpdatePlan`
+    fields `report_plan` prints -- so the two still cannot show something the other forgot.
+    """
+    doc_plan = Plan(f"{bench.name} update plan")
+    settings = doc_plan.section("settings")
+
+    if environment is not None:
+        after = plan.environment.value if plan.environment is not None else environment.value
+        settings.fact("environment", after, before=config_before.environment_type.value)
+
+    if developer_mode is not None:
+        wanted = developer_mode == EnableDisableOptionsEnum.enable
+        settings.fact("developer_mode", wanted, before=bool(config_before.developer_mode))
+
+    if restart_policy is not None:
+        after = plan.restart_policy.value if plan.restart_policy is not None else restart_policy.value
+        settings.fact("restart_policy", after, before=config_before.restart_policy.value)
+
+    if upload_limit is not None:
+        normalized = upload_limit.upper()
+        before = (
+            config_before.effective_upload_limit(upload_limit_site)
+            if upload_limit_site
+            else config_before.upload_limit
+        )
+        settings.fact("upload_limit", normalized, before=before)
+        settings.fact("", f"scope: {upload_limit_site or 'bench default'}")
+        if plan.upload_limit is not None and not upload_limit_site:
+            kept = config_before.sites_with_own_upload_limit()
+            if kept:
+                sites = config_before.sites or {}
+                named = ", ".join(f"{s} ({sites[s].upload_limit})" for s in kept)
+                settings.fact("", f"kept their own upload limit: {named}")
+
+    if python_version:
+        settings.fact("python_version", plan.python_version or python_version, before=config_before.python_version)
+
+    if node_version:
+        settings.fact("node_version", plan.node_version or node_version, before=config_before.node_version)
+
+    if default_site_target:
+        settings.fact(
+            "default_site", plan.default_site or default_site_target, before=read_default_site(bench.path)
+        )
+
+    if db_ca is not None:
+        settings.fact("database_ca", str(db_ca), before="present" if plan.db_ca_had_previous else "absent")
+
+    current_redis = config_before.redis
+    current_cache = current_redis.cache if current_redis else None
+    current_queue = current_redis.queue if current_redis else None
+
+    if redis_cache or no_redis_cache or no_redis:
+        after_cache = (plan.redis.cache if plan.redis is not None else None) if plan.redis_change else current_cache
+        settings.fact("redis_cache", after_cache, before=current_cache)
+
+    if redis_queue or no_redis_queue or no_redis:
+        after_queue = (plan.redis.queue if plan.redis is not None else None) if plan.redis_change else current_queue
+        settings.fact("redis_queue", after_queue, before=current_queue)
+
+    if plan.container_work:
+        doc_plan.section("containers").fact("containers", plan.container_work)
+
+    if plan.touches_workers:
+        worker_text = plan.worker_work(drain=drain, drain_timeout=drain_timeout)
+        drain_hint = Hint(
+            achieves="finish in-flight jobs before the containers are touched",
+            action="--drain",
+            cost=f"wait up to {drain_timeout}s, abort if still busy",
+            condition=drain,
+        )
+        kill_hint = Hint(
+            achieves="skip waiting and touch the containers immediately",
+            action="--no-drain",
+            cost=f"force-stop in-flight jobs after {plan.kill_timeout}s",
+            condition=not drain,
+        )
+        doc_plan.section("workers").fact("workers", worker_text, hints=[drain_hint, kill_hint])
+
+    if plan.warnings:
+        warnings_section = doc_plan.section("warnings")
+        for warning in plan.warnings:
+            warnings_section.fact("", warning)
+
+    return doc_plan

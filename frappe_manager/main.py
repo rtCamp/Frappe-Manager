@@ -18,14 +18,23 @@ from frappe_manager.output_manager.rich_output import RichOutputHandler
 
 
 def _run_app(app) -> None:
-    """Invoke the CLI, answering a USAGE error on whichever machine channel the caller asked for.
+    """Invoke the CLI, answering a USAGE error -- and an interrupt -- the same way whichever
+    channel the caller asked for.
 
     A stray argument is rejected by click before any command body runs, so the per-command error
     path cannot see it: four of the twelve `--json` commands answered their most likely mistake
     with rich usage text on stdout and no JSON at all, and under `--events json` a missing
     argument put its whole help page into the JSONL stream (26 of 28 lines on `services restart`)
-    while the stream itself never said what was wrong. Standalone mode is given up only for a
-    machine-readable run, so the human path keeps click's own rendering and exit codes untouched.
+    while the stream itself never said what was wrong.
+
+    Standalone mode is given up on the human path now too, not only the machine-readable one: it
+    is what turns an `Abort` into a hardcoded exit 1, where an interrupt must exit 130 like any
+    other, before this function ever sees it. A bare `KeyboardInterrupt` never reaches an
+    `except` here either way -- typer's own standalone dispatch converts it to `Exit(130)` first,
+    which the `code` check below already turns into `SystemExit(130)`. Only `Abort` -- today,
+    only Ctrl-D mid-prompt raises one -- needed a handler. Click's own rendering for both an
+    Abort and a usage error is reproduced below, so giving up standalone mode changes the EXIT
+    CODE on the human path, nothing else a person sees.
     """
     # typer 0.27 vendored click: `main()` below raises typer's OWN exceptions, and catching
     # click's lets a `--json` usage error escape with empty stdout, which is the bug this guards.
@@ -35,12 +44,29 @@ def _run_app(app) -> None:
 
     wants_json_result = _argv_asks_for_json()
     streams_events = _argv_streams_events()
-    if not (wants_json_result or streams_events):
-        # Standalone mode renders and exits on a usage error before any `except` here could run,
-        # so the hint is attached to the message at RAISE time instead -- click's own panel,
-        # one line longer.
+    machine_readable = wants_json_result or streams_events
+
+    if not machine_readable:
+        # Standalone mode would otherwise render and exit on a usage error before any `except`
+        # here could run, so the hint is attached to the message at RAISE time instead -- the
+        # rendering below just reads back whatever `.format_message()` returns.
         _teach_misplaced_globals()
-        app()
+        try:
+            # `app(standalone_mode=False)` is what `app()` already resolves to internally
+            # (`Typer.__call__` -> `get_command(app)(...)` -> `BaseCommand.__call__` ->
+            # `self.main(...)`) -- just without the automatic exit that mode normally does.
+            code = app(standalone_mode=False)
+            if code:
+                raise SystemExit(code)
+        except Abort:
+            # An interrupt exits 130 everywhere, not just on `fmx ngrok`. Standalone mode's own
+            # Abort handler hardcodes exit 1 -- the bug -- which is why it is given up above;
+            # this reproduces what that handler would have rendered.
+            _render_abort_like_standalone_would(app)
+            raise SystemExit(130) from None
+        except UsageError as e:
+            _render_click_error_like_standalone_would(app, e)
+            raise SystemExit(e.exit_code) from e
         return
 
     from typer.main import get_command
@@ -62,9 +88,16 @@ def _run_app(app) -> None:
         if code:
             raise SystemExit(code)
     except Abort:
-        # Standalone mode is what normally turns an Abort into exit 1; without this, a Ctrl-C on a
-        # machine-readable run reaches the unexpected-error handler and is reported as a crash.
-        raise SystemExit(1) from None
+        # Same answer as the human branch above: 130, not 1. A `--json`/`--events` run must also
+        # still finish with one parseable document, which this used to skip entirely, leaving
+        # stdout empty with just an exit code.
+        if streams_events:
+            _emit_event_failure("Interrupted", [], "Interrupted")
+        else:
+            interrupted = Exception("Interrupted")
+            interrupted.error_type = "Interrupted"
+            _emit_json_error(interrupted, get_global_output_handler(), exit_code=130)
+        raise SystemExit(130) from None
     except UsageError as e:
         from frappe_manager.exceptions import MissingArgumentError
 
@@ -93,6 +126,47 @@ def _run_app(app) -> None:
             wrapped.error_type = kind
             _emit_json_error(wrapped, get_global_output_handler(), exit_code=e.exit_code)
         raise SystemExit(e.exit_code) from e
+
+
+def _rich_markup_mode(app):
+    """`get_command(app).rich_markup_mode`, or None if `app` cannot be resolved into one -- the
+    human path (see `_run_app`) calls `app` directly rather than through `get_command`, and a
+    test double standing in for it there must still fall back to the plain-text render rather
+    than crash reporting an interrupt."""
+    try:
+        from typer.main import get_command
+
+        return get_command(app).rich_markup_mode
+    except Exception:
+        return None
+
+
+def _render_abort_like_standalone_would(app) -> None:
+    """What standalone mode's own `Abort` handler renders -- reproduced because giving up
+    standalone mode (see `_run_app`) also gives up that automatic rendering."""
+    from typer.core import HAS_RICH
+
+    if HAS_RICH and _rich_markup_mode(app) is not None:
+        from typer import rich_utils
+
+        rich_utils.rich_abort_error()
+    else:
+        from typer._click.utils import echo
+
+        echo("Aborted!", file=sys.stderr)
+
+
+def _render_click_error_like_standalone_would(app, error) -> None:
+    """What standalone mode's own `ClickException` handler renders -- see
+    `_render_abort_like_standalone_would`."""
+    from typer.core import HAS_RICH
+
+    if HAS_RICH and _rich_markup_mode(app) is not None:
+        from typer import rich_utils
+
+        rich_utils.rich_format_error(error)
+    else:
+        error.show()
 
 
 def _misplaced_global_option(error) -> str | None:

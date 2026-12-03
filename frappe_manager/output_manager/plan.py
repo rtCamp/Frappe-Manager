@@ -6,8 +6,9 @@ to update.
 
 Vocabulary is fixed to five kinds on purpose: a plan needing a sixth has not decided what it is
 saying, and every caller gets the same five choices instead of inventing a shape per command.
-Lives beside `railcard` rather than in `migration_manager`: it renders through `Card` the same way
-every other view does, and the two migration commands are its only callers, not its home.
+Lives beside `railcard` rather than in `migration_manager`: the migration commands render it
+through `Card`; `fmx update` takes only `document()`, since its own card predates this module
+and keeps its own hand-formatted lines. Three callers now, still not this module's home.
 """
 
 from dataclasses import dataclass, field
@@ -15,6 +16,10 @@ from dataclasses import dataclass, field
 from frappe_manager.output_manager import railcard
 
 _UNITS = ("B", "KB", "MB", "GB", "TB", "PB")
+# `Fact.before` must tell "this fact tracks no change" apart from "the recorded prior value IS
+# None" (redis had no override before either) -- a plain `None` default cannot carry both, so
+# it stays this sentinel instead.
+_NO_BEFORE = object()
 
 
 def format_bytes(size: int) -> str:
@@ -98,18 +103,40 @@ class Sentence:
 
 @dataclass(frozen=True)
 class Fact:
-    """vocabulary: `fact` -- a label and a value, inside a named section."""
+    """vocabulary: `fact` -- a label and a value, inside a named section.
+
+    `before` is set only when this fact is itself a change: the value the run started from.
+    Left at `_NO_BEFORE` the fact has no notion of change at all (container work, a warning
+    line) -- a different state from "unchanged", which is `before == value` and is what
+    `changed` names rather than a second field a caller could set inconsistently with the two
+    values.
+    """
 
     label: str
     value: "str | Size | File"
     hints: tuple[Hint, ...] = ()
+    before: object = _NO_BEFORE
 
     def rendered_value(self) -> str:
         return self.value.render() if isinstance(self.value, (Size, File)) else self.value
 
+    @property
+    def changed(self) -> bool:
+        return self.before is not _NO_BEFORE and self.before != self.rendered_value()
+
+    def render(self) -> str:
+        value = self.rendered_value()
+        if self.before is _NO_BEFORE:
+            return value
+        return f"{self.before} -> {value}" if self.changed else f"already {value}"
+
     def document(self) -> dict:
         value = self.value.document() if isinstance(self.value, (Size, File)) else self.value
-        return {"label": self.label, "value": value, "hints": [hint.document() for hint in self.hints]}
+        doc = {"label": self.label, "value": value, "hints": [hint.document() for hint in self.hints]}
+        if self.before is not _NO_BEFORE:
+            doc["before"] = self.before
+            doc["changed"] = self.changed
+        return doc
 
 
 @dataclass(frozen=True)
@@ -137,8 +164,14 @@ class Section:
     facts: list[Fact] = field(default_factory=list)
     sentence: Sentence | None = None
 
-    def fact(self, label: str, value: "str | Size | File", hints: "list[Hint] | None" = None) -> "Section":
-        self.facts.append(Fact(label, value, tuple(hints or ())))
+    def fact(
+        self,
+        label: str,
+        value: "str | Size | File",
+        hints: "list[Hint] | None" = None,
+        before: object = _NO_BEFORE,
+    ) -> "Section":
+        self.facts.append(Fact(label, value, tuple(hints or ()), before))
         return self
 
     def say(self, text: str) -> "Section":
@@ -186,7 +219,7 @@ class Plan:
                 continue
             card.section(section.name)
             for fact in section.facts:
-                card.fact(fact.label, fact.rendered_value())
+                card.fact(fact.label, fact.render())
                 for hint in fact.hints:
                     line = hint.render()
                     if line is not None:

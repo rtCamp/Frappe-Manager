@@ -1835,9 +1835,32 @@ class TestDryRun:
 
         assert "  workers: interrupt in-flight jobs (SIGUSR1, force-stop after 15s)" in world.prints
 
+    def test_json_dry_run_carries_containers_workers_and_warnings(self, world):
+        """B138: the document must carry the destructive half the card already narrates --
+        which containers are recreated, whether workers are drained or killed outright, and the
+        plan's warnings -- not just the settings `_update_settings_report` used to report alone."""
+        world.output.wants_structured_data = True
+        world.config.environment_type = FMBenchEnvType.prod
+        world.run(restart_policy=RestartPolicyEnum.no, drain=False, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        sections = {s["name"]: s for s in payload["sections"]}
+
+        containers = sections["containers"]["facts"][0]
+        assert containers["value"] == "recreate all bench services, workers and admin tools"
+
+        workers = sections["workers"]["facts"][0]
+        # Unambiguous on its own: an agent must not have to infer the chosen path from which of
+        # two reference hints happens to apply.
+        assert workers["value"] == "interrupt in-flight jobs (SIGUSR1, force-stop after 15s)"
+        assert {h["action"] for h in workers["hints"]} == {"--drain", "--no-drain"}
+
+        warnings = [f["value"] for f in sections["warnings"]["facts"]]
+        assert any("restart policy 'no' on a production bench" in w for w in warnings)
+
     def test_json_dry_run_carries_the_old_and_new_value(self, world):
-        """`--dry-run --json` must carry the same before/after `_update_settings_report` already
-        builds for `--json` after a real apply -- the setting, its old value and its new value."""
+        """`--dry-run --json` must carry the before/after `build_plan` puts on the `settings`
+        section's facts -- the setting, its old value and its new value."""
         world.output.wants_structured_data = True
         # `plan_update` snapshots via `model_copy(deep=True)`; the bare MagicMock does not, so the
         # snapshot it reports FROM is pinned here to the same value the live config starts at.
@@ -1845,9 +1868,11 @@ class TestDryRun:
         world.run(environment=FMBenchEnvType.prod, dry_run=True, json_result=True)
 
         payload = world.output.print_data.call_args.args[0]
-        (row,) = [s for s in payload["settings"] if s["setting"] == "environment"]
-        assert row["before"] == "dev"
-        assert row["after"] == "prod"
+        (settings,) = [s for s in payload["sections"] if s["name"] == "settings"]
+        (fact,) = [f for f in settings["facts"] if f["label"] == "environment"]
+        assert fact["before"] == "dev"
+        assert fact["value"] == "prod"
+        assert fact["changed"] is True
 
 
 class TestStandaloneVenvRebuild:

@@ -78,14 +78,13 @@ CONCEPTS: dict[str, Any] = {
         "--json implies --non-interactive: a command that would confirm refuses instead",
         "exit answers 'did the thing happen', not 'did anything go wrong'",
     ],
-    # 130 is ngrok's alone today: a tunnel runs until stopped, so a Ctrl-C there is it finishing.
-    # Everywhere else an interrupt lands on click's Abort and exits 1, which rule R9 says should
-    # be 130 as well -- until that is fixed, saying so generally would be a lie an agent acts on.
+    # An interrupt exits 130 everywhere now, `fmx ngrok` included -- its tunnel runs until
+    # stopped, so a Ctrl-C there is the same "stopped, not broken" answer as anywhere else.
     "exit_codes": {
         "0": "done",
-        "1": "fmx tried and could not, including an interrupt on most commands",
+        "1": "fmx tried and could not",
         "2": "the command line was wrong",
-        "130": "interrupted, from a command that runs until stopped (fmx ngrok)",
+        "130": "interrupted (Ctrl-C or Ctrl-D), on every command, including fmx ngrok",
     },
     "home": "~/frappe, moved with FRAPPE_MANAGER_HOME; fmx's log is logs/fm.log under it; no command renders it",
     "channels": {
