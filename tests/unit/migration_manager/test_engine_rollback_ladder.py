@@ -188,3 +188,26 @@ def test_no_rollback_state_at_all_is_a_silent_no_op(step, tmp_path):
 
     step.output.warning.assert_not_called()
     step.output.display_error.assert_not_called()
+
+
+def test_the_dump_load_does_not_duplicate_the_e_flag(tmp_path, monkeypatch):
+    """`db_run_query` supplies `-e` itself. A second one made mysql read the quoted path as a
+    database name, so the ladder's deepest rung failed on every host with "Unknown database".
+    """
+    import gzip as _gzip
+
+    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
+
+    dump = tmp_path / "global-db-all-databases.sql.gz"
+    with _gzip.open(dump, "wb") as fh:
+        fh.write(b"-- dump\n")
+
+    step = MigrationV100.__new__(MigrationV100)
+    step.services_manager = MagicMock()
+    manager = MagicMock()
+
+    step._restore_dump_into_server(manager, dump)
+
+    sent = manager.db_run_query.call_args.args[0]
+    assert not sent.lstrip("'\"").startswith("-e"), f"a second -e reached mysql: {sent}"
+    assert "source " in sent

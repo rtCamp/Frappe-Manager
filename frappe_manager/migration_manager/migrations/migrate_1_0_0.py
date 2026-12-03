@@ -107,6 +107,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -3333,7 +3334,11 @@ class MigrationV100(MigrationBase):
             shutil.copyfileobj(compressed, plain)
         try:
             self.services_manager.compose.cp(str(host_plain_path), f"global-db:{container_dump_path}", stream=False)
-            database_manager.db_run_query(f"-e 'source {container_dump_path}'")
+            # `db_run_query` supplies the `-e` itself: passing another one made mysql read the
+            # SECOND `-e` as the statement and the quoted path as a database name, so every
+            # dump load died with "Unknown database 'source /tmp/...sql'". The deepest rung of
+            # the ladder, so nothing reached it until a live drill did.
+            database_manager.db_run_query(shlex.quote(f"source {container_dump_path}"))
         finally:
             host_plain_path.unlink(missing_ok=True)
 
