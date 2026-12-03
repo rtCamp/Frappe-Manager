@@ -35,6 +35,8 @@ from frappe_manager.docker import DOCKER_LINE_NOISE
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.database_service_manager import (
+    DB_PING_PROBE_TIMEOUT_SECONDS,
+    DB_SHORT_QUERY_TIMEOUT_SECONDS,
     DatabaseServerServiceInfo,
     MariaDBManager,
 )
@@ -396,6 +398,7 @@ def test_a_running_service_gets_a_compose_exec_carrying_the_command_and_env():
         stream=False,
         env=["MYSQL_HOME=/opt/tls"],
         expected_failure=False,
+        exec_timeout=None,
     )
     manager.docker_client.compose.run.assert_not_called()
 
@@ -414,6 +417,7 @@ def test_a_stopped_service_gets_a_compose_run_that_smuggles_the_command_in_as_th
         entrypoint="SOME COMMAND",
         env=None,
         expected_failure=False,
+        exec_timeout=None,
     )
     manager.docker_client.compose.exec.assert_not_called()
 
@@ -430,6 +434,33 @@ def test_a_captured_query_asks_for_machine_readable_output_and_returns_it_verbat
     assert sent == f"/usr/bin/mariadb {manager.client_flags} --batch --skip-column-names -e 'SELECT 1;'"
     assert manager.docker_client.compose.exec.call_args.kwargs["stream"] is False
     manager.output.live_lines.assert_not_called()
+
+
+def test_a_query_carries_the_short_query_exec_timeout_by_default():
+    """`db_run_query`'s own callers -- create/drop a database, drop a user, list users or
+    databases, the rollback ladder's `information_schema` verification -- are schema admin or a
+    metadata SELECT. Unbounded, the per-attempt docker exec inside `retry_on_connection_refused`
+    can hang forever against a crash-looping container, which the retry's own 30s deadline --
+    checked only BETWEEN attempts -- can never recover from."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output(["row1"])
+
+    manager.db_run_query("'SELECT 1;'", capture_output=True)
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] == DB_SHORT_QUERY_TIMEOUT_SECONDS
+
+
+def test_a_query_can_opt_out_of_the_short_bound_for_a_legitimately_long_one():
+    """The rollback ladder's deepest rung loads a whole-engine dump through this same method,
+    which can honestly run for a long time against a big engine -- the same reason
+    `db_export`/`db_import` stay unbounded. An explicit `exec_timeout=None` must override the
+    short-query default rather than being silently re-bounded."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output([])
+
+    manager.db_run_query("'source /tmp/dump.sql'", exec_timeout=None)
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] is None
 
 
 def test_an_uncaptured_query_streams_and_is_rendered_through_the_docker_noise_filter():
@@ -478,6 +509,19 @@ def test_liveness_is_decided_by_a_mariadb_admin_ping_reporting_mysqld_alive():
     assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
         f"mariadb-admin {manager.client_flags} ping"
     )
+
+
+def test_the_ping_itself_carries_a_subprocess_timeout_not_just_the_outer_retry_count():
+    """`docker compose run`/`exec` has no timeout of its own: a crash-looping container that
+    never answers hangs this call forever, which wait_till_db_start's attempt COUNT around it
+    cannot recover from -- a hang is not a failure. Measured live: fmx hung 480s+ past the point
+    a corrupted-datadir restore should have failed over to loading the dump."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output(["mysqld is alive"])
+
+    manager.is_db_running()
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] == DB_PING_PROBE_TIMEOUT_SECONDS
 
 
 def test_a_ping_that_does_not_say_alive_is_not_liveness():

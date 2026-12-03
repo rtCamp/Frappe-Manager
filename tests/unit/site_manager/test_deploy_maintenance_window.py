@@ -122,7 +122,7 @@ class FakeExec:
         self.calls: list[str] = []
         self._curl_count = 0
 
-    def __call__(self, command, user="frappe"):
+    def __call__(self, command, user="frappe", exec_timeout=None):
         self.calls.append(command)
         if command.startswith("curl"):
             if not self.probe_responses:
@@ -138,7 +138,7 @@ class FailingReloadExec(FakeExec):
     raises -- proving `set_maintenance_mode` names a failed reload in its own error instead of
     reporting an identical-looking plain timeout when the page never appears either way."""
 
-    def __call__(self, command, user="frappe"):
+    def __call__(self, command, user="frappe", exec_timeout=None):
         if command.startswith("supervisorctl"):
             self.calls.append(command)
             raise RuntimeError("frappe-bench-frappe-dev: ERROR (no such process)")

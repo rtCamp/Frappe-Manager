@@ -19,7 +19,10 @@ import pytest
 
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
-from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo
+from frappe_manager.services_manager.database_service_manager import (
+    DB_PING_PROBE_TIMEOUT_SECONDS,
+    DatabaseServerServiceInfo,
+)
 from frappe_manager.services_manager.postgres_service_manager import PostgresManager
 from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBExportFailed,
@@ -121,6 +124,16 @@ class TestReadiness:
 
         assert manager.is_db_running() is True
         assert "pg_isready" in commands(manager)[0]
+
+    def test_the_probe_itself_carries_a_subprocess_timeout_not_just_the_outer_retry_count(self, manager):
+        """`docker compose run`/`exec` has no timeout of its own: a crash-looping container that
+        never answers hangs this call forever, which wait_till_db_start's attempt COUNT around
+        it cannot recover from -- a hang is not a failure."""
+        manager.docker_client.compose.exec.return_value = _output("pg.example:5432 - accepting connections")
+
+        manager.is_db_running()
+
+        assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] == DB_PING_PROBE_TIMEOUT_SECONDS
 
     def test_a_server_that_never_answers_raises_rather_than_looping_forever(self, manager):
         manager.docker_client.compose.exec.side_effect = DockerException(["psql"], _output("down"))

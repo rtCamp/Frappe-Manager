@@ -52,6 +52,11 @@ if TYPE_CHECKING:
 # first on PATH and a bare `python` becomes the interpreter the site itself runs.
 BENCH_VENV_BIN = f"{CONTAINER_BENCH_DIR}/env/bin"
 
+# curl's own `--max-time 5` in the probe command bounds curl itself (a server that accepts
+# and never answers is a failure, not a hang); this bounds the docker exec call CARRYING
+# curl, since dispatch/startup overhead on top of curl's own timer is not covered by it.
+BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS = 10
+
 # `compose run --rm` narrates the throwaway container's lifecycle on the same stream as the
 # command's own output (" Container <name> Creating", "... Created", and so on). The probe parses
 # the FIRST line of a reply positionally, so an unfiltered lifecycle line is read as the query
@@ -624,6 +629,7 @@ class BenchOrchestrator:
                     user="frappe",
                     stream=False,
                     expected_failure=True,
+                    exec_timeout=BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS,
                 )
                 status_code = "".join(result.stdout).strip()
 

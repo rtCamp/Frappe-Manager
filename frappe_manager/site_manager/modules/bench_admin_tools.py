@@ -29,6 +29,13 @@ if TYPE_CHECKING:
     from frappe_manager.site_manager.site import Bench
 
 
+# wait-for-it's own `-t {interval}` bounds the TCP probe it runs; this margin bounds the
+# docker exec call WRAPPING it, since dispatch overhead on a loaded host is not itself
+# bounded by wait-for-it's internal timer. Added to `interval` rather than a flat number so
+# a slower probe interval still gets proportionate headroom instead of being clipped early.
+ADMIN_TOOLS_PROBE_EXEC_MARGIN_SECONDS = 5
+
+
 class BenchAdminTools:
     def __init__(
         self,
@@ -297,6 +304,7 @@ class BenchAdminTools:
                         service="nginx",
                         command=f"wait-for-it -t {interval} {prefix}{tool_name}:{tool_port}",
                         stream=False,
+                        exec_timeout=interval + ADMIN_TOOLS_PROBE_EXEC_MARGIN_SECONDS,
                     )
                     running = True
                     break

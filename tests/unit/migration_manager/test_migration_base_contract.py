@@ -1081,6 +1081,101 @@ def test_the_dump_client_runs_in_the_frappe_service_with_the_benchs_tls_home(bac
     assert kwargs == {"run_on_compose_service": "frappe", "mysql_home": "/workspace/frappe-bench/config/tls/alpha"}
 
 
+def test_a_postgres_site_backs_up_through_postgres_manager_not_mariadb(backup_migration, backed_up_bench):
+    """Pins the bug: `bench_db_backup` instantiated `MariaDBManager` unconditionally, so a site
+    on an external Postgres server (the only kind a pre-1.0.0 bench could record; fm's own
+    postgres server is new this release) failed with "Failed to get list of all databases"."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls, patch(f"{BASE}.MariaDBManager") as maria_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    maria_cls.assert_not_called()
+    pg_cls.return_value.db_export.assert_called_once()
+
+
+def test_a_postgres_site_is_still_recognised_under_the_sites_table_shape(backup_migration, backed_up_bench):
+    """Dual-shape read, same reason `_resolve_mysql_home` has one: a migration re-run after
+    `_write_sites_table` already moved `[database."<site>"]` under `[sites."<site>".database]`
+    must still dispatch to Postgres, not silently fall back to mariadb."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[sites.alpha]\n[sites.alpha.database]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls, patch(f"{BASE}.MariaDBManager") as maria_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    maria_cls.assert_not_called()
+    pg_cls.return_value.db_export.assert_called_once()
+
+
+def test_a_postgres_sites_ca_becomes_sslrootcert_only_when_one_was_installed(backup_migration, backed_up_bench):
+    """`PostgresManager.__init__` forces `PGSSLMODE=verify-full` whenever `sslrootcert` is
+    non-None, so passing it unconditionally would refuse a plaintext external server that
+    never had a CA installed in the first place."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\nca = "/host/ca.pem"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    assert pg_cls.call_args.kwargs["sslrootcert"] == "/workspace/frappe-bench/config/tls/alpha/db-ca.pem"
+
+
+def test_a_postgres_site_with_no_ca_gets_no_sslrootcert(backup_migration, backed_up_bench):
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    assert pg_cls.call_args.kwargs["sslrootcert"] is None
+
+
 def test_a_missing_migration_backup_dir_makes_the_db_backup_fail(backup_migration, backed_up_bench):
     # SUSPICION, pinned not fixed: bench_db_backup never creates the directory it
     # gzips into, so it only works because bench_basic_backup's file backups made it

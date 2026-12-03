@@ -334,8 +334,7 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         captured_command = []
 
-        def mock_stream_output(cmd, env, cwd):
-            # Capture the command for inspection
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_command.append(cmd)
             yield ("exit_code", b"0")
 
@@ -376,7 +375,7 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         AcmeShCertificateService._acmesh_installed = False
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             yield ("stderr", b"Certificate issuance failed")
             yield ("exit_code", b"1")
 
@@ -456,7 +455,7 @@ class TestAcmeShCertificateServiceRenewCertificate:
 
         captured_command = []
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_command.append(cmd)
             yield ("exit_code", b"0")
 
@@ -793,7 +792,7 @@ class TestAcmeShCertificateServiceCredentialCache:
         AcmeShCertificateService._acmesh_installed = False
         captured_cmd: list[str] = []
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_cmd.extend(cmd)
             yield ("exit_code", b"0")
 
@@ -905,7 +904,7 @@ class TestAcmeShCertificateServiceCredentialCache:
 
         captured_env: dict[str, str] = {}
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_env.update(env)
             yield ("exit_code", b"0")
 
@@ -975,7 +974,7 @@ class TestAcmeShCertificateServiceCredentialCache:
         AcmeShCertificateService._acmesh_installed = False
         captured_env: dict[str, str] = {}
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_env.update(env)
             yield ("exit_code", b"0")
 

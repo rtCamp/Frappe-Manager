@@ -32,7 +32,10 @@ def docker_command(
     # Transport flags, never CLI options: they decide how fm RUNS the command, not what docker is
     # told. `expected_failure` says a non-zero exit is routine here (a readiness poll), which the
     # event stream carries so a watcher does not read a booting container as a fault.
-    for transport in ("stream", "expected_failure"):
+    # `exec_timeout` bounds the SUBPROCESS CALL ITSELF (kills a wedged child), never passed as a
+    # docker flag; distinct from a method's own `timeout` param where one exists (e.g. `down`'s,
+    # which becomes `docker compose down --timeout`, the container's own SIGKILL grace period).
+    for transport in ("stream", "expected_failure", "exec_timeout"):
         if transport not in exclude_params:
             exclude_params = exclude_params + [transport]
 
@@ -70,9 +73,12 @@ def docker_command(
                 full_cmd = self.docker_compose_cmd + cmd
 
             expected_failure = bool(parameters.get("expected_failure"))
+            exec_timeout = parameters.get("exec_timeout")
 
             if should_stream:
-                stream_result = run_command_with_exit_code(full_cmd, stream=True, expected_failure=expected_failure)
+                stream_result = run_command_with_exit_code(
+                    full_cmd, stream=True, expected_failure=expected_failure, timeout=exec_timeout
+                )
                 iterator = cast("Iterable[tuple[str, bytes]]", stream_result)
                 if self.output and stream_param is None:
                     display_iter, capture_iter = itertools.tee(iterator, 2)
@@ -88,8 +94,11 @@ def docker_command(
                     stream=False,
                     capture_output=parameters["capture_output"],
                     expected_failure=expected_failure,
+                    timeout=exec_timeout,
                 )
-            return run_command_with_exit_code(full_cmd, stream=False, expected_failure=expected_failure)
+            return run_command_with_exit_code(
+                full_cmd, stream=False, expected_failure=expected_failure, timeout=exec_timeout
+            )
 
         return wrapper
 
@@ -375,6 +384,7 @@ class DockerComposeWrapper:
         stream: Literal[True] = ...,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]]: ...
 
     @overload
@@ -391,6 +401,7 @@ class DockerComposeWrapper:
         stream: Literal[False] = False,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        exec_timeout: float | None = None,
     ) -> SubprocessOutput: ...
 
     @docker_command(subcommand="exec", use_original_implementation=True)
@@ -408,6 +419,7 @@ class DockerComposeWrapper:
         capture_output: bool = True,
         use_shlex_split: bool = True,
         expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
 
@@ -418,6 +430,7 @@ class DockerComposeWrapper:
             "service",
             "stream",
             "expected_failure",
+            "exec_timeout",
             "command",
             "env",
             "use_shlex_split",
@@ -609,6 +622,7 @@ class DockerComposeWrapper:
         workdir: str | None = None,
         extra_args: list[str] | None = None,
         expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         run_cmd: list = ["run"]
@@ -616,6 +630,7 @@ class DockerComposeWrapper:
         remove_parameters = [
             "stream",
             "expected_failure",
+            "exec_timeout",
             "command",
             "service",
             "use_shlex_split",

@@ -614,6 +614,30 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
 
         m._wait_bench_answers.assert_called_once()
         m.output.warning.assert_called_once()
+
+    def test_the_admin_tools_pull_carries_a_bound_even_though_its_failure_is_suppressed(self, tmp_path, monkeypatch):
+        """The failure is suppressed as best-effort -- a stale registry must not stop a
+        rollback's bench restart -- but a HANG is not a failure, and the suppress was never
+        going to see one: it only catches an exception, and nothing before this bounded the
+        subprocess call itself."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else MagicMock()
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock()
+
+        m._start_bench(self._bench(tmp_path))
+
+        admin_tools_client.compose.pull.assert_called_once_with(
+            stream=False, exec_timeout=migrate_mod.ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS
+        )
 class _StopHereError(Exception):
     """Raised from a mock to prove execution reached that call, without running the
     (heavily docker-dependent) code past it."""

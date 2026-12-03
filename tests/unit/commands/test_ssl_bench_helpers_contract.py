@@ -1684,8 +1684,8 @@ def test_readiness_probes_each_tool_through_the_bench_nginx(t):
 
     prefix = get_container_name_prefix(BENCH) + "__"
     assert t.bench_docker.compose.exec.call_args_list == [
-        call(service="nginx", command=f"wait-for-it -t 2 {prefix}mailpit:8025", stream=False),
-        call(service="nginx", command=f"wait-for-it -t 2 {prefix}adminer:8080", stream=False),
+        call(service="nginx", command=f"wait-for-it -t 2 {prefix}mailpit:8025", stream=False, exec_timeout=7),
+        call(service="nginx", command=f"wait-for-it -t 2 {prefix}adminer:8080", stream=False, exec_timeout=7),
     ]
 
 

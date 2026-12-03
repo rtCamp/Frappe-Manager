@@ -53,6 +53,7 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS,
     NGINX_QUIT_GRACE,
     PROXY_DROP_DEADLINE,
     BackgroundTierSwapError,
@@ -438,6 +439,17 @@ class TestDrainWorkers:
         assert "wait_for_rq_workers_suspended(120, 7, skip_stale=False, stale_timeout=9)" in command
         # exit 3 is the timeout signal the wrapper turns into a False return.
         assert "else 3" in command
+
+    @pytest.mark.parametrize("drain_timeout", [120, 900])
+    def test_the_outer_exec_timeout_exceeds_and_tracks_the_configured_drain_timeout(self, tmp_path, drain_timeout):
+        """The outer docker-exec bound must outlive the inner `wait_for_rq_workers_suspended`
+        wait, or a healthy slow drain gets killed by the wrapper meant to be its safety net --
+        and it must move WITH `drain_timeout` rather than being a fixed number beside it."""
+        orch = self._drainable(tmp_path, drain_timeout=drain_timeout)
+        assert orch.drain_workers() is True
+        _, kwargs = orch._exec_frappe.call_args
+        assert kwargs["exec_timeout"] == drain_timeout + DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS
+        assert kwargs["exec_timeout"] > drain_timeout
 
     def test_the_wait_giving_up_with_exit_3_is_the_timeout_and_returns_false(self, tmp_path):
         orch = self._drainable(tmp_path)

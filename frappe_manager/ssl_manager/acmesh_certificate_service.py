@@ -23,6 +23,19 @@ from frappe_manager.utils.subprocess import stream_command_output
 LETSENCRYPT_PRODUCTION_SERVER = "https://acme-v02.api.letsencrypt.org/directory"
 LETSENCRYPT_STAGING_SERVER = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
+# `curl | sh` plus acme.sh's own bootstrap hangs completely if get.acme.sh's host is
+# unreachable, with no sign fm has even started. 5 minutes is ample for a slow network and
+# still fails fast enough that `fmx create`/`fmx ssl add` do not hang forever on a dead mirror.
+ACMESH_INSTALL_TIMEOUT_SECONDS = 300
+# Both --issue and --renew legitimately run for MINUTES: acme.sh's own DNS-01 propagation wait
+# (a live DNS lookup against the authoritative nameserver, which can lag well behind the API
+# write) is the dominant cost here, not a bug to kill early. 15 minutes is well past any
+# observed propagation delay while still catching a daemon or network that will never answer.
+ACMESH_ISSUE_TIMEOUT_SECONDS = 900
+# `--remove` only deregisters with the CA and renames the local config -- no DNS propagation
+# wait -- so it gets a much shorter bound than issuance/renewal.
+ACMESH_REMOVE_TIMEOUT_SECONDS = 120
+
 
 class AcmeShCertificateService:
     """
@@ -92,7 +105,9 @@ class AcmeShCertificateService:
                 f"curl -s https://get.acme.sh | sh -s email=noreply@acme.sh"
                 f" --nocron --noprofile --home {self.acmesh_home}"
             )
-            result = subprocess.run(install_cmd, shell=True, check=True, capture_output=True, text=True)
+            result = subprocess.run(
+                install_cmd, shell=True, check=True, capture_output=True, text=True, timeout=ACMESH_INSTALL_TIMEOUT_SECONDS
+            )
 
             account_conf = self.acmesh_home / "account.conf"
             if account_conf.exists():
@@ -108,14 +123,26 @@ class AcmeShCertificateService:
             error_msg = f"Failed to install acme.sh: {e.stderr}"
             self.output.display_error(error_msg)
             raise Exception(error_msg)
+        except subprocess.TimeoutExpired:
+            error_msg = (
+                f"acme.sh install did not finish within {ACMESH_INSTALL_TIMEOUT_SECONDS}s "
+                "(get.acme.sh may be unreachable); nothing was installed."
+            )
+            self.output.display_error(error_msg)
+            raise Exception(error_msg)
 
-    def _run_acmesh_command(self, args: list, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    def _run_acmesh_command(
+        self, args: list, env: dict[str, str] | None = None, timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
         """
         Run acme.sh command with proper environment.
 
         Args:
             args: Command arguments (without acme.sh binary path)
             env: Additional environment variables
+            timeout: Seconds before an unfinished invocation is killed; None (default) leaves
+                it unbounded. A timeout is reported as a failed CompletedProcess, never raised,
+                since every caller reads `result.returncode`/`result.stderr`.
 
         Returns:
             CompletedProcess result
@@ -129,7 +156,12 @@ class AcmeShCertificateService:
         if env:
             command_env.update(env)
 
-        result = subprocess.run(cmd, capture_output=True, text=True, env=command_env)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, env=command_env, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                cmd, returncode=-1, stdout="", stderr=f"acme.sh timed out after {timeout}s"
+            )
 
         if result.returncode != 0:
             self.output.debug(f"acme.sh failed: {result.stderr}")
@@ -203,22 +235,18 @@ class AcmeShCertificateService:
         args: list,
         env: dict[str, str] | None = None,
         show_live_output: bool = True,
+        timeout: float | None = None,
     ) -> int:
         """
         Run acme.sh command with live output streaming from stdout/stderr.
 
-        This method streams stdout/stderr in real-time to the user while the command runs,
-        providing feedback during long-running operations (certificate generation, DNS propagation).
-        Uses a rolling window display (shows last 5 lines) that updates as new output arrives.
-        acme.sh outputs debug info to stderr when --debug flag is used.
+        Streams stdout/stderr in real-time via a rolling window (last 5 lines) while the
+        command runs, since certificate generation and DNS propagation can take minutes with
+        no other feedback. acme.sh outputs debug info to stderr when --debug is used.
 
-        Args:
-            args: Command arguments (without acme.sh binary path)
-            env: Additional environment variables
-            show_live_output: Whether to display live output (default True)
-
-        Returns:
-            Exit code of the command
+        `timeout`, when set, bounds the WHOLE invocation including any DNS-propagation wait
+        acme.sh performs internally -- the caller must size it to outlast that wait, not to a
+        typical network round trip.
         """
         cmd = [str(self.acmesh_bin)] + args
         self.output.info(f"Running acme.sh with streaming: {' '.join(args)}")
@@ -232,8 +260,7 @@ class AcmeShCertificateService:
             exit_code_holder = [0]
 
             def stream_with_exit_tracking():
-                """Generator that tracks exit code while yielding output."""
-                for source, line in stream_command_output(cmd, env=command_env, cwd=None):
+                for source, line in stream_command_output(cmd, env=command_env, cwd=None, timeout=timeout):
                     if source == "exit_code":
                         exit_code_holder[0] = int(line.decode())
                     yield source, line
@@ -241,7 +268,7 @@ class AcmeShCertificateService:
             self.output.live_lines(stream_with_exit_tracking(), padding=(0, 0, 0, 2), lines=5)
             return exit_code_holder[0]
         exit_code = 0
-        for source, line in stream_command_output(cmd, env=command_env, cwd=None):
+        for source, line in stream_command_output(cmd, env=command_env, cwd=None, timeout=timeout):
             if source == "exit_code":
                 exit_code = int(line.decode())
         return exit_code
@@ -320,7 +347,9 @@ class AcmeShCertificateService:
             else:
                 args.extend(["--dns", "dns_cf"])
 
-        exit_code = self._stream_acmesh_command(args, env=env, show_live_output=True)
+        exit_code = self._stream_acmesh_command(
+            args, env=env, show_live_output=True, timeout=ACMESH_ISSUE_TIMEOUT_SECONDS
+        )
 
         if exit_code != 0:
             self.output.display_error(
@@ -429,7 +458,9 @@ class AcmeShCertificateService:
             "--debug",
         ]
 
-        exit_code = self._stream_acmesh_command(args, env=env, show_live_output=True)
+        exit_code = self._stream_acmesh_command(
+            args, env=env, show_live_output=True, timeout=ACMESH_ISSUE_TIMEOUT_SECONDS
+        )
 
         if exit_code != 0:
             self.output.display_error(
@@ -489,7 +520,7 @@ class AcmeShCertificateService:
 
         args = ["--remove", "-d", certificate.domain]
 
-        result = self._run_acmesh_command(args)
+        result = self._run_acmesh_command(args, timeout=ACMESH_REMOVE_TIMEOUT_SECONDS)
 
         cert_dir = self.root_dir / certificate.domain
         if cert_dir.exists():

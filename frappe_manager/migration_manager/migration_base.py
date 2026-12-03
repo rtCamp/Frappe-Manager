@@ -21,8 +21,13 @@ from frappe_manager.migration_manager.migration_helpers import (
 )
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
-from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
-from frappe_manager.site_manager.bench_config import read_sites_on_disk
+from frappe_manager.services_manager.database_service_manager import (
+    DatabaseServerServiceInfo,
+    DatabaseServiceManager,
+    MariaDBManager,
+)
+from frappe_manager.services_manager.postgres_service_manager import PostgresManager
+from frappe_manager.site_manager.bench_config import DatabaseEngine, read_sites_on_disk
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 from frappe_manager.utils.helpers import capture_and_format_exception
@@ -517,6 +522,39 @@ class MigrationBase(ABC):
         )
         return db_tls.site_mysql_home(site) if external else None
 
+    def _resolve_database_engine(
+        self, bench: MigrationBench, site: str | None = None
+    ) -> tuple[DatabaseEngine, str | None]:
+        """Which engine one site's own schema lives on, and its CA path when one was installed.
+
+        Same dual-shape read `_resolve_mysql_home` does and for the same reason: this runs
+        before `_write_sites_table`, so a pre-1.0.0 bench -- the only kind that could already
+        carry an EXTERNAL postgres site, since fm's own postgres server is new this release --
+        still carries `[database."<site>"]` at the top level, and a migration already partway
+        through carries `[sites."<site>".database]` instead. No entry at all means fm's own
+        mariadb, `DatabaseConfig`'s own default for a site this table never described.
+        """
+        site = site or bench.name
+        bench_config_path = bench.path / CLI_BENCH_CONFIG_FILE_NAME
+        if not bench_config_path.exists():
+            return DatabaseEngine.mariadb, None
+
+        try:
+            import tomlkit
+
+            doc = tomlkit.parse(bench_config_path.read_text())
+        except Exception as e:
+            self.output.warning(f"Failed to read database table from bench_config.toml: {e}")
+            return DatabaseEngine.mariadb, None
+
+        entry = (doc.get("database") or {}).get(site) or ((doc.get("sites") or {}).get(site) or {}).get("database")
+        if not isinstance(entry, MutableMapping):
+            return DatabaseEngine.mariadb, None
+
+        engine = DatabaseEngine(entry.get("type", DatabaseEngine.mariadb))
+        ca = entry.get("ca")
+        return engine, (str(ca) if ca else None)
+
     def bench_db_backup(
         self,
         bench: MigrationBench,
@@ -569,13 +607,27 @@ class MigrationBase(ABC):
             self.output.warning(f"Skipping database backup for site '{site}'")
             return
 
-        mariadb_manager = MariaDBManager(
-            db_info,
-            bench_compose_file,
-            bench_docker,
-            run_on_compose_service="frappe",
-            mysql_home=self._resolve_mysql_home(bench, site),
-        )
+        engine, ca = self._resolve_database_engine(bench, site)
+        db_manager: DatabaseServiceManager
+        if engine is DatabaseEngine.postgres:
+            db_manager = PostgresManager(
+                db_info,
+                bench_compose_file,
+                bench_docker,
+                run_on_compose_service="frappe",
+                # Unset unless a CA was actually installed: PostgresManager forces
+                # PGSSLMODE=verify-full whenever sslrootcert is non-None, which would
+                # refuse a plaintext external server that never had one.
+                sslrootcert=db_tls.site_ca_container_path(site) if ca else None,
+            )
+        else:
+            db_manager = MariaDBManager(
+                db_info,
+                bench_compose_file,
+                bench_docker,
+                run_on_compose_service="frappe",
+                mysql_home=self._resolve_mysql_home(bench, site),
+            )
 
         from datetime import datetime
 
@@ -598,7 +650,7 @@ class MigrationBase(ABC):
             bench.path / backup_manager.bench_backup_dir / self.version.version / f"{db_sql_file_name}.gz"
         )
 
-        mariadb_manager.db_export(db_name, container_db_sql_file_path)
+        db_manager.db_export(db_name, container_db_sql_file_path)
 
         if not host_db_sql_file_path.exists():
             # The export reported success but nothing reached the host, which means the transit

@@ -1686,6 +1686,29 @@ def test_a_second_site_added_by_bench_new_site_gets_recorded_too(step, tmp_path)
     assert set(BenchConfig.import_from_toml(path).sites or {}) == {SITE, "second.localhost"}
 
 
+def test_only_the_sibling_is_flagged_as_unserved_by_compose(step, tmp_path):
+    """The primary's own domain was already in VIRTUAL_HOST at bench-create time, long before
+    `[sites]` existed, so republishing nginx for it would be needless churn on every migrated
+    bench. Only `second.localhost` -- the one `bench new-site` added and compose never heard
+    of -- belongs in the set `migrate_bench` uses to decide whether to republish."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert step._newly_recorded_sites[SITE] == {"second.localhost"}
+
+
+def test_a_pre_decoupling_benchs_own_single_site_is_not_flagged(step, tmp_path):
+    """The fallback branch -- no `[sites]` table, no readable sites directory -- assumes the
+    bench's own single, pre-existing site. That site was already served; nothing is new here."""
+    bench, path = _bench(tmp_path, BASE)
+
+    step._write_sites_table(bench)
+
+    assert step._newly_recorded_sites[SITE] == set()
+
+
 def test_the_primary_keeps_its_moved_database_and_the_second_site_is_bare(step, tmp_path):
     bench, path = _bench(tmp_path, BASE + EXTERNAL)
     _with_site_dirs(tmp_path, SITE, "second.localhost")

@@ -37,6 +37,28 @@ from frappe_manager.utils.site import host_bench_dir
 # actually succeeds.
 MARIADB_CONNECTION_REFUSED_MARKERS = ("error 2002", "error 2003", "(111)", "(113)", "(115)")
 
+# wait_till_db_start's own probe -- is_db_running's `mariadb-admin ping` (and Postgres'
+# `pg_isready`) run through `docker compose run`/`exec` -- had no bound of its own: a crash-
+# looping container that never answers hung the call forever, which the OUTER attempt loop
+# below could never recover from, because a hang is not a failure. This bounds the PROBE, not
+# the engine's warm-up: a healthy-but-slow start is still covered by wait_till_db_start's own
+# retry loop (`interval` * `timeout` attempts), so this only needs to cover one round trip --
+# normally sub-second once the server answers, a few seconds when compose has to spin up a
+# throwaway container for it. 15s leaves wide headroom over that cost while still catching a
+# genuine hang within a small fraction of the outer loop's own budget, instead of the two
+# compounding into something close to forever.
+DB_PING_PROBE_TIMEOUT_SECONDS = 15
+
+# `db_run_query`'s own callers -- create/drop a database, drop a user, list users or databases,
+# the rollback ladder's information_schema verification -- are schema admin or a metadata SELECT,
+# real work measured in milliseconds to a few seconds even against a large schema. This is NOT
+# `db_export`/`db_import`/`db_export_all`'s bound: those move actual table data through
+# `mariadb-dump`/`source` and can legitimately run for hours against a big database, so they stay
+# unbounded and call `_compose_exec_or_run` directly rather than through `db_run_query`. 60s leaves
+# generous headroom over a short query's real cost while still failing well within a human's
+# patience instead of hanging forever behind a crash-looping container.
+DB_SHORT_QUERY_TIMEOUT_SECONDS = 60
+
 
 def retry_on_connection_refused(
     fn: Callable[[], Any],
@@ -274,11 +296,12 @@ class MariaDBManager(DatabaseServiceManager):
         rm: bool = False,
         entrypoint: str | None = None,
         expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ):
-        """
-        Executes a command using compose.exec if the service is running,
-        otherwise uses compose.run.
-        """
+        # `exec` targets a container docker already reports as running; `run` spins up a
+        # throwaway one when it isn't. Either way the subprocess call is unbounded unless
+        # `exec_timeout` says otherwise -- a probe racing a possibly-wedged container passes
+        # one; a query, export or import (which can legitimately run long) does not.
         if self._is_service_running(self.run_on_compose_service):
             return self.docker_client.compose.exec(
                 self.run_on_compose_service,
@@ -286,6 +309,7 @@ class MariaDBManager(DatabaseServiceManager):
                 stream=stream,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
         return self.docker_client.compose.run(
             self.run_on_compose_service,
@@ -295,6 +319,7 @@ class MariaDBManager(DatabaseServiceManager):
             entrypoint=command,
             env=self._env,
             expected_failure=expected_failure,
+            exec_timeout=exec_timeout,
         )
 
     def db_run_query(
@@ -302,6 +327,7 @@ class MariaDBManager(DatabaseServiceManager):
         query: str,
         on_failure: Callable[[], DatabaseServiceException] | None = None,
         capture_output: bool = False,
+        exec_timeout: float | None = DB_SHORT_QUERY_TIMEOUT_SECONDS,
     ):
         base_command = self.base_command
 
@@ -317,6 +343,7 @@ class MariaDBManager(DatabaseServiceManager):
                     stream=not capture_output,
                     user=self._run_user,
                     rm=True,
+                    exec_timeout=exec_timeout,
                 ),
                 markers=MARIADB_CONNECTION_REFUSED_MARKERS,
                 service_name=self.run_on_compose_service,
@@ -350,6 +377,7 @@ class MariaDBManager(DatabaseServiceManager):
                 rm=True,
                 entrypoint=None,
                 expected_failure=True,
+                exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS,
             )
             return "mysqld is alive" in " ".join(output.stdout)
         except DockerException as e:

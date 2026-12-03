@@ -111,6 +111,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import threading
 import time
 import zlib
 from collections.abc import MutableMapping, MutableSequence
@@ -195,6 +196,52 @@ ARCHIVE_SAMPLE_BYTES = 64 * 1024 * 1024
 # upgrade even when every bench database is untouched, so the rollback's pre/post comparison
 # (database list, tables, row counts) excludes them rather than failing on engine-internal drift.
 ENGINE_SYSTEM_SCHEMAS = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
+
+# Bounds the SUBPROCESS CALL for `compose.stop(services=["global-db"], timeout=120)` in the
+# rollback ladder: `timeout` above is compose's OWN `--timeout` grace period for the container;
+# this is the wall clock fmx itself waits for `docker compose stop` to return. Set comfortably
+# ABOVE that grace, not equal to it, so a stop that genuinely takes the full 120s to shut down
+# cleanly is never mistaken for a hang -- only a `docker compose stop` that never returns at
+# all is, which is exactly the shape M10 proved can happen against a crash-looping container.
+ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS = 150
+
+# Bounds `compose.up(..., force_recreate=True, pull="missing")` wherever the rollback ladder
+# recreates the engine: a cache miss on `old_image` pulls it from the registry first, which can
+# legitimately take minutes on an ordinary link. 10 minutes covers a cold pull of one image
+# without mistaking it for a hang, while still being finite -- the worst place in fmx for
+# `docker compose up` to simply never return, because the host is already down.
+COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS = 600
+
+# Bounds the admin-tools compose's one-off `pull` in `_start_bench` (adminer, re-pointed by this
+# migration): the failure itself is already suppressed as best-effort, but a HANG is not a
+# failure, so it still needs a bound to let the suppress do its job. A real pull over a slow
+# link is minutes, not seconds.
+ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS = 600
+
+# `_volume_free_bytes` spins up a throwaway alpine container to run `df`, called from the
+# disk-watch loop every 2s while a volume backup copy writes -- a one-shot probe, never the
+# copy itself. Unbounded, a wedged daemon hangs the PROBE instead of the copy, which silently
+# stops the floor check while bytes keep landing: the opposite of what the watch exists for.
+# 15s is ample for a `df` against an empty probe volume; only a genuine hang needs this.
+VOLUME_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS = 15
+
+# Bounds the `df` PROBE run inside the ALREADY-RUNNING engine container while the deepest
+# rollback rung's dump reload is in flight -- the live counterpart of
+# `VOLUME_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS`'s throwaway probe, used instead of
+# `shutil.disk_usage` whenever the datadir is a named volume rather than a host bind mount (a
+# volume lives inside the Docker Desktop VM on macOS, unreachable from this host process). Same
+# reasoning: unbounded, a wedged daemon hangs the PROBE and silently stops the floor check while
+# the load keeps consuming the last bytes, which is the opposite of what the watch is for.
+LIVE_ENGINE_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS = 15
+
+# Stand-in for a direct pre-upgrade datadir measurement, used ONLY when one is not available
+# (the datadir/volume copy was skipped but an engine dump still exists -- see
+# `_upgrade_global_db_engine`'s `skip_dump` branch). A SQL dump is TEXT; loading it rebuilds an
+# InnoDB datadir with indexes, page overhead and redo/undo activity, routinely well over the
+# dump's own compressed size -- comparing free space against the dump's size alone would pass a
+# load that still wedges the way the captured hang did. 3x is a deliberately generous guess
+# standing in for that growth, not a derivation: prefer the real measurement whenever it exists.
+DUMP_RELOAD_SIZE_FALLBACK_MULTIPLIER = 3
 
 
 def _major_minor(text: str) -> tuple[int, int] | None:
@@ -524,11 +571,42 @@ class MigrationV100(MigrationBase):
         # Set only once the engine step actually stops the live container; None means the
         # rollback has nothing of this migration's to undo at the datadir level.
         self._engine_rollback_state: _EngineUpgradeRollbackState | None = None
+        # Siblings `_write_sites_table` discovers on disk that compose never named: a
+        # pre-decoupling bench's own primary was always in VIRTUAL_HOST at create time, but
+        # `bench new-site` never touched compose, so any OTHER site it recorded here is one
+        # nginx has never heard of. Keyed by bench name; `migrate_bench` republishes for these.
+        self._newly_recorded_sites: dict[str, set[str]] = {}
 
     def migrate_bench(self, bench: MigrationBench):
         self._admin_tools_and_config_bench(bench)
         self._service_rename_bench(bench)
         self._cap_container_logs(bench.path)
+        # Only once the bench's compose and config are on their final 1.0.0 shape, and only
+        # for a bench the migration is not about to leave stopped: `republish_site_map`
+        # force-recreates nginx, and running that against a bench this migration left down
+        # would start one the operator stopped on purpose.
+        if getattr(self, "_newly_recorded_sites", {}).get(bench.name) and bench.running:
+            self._republish_site_map(bench)
+
+    def _republish_site_map(self, bench: MigrationBench) -> None:
+        """Re-render nginx's SITE_MAPPINGS and recreate it so a site `_write_sites_table` just
+        discovered is actually reachable, not only recorded.
+
+        `_rewrite_bench_files` only ever hand-patches the compose YAML already on disk (renames,
+        retags, network aliases); nothing in this migration re-derives VIRTUAL_HOST/SITE_MAPPINGS
+        from `[sites]`, which is the one thing `Bench.republish_site_map` does. Without this, a
+        second site this run just recorded and dumped answers 503 from its own bench's nginx
+        forever, because no OTHER fm command re-renders compose on its own.
+        """
+        from frappe_manager.services_manager.services import ServicesManager
+        from frappe_manager.site_manager.site import Bench
+
+        services_manager = ServicesManager(output_handler=self.output)
+        services_manager.init()
+        site_bench = Bench.get_object(
+            bench.name, services_manager, benches_path=self.benches_dir, output_handler=self.output
+        )
+        site_bench.republish_site_map()
 
     def migrate_services(self):
         # FIRST, ahead of everything else below (an insertion, not a reshuffle -- every step
@@ -954,7 +1032,12 @@ class MigrationV100(MigrationBase):
         for service_name in ("nginx-proxy", "global-nginx-proxy"):
             if docker_client.compose.is_service_running(service_name):
                 self.output.change_head("Recreating the global proxy for the fm.d mount")
-                docker_client.compose.up(services=[service_name], force_recreate=True, stream=False)
+                docker_client.compose.up(
+                    services=[service_name],
+                    force_recreate=True,
+                    stream=False,
+                    exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
+                )
                 self.output.effect("Recreated the global proxy")
                 return
 
@@ -1642,6 +1725,14 @@ class MigrationV100(MigrationBase):
         for name in created:
             site_entry(name)
         primary = site_entry(primary_name) if primary_name else None
+        # Not the primary: its domain was already in VIRTUAL_HOST at create time, pre-dating
+        # `[sites]` entirely. Only a sibling `bench new-site` added is unserved by compose.
+        # `getattr`/assign rather than relying on `init()`: several tests call this step
+        # directly on a `MigrationV100` built with `__new__`, bypassing both `__init__` and
+        # `init()` entirely.
+        if not hasattr(self, "_newly_recorded_sites"):
+            self._newly_recorded_sites = {}
+        self._newly_recorded_sites[bench.name] = {name for name in created if name != primary_name}
 
         # `alias_domains` was bench-level; moving it under the primary site preserves the same
         # routing with real attribution instead of inference. With no resolvable primary the key
@@ -2714,10 +2805,15 @@ class MigrationV100(MigrationBase):
             output = run_command_with_exit_code(
                 ["docker", "run", "--rm", "-v", f"{probe_volume}:/data", "alpine:3", "df", "-Pk", "/data"],
                 stream=False,
+                timeout=VOLUME_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS,
             )
         finally:
             with contextlib.suppress(Exception):
-                run_command_with_exit_code(["docker", "volume", "rm", probe_volume], stream=False)
+                run_command_with_exit_code(
+                    ["docker", "volume", "rm", probe_volume],
+                    stream=False,
+                    timeout=VOLUME_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS,
+                )
         # "\n", never "": stdout arrives as a LIST of lines, and joining them without a
         # separator welds df's header onto its data row, so the fourth field is the word
         # "Available" rather than a number. Unit tests mock this call and cannot see it.
@@ -2887,15 +2983,23 @@ class MigrationV100(MigrationBase):
         """Database list, and each one's tables and row counts: the rollback's health record.
         Excludes ENGINE_SYSTEM_SCHEMAS, which legitimately differ in content across a
         major-version upgrade even when no bench database changed.
+
+        A table whose statistics were never gathered (just created, or never ANALYZEd) reports
+        `table_rows` as SQL NULL, which MariaDB's client prints literally as the string "NULL" --
+        recorded here as `None`, never coerced to 0. A genuinely empty table and "nobody has
+        counted yet" are different facts, and the comparison this record exists for
+        (`_engine_state_snapshot(restored) == pre_upgrade_record`) must tell them apart: folding
+        NULL into 0 would let a restore that actually gained or lost rows in an unanalyzed table
+        read back as an exact match.
         """
         databases = sorted(db for db in database_manager.get_all_databases() if db not in ENGINE_SYSTEM_SCHEMAS)
         system_list = ",".join(f'"{schema}"' for schema in sorted(ENGINE_SYSTEM_SCHEMAS))
         query = f"'SELECT table_schema, table_name, table_rows FROM information_schema.tables WHERE table_schema NOT IN ({system_list});'"  # noqa: S608 -- system_list is ENGINE_SYSTEM_SCHEMAS, a fixed frozenset, never operator input
         output = database_manager.db_run_query(query, capture_output=True)
-        tables: dict[str, dict[str, int]] = {db: {} for db in databases}
+        tables: dict[str, dict[str, int | None]] = {db: {} for db in databases}
         for line in output.stdout:  # type: ignore[union-attr]
             schema, table, rows = line.split("\t")
-            tables.setdefault(schema, {})[table] = int(rows)
+            tables.setdefault(schema, {})[table] = None if rows == "NULL" else int(rows)
         return {"databases": databases, "tables": tables}
 
     def _record_pre_upgrade_state(self, database_manager: MariaDBManager) -> dict:
@@ -3299,7 +3403,9 @@ class MigrationV100(MigrationBase):
                 spinner(self.output, "Stopping the upgraded engine to roll back its datadir"),  # type: ignore[arg-type]
                 contextlib.suppress(DockerException),
             ):
-                self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                self.services_manager.compose.stop(
+                    services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                )
 
             self.backup_manager.park_directory(state.datadir, parked_upgraded_dir, allow_restore=False)
 
@@ -3309,7 +3415,11 @@ class MigrationV100(MigrationBase):
                 try:
                     with spinner(self.output, f"Starting the previous engine ({state.old_image}) on the restored datadir"):  # type: ignore[arg-type]
                         self.services_manager.compose.up(
-                            services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                            services=["global-db"],
+                            force_recreate=True,
+                            detach=True,
+                            pull="missing",
+                            exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
                         )
                     restored_manager = MariaDBManager(
                         DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
@@ -3318,16 +3428,16 @@ class MigrationV100(MigrationBase):
                         output_handler=self.output,
                     )
                     restored_manager.wait_till_db_start()
-                except (DockerException, DatabaseServiceStartTimeout):
-                    # A failure to even START the restored engine is the same unusable-restore
-                    # outcome a verification mismatch is: fall through to parking this copy and
-                    # trying the dump, same as a mismatch would, instead of letting the start
-                    # failure escape past the ladder's remaining rung.
-                    verified = False
-                else:
+                    # Inside the SAME try as the start: a verification query can fail exactly the
+                    # way starting the engine can (a crash-looping container that answers
+                    # `compose.up` but never accepts a connection), so a `DockerException` here
+                    # must fold into the same "could not trust this restore" outcome a start
+                    # failure or a mismatch already produce, not escape as unhandled.
                     verified = state.pre_upgrade_record is not None and (
                         self._engine_state_snapshot(restored_manager) == state.pre_upgrade_record
                     )
+                except (DockerException, DatabaseServiceStartTimeout):
+                    verified = False
                 if verified:
                     clear_marker(services_dir)
                     self.output.effect(
@@ -3338,7 +3448,9 @@ class MigrationV100(MigrationBase):
 
                 parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
                 with contextlib.suppress(DockerException):
-                    self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                    self.services_manager.compose.stop(
+                        services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                    )
                 self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
 
             if state.dump_path is None:
@@ -3354,7 +3466,11 @@ class MigrationV100(MigrationBase):
             try:
                 with spinner(self.output, f"Starting a fresh {state.old_image} to load the pre-upgrade dump"):  # type: ignore[arg-type]
                     self.services_manager.compose.up(
-                        services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                        services=["global-db"],
+                        force_recreate=True,
+                        detach=True,
+                        pull="missing",
+                        exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
                     )
                 fresh_manager = MariaDBManager(
                     DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
@@ -3366,7 +3482,14 @@ class MigrationV100(MigrationBase):
                 # A failure to START the fresh engine is folded into the SAME "also failed"
                 # report as a failure to load the dump into it: both leave the three
                 # recovery paths below as the only way forward, so both are reported there.
-                self._restore_dump_into_server(fresh_manager, state.dump_path)
+                self._restore_dump_into_server(
+                    fresh_manager,
+                    state.dump_path,
+                    datadir=state.datadir,
+                    pre_upgrade_datadir_bytes=(
+                        state.datadir_backup["total_bytes"] if state.datadir_backup else None
+                    ),
+                )
             except Exception as e:
                 self.output.display_error(
                     "Loading the pre-upgrade dump into a fresh datadir ALSO failed "
@@ -3421,7 +3544,9 @@ class MigrationV100(MigrationBase):
                 spinner(self.output, "Stopping the upgraded engine to roll back its volume"),  # type: ignore[arg-type]
                 contextlib.suppress(DockerException),
             ):
-                self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                self.services_manager.compose.stop(
+                    services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                )
 
             # Preserve the upgraded data in a NEW volume before touching the live one -- the
             # volume equivalent of `park_directory`'s move, done as copy-then-clear because a
@@ -3435,7 +3560,11 @@ class MigrationV100(MigrationBase):
                 try:
                     with spinner(self.output, f"Starting the previous engine ({state.old_image}) on the restored volume"):  # type: ignore[arg-type]
                         self.services_manager.compose.up(
-                            services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                            services=["global-db"],
+                            force_recreate=True,
+                            detach=True,
+                            pull="missing",
+                            exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
                         )
                     restored_manager = MariaDBManager(
                         DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
@@ -3444,12 +3573,14 @@ class MigrationV100(MigrationBase):
                         output_handler=self.output,
                     )
                     restored_manager.wait_till_db_start()
-                except (DockerException, DatabaseServiceStartTimeout):
-                    verified = False
-                else:
+                    # Inside the SAME try as the start -- see `_rollback_datadir_bind_mount`'s
+                    # twin comment: a verification query can fail exactly the way starting the
+                    # engine can, and must fold into the same outcome, not escape unhandled.
                     verified = state.pre_upgrade_record is not None and (
                         self._engine_state_snapshot(restored_manager) == state.pre_upgrade_record
                     )
+                except (DockerException, DatabaseServiceStartTimeout):
+                    verified = False
                 if verified:
                     clear_marker(services_dir)
                     self.output.effect(
@@ -3460,7 +3591,9 @@ class MigrationV100(MigrationBase):
 
                 parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
                 with contextlib.suppress(DockerException):
-                    self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                    self.services_manager.compose.stop(
+                        services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                    )
                 self._volume_copy(state.volume, parked_mismatch_volume)
                 self._volume_clear(state.volume)
 
@@ -3477,7 +3610,11 @@ class MigrationV100(MigrationBase):
             try:
                 with spinner(self.output, f"Starting a fresh {state.old_image} to load the pre-upgrade dump"):  # type: ignore[arg-type]
                     self.services_manager.compose.up(
-                        services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                        services=["global-db"],
+                        force_recreate=True,
+                        detach=True,
+                        pull="missing",
+                        exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
                     )
                 fresh_manager = MariaDBManager(
                     DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
@@ -3486,7 +3623,14 @@ class MigrationV100(MigrationBase):
                     output_handler=self.output,
                 )
                 fresh_manager.wait_till_db_start()
-                self._restore_dump_into_server(fresh_manager, state.dump_path)
+                self._restore_dump_into_server(
+                    fresh_manager,
+                    state.dump_path,
+                    volume=state.volume,
+                    pre_upgrade_datadir_bytes=(
+                        state.volume_backup["total_bytes"] if state.volume_backup else None
+                    ),
+                )
             except Exception as e:
                 self.output.display_error(
                     "Loading the pre-upgrade dump into a fresh volume ALSO failed "
@@ -3518,11 +3662,121 @@ class MigrationV100(MigrationBase):
             with tarfile.open(backup["path"], "r:gz") as tar:
                 tar.extractall(canonical_path, filter="data")
 
-    def _restore_dump_into_server(self, database_manager: MariaDBManager, dump_path: Path) -> None:
-        """Loads the whole-engine dump into a server already running against a fresh, empty
-        datadir -- the deepest rung of the ladder, reached only once the physical restore's
-        own verification has failed.
+    @staticmethod
+    def _live_datadir_free_bytes(database_manager: MariaDBManager) -> int:
+        """`df` run inside the ALREADY-RUNNING engine container against its own datadir mount --
+        not a throwaway probe container like `_volume_free_bytes`, because what matters here is
+        the live engine's own view of the volume it is loading into right now, the same VM-disk
+        trap `_volume_total_bytes`/`_volume_free_bytes` dodge for a named volume on macOS.
         """
+        output = database_manager.docker_client.compose.exec(
+            database_manager.run_on_compose_service,
+            command="df -Pk /var/lib/mysql",
+            stream=False,
+            expected_failure=True,
+            exec_timeout=LIVE_ENGINE_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS,
+        )
+        # "\n", never "": see `_volume_free_bytes`'s identical comment -- joining stdout's LIST
+        # of lines without a separator welds df's header onto its data row.
+        available_kb = int("\n".join(output.stdout).strip().splitlines()[-1].split()[3])  # type: ignore[union-attr]
+        return available_kb * 1024
+
+    def _run_query_with_disk_watch(
+        self,
+        database_manager: MariaDBManager,
+        query: str,
+        *,
+        watch_free_bytes,
+        container_name: str | None,
+    ) -> None:
+        """Runs a long SQL load on a background thread while polling the filesystem the engine
+        actually writes to. A floor breach `docker kill`s the CONTAINER, never the local client
+        subprocess: InnoDB retries a redo/undo write under ENOSPC forever rather than erroring,
+        so the client sits in poll_schedule_timeout right alongside the server -- killing only
+        the client leaves the wedged server untouched, exactly the captured 36-minute hang this
+        exists to cut short. There is no gentler option here: this IS the last rung.
+        """
+        outcome: dict[str, BaseException | None] = {}
+
+        def _run() -> None:
+            try:
+                database_manager.db_run_query(query, exec_timeout=None)
+            except BaseException as e:  # noqa: BLE001 -- relayed to the polling thread, never swallowed
+                outcome["error"] = e
+            else:
+                outcome["error"] = None
+
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+        breached = False
+        while worker.is_alive():
+            if watch_free_bytes() < DISK_SAFETY_FLOOR_BYTES:
+                breached = True
+                if container_name:
+                    run_command_with_exit_code(["docker", "kill", container_name], stream=False, expected_failure=True)
+                break
+            time.sleep(2)
+        worker.join()
+
+        if breached:
+            raise FrappeManagerException(
+                "Aborted the dump reload: free space dropped below the "
+                f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while loading, and the engine "
+                "container was killed to stop it wedging the way the pre-fix hang did. The fresh "
+                "datadir this rung was loading into is now PARTIALLY LOADED and inconsistent, NOT "
+                "the empty one it started from -- do not start the engine against it as-is. Free "
+                "space, then either retry this rung on a new empty datadir or recover one of the "
+                "paths named below by hand."
+            )
+        error = outcome.get("error")
+        if error is not None:
+            raise error
+
+    def _restore_dump_into_server(
+        self,
+        database_manager: MariaDBManager,
+        dump_path: Path,
+        *,
+        datadir: Path | None = None,
+        volume: str | None = None,
+        pre_upgrade_datadir_bytes: int | None = None,
+    ) -> None:
+        """Loads the whole-engine dump into a server already running against a fresh, empty
+        datadir -- the deepest rung of the ladder, reached only once the physical restore's own
+        verification has failed. Below this there is nothing but telling the operator to recover
+        by hand, which is why this refuses to even START a load that cannot fit, and watches the
+        disk instead of a wall clock while it runs: the measured failure here was an engine
+        wedged by ENOSPC for 36 minutes, not a slow-but-honest load, so `exec_timeout=None` below
+        stays unbounded on purpose -- a timeout would both miss this failure and falsely kill a
+        legitimately long restore against a big engine.
+        """
+        # The filesystem that actually fills is the one under the ENGINE's datadir, not the host
+        # path the dump happened to land on: a bind mount is a real host path `shutil.disk_usage`
+        # reads directly; a named volume lives inside the Docker Desktop VM on macOS, unreachable
+        # from this host process, so free space has to come from `_live_datadir_free_bytes`
+        # instead. Watching the dump's OWN directory here would be worse than no watch at all --
+        # protected-looking but blind to the mount that actually wedged.
+        watch_free_bytes = (
+            (lambda: shutil.disk_usage(datadir).free)  # noqa: E731
+            if datadir is not None
+            else (lambda: self._live_datadir_free_bytes(database_manager))  # noqa: E731
+        )
+
+        required_bytes = DISK_SAFETY_FLOOR_BYTES + (
+            pre_upgrade_datadir_bytes
+            if pre_upgrade_datadir_bytes is not None
+            else dump_path.stat().st_size * DUMP_RELOAD_SIZE_FALLBACK_MULTIPLIER
+        )
+        free_bytes = watch_free_bytes()
+        if free_bytes < required_bytes:
+            raise FrappeManagerException(
+                f"Refusing to load the pre-upgrade dump: it needs about {format_size(required_bytes)} "
+                f"free to have a chance of fitting, and only {format_size(free_bytes)} is free. "
+                "Loading it anyway would run the engine out of disk mid-load and wedge it instead "
+                "of failing. Free up space before retrying this rung."
+            )
+
+        container_name = self.services_manager.compose_file_manager.get_container_names().get("global-db")
         plain_name = dump_path.name.removesuffix(".gz")
         container_dump_path = CONTAINER_TMP / plain_name
         host_plain_path = dump_path.parent / plain_name
@@ -3534,7 +3788,12 @@ class MigrationV100(MigrationBase):
             # SECOND `-e` as the statement and the quoted path as a database name, so every
             # dump load died with "Unknown database 'source /tmp/...sql'". The deepest rung of
             # the ladder, so nothing reached it until a live drill did.
-            database_manager.db_run_query(shlex.quote(f"source {container_dump_path}"))
+            self._run_query_with_disk_watch(
+                database_manager,
+                shlex.quote(f"source {container_dump_path}"),
+                watch_free_bytes=watch_free_bytes,
+                container_name=container_name,
+            )
         finally:
             host_plain_path.unlink(missing_ok=True)
 
@@ -4014,8 +4273,11 @@ class MigrationV100(MigrationBase):
                         # re-pointed at adminer:5, which a 0.20.0 host has never fetched. With
                         # `pull="never"` below, a host without it cached comes back with its
                         # database console and mail catcher down.
+                        # The failure is suppressed as best-effort, but a HANG is not a failure:
+                        # bounded so the suppress actually gets a chance to run instead of
+                        # blocking the rollback's bench restart forever behind a wedged pull.
                         with contextlib.suppress(Exception):
-                            client.compose.pull(stream=False)
+                            client.compose.pull(stream=False, exec_timeout=ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS)
                     client.compose.up(services=[], detach=True, pull="never", stream=False)
         except DockerException as e:
             self.output.warning(

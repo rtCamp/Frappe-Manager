@@ -150,3 +150,42 @@ class TestTheProbesParseRealCommandOutput:
         )
 
         assert MigrationV100._volume_total_bytes("fm-mariadb-data") == 284368896
+
+
+def test_the_free_bytes_probe_bounds_both_its_df_call_and_its_cleanup(step, monkeypatch):
+    """`_volume_free_bytes` is called from the disk-watch loop every 2s while a volume backup
+    copy writes; unbounded, a wedged daemon hangs the PROBE instead of the copy, silently
+    stopping the floor check while bytes keep landing. Both the `df` call and the `docker
+    volume rm` cleanup (the cleanup is swallowed on failure, but not on a HANG) must carry the
+    bound, not just the first one.
+    """
+    calls = []
+    monkeypatch.setattr(
+        migrate_mod,
+        "run_command_with_exit_code",
+        lambda *a, **k: calls.append((a, k)) or SimpleNamespace(stdout=["Filesystem 1 Used Available % Mounted", "x 1 1 99000000 1% /d"]),
+    )
+
+    MigrationV100._volume_free_bytes()
+
+    assert len(calls) == 2
+    for _args, kwargs in calls:
+        assert kwargs["timeout"] == migrate_mod.VOLUME_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS
+
+
+def test_a_real_wedged_probe_subprocess_is_killed_within_its_bound():
+    """Not mocked: a real `sleep 30` stands in for a daemon that never answers `docker run ...
+    df`, run through the exact function `_volume_free_bytes` calls (`run_command_with_exit_code`,
+    not `stream_command_output` directly) so the bound is proven on the real path, not just
+    asserted as a passed kwarg a mock cannot see is missing.
+    """
+    from frappe_manager.docker.docker_exceptions import DockerException
+    from frappe_manager.utils.docker import run_command_with_exit_code
+    from frappe_manager.utils.subprocess import monotonic
+
+    start = monotonic()
+    with pytest.raises(DockerException):
+        run_command_with_exit_code(["sleep", "30"], stream=False, timeout=1)
+    elapsed = monotonic() - start
+
+    assert elapsed < 10

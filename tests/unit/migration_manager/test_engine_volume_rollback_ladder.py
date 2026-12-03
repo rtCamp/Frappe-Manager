@@ -78,6 +78,53 @@ def test_a_verified_restore_clears_the_marker_and_reports_success(step, tmp_path
     assert step._engine_rollback_state is None
 
 
+def test_the_ladders_own_stop_and_up_calls_carry_an_exec_timeout(step, tmp_path):
+    """Same reasoning as the bind-mount ladder's twin test: `compose.stop`'s `timeout=120` is
+    compose's OWN `--timeout` grace, not a bound on the subprocess call, and `compose.up` had no
+    bound at all. The host is already down at this point, the worst place for either to hang."""
+    backup = {"tier": "copy", "volume": f"{VOLUME}-pre-upgrade-TS", "total_bytes": 0}
+    step._engine_rollback_state = _state(backup)
+    step._engine_state_snapshot = MagicMock(return_value=PRE_UPGRADE_RECORD)
+
+    step._rollback_engine_volume(step._engine_rollback_state)
+
+    stop_kwargs = step.services_manager.compose.stop.call_args.kwargs
+    assert stop_kwargs["exec_timeout"] == migrate_mod.ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+    up_kwargs = step.services_manager.compose.up.call_args.kwargs
+    assert up_kwargs["exec_timeout"] == migrate_mod.COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS
+
+
+def test_a_verification_that_raises_falls_through_to_the_dump_rung_like_a_mismatch(step, tmp_path):
+    """Same gap the bind-mount ladder had: `_engine_state_snapshot` used to sit in an `else:`
+    clause OUTSIDE the try/except guarding the start, so a `DockerException` from it escaped
+    `_rollback_engine_volume` entirely instead of falling through to the dump rung."""
+    backup = {"tier": "copy", "volume": f"{VOLUME}-pre-upgrade-TS", "total_bytes": 0}
+    dump_path = step.backup_manager.backup_dir / "dump.sql.gz"
+    dump_path.parent.mkdir(parents=True)
+    dump_path.write_bytes(b"not a real dump, just a path")
+    step._engine_rollback_state = _state(backup, dump_path=dump_path)
+    step._restore_dump_into_server = MagicMock()
+    step._engine_state_snapshot = MagicMock(
+        side_effect=DockerException(
+            ["docker", "compose", "exec"],
+            SubprocessOutput(stdout=[], stderr=[], combined=[], exit_code=-9),
+        )
+    )
+
+    step._rollback_engine_volume(step._engine_rollback_state)
+
+    step._restore_dump_into_server.assert_called_once()
+    timestamp = step.backup_manager.migration_timestamp
+    assert step._volume_copy.call_args_list == [
+        call(VOLUME, f"{VOLUME}-upgraded-{timestamp}"),
+        call(VOLUME, f"{VOLUME}-restored-mismatch-{timestamp}"),
+    ]
+    assert step._volume_clear.call_count == 2
+    assert read_marker(tmp_path / "services") is None
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "loading the pre-upgrade dump into a fresh volume" in printed
+
+
 def test_a_mismatch_parks_the_restore_and_falls_back_to_the_dump(step, tmp_path):
     backup = {"tier": "copy", "volume": f"{VOLUME}-pre-upgrade-TS", "total_bytes": 0}
     dump_path = step.backup_manager.backup_dir / "dump.sql.gz"

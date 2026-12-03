@@ -30,6 +30,7 @@ from pathlib import Path
 from frappe_manager.docker import ComposeFile, DockerClient, DockerException
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
+    DB_PING_PROBE_TIMEOUT_SECONDS,
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
     retry_on_connection_refused,
@@ -106,7 +107,12 @@ class PostgresManager(DatabaseServiceManager):
         )
 
     def _compose_exec_or_run(
-        self, command: str, stream: bool = False, entrypoint: str | None = None, expected_failure: bool = False
+        self,
+        command: str,
+        stream: bool = False,
+        entrypoint: str | None = None,
+        expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ):
         if self._is_service_running(self.run_on_compose_service):
             return self.docker_client.compose.exec(
@@ -115,6 +121,7 @@ class PostgresManager(DatabaseServiceManager):
                 stream=stream,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
         return self.docker_client.compose.run(
             self.run_on_compose_service,
@@ -124,6 +131,7 @@ class PostgresManager(DatabaseServiceManager):
             entrypoint=entrypoint or command,
             env=self._env,
             expected_failure=expected_failure,
+            exec_timeout=exec_timeout,
         )
 
     def _psql(self, sql: str, *, database: str = MAINTENANCE_DATABASE, capture_output: bool = False):
@@ -157,7 +165,9 @@ class PostgresManager(DatabaseServiceManager):
             # Exit 1 (starting) and 2 (no response) are the expected answers while
             # wait_till_db_start keeps polling, not failures.
             output = self._compose_exec_or_run(
-                f"/usr/bin/pg_isready {self.client_flags}", expected_failure=True
+                f"/usr/bin/pg_isready {self.client_flags}",
+                expected_failure=True,
+                exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS,
             )
             return "accepting connections" in " ".join(output.stdout)
         except DockerException:

@@ -41,6 +41,7 @@ from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
 from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.docker import host_run_cp
 from frappe_manager.utils.helpers import (
+    ImageRef,
     get_template_path,
     get_unix_groups,
     random_password_generate,
@@ -236,7 +237,12 @@ class ServicesManager:
 
         service = self.compose_file_manager.yml.get("services", {}).get("postgres", {})
         image = str(service.get("image", ""))
-        wanted = image.rpartition(":")[2].split(".")[0]
+        # A digest-pinned image (`postgres:18@sha256:...`) puts its hex digest after the LAST
+        # colon, which a naive `rpartition(":")` mistakes for the major -- a hash that can never
+        # equal `on_disk`, so the refusal could never fire. ImageRef is the one parser that knows
+        # the digest comes last in docker's own grammar and separates it from the tag.
+        tag = ImageRef.parse(image).tag
+        wanted = tag.split(".")[0] if tag else ""
         if not on_disk or not wanted or on_disk == wanted:
             return
 

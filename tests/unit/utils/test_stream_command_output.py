@@ -14,10 +14,18 @@ Contract defended here:
 * The bound must NOT be a wall-clock cap on the command: while the child is
   still running (`process.poll() is None`) an arbitrarily quiet command keeps
   waiting. `fm create` is silent for minutes and must not be cut short.
+* An opt-in `timeout` kills a child still running past its deadline (SIGKILL): a
+  probe racing a crash-looping container otherwise hangs the CALLER forever, not
+  just the drain loop -- measured live, over 480s against a corrupted datadir
+  restore. `timeout=None` (the default) must leave every assertion above
+  unchanged -- no caller that never asked for a bound may get one.
 
 The bounded-drain tests drive the generator with a fake Popen/Queue/Thread trio
 plus a fake monotonic clock, so they exercise the real production constants
-without spending real time and without launching a real subprocess.
+without spending real time and without launching a real subprocess. The
+`timeout` kill itself additionally gets ONE real-subprocess test: a fake
+`process.kill()` proves the deadline check fires, not that SIGKILL actually
+reaches and stops a real wedged child.
 """
 
 from queue import Empty
@@ -75,6 +83,7 @@ class FakeProcess:
         self.alive_polls = alive_polls
         self.polls = 0
         self.waited = False
+        self.kill_calls = 0
 
     def poll(self):
         self.polls += 1
@@ -82,12 +91,15 @@ class FakeProcess:
             return None
         return self.returncode
 
+    def kill(self):
+        self.kill_calls += 1
+
     def wait(self):
         self.waited = True
         return self.returncode
 
 
-def drive(script, *, returncode: int = 0, alive_polls: int = 0):
+def drive(script, *, returncode: int = 0, alive_polls: int = 0, timeout: float | None = None):
     """Run stream_command_output against the scripted fake queue.
 
     Returns (yielded_items, process, fake_queue, clock, fake_logger).
@@ -105,7 +117,7 @@ def drive(script, *, returncode: int = 0, alive_polls: int = 0):
         monotonic=clock,
         logger=fake_logger,
     ):
-        items = list(subprocess_utils.stream_command_output(["fake-cmd"]))
+        items = list(subprocess_utils.stream_command_output(["fake-cmd"], timeout=timeout))
 
     return items, process, queue, clock, fake_logger
 
@@ -263,3 +275,75 @@ class TestStreamCommandOutputGraceDeadlineBoundary:
         assert process.waited
         # Nothing was truncated, so nothing is warned about.
         fake_logger.warning.assert_not_called()
+
+
+@pytest.mark.unit
+class TestStreamCommandOutputTimeout:
+    """`timeout` bounds a child that is still running when it elapses -- a probe racing a
+    crash-looping container has nothing else to escape on, since `process.poll() is None`
+    alone would otherwise keep the drain loop waiting the same way a legitimately quiet,
+    still-healthy command does.
+    """
+
+    POLLS_TO_DEADLINE = 3
+    TIMEOUT = POLLS_TO_DEADLINE * subprocess_utils.DRAIN_POLL_INTERVAL
+
+    @pytest.mark.timeout(30)
+    def test_kill_fires_on_the_poll_that_reaches_the_deadline_not_before(self):
+        script = [EMPTY] * (self.POLLS_TO_DEADLINE - 1) + [EMPTY, None, None]
+        items, process, _queue, clock, fake_logger = drive(
+            script, returncode=0, alive_polls=self.POLLS_TO_DEADLINE, timeout=self.TIMEOUT
+        )
+
+        assert process.kill_calls == 1
+        assert clock.elapsed == pytest.approx(self.TIMEOUT)
+        assert items == [("exit_code", b"0")]
+        assert process.waited
+        assert fake_logger.warning.call_count == 1
+        assert f"{self.TIMEOUT}" in fake_logger.warning.call_args.args[0]
+
+    @pytest.mark.timeout(30)
+    def test_kill_fires_only_once_even_if_the_child_keeps_looking_alive(self):
+        # Still alive (per poll()) for two whole idle polls past the deadline: a real SIGKILL
+        # does not make the next poll() answer instantly, and a second kill() is redundant.
+        script = [EMPTY] * (self.POLLS_TO_DEADLINE + 2) + [None, None]
+        items, process, _queue, _clock, _fake_logger = drive(
+            script, returncode=0, alive_polls=self.POLLS_TO_DEADLINE + 2, timeout=self.TIMEOUT
+        )
+
+        assert process.kill_calls == 1
+        assert items == [("exit_code", b"0")]
+
+    @pytest.mark.timeout(30)
+    def test_timeout_none_never_kills_a_quiet_running_child(self):
+        """The default: no caller asked for a bound, so none is applied, no matter how long the
+        child stays quiet and alive -- the exact case `fm create` depends on."""
+        idle_polls = 30
+        script = [EMPTY] * idle_polls + [("stdout", b"late"), None, None]
+        items, process, _queue, _clock, _fake_logger = drive(
+            script, returncode=0, alive_polls=idle_polls, timeout=None
+        )
+
+        assert process.kill_calls == 0
+        assert items == [("stdout", b"late"), ("exit_code", b"0")]
+
+
+@pytest.mark.unit
+class TestStreamCommandOutputRealTimeoutKillsAWedgedChild:
+    """The one test here that does NOT use the fake Popen/Queue/Thread harness: the fake
+    `process.kill()` above proves the deadline-check fires, not that SIGKILL actually reaches
+    and stops a real child. `sleep 30` stands in for a crash-looping container's own `docker
+    compose run` -- unbounded before this change, measured live to hang over 480s.
+    """
+
+    @pytest.mark.timeout(15)
+    def test_a_real_child_still_running_past_its_deadline_is_killed(self):
+        start = subprocess_utils.monotonic()
+        items = list(subprocess_utils.stream_command_output(["sleep", "30"], timeout=1))
+        elapsed = subprocess_utils.monotonic() - start
+
+        assert elapsed < 10
+        exit_code = int(items[-1][1].decode())
+        # SIGKILL on POSIX; the exact negative value is the signal number, not a program choice.
+        assert exit_code < 0
+

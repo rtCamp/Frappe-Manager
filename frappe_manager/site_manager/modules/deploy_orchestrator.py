@@ -56,6 +56,7 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.site_manager.hooks import hook_env, hook_script
 from frappe_manager.site_manager.modules import db_probe, db_tls
 from frappe_manager.site_manager.modules.compose_shape import (
+    REDIS_IDENTITY_TIMEOUT_SECONDS,
     RedisIdentity,
     container_transit_path,
     redis_server_identity,
@@ -120,6 +121,21 @@ MAINTENANCE_PAGE_MARKER = "The system is being updated"
 # 15 * 2s = 30s, matching the bounded poll the operator decided on for the maintenance toggle.
 MAINTENANCE_POLL_RETRIES = 15
 MAINTENANCE_POLL_INTERVAL = 2
+# curl's own `--max-time 5` (or wget's `-T 5`) bounds the probe command itself in both
+# `_health_check` and `_curl_maintenance_probe`; this bounds the docker exec call CARRYING
+# it, since dispatch/startup overhead on a loaded host is not covered by curl's own timer.
+EXEC_PROBE_TIMEOUT_SECONDS = 10
+# Both scripts `container_command_runner` runs (the redis identity probe and
+# `redis_queue_depth_command`, compose_shape.py) bound their OWN redis socket I/O at
+# `REDIS_IDENTITY_TIMEOUT_SECONDS`; this margin covers everything outside that socket call.
+CONTAINER_COMMAND_RUNNER_EXEC_MARGIN_SECONDS = 10
+# The worker-drain exec's OWN timeout must outlive `[workers].drain_timeout`, which is enforced
+# INSIDE the exec'd python (see `drain_workers`) -- or a healthy slow drain that finishes right
+# at `drain_timeout` gets killed by the wrapper meant to be ITS safety net. Margin covers
+# interpreter startup, `control_rq_workers`, and the final status read around the bounded wait,
+# not the wait itself; added to the configured value rather than hardcoded beside it so it
+# tracks `drain_timeout` if that setting changes.
+DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS = 30
 SUPERVISORD_CONF = "/opt/user/supervisord.conf"
 # Literal, not bench-derived: BenchSupervisor.generate_supervisor_config renders `bench_name`
 # as the fixed string "frappe-bench" regardless of this fm bench's own name.
@@ -442,13 +458,17 @@ class DeployOrchestrator:
 
         return rolling_render_stuck(self.compose)
 
-    def _exec_frappe(self, command: str, user: str = "frappe"):
+    def _exec_frappe(self, command: str, user: str = "frappe", exec_timeout: float | None = None):
+        # No default here: most callers (installs, config writes, app lists) legitimately run
+        # long or are already covered elsewhere -- only a caller that has reasoned about its
+        # own bound passes one.
         return self.docker.compose.exec(
             service=FRAPPE_SERVICE,
             command=command,
             user=user,
             workdir=CONTAINER_BENCH_DIR,
             stream=False,
+            exec_timeout=exec_timeout,
         )
 
     def _refuse_redis_identity_collision(self) -> None:
@@ -490,7 +510,16 @@ class DeployOrchestrator:
 
         def run(command: str) -> str:
             try:
-                output = self._exec_frappe(command)
+                # Both scripts this runner executes -- the redis identity probe and
+                # `redis_queue_depth_command` -- bound their OWN redis socket I/O at
+                # `REDIS_IDENTITY_TIMEOUT_SECONDS`; this margin covers everything OUTSIDE that
+                # socket call (interpreter/import startup, docker exec dispatch) so the exec
+                # itself can never outlast a wedged daemon. Without it a hung exec freezes
+                # `_wait_for_empty_queue`'s "N job(s) left" counter solid -- indistinguishable
+                # from a merely slow drain -- instead of reporting "unreadable" and moving on.
+                output = self._exec_frappe(
+                    command, exec_timeout=REDIS_IDENTITY_TIMEOUT_SECONDS + CONTAINER_COMMAND_RUNNER_EXEC_MARGIN_SECONDS
+                )
             except DockerException as e:
                 return "\n".join(e.output.combined) if e.output else str(e)
             return "\n".join(output.combined) if output else ""
@@ -663,7 +692,7 @@ class DeployOrchestrator:
             f"curl -s --max-time 5 -H 'Host: {self.site}' "
             "-w '\\nFM_MAINTENANCE_CODE:%{http_code}' http://localhost:80"
         )
-        result = self._exec_frappe(command)
+        result = self._exec_frappe(command, exec_timeout=EXEC_PROBE_TIMEOUT_SECONDS)
         code = ""
         body_lines: list[str] = []
         for line in getattr(result, "stdout", None) or []:
@@ -777,6 +806,7 @@ class DeployOrchestrator:
                     user="frappe",
                     stream=False,
                     expected_failure=True,
+                    exec_timeout=EXEC_PROBE_TIMEOUT_SECONDS,
                 )
                 code = "".join(result.stdout).strip()
                 if code:
@@ -824,9 +854,11 @@ class DeployOrchestrator:
         cmd = list(self.docker.compose.docker_compose_cmd) + list(args)
         return run_command_with_exit_code(cmd, stream=False, capture_output=True)
 
-    def _raw_docker(self, *args: str, expected_failure: bool = False):
+    def _raw_docker(self, *args: str, expected_failure: bool = False, timeout: float | None = None):
+        # Most `_raw_docker` callers (stop, rm, rename, inspect) have no bound reasoned about
+        # yet and must stay unbounded rather than inherit one silently.
         return run_command_with_exit_code(
-            ["docker", *args], stream=False, capture_output=True, expected_failure=expected_failure
+            ["docker", *args], stream=False, capture_output=True, expected_failure=expected_failure, timeout=timeout
         )
 
     def _compose_ps_ids(self, service: str, *, include_stopped: bool = False) -> list[str]:
@@ -886,7 +918,18 @@ class DeployOrchestrator:
         retries = self._startup_retries(interval) if retries is None else retries
         for i in range(retries):
             try:
-                out = self._raw_docker("exec", container_id, "sh", "-c", self._HTTP_PING_PROBE, expected_failure=True)
+                out = self._raw_docker(
+                    "exec",
+                    container_id,
+                    "sh",
+                    "-c",
+                    self._HTTP_PING_PROBE,
+                    expected_failure=True,
+                    # curl's `--max-time 5` / wget's `-T 5` inside `_HTTP_PING_PROBE` bounds the
+                    # probe itself; this bounds the raw `docker exec` carrying it, since it
+                    # bypasses `compose.exec`'s own chokepoint entirely.
+                    timeout=EXEC_PROBE_TIMEOUT_SECONDS,
+                )
                 code = "".join(out.stdout).strip().split()[-1] if out.stdout else ""
                 if code in ("200", "404", "503"):
                     return True
@@ -1697,7 +1740,13 @@ class DeployOrchestrator:
             "sys.exit(0 if ok else 3)"
         )
         try:
-            result = self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
+            # Strictly greater than `timeout` (the inner wait enforced by
+            # `wait_for_rq_workers_suspended` itself): the margin covers startup and the final
+            # status read around that wait, so a healthy drain finishing right at `drain_timeout`
+            # is reported by the inner wait as busy/done, never killed by this outer wrapper first.
+            result = self._exec_frappe(
+                f'{FMX_PYTHON} -c "{py}"', exec_timeout=timeout + DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS
+            )
         except Exception as e:
             detail = _exec_error_text(e)
             # Checked BEFORE the exit status: fmx reports an unreachable queue on stderr but still

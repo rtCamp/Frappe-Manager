@@ -15,6 +15,7 @@ from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _EngineUpgradeRollbackState
+from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.utils.datadir_park import read_marker
 
 PRE_UPGRADE_RECORD = {"databases": ["shop"], "tables": {"shop": {"tabUser": 3}}}
@@ -82,6 +83,57 @@ def test_a_verified_restore_clears_the_marker_and_reports_success(step, tmp_path
     assert step._engine_rollback_state is None
 
 
+def test_the_ladders_own_stop_and_up_calls_carry_an_exec_timeout(step, tmp_path):
+    """Neither call had a bound of its own before: `compose.stop`'s `timeout=120` is compose's
+    OWN `--timeout` grace for the container, not a bound on the subprocess call itself, and
+    `compose.up` had none at all. The host is already down at this point in the ladder, which is
+    the worst place for either to simply never return."""
+    session_dir = step.backup_manager.backup_dir
+    datadir = _upgraded_datadir(tmp_path)
+    backup_dir = _pre_upgrade_copy(session_dir)
+    step._engine_rollback_state = _state(datadir, backup_dir)
+    step._engine_state_snapshot = MagicMock(return_value=PRE_UPGRADE_RECORD)
+
+    step._rollback_engine_datadir()
+
+    stop_kwargs = step.services_manager.compose.stop.call_args.kwargs
+    assert stop_kwargs["exec_timeout"] == migrate_mod.ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+    up_kwargs = step.services_manager.compose.up.call_args.kwargs
+    assert up_kwargs["exec_timeout"] == migrate_mod.COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS
+
+
+def test_a_verification_that_raises_falls_through_to_the_dump_rung_like_a_mismatch(step, tmp_path):
+    """`_engine_state_snapshot` runs a real query against the just-started engine and can hang
+    (now: fail) the exact same way the ping that preceded it used to: a crash-looping container
+    that answers `compose.up` but never accepts a connection. Before, this call sat in an
+    `else:` clause OUTSIDE the try/except guarding the start, so a `DockerException` from it
+    escaped `_rollback_engine_datadir` entirely instead of falling through to the dump rung the
+    way a mismatch or a start failure already do."""
+    session_dir = step.backup_manager.backup_dir
+    datadir = _upgraded_datadir(tmp_path)
+    backup_dir = _pre_upgrade_copy(session_dir)
+    dump_path = session_dir / "dump.sql.gz"
+    dump_path.write_bytes(b"not a real dump, just a path")
+    step._engine_rollback_state = _state(datadir, backup_dir, dump_path=dump_path)
+    step._restore_dump_into_server = MagicMock()
+    step._engine_state_snapshot = MagicMock(
+        side_effect=DockerException(
+            ["docker", "compose", "exec"],
+            SubprocessOutput(stdout=[], stderr=[], combined=[], exit_code=-9),
+        )
+    )
+
+    step._rollback_engine_datadir()
+
+    step._restore_dump_into_server.assert_called_once()
+    assert datadir.is_dir()  # the fresh datadir for the dump import
+    mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
+    assert (mismatch_dir / "mysql_upgrade_info").read_text() == "10.6.28-MariaDB\n"
+    assert read_marker(tmp_path / "services") is None
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "loading the pre-upgrade dump into a fresh datadir" in printed
+
+
 def test_a_mismatch_parks_the_restore_and_falls_back_to_the_dump(step, tmp_path):
     session_dir = step.backup_manager.backup_dir
     datadir = _upgraded_datadir(tmp_path)
@@ -125,6 +177,40 @@ def test_a_failed_start_of_the_restored_engine_falls_through_to_the_dump_rung(st
     # First `compose.up` -- the restored datadir's own engine -- fails to start; the second
     # -- the fresh datadir for the dump rung -- succeeds.
     step.services_manager.compose.up.side_effect = [start_failure, None]
+
+    step._rollback_engine_datadir()
+
+    step._restore_dump_into_server.assert_called_once()
+    assert datadir.is_dir()  # the fresh datadir for the dump import
+    mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
+    assert (mismatch_dir / "mysql_upgrade_info").read_text() == "10.6.28-MariaDB\n"
+    upgraded_dir = session_dir / "mariadb-datadir-upgraded"
+    assert (upgraded_dir / "mysql_upgrade_info").read_text() == "11.8.9-MariaDB\n"
+    assert read_marker(tmp_path / "services") is None
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "loading the pre-upgrade dump into a fresh datadir" in printed
+
+
+def test_a_restored_engine_that_starts_but_never_answers_falls_through_to_the_dump_rung(step, tmp_path):
+    """The container coming up is not the same as the server inside it answering: M10's
+    corrupted datadir backup makes `compose up` succeed (the container starts, crash-looping)
+    while `wait_till_db_start` is what times out -- never a `DockerException` from `up` itself.
+    Before the ping it polls on carried its own subprocess timeout, this hung instead of
+    raising, so this except clause -- the one that falls through to the dump rung -- could
+    never run."""
+    session_dir = step.backup_manager.backup_dir
+    datadir = _upgraded_datadir(tmp_path)
+    backup_dir = _pre_upgrade_copy(session_dir)
+    dump_path = session_dir / "dump.sql.gz"
+    dump_path.write_bytes(b"not a real dump, just a path")
+    step._engine_rollback_state = _state(datadir, backup_dir, dump_path=dump_path)
+    step._restore_dump_into_server = MagicMock()
+    # `compose up` succeeds both times; the restored engine's OWN wait_till_db_start times out,
+    # the fresh engine's (for the dump rung) still answers.
+    migrate_mod.MariaDBManager.return_value.wait_till_db_start.side_effect = [
+        DatabaseServiceStartTimeout(150, "global-db"),
+        None,
+    ]
 
     step._rollback_engine_datadir()
 
@@ -205,9 +291,42 @@ def test_the_dump_load_does_not_duplicate_the_e_flag(tmp_path, monkeypatch):
     step = MigrationV100.__new__(MigrationV100)
     step.services_manager = MagicMock()
     manager = MagicMock()
+    # Plenty of headroom at the fake datadir, pinned rather than left to the real test
+    # machine's free space: this test is about the `-e` flag, not the disk watch -- a real
+    # bind-mount path lets `shutil.disk_usage` answer at all instead of hitting the live-
+    # container `df` probe, which a bare MagicMock can't satisfy.
+    datadir = tmp_path / "datadir"
+    datadir.mkdir()
+    monkeypatch.setattr(migrate_mod.shutil, "disk_usage", lambda _p: MagicMock(free=10 * 1024**3))
 
-    step._restore_dump_into_server(manager, dump)
+    step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
 
     sent = manager.db_run_query.call_args.args[0]
     assert not sent.lstrip("'\"").startswith("-e"), f"a second -e reached mysql: {sent}"
     assert "source " in sent
+
+
+def test_the_dump_load_opts_out_of_the_short_query_bound(tmp_path, monkeypatch):
+    """`db_run_query`'s own default bounds a short admin query, but a whole-engine dump load at
+    the ladder's deepest rung can honestly run for a long time against a big engine -- the same
+    reason `db_export`/`db_import` stay unbounded. A tight bound here would turn a slow-but-
+    honest restore into a false failure with no rung left to fall back to."""
+    import gzip as _gzip
+
+    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
+
+    dump = tmp_path / "global-db-all-databases.sql.gz"
+    with _gzip.open(dump, "wb") as fh:
+        fh.write(b"-- dump\n")
+
+    step = MigrationV100.__new__(MigrationV100)
+    step.services_manager = MagicMock()
+    manager = MagicMock()
+    datadir = tmp_path / "datadir"
+    datadir.mkdir()
+    monkeypatch.setattr(migrate_mod.shutil, "disk_usage", lambda _p: MagicMock(free=10 * 1024**3))
+
+    step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
+
+    assert manager.db_run_query.call_args.kwargs["exec_timeout"] is None
+

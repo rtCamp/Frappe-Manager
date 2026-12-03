@@ -23,6 +23,13 @@ _RESERVED_QUEUE_NAMES = {"default", "short", "long", "schedule"}
 _QUEUE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
+# A `supervisorctl status` answers in well under a second against a live daemon; this bounds
+# the docker exec carrying it so a wedged supervisord (or docker daemon) fails ONE attempt
+# of `is_supervisord_running`'s retry loop instead of hanging it forever -- the loop's own
+# `timeout` iteration count is what governs how long the overall wait is allowed to take.
+SUPERVISORCTL_STATUS_EXEC_TIMEOUT_SECONDS = 10
+
+
 class CustomWorkerSpec(BaseModel):
     """Shape of one ``workers.<queue>`` entry in common_site_config.json."""
 
@@ -123,7 +130,12 @@ class BenchSupervisor:
             try:
                 status_command = "supervisorctl -c /opt/user/supervisord.conf status all"
                 docker_client_obj.compose.exec(
-                    service, status_command, user="frappe", stream=False, expected_failure=True
+                    service,
+                    status_command,
+                    user="frappe",
+                    stream=False,
+                    expected_failure=True,
+                    exec_timeout=SUPERVISORCTL_STATUS_EXEC_TIMEOUT_SECONDS,
                 )
                 return True
             except DockerException as e:

@@ -111,6 +111,7 @@ def stream_command_output(
     cwd: str | None = None,
     input_data: bytes | None = None,
     expected_failure: bool = False,
+    timeout: float | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """
     Execute a command and stream stdout/stderr output in real-time.
@@ -130,6 +131,11 @@ def stream_command_output(
         input_data: Bytes written to the child's standard input, which is then closed. A child
             reading stdin hangs forever without that close, which is why the pipe is opened only
             when there is something to put in it.
+        timeout: Seconds before an unfinished process is killed outright. None (the default)
+            leaves it unbounded -- a bake, a pull or a `bench create` legitimately runs for tens
+            of minutes, so this is opt-in per call, never a blanket default. A killed process's
+            exit code is whatever the OS reports (SIGKILL, typically -9), which the caller's
+            existing non-zero-exit handling already treats as a failure -- no second code path.
 
     Yields:
         Tuple[str, bytes]:
@@ -205,17 +211,27 @@ def stream_command_output(
     #
     # Each reader thread posts a `None` sentinel when it is done, so we drain
     # until both sentinels have arrived. Reads are bounded so a wedged reader
-    # can never hold the pipeline open forever: while the child is alive we keep
-    # waiting (silence is not failure), and once it has exited the readers only
-    # get a bounded grace period to drain.
+    # can never hold the pipeline open forever: with no `timeout`, while the
+    # child is alive we wait (silence is not failure); with one, a child still
+    # alive past its deadline is killed outright -- SIGKILL, not SIGTERM,
+    # because the callers that pass `timeout` are readiness probes racing a
+    # container that may be wedged inside the kernel (a held flock, a crash
+    # loop), not one that will notice a polite signal. Once it has exited,
+    # either way, the readers get a bounded grace period to drain.
     outstanding_sentinels = 2
     grace_deadline: float | None = None
+    deadline = monotonic() + timeout if timeout is not None else None
+    killed = False
 
     while outstanding_sentinels > 0:
         try:
             item = q.get(timeout=DRAIN_POLL_INTERVAL)
         except Empty:
             if process.poll() is None:
+                if deadline is not None and not killed and monotonic() >= deadline:
+                    killed = True
+                    logger.warning(f"Killing after {timeout}s timeout: no exit yet", extra_fields=cmd_tag)
+                    process.kill()
                 continue
             if grace_deadline is None:
                 grace_deadline = monotonic() + DRAIN_GRACE_PERIOD_AFTER_EXIT
