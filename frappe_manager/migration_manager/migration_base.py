@@ -21,6 +21,7 @@ from frappe_manager.migration_manager.migration_helpers import (
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
+from frappe_manager.site_manager.bench_config import read_sites_on_disk
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 from frappe_manager.utils.helpers import capture_and_format_exception
@@ -309,12 +310,23 @@ class MigrationBase(ABC):
         bench_common_site_config = host_bench_dir(bench.path) / "sites" / COMMON_SITE_CONFIG_FILE
         self.backup_manager.backup(bench_common_site_config, bench_name=bench.name)
 
-        # Every recorded site, not just the one named after the bench: a multi-site bench
+        # Every site that actually EXISTS, not just what `bench_config.toml` already names: this
+        # runs BEFORE `_write_sites_table`, so a bench migrated from before 1.0.0 has no `[sites]`
+        # table yet and `site_names` falls back to the bench's own name alone -- a second site
+        # added by a plain `bench new-site` would reach this loop invisible, its dump skipped
+        # before the migration ever had a chance to fail and need it back. `read_sites_on_disk`
+        # is what still sees it, through the directory Frappe itself made. Appended rather than
+        # merged in: `site_names` orders the primary first when the table already has one, and an
+        # unordered union would scatter it wherever a set happens to put it.
+        #
+        # Also every RECORDED site, not just the one named after the bench: a multi-site bench
         # (e.g. `shop` serving `shop.localhost`) has no `sites/shop/site_config.json`, and
         # `DatabaseServerServiceInfo` would raise ValidationError there even with
         # `raise_exception=False` (which only guards the password check further down),
         # aborting the migration before any site got backed up.
-        for site in bench.site_names:
+        recorded = bench.site_names
+        sites_to_backup = [*recorded, *(name for name in sorted(read_sites_on_disk(bench.path)) if name not in recorded)]
+        for site in sites_to_backup:
             site_config = host_bench_dir(bench.path) / "sites" / site / "site_config.json"
             if not site_config.is_file():
                 self.output.warning(

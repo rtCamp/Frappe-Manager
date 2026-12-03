@@ -888,6 +888,41 @@ def test_a_pre_decoupling_bench_still_backs_up_exactly_one_site(backup_migration
     assert [c.kwargs["site"] for c in db_backup.call_args_list] == ["alpha"]
 
 
+@pytest.fixture
+def pre_decoupling_two_site_bench(tmp_path):
+    """A bench from before 1.0.0: `bench_config.toml` has no `[sites]` table at all, so
+    `site_names` falls back to the bench's own name -- but a plain `bench new-site`, the only way
+    to add a site before this release, already left a second site directory behind that no config
+    key anywhere names.
+    """
+    bench_path = tmp_path / "sites" / "alpha"
+    sites = bench_path / "workspace" / "frappe-bench" / "sites"
+    for site, schema in (("alpha", "alpha_db"), ("second.localhost", "second_db")):
+        (sites / site).mkdir(parents=True)
+        (sites / site / "site_config.json").write_text(
+            json.dumps({"db_name": schema, "db_password": "secret", "db_host": "global-db"}),
+        )
+    (bench_path / "bench_config.toml").write_text('db_name = "alpha_db"\n')  # no [sites] table
+    (bench_path / "docker-compose.yml").write_text("services: {}\n")
+    (sites / "common_site_config.json").write_text(json.dumps({"db_host": "global-db"}))
+    return _FakeBench("alpha", bench_path)  # sites=None: site_names falls back to ["alpha"] alone
+
+
+def test_a_site_bench_new_site_added_before_any_sites_table_existed_still_gets_dumped(
+    backup_migration, pre_decoupling_two_site_bench
+):
+    """M15: the backup runs before `_write_sites_table`, so a bench migrated from before 1.0.0 has
+    no `[sites]` table yet and `site_names` alone would see only its own name. Without
+    `read_sites_on_disk` the second site's dump is skipped here and never recoverable, regardless
+    of what the rest of the migration goes on to record."""
+    with patch.object(backup_migration, "bench_db_backup") as db_backup:
+        backup_migration.bench_basic_backup(pre_decoupling_two_site_bench)
+
+    assert [c.kwargs["site"] for c in db_backup.call_args_list] == ["alpha", "second.localhost"]
+    assert [c.kwargs["db_info"].name for c in db_backup.call_args_list] == ["alpha_db", "second_db"]
+
+
+
 def _db_info(name=None):
     return DatabaseServerServiceInfo(host="global-db", user="u", port=3306, password="p", name=name)
 

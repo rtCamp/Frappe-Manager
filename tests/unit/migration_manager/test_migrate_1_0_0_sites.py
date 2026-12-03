@@ -1,8 +1,12 @@
 """`[database."<site>"]` becomes `[sites."<site>".database]`, in the 1.0.0 migration.
 
-A bench holds exactly one site today and its name is the bench's, so that table already had a site
-as its key. The move gives the site somewhere to hold its other per-site facts later, instead of
-them accumulating as top-level keys that are only per-site because there happens to be one site.
+Before 1.0.0 fm itself only ever created one site per bench, so that table's only key was the
+site fm made, named for the bench. `bench new-site`, the only way to add a site before this
+release, never touched it: a bench with a second site on disk had that table (and the bench's own
+name) naming at most one of them. The move gives the site somewhere to hold its other per-site
+facts later, instead of them accumulating as top-level keys that are only per-site because there
+happened to be one of them -- and every site found on disk gets this move and an entry, not only
+the one `[database]` already named.
 
 Top-level `alias_domains` makes the same trip, under `[sites."<bench name>"]`. It is the exact key
 the paragraph above predicted: per-site by accident of there being one site, and bench-level only
@@ -418,6 +422,20 @@ def test_the_step_is_idempotent(step, tmp_path):
     step._rewrite_deploy_history(bench)
 
     assert path.read_text() == first
+
+
+def test_the_primary_is_resolved_not_assumed_from_table_order(step, tmp_path):
+    """`_write_sites_table` may now seed a bench's siblings before its own site, since it records
+    every site found on disk rather than only one. Taking the table's first key would misfile a
+    legacy dump under whichever site happened to be written first instead of the one it actually
+    came from."""
+    bench, path = _bench(tmp_path, BASE + f'\n[sites."second.localhost"]\n\n[sites."{SITE}"]\n' + HISTORY)
+
+    step._rewrite_deploy_history(bench)
+
+    rows = tomlkit.parse(path.read_text())["deploy_state"]["history"]
+    assert dict(rows[0]["backups"]) == {SITE: "/backups/deploy-1/db-one.sql"}
+
 
 
 def test_a_bench_with_no_deploy_history_is_untouched(step, tmp_path):
@@ -1648,6 +1666,96 @@ def test_dropping_phantoms_is_idempotent(step, tmp_path):
     step._drop_phantom_sites(bench)
     once = path.read_text()
     step._drop_phantom_sites(bench)
+
+    assert path.read_text() == once
+
+
+# --------------------------------------------- a second site `bench new-site` added
+
+
+def test_a_second_site_added_by_bench_new_site_gets_recorded_too(step, tmp_path):
+    """`bench new-site` never wrote a row anywhere fm's own config reads: the only fact it left
+    behind is the directory Frappe made for it. Before this, only the site `[database]` already
+    named survived the move, and a second site on disk vanished from `[sites]` entirely -- no
+    config entry, no backup, no nginx vhost."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert set(BenchConfig.import_from_toml(path).sites or {}) == {SITE, "second.localhost"}
+
+
+def test_the_primary_keeps_its_moved_database_and_the_second_site_is_bare(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    sites = BenchConfig.import_from_toml(path).sites
+    assert sites[SITE].database.host == "rds.internal"
+    assert sites["second.localhost"].database.external is False
+
+
+def test_both_sites_get_a_typed_database_record_after_the_full_pipeline(step, tmp_path):
+    """The acceptance case end to end: `_write_sites_table` records both, `_drop_phantom_sites`
+    leaves both alone because both are real, and `_write_database_records` types both -- one
+    external, one on fm's own mariadb."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+    step._drop_phantom_sites(bench)
+    step._write_database_records(bench)
+
+    sites = BenchConfig.import_from_toml(path).sites
+    assert set(sites) == {SITE, "second.localhost"}
+    assert (sites[SITE].database.type.value, sites[SITE].database.host) == ("mariadb", "rds.internal")
+    assert (sites["second.localhost"].database.type.value, sites["second.localhost"].database.external) == (
+        "mariadb",
+        False,
+    )
+
+
+def test_the_primary_is_still_resolved_as_the_default_on_a_two_site_bench(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert BenchConfig.import_from_toml(path).primary_site == SITE
+
+
+def test_the_second_site_is_reported_alongside_the_database_move(step, tmp_path):
+    """A migration that silently drops a site gives the operator nothing to notice before the
+    next backup or vhost render quietly serves one less site than the bench actually has."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    printed = " ".join(str(c.args[0]) for c in step.output.info.call_args_list if c.args)
+    assert "second.localhost" in printed
+
+
+def test_a_bench_with_no_external_database_still_records_every_site(step, tmp_path):
+    """The global-db case: no `[database]` table at all, but two sites on disk. Neither name
+    survives from `[database]`, so both have to come from `read_sites_on_disk` alone."""
+    bench, path = _bench(tmp_path, BASE)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert set(BenchConfig.import_from_toml(path).sites or {}) == {SITE, "second.localhost"}
+
+
+def test_recording_a_second_site_is_idempotent(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+    once = path.read_text()
+    step._write_sites_table(bench)
 
     assert path.read_text() == once
 

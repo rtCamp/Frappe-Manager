@@ -1364,7 +1364,12 @@ class MigrationV100(MigrationBase):
 
         custom_dir = conf_dir / "custom"
         flat_path = custom_dir / "upload-limit.conf"
-        per_site_paths = {site: custom_dir / site / "upload-limit.conf" for site in bench.site_names}
+        # Every site on DISK, not just the recorded ones: this runs before `_write_sites_table`,
+        # so on a pre-1.0.0 bench `site_names` still falls back to the bench's own name and a
+        # second site would get no per-site conf at all on the one migration that writes them.
+        on_disk = read_sites_on_disk(bench.path)
+        every_site = list(dict.fromkeys([*bench.site_names, *on_disk]))
+        per_site_paths = {site: custom_dir / site / "upload-limit.conf" for site in every_site}
 
         wanted: dict[Path, str] = {}
         if per_site:
@@ -1543,14 +1548,18 @@ class MigrationV100(MigrationBase):
         self.output.info(f"Renamed \\[migration_state] to \\[schema] for {bench.name}")
 
     def _write_sites_table(self, bench: MigrationBench):
-        """Give every bench a `[sites."<site>"]` entry, and move `[database."<site>"]` under it.
+        """Give every site ON DISK a `[sites."<site>"]` entry, and move `[database."<site>"]`
+        under the one it already names.
 
-        Two things, because they are the same write. A bench holds exactly one site today and its
-        name is the bench's, so the `[database]` table already had a site as its key; and a bench
-        with no external database had nowhere at all that named its site. After this, every bench
-        records its site, which is the only fact that survives the bench name and the site name
-        coming apart. An entry with no keys is a bare `[sites."<name>"]` header, which round-trips
-        and is exactly the record wanted for a bench on the global-db container.
+        Two things, because the second rides on the write the first forces anyway. Before 1.0.0
+        fm itself only ever created one site per bench, and when a bench had an entry in
+        `[database]` it was keyed by that site's name -- but `bench new-site`, the only way to add
+        a site before this release, never touched `[database]` at all, so a two-site bench had
+        that table naming at most one of them. Trusting `[database]`'s keys (or the bench's own
+        name) as "the sites" silently drops every other one; `read_sites_on_disk` is what still
+        finds them, through the directory Frappe itself made for each. An entry with no keys is a
+        bare `[sites."<name>"]` header, which round-trips and is exactly the record wanted for a
+        site with no external database.
 
         `import_from_toml` reads only the new spelling, which is the established pattern here
         rather than a new risk: the same release renamed `dns_challenge_providers` to
@@ -1595,25 +1604,40 @@ class MigrationV100(MigrationBase):
                     moved.append(site_name)
             del doc["database"]
 
-        # NOT unconditionally `bench.name`: since 1.0.0 a bench `shop` serves `shop.localhost`, so
-        # seeding the bench's name when `[sites]` already has entries would add a phantom with no
-        # directory behind it. Seeding only applies where there is no `[sites]` table at all, where
-        # the bench name IS the site name; a table that already exists is the record already, and
-        # nothing more is added to it.
+        # Every site that actually EXISTS gets an entry, not only the one name `[database]` or
+        # the bench's own name happened to carry: `bench new-site` never wrote either of those,
+        # so a bench with two sites on disk had at most one of them nameable before this ran.
+        # `on_disk` is the only place both are still visible. A table that already has entries is
+        # topped up with whatever on-disk sites it is still missing, rather than skipped, so a
+        # bench migrated partway (table written, second site added to it later) still catches up.
         on_disk = read_sites_on_disk(bench.path)
         if sites:
-            primary_name = resolve_primary_site(bench.name, {name: {} for name in sites}, on_disk=on_disk)
+            full = {name: {} for name in (set(sites) | on_disk)}
+            primary_name = resolve_primary_site(bench.name, full, on_disk=on_disk)
+            to_seed = on_disk - set(sites)
         elif on_disk:
             primary_name = resolve_primary_site(bench.name, {name: {} for name in on_disk}, on_disk=on_disk)
+            to_seed = set(on_disk)
         elif (host_bench_dir(bench.path) / "sites").is_dir():
             # Readable and holds no site: a `--bench-only` bench genuinely serves none, and
             # inventing one here is the same phantom by another route.
             primary_name = None
+            to_seed = set()
         else:
             # Cannot tell (no workspace yet, unreadable): the pre-decoupling assumption is the only
             # answer available, and it is the right one for every bench this migration predates.
             primary_name = bench.name
-        created = bool(primary_name) and primary_name not in sites
+            to_seed = {bench.name}
+
+        created = sorted(to_seed)
+        # Primary first, siblings after: no reader depends on the order (`_rewrite_deploy_history`
+        # resolves its own primary rather than assuming one), but a table that lists the bench's
+        # own site before the ones `bench new-site` added is the more useful one to skim by hand.
+        if primary_name in created:
+            created.remove(primary_name)
+            created.insert(0, primary_name)
+        for name in created:
+            site_entry(name)
         primary = site_entry(primary_name) if primary_name else None
 
         # `alias_domains` was bench-level; moving it under the primary site preserves the same
@@ -1636,9 +1660,9 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         if moved:
             self.output.info(f"Moved \\[database] under \\[sites] for {', '.join(moved)}")
-        elif created:
-            self.output.info(f"Recorded site {primary_name} under \\[sites]")
-        elif not moved_aliases:
+        if created:
+            self.output.info(f"Recorded site(s) {', '.join(created)} under \\[sites]")
+        if not moved and not created and not moved_aliases:
             self.output.info(f"Dropped the empty \\[database] table for {bench.name}")
         if moved_aliases:
             self.output.info(f'Moved alias_domains under \\[sites."{primary_name}"]')
@@ -1892,7 +1916,9 @@ class MigrationV100(MigrationBase):
 
         The primary site is the correct key for every existing row, and not by assumption: a
         pre-0.20 bench served exactly one site, and the dump in that row came from the only
-        schema there was. `_write_sites_table` has already run, so that name is recorded.
+        schema there was. `_write_sites_table` has already run and may now record siblings beside
+        it, so this resolves the primary explicitly rather than taking the table's first key --
+        insertion order there is that step's implementation detail, not a promise this one may rely on.
 
         `DeployStateEntry` forbids extra keys, so a row still spelling `backup` does not load
         with a stale field, it refuses the whole config. That is why this rewrites rather than
@@ -1913,7 +1939,10 @@ class MigrationV100(MigrationBase):
         primary = bench.name
         sites = doc.get("sites")
         if isinstance(sites, MutableMapping) and sites:
-            primary = next(iter(sites))
+            primary = (
+                resolve_primary_site(bench.name, {name: {} for name in sites}, on_disk=read_sites_on_disk(bench.path))
+                or bench.name
+            )
 
         moved = 0
         for row in history:
