@@ -841,6 +841,29 @@ A named label is never quietly substituted. If a certificate sets `dns_provider 
 
 ---
 
+### An unfinished SSL add/remove: `[ssl.pending]` {#ssl-pending}
+
+`fmx ssl add` and `fmx ssl remove` record a `[ssl.pending."<domain>"]` marker to disk before doing anything irreversible, before acme.sh issues a certificate or an existing one's symlinks are unlinked, and clear it in the same save that records the operation's own outcome. A marker that survives means a kill or crash left that domain mid-operation: an unfinished `add` may already have a certificate live (symlinked, serving) with no `[[ssl.certificates]]` entry, so `fmx ssl renew` does not know it exists and it silently expires unrenewed; an unfinished `remove` may already have deleted the files without telling the proxy, so its next reload can fail. `fmx info` and `fmx ssl list` both show an `unfinished` row naming the domain and the action, plus the command that finishes or undoes it, and `fmx ssl renew` names the stuck domain and reports the bench as failed (exit 1) instead of silently skipping it, while the bench's other, recorded certificates still renew.
+
+The way out: `fmx ssl add BENCH/DOMAIN` finishes an unfinished add, and `fmx ssl remove BENCH/DOMAIN` either finishes an unfinished remove or undoes an unfinished add, using the recorded `ssl_type` to find the right certificate files when no `[[ssl.certificates]]` entry exists yet to read it from.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `domain` | required | the domain this add/remove is acting on |
+| `action` | required | `"add"` or `"remove"` |
+| `ssl_type` | `""` | the certificate type being added or removed; empty for a `remove` record whose certificate is still in `[[ssl.certificates]]`, carried over when a `remove` instead undoes an abandoned `add` |
+| `started_at` | required | ISO 8601 UTC timestamp this operation began recording |
+
+```toml
+[ssl.pending."shop.example.com"]
+domain = "shop.example.com"
+action = "add"
+ssl_type = "letsencrypt"
+started_at = "2026-07-28T10:31:05Z"
+```
+
+---
+
 ### `runtime` {#runtime}
 
 **Default:** `"mount"`  

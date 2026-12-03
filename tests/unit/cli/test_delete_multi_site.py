@@ -73,7 +73,7 @@ def _said(result) -> str:
     asserted phrase long enough to cross the boundary otherwise depends on terminal width rather
     than on what fm said.
     """
-    text = result.output.replace("│", " ").replace("╭", " ").replace("╮", " ")
+    text = result.output.replace("│", " ").replace("┃", " ").replace("╭", " ").replace("╮", " ")
     text = text.replace("╰", " ").replace("╯", " ").replace("─", " ")
     return " ".join(text.split())
 
@@ -145,6 +145,15 @@ def _run(argv, *, root, sites, schemas=None, answer=None, config_readable=True, 
     bench = MagicMock(name="Bench")
     bench.site_schemas.side_effect = _site_schemas
     bench.remove_site.side_effect = _remove_site
+    # `_single_site_schema`/`_site_backup_paths` now run on every `BENCH/SITE` delete, not only
+    # under `--json` (B139's card gained the same facts the document already had), so a MagicMock
+    # bench needs a real `sites_dir` and a `bench_config` that answers like an empty one instead
+    # of crashing on `json.loads(MagicMock())` or unpacking a MagicMock as `deployments.history`.
+    bench.sites_dir = root / BENCH / "sites"
+    bench.bench_config = MagicMock(name="BenchConfig")
+    bench.bench_config.deployments = None
+    bench.bench_config.get_database_config.return_value = None
+    bench.bench_config.get_database.return_value.type = DatabaseEngine.mariadb
 
     service = MagicMock(name="BenchService")
     service.delete_bench.side_effect = _delete_bench
@@ -262,6 +271,18 @@ def test_dry_run_json_reports_a_droppable_schema_as_droppable(one_site):
     (row,) = payload["database"]
     assert row == {"site": SITE_A, "schema": "fm_shop_schema", "engine": "mariadb"}
 
+
+def test_dry_run_json_adds_the_directory_size_and_what_else_goes(one_site):
+    """The card has always said the bench directory's size and that containers, the workspace
+    and certificates go too (`_blast_radius`'s fixed trailer); `--json` carried neither. B139."""
+    from frappe_manager import CLI_BENCHES_DIRECTORY
+    from frappe_manager.utils.prune import dir_size
+
+    run = _run([BENCH, "--dry-run", "--json"], root=one_site, sites=[SITE_A])
+    payload = _json_result(run.result.output)
+
+    assert payload["dir_bytes"] == dir_size(CLI_BENCHES_DIRECTORY / BENCH)
+    assert payload["removes"] == ["containers", "workspace", "certificates"]
 
 def test_a_bench_with_no_sites_left_deletes_without_all_sites(one_site):
     """A half-finished create leaves a bench with no site directories, and that is precisely the

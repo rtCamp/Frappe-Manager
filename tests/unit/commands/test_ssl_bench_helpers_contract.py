@@ -115,6 +115,8 @@ class SSLHarness:
         # Prod by default: most tests care about the restart instruction, not the dev-mode
         # detour. TestDevEnvironmentBench below overrides this explicitly.
         self.bench.bench_config.environment_type = FMBenchEnvType.prod
+        # No interrupted add/remove by default; TestSSLPendingFacts below overrides this per test.
+        self.bench.bench_config.ssl_pending = {}
         # `_print_cdn_hint` now derives its "already trusted" half from the HOST's trusted-proxies
         # set, not a per-certificate flag; patched at the module boundary the same way `cdn_detect`
         # is, below. Empty (untrusted) by default.
@@ -1138,7 +1140,7 @@ def test_a_long_domain_is_not_truncated_at_eighty_columns():
         "renewal": "ok",
     }
 
-    card = _bench_certificate_card(row)
+    card = _bench_certificate_card(row, BENCH)
     console = Console(width=80, file=StringIO(), force_terminal=False)
     console.print(card)
 
@@ -1194,6 +1196,7 @@ def test_structured_data_for_a_domain_with_no_certificate_is_null_not_na(h):
         "dns_provider": None,
         "dns_provider_missing": False,
         "status": "none",
+        "pending": None,
         "live": False,
         "orphaned": False,
         "expiry": None,
@@ -1201,6 +1204,71 @@ def test_structured_data_for_a_domain_with_no_certificate_is_null_not_na(h):
         "renewal": None,
     }
     assert "N/A" not in str(row.values())
+
+
+class TestSSLPendingFacts:
+    """B28: `[ssl.pending]` (SSLOperationRecord) surfaced on `fmx ssl list`'s card and `--json`
+    row -- the wording lives once, in `_ssl_pending_facts`, shared with `fmx info`."""
+
+    def test_structured_row_carries_the_pending_action(self, h):
+        h.output.wants_structured_data = True
+        h.set_sites({DOMAIN: []})
+        h.cert_manager.list_certificates.return_value = []
+        h.bench.bench_config.ssl_pending = {DOMAIN: SimpleNamespace(action="add")}
+
+        _list_bench_certificates(h.ctx, BENCH)
+
+        (row,) = h.output.print_data.call_args.args[0]
+        assert row["pending"] == "add"
+
+    def test_an_unfinished_add_offers_both_finish_and_undo(self, h):
+        h.set_sites({DOMAIN: []})
+        h.cert_manager.list_certificates.return_value = []
+        h.bench.bench_config.ssl_pending = {DOMAIN: SimpleNamespace(action="add")}
+
+        _list_bench_certificates(h.ctx, BENCH)
+
+        rows = h.cards()[0]._rows
+        assert ("fact", "unfinished", f"SSL add for {DOMAIN} did not finish") in rows
+        assert ("fact", "", f"[fm.muted]finish it:[/fm.muted]  fmx ssl add {BENCH}/{DOMAIN}") in rows
+        assert ("fact", "", f"[fm.muted]or undo it:[/fm.muted] fmx ssl remove {BENCH}/{DOMAIN}") in rows
+
+    def test_an_unfinished_remove_offers_only_finish(self, h):
+        h.set_sites({DOMAIN: []})
+        h.cert_manager.list_certificates.return_value = [_cert_row(DOMAIN)]
+        h.bench.bench_config.ssl_pending = {DOMAIN: SimpleNamespace(action="remove")}
+
+        _list_bench_certificates(h.ctx, BENCH)
+
+        rows = h.cards()[0]._rows
+        assert ("fact", "unfinished", f"SSL remove for {DOMAIN} did not finish") in rows
+        assert ("fact", "", f"[fm.muted]finish it:[/fm.muted]  fmx ssl remove {BENCH}/{DOMAIN}") in rows
+        assert not any(label == "" and "undo it" in value for _, label, value in rows)
+
+    def test_a_pending_only_bench_is_not_reported_as_having_no_certificates(self, h):
+        """Without this, a kill right after `generate_certificate` (no cert record anywhere yet)
+        made the whole bench look exactly like one nobody ever ran `fmx ssl add` on."""
+        h.set_sites({DOMAIN: []})
+        h.cert_manager.list_certificates.return_value = []
+        h.bench.bench_config.ssl_pending = {DOMAIN: SimpleNamespace(action="add")}
+
+        _list_bench_certificates(h.ctx, BENCH)
+
+        assert "No SSL certificates configured" not in "".join(h.prints())
+        assert len(h.cards()) == 1
+
+    def test_a_pending_only_domain_removed_from_the_bench_still_gets_a_row(self, h):
+        """`fmx domain remove` takes the domain out of `bench_config.domains`; an interrupted
+        add has no `[[ssl.certificates]]` entry either, so without `ssl_pending` in the orphan
+        set the row -- and the only trace of the stuck domain -- vanished entirely."""
+        h.set_sites({DOMAIN: []})
+        h.cert_manager.list_certificates.return_value = []
+        h.bench.bench_config.ssl_pending = {"gone.example.com": SimpleNamespace(action="add")}
+
+        _list_bench_certificates(h.ctx, BENCH)
+
+        cards = {card.name: card for card in h.cards()}
+        assert "gone.example.com" in cards
 
 
 @pytest.mark.timeout(15)
@@ -2077,6 +2145,21 @@ def test_remove_reaches_a_certificate_whose_domain_is_gone(h):
     _remove_bench_certificate(h.ctx, BENCH, "orphan.example.com", True)
 
     h.cert_manager.remove_certificate_by_domain.assert_called_once_with("orphan.example.com")
+
+
+@pytest.mark.timeout(15)
+def test_remove_reaches_a_domain_whose_only_record_is_a_pending_add(h):
+    """An interrupted `fmx ssl add` has no `[[ssl.certificates]]` entry, so `certificate_manager
+    .certificates` alone misses it the same way the served-domains-only check missed the orphan
+    above; once `fm domain remove` also drops it from `bench_config.domains`, `ssl_pending` is
+    the only set left that still names it."""
+    h.set_sites({DOMAIN: []})
+    h.cert_manager.certificates = []
+    h.bench.bench_config.ssl_pending = {"gone.example.com": SimpleNamespace(action="add")}
+
+    _remove_bench_certificate(h.ctx, BENCH, "gone.example.com", True)
+
+    h.cert_manager.remove_certificate_by_domain.assert_called_once_with("gone.example.com")
 
 
 @pytest.mark.timeout(15)

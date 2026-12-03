@@ -542,6 +542,56 @@ def test_a_run_where_every_bench_succeeds_does_not_exit_nonzero(renewing):
     assert not renewing.output.display_error.called
 
 
+def test_renew_all_reports_an_unfinished_add_without_skipping_the_benchs_real_certificates(renewing):
+    """B28: a kill mid-`fmx ssl add` can leave a certificate live with no `[[ssl.certificates]]`
+    entry; `renew_all_certificates` below only ever sees recorded certificates, so without this
+    check it renews those, reports success, and never even looks at the unrecorded one."""
+    renewing.benches[BENCH].bench_config.ssl_pending = {
+        "shop.example.com": SimpleNamespace(action="add"),
+    }
+
+    with pytest.raises(typer.Exit) as exc:
+        _renew_all(renewing)
+
+    assert exc.value.exit_code == 1
+    errors = renewing.errors()
+    assert f"SSL add for shop.example.com on {BENCH} did not finish" in errors
+    assert f"fmx ssl add {BENCH}/shop.example.com" in errors
+    assert f"fmx ssl remove {BENCH}/shop.example.com" in errors
+    # The bench's real, recorded certificates still renew; the unfinished add does not block them.
+    renewing.benches[BENCH].ssl.renew_all_certificates.assert_called_once_with(test_ca=False, force=False)
+
+
+def test_renew_all_does_not_flag_a_pending_remove(renewing):
+    """A pending REMOVE keeps its certificate recorded until the removal's own save lands, so
+    `renew_all_certificates` already sees and acts on it -- no separate check is needed here."""
+    renewing.benches[BENCH].bench_config.ssl_pending = {
+        "shop.example.com": SimpleNamespace(action="remove"),
+    }
+
+    _renew_all(renewing)
+
+    assert not renewing.output.display_error.called
+
+
+def test_renew_all_does_not_double_count_a_bench_whose_only_ssl_work_is_an_unfinished_add(renewing):
+    """P3: the unfinished-add check already puts this bench in `failed`; if
+    `renew_all_certificates` ITSELF then raises, the generic handler must not append the same
+    bench a second time, or the summary double-counts it as 'BENCH, BENCH'."""
+    renewing.benches[BENCH].bench_config.ssl_pending = {
+        "shop.example.com": SimpleNamespace(action="add"),
+    }
+    renewing.benches[BENCH].ssl.renew_all_certificates.side_effect = RuntimeError("acme exploded")
+
+    with pytest.raises(typer.Exit) as exc:
+        _renew_all(renewing)
+
+    assert exc.value.exit_code == 1
+    summary = renewing.output.display_error.call_args.args[0]
+    assert summary.startswith(f"Renewal failed for: {BENCH}.")
+    assert summary.count(BENCH) == 1
+
+
 def test_renew_all_standalone_renews_every_external_domain(renewing):
     """--standalone is the other namespace, so `all` there means every external domain and no
     bench is touched at all."""

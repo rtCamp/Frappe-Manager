@@ -44,6 +44,17 @@ def _site_serving(bench: Bench, domain: str) -> str | None:
     return bench.bench_config.get_site_mappings().get(domain)
 
 
+def _ssl_pending_facts(card: railcard.Card, benchname: str, domain: str, action: str) -> None:
+    """The `unfinished`/`finish it`/`or undo it` rows an interrupted `fmx ssl add`/`fmx ssl
+    remove` leaves on `domain`'s card (see SSLOperationRecord). The ONE place this wording is
+    written: `fmx info` and `fmx ssl list` both call it, so the two can never drift apart.
+    """
+    card.fact("unfinished", f"SSL {action} for {domain} did not finish")
+    card.fact("", f"[fm.muted]finish it:[/fm.muted]  fmx ssl {action} {benchname}/{domain}")
+    if action == "add":
+        card.fact("", f"[fm.muted]or undo it:[/fm.muted] fmx ssl remove {benchname}/{domain}")
+
+
 def _print_cdn_hint(output: OutputHandler, domain: str) -> None:
     """Advisory only: never raises, never changes what `fm ssl add` does. `detect_cloudflare_proxy`
     itself guarantees no exception reaches here; `undetermined` (no A record, DNS timeout, no `dig`,
@@ -289,8 +300,12 @@ def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, y
 
     # Certificates the bench HOLDS, not just the domains it serves: `fm domain remove` leaves a
     # certificate behind, and matching only served domains made that leftover unremovable by the
-    # one command whose job is removing it.
-    held = [cert.domain for cert in bench.certificate_manager.certificates]
+    # one command whose job is removing it. `ssl_pending` is included too: an interrupted add has
+    # no [[ssl.certificates]] entry yet (see SSLOperationRecord), so `certificate_manager.certificates`
+    # alone misses it and leaves it permanently unresolvable once `fm domain remove` takes it out
+    # of `bench_config.domains`.
+    ssl_pending = getattr(bench.bench_config, "ssl_pending", None) or {}
+    held = [*{cert.domain for cert in bench.certificate_manager.certificates}, *ssl_pending]
     targets = [*bench.bench_config.domains, *(d for d in held if d not in bench.bench_config.domains)]
     resolved = resolve_known_name(domain, targets)
     if resolved is None:
@@ -395,6 +410,9 @@ def _bench_certificate_rows(bench: Bench, backends: set[str]) -> list[dict]:
 
     cert_map = {cert["domain"]: cert for cert in certs}
     cert_models = {cert.domain: cert for cert in bench.bench_config.ssl_certificates}
+    # getattr: a hand-built test double shaped like a pre-B28 BenchConfig has no such attribute,
+    # and "nothing pending" is the correct read for one, not a crash.
+    ssl_pending = getattr(bench.bench_config, "ssl_pending", None) or {}
 
     rows: list[dict] = []
 
@@ -402,8 +420,10 @@ def _bench_certificate_rows(bench: Bench, backends: set[str]) -> list[dict]:
     # them hid every certificate `fm domain remove` left behind -- material and a private key still
     # on disk, invisible to this command and refused by `fm ssl remove` because the domain is gone
     # from the config. No comparable tool strands a certificate that way: NPM and certbot both keep
-    # a cert listable and deletable after whatever used it is gone.
-    orphaned = [domain for domain in cert_map if domain not in all_domains]
+    # a cert listable and deletable after whatever used it is gone. `ssl_pending` is included too:
+    # an interrupted add has no [[ssl.certificates]] entry yet, so `cert_map` alone would drop it
+    # from the list the moment `fm domain remove` takes it out of `all_domains`.
+    orphaned = [domain for domain in {*cert_map, *ssl_pending} if domain not in all_domains]
 
     for domain in [*all_domains, *sorted(orphaned)]:
         dns_provider, dns_provider_missing = _dns_provider_facts(bench.bench_config, cert_models.get(domain))
@@ -433,6 +453,8 @@ def _bench_certificate_rows(bench: Bench, backends: set[str]) -> list[dict]:
             days_left = None
             renewal = None
 
+        pending = ssl_pending.get(domain)
+
         rows.append(
             {
                 "domain": domain,
@@ -450,6 +472,9 @@ def _bench_certificate_rows(bench: Bench, backends: set[str]) -> list[dict]:
                 "expiry": expiry,
                 "days_until_expiry": days_left,
                 "renewal": renewal,
+                # The domain's OWN `[ssl.pending]` entry (see SSLOperationRecord): 'add'/'remove'
+                # while a kill mid-command left it unfinished, else None.
+                "pending": pending.action if pending else None,
             }
         )
 
@@ -488,7 +513,7 @@ def _dns_provider_fact(row: dict) -> str:
     return row["dns_provider"] or "default"
 
 
-def _bench_certificate_card(row: dict) -> railcard.Card:
+def _bench_certificate_card(row: dict, benchname: str) -> railcard.Card:
     """One domain's certificate as a card: built from the exact `_bench_certificate_rows` row
     `--json` reads, so a card and the structured payload can never disagree.
     """
@@ -511,6 +536,11 @@ def _bench_certificate_card(row: dict) -> railcard.Card:
         if row["renewal"] is not None:
             card.fact("renewal", row["renewal"].replace("_", " "))
 
+    if row.get("pending"):
+        # Status may still read "none" here: an interrupted add can leave a certificate live with
+        # no `[[ssl.certificates]]` entry to turn `status` into anything else.
+        _ssl_pending_facts(card, benchname, row["domain"], row["pending"])
+
     return card
 
 
@@ -531,9 +561,9 @@ def _list_bench_certificates(ctx: typer.Context, benchname: str):
     backends = proxy_backend_domains(services_manager)
     rows = _bench_certificate_rows(bench, backends)
 
-    if not any(row["status"] != "none" for row in rows):
-        # No domain in the bench has a certificate at all: a card per domain would be a page of
-        # identical "no ssl" cards, so this says so once and names how to fix it instead.
+    if not any(row["status"] != "none" or row.get("pending") for row in rows):
+        # No domain in the bench has a certificate, or anything pending, at all: a card per domain
+        # would be a page of identical "no ssl" cards, so this says so once instead.
         output.print(
             f"No SSL certificates configured for bench '{benchname}'. "
             f"Add one with 'fmx ssl add {benchname}/<domain>'.",
@@ -541,7 +571,7 @@ def _list_bench_certificates(ctx: typer.Context, benchname: str):
         )
         return
 
-    output.print_data(railcard.cards([_bench_certificate_card(row) for row in rows]))
+    output.print_data(railcard.cards([_bench_certificate_card(row, benchname) for row in rows]))
 
 
 def _resolve_domains(ctx: typer.Context, benchname: str, domain: str) -> list[str]:

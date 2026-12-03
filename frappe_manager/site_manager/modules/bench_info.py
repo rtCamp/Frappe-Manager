@@ -661,6 +661,14 @@ class BenchInfo:
             "unfinished_create": (
                 site_creation.model_dump() if (site_creation := getattr(config, "site_creation", None)) else None
             ),
+            # An SSL add/remove killed mid-way (`[ssl.pending]`), same shape as `unfinished_create`
+            # but keyed by domain since more than one can be pending at once; the card's equivalent
+            # is `_ssl_pending_facts` below.
+            "unfinished_ssl": (
+                {domain: record.model_dump() for domain, record in sorted(ssl_pending.items())}
+                if (ssl_pending := getattr(config, "ssl_pending", None))
+                else None
+            ),
             "aliases": aliases,
             "claimed_domains": claimed_domains,
             "python_version": str(self.get_python_version()),
@@ -916,6 +924,14 @@ class BenchInfo:
                 "",
                 f"[fm.muted]one way out:[/fm.muted] fmx delete {config.name}/{unfinished_site}",
             )
+        # A certificate add/remove killed mid-way (`[ssl.pending]`): see SSLOperationRecord and
+        # `_ssl_pending_facts`, the one place this wording is written (also `fmx ssl list`).
+        if getattr(config, "ssl_pending", None):
+            from frappe_manager.commands.ssl.bench_helpers import _ssl_pending_facts
+
+            for pending_domain, record in sorted(config.ssl_pending.items()):
+                _ssl_pending_facts(card, config.name, pending_domain, record.action)
+
         # One row per site that has aliases, because a flat list cannot say which hostname reaches
         # which schema. The site goes in the VALUE, not the label: the label column is 14 characters
         # and `aliases of <site>` overruns it, which knocks this card's alignment out. Continuation

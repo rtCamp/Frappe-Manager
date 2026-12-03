@@ -82,8 +82,10 @@ def _baked_images(bench: Bench) -> list[str]:
     return [image for image in mine if image not in in_use]
 
 
-def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str]:
-    """The rows shown before a bench serving several sites is destroyed.
+def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[tuple[str, str]]:
+    """The scope rows shown before a bench serving several sites is destroyed: `(label, value)`
+    pairs fed straight into a `Plan` section's `fact()` by the card, one shared source instead
+    of a second copy that could say something different (B139).
 
     Built from `Bench.site_schemas()`, which reads each site's `site_config.json` off disk rather
     than the `[sites]` table: the bench config is missing or stale exactly when a delete is needed,
@@ -138,24 +140,79 @@ def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str
             )
         )
 
-    width = max(len(label) for label, _ in rows)
-    lines = [f"  {label.ljust(width)} {value}" for label, value in rows]
-    lines.append("  containers, workspace, certificates")
-    return lines
+    rows.append(("", "containers, workspace, certificates"))
+    return rows
 
 
-def _print_deletion_plan(output, benchname: str, schemas, delete_fm_managed_db: bool | None = True) -> None:
-    """The plan shown before any whole-bench deletion (and by --dry-run): what dies, where
-    it lives and how big it is. Specificity belongs in the prompt, not the flag: this
-    listing is what the typed-name ceremony below asks the operator to acknowledge."""
+def _schema_scope_text(row: dict) -> str:
+    """One site's schema fate as a card line, built from the exact `_database_rows` row the
+    `--json` document carries under `database` -- the same wording `_blast_radius` uses for the
+    bench-wide card, so a schema's fate never reads differently between the two (B139)."""
+    if "engine" in row:
+        if "dropped" not in row:
+            return f"{row['schema']}  ({row['engine']})  undecided  (you will be asked)"
+        if row["dropped"]:
+            return f"{row['schema']}  ({row['engine']})  dropped"
+        return f"{row['schema']}  ({row['engine']})  kept  (fmx's own, --delete-fm-managed-db drops)"
+    if row.get("external_host") is not None:
+        return f"{row['schema'] or 'no schema recorded'} on {row['external_host']}  (external, not fmx's)"
+    return "no readable site_config.json, a schema may be left behind"
+
+
+def _print_deletion_plan(output, benchname: str, schemas, delete_fm_managed_db: bool | None = True) -> int:
+    """The plan shown before any whole-bench deletion (and by --dry-run): what dies, where it
+    lives and how big it is. Rendered through `output_manager/plan.py` so the card and
+    `--dry-run --json`'s document are built from the same rows instead of two independent
+    listings that can drift apart (B139) -- the json document is assembled by the caller from
+    the `dir_bytes` this returns and from `_blast_radius`/`_database_rows` directly.
+
+    The card itself is skipped under `--json`: `Plan.render()` is a `ConsoleRenderable` and
+    `print_data` puts a `ConsoleRenderable` on stdout, which would otherwise sit ahead of the
+    JSON document on the one stream a script reads.
+    """
+    from frappe_manager.output_manager.plan import Plan
     from frappe_manager.utils.prune import dir_size, format_size
 
     output.warning(f"This will permanently delete bench '{benchname}':")
     bench_dir = CLI_BENCHES_DIRECTORY / benchname
-    if bench_dir.exists():
-        output.print(f"  dir    {bench_dir}  ({format_size(dir_size(bench_dir))})", emoji_code="")
-    for line in _blast_radius(schemas, delete_fm_managed_db):
-        output.print(line, emoji_code="")
+    dir_bytes = dir_size(bench_dir) if bench_dir.exists() else 0
+
+    if not output.wants_structured_data:
+        plan = Plan(benchname)
+        scope = plan.section("scope")
+        if bench_dir.exists():
+            scope.fact("dir", f"{bench_dir}  ({format_size(dir_bytes)})")
+        for label, value in _blast_radius(schemas, delete_fm_managed_db):
+            scope.fact(label, value)
+        output.print_data(plan.render())
+
+    return dir_bytes
+
+
+def _print_site_deletion_plan(
+    output, benchname: str, site: str, database_row: dict | None, backup_paths: list[str], delete_backups: bool
+) -> None:
+    """The site-scoped twin of `_print_deletion_plan`: the schema's fate and the backup paths
+    `--dry-run --json` already carries (B139), now on the card a human reads too. Built from
+    `database_row`/`backup_paths`, the exact values the caller's `--json` rows are built from,
+    so the card and the document can never show the schema or the backups differently.
+    """
+    if output.wants_structured_data:
+        return
+
+    from frappe_manager.output_manager.plan import Plan
+
+    plan = Plan(f"{benchname}/{site}")
+    scope = plan.section("scope")
+    if database_row is not None:
+        scope.fact("schema", _schema_scope_text(database_row))
+    if backup_paths:
+        kept, deleted = ([], backup_paths) if delete_backups else (backup_paths, [])
+        if deleted:
+            scope.fact(f"{_plural(len(deleted), 'backup')} deleted", ", ".join(deleted))
+        if kept:
+            scope.fact(f"{_plural(len(kept), 'backup')} kept", ", ".join(kept))
+    output.print_data(plan.render())
 
 
 def _confirm_bench_name(output, benchname: str) -> None:
@@ -378,21 +435,23 @@ def delete(
         )
 
         # Captured before any removal: the site's own schema row and its backup paths, read
-        # fresh off disk. Feeds the `--json` result below AND the `--dry-run --json` plan, so a
-        # dry run reports the exact facts the real run would act on. Computed only for `--json`,
-        # and never via `bench.site_schemas()`, which enumerates every site the bench serves --
-        # this address names exactly one, and the result must never say anything about the rest.
-        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
-        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
+        # fresh off disk. Feeds the card below, the `--json` result, AND the `--dry-run --json`
+        # plan -- one set of facts for all three, so a dry run and the card both report exactly
+        # what the real run would act on (B139). Never via `bench.site_schemas()`, which
+        # enumerates every site the bench serves -- this address names exactly one, and the
+        # result must never say anything about the rest.
+        site_entry = _single_site_schema(bench, site)
+        backup_paths = _site_backup_paths(bench.bench_config, site)
+        database_row = next(iter(_database_rows([site_entry], delete_fm_managed_db)), None)
+
+        _print_site_deletion_plan(output, address, site, database_row, backup_paths, delete_backups)
 
         if dry_run:
             output.print("Dry run: nothing deleted.", emoji_code="")
             if output.wants_structured_data:
                 data: dict = {"kind": "plan", "bench": address, "site": site}
-                if site_entry is not None:
-                    rows = _database_rows([site_entry], delete_fm_managed_db)
-                    if rows:
-                        data["database"] = rows[0]
+                if database_row is not None:
+                    data["database"] = database_row
                 if backup_paths:
                     data["backups"] = (
                         {"kept": [], "deleted": backup_paths}
@@ -420,10 +479,8 @@ def delete(
 
         if output.wants_structured_data:
             data: dict = {"bench": address, "site": site}
-            if site_entry is not None:
-                rows = _database_rows([site_entry], delete_fm_managed_db)
-                if rows:
-                    data["database"] = rows[0]
+            if database_row is not None:
+                data["database"] = database_row
             if backup_paths:
                 data["backups"] = {
                     "kept": [p for p in backup_paths if Path(p).exists()],
@@ -441,7 +498,7 @@ def delete(
         else []
     )
 
-    _print_deletion_plan(output, address, schemas, delete_fm_managed_db)
+    dir_bytes = _print_deletion_plan(output, address, schemas, delete_fm_managed_db)
     if images:
         output.print(f"  Images built from this bench ({_plural(len(images), 'image')}):", emoji_code="")
         for image in images:
@@ -449,12 +506,21 @@ def delete(
     if dry_run:
         output.print("Dry run: nothing deleted.", emoji_code="")
         if output.wants_structured_data:
+            bench_dir = CLI_BENCHES_DIRECTORY / address
             data: dict = {
                 "kind": "plan",
                 "bench": address,
-                "dir": str(CLI_BENCHES_DIRECTORY / address),
+                "dir": str(bench_dir),
+                # The card's dir line always shows a size; `--json` carried the path alone,
+                # which is the exact drift B139 is about. The byte count comes straight from
+                # `_print_deletion_plan`, the same measurement the card above was built from.
+                "dir_bytes": dir_bytes,
                 "sites": [s.site for s in schemas],
                 "database": _database_rows(schemas, delete_fm_managed_db),
+                # The card's fixed trailer line, named rather than left for a reader to infer
+                # from "dir"/"sites"/"database" alone: those three never mention containers,
+                # the workspace, or certificates, and a whole bench deletion takes all three.
+                "removes": ["containers", "workspace", "certificates"],
             }
             if delete_baked_images:
                 data["images"] = images

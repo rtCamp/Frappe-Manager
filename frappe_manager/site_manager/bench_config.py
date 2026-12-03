@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -980,6 +981,41 @@ class SiteCreationRecord(BaseModel):
     started_at: str = Field(..., description="ISO 8601 UTC timestamp this create began recording.")
 
 
+class SSLOperationRecord(BaseModel):
+    """Present means an SSL add or remove began and has not finished (`[ssl.pending."<domain>"]`
+    per domain). Written to disk BEFORE the certificate manager does anything irreversible --
+    before acme.sh issues a certificate, before an existing one's symlinks are unlinked -- and
+    cleared by the SAME save that records the operation's own outcome (the new
+    `[[ssl.certificates]]` entry for an add, or its removal for a remove), the same
+    write-before/clear-after shape as `[site_creation]` and `[deployments.in_progress]`.
+
+    A record surviving past that point is exactly what a kill mid-`fmx ssl add` or
+    mid-`fmx ssl remove` leaves behind. For `add`, the certificate may already be live
+    (symlinked, serving, acme.sh's own renewal conf written) with no `[[ssl.certificates]]`
+    entry to tell `fmx ssl renew` it exists -- `fmx info`/`fmx ssl list` name it unrecorded until
+    a rerun of `fmx ssl add` finishes it, or `fmx ssl remove` undoes it (using `ssl_type` to find
+    the right certificate files, since no `[[ssl.certificates]]` entry exists yet to read it
+    from). For `remove`, the files may already be gone with the proxy not yet told to drop
+    them -- rerunning `fmx ssl remove` finishes it; every removal step already tolerates a target
+    that is partly gone.
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    domain: str = Field(..., description="The domain this add/remove is acting on.")
+    action: str = Field(..., description="'add' or 'remove'.")
+    ssl_type: str = Field(
+        default="",
+        description="The certificate type being added or removed (a SUPPORTED_SSL_TYPES value); "
+        "empty for a 'remove' record whose certificate is still in ssl_certificates (the type is "
+        "readable from there). Carried over when a 'remove' record instead undoes an abandoned "
+        "'add' with no [[ssl.certificates]] entry yet -- so a kill mid-undo still leaves a record "
+        "'fmx ssl remove' can resolve on retry instead of neither finding a cert nor a fallback.",
+    )
+    started_at: str = Field(..., description="ISO 8601 UTC timestamp this operation began recording.")
+
+
 class Deployment(BaseModel):
     """One recorded image deploy: the SAME record used three times by :class:`Deployments`
     (``current``, ``previous``, and each ``history[]`` row) instead of six flat keys saying two
@@ -1314,6 +1350,7 @@ NOT_WRITTEN_TO_DISK: frozenset[str] = frozenset(
         "environment_type",  # written as `environment`
         "ssl_certificates",  # written under [ssl]
         "dns_providers",
+        "ssl_pending",  # written under [ssl.pending]
         "db_admin_user",
         "db_admin_password",
         "db_password",
@@ -1364,14 +1401,16 @@ def recognised_bench_config_keys() -> frozenset[str]:
 
 
 # Every key `import_from_toml` reads out of `[ssl]` by hand (like `[deployments]` below, not
-# splatted into a model): `certificates`/`dns_providers` are the two TOML-facing names, distinct
-# from the internal field names `BenchConfig` stores them under (`ssl_certificates`/
-# `dns_providers` -- the latter happens to match, the former does not).
+# splatted into a model): `certificates`/`dns_providers`/`pending` are the three TOML-facing
+# names, distinct from the internal field names `BenchConfig` stores them under
+# (`ssl_certificates`/`dns_providers`/`ssl_pending` -- the middle one happens to match, the other
+# two do not).
 def recognised_ssl_keys() -> frozenset[str]:
     """Every `[ssl]` key `import_from_toml` looks at: `certificates` (a list of certificate
-    tables, read into `ssl_certificates`) and `dns_providers` (labelled DNS-01 credential sets).
+    tables, read into `ssl_certificates`), `dns_providers` (labelled DNS-01 credential sets), and
+    `pending` (domain -> SSLOperationRecord, read into `ssl_pending`).
     """
-    return frozenset({"certificates", "dns_providers"})
+    return frozenset({"certificates", "dns_providers", "pending"})
 
 
 def recognised_deployments_keys() -> frozenset[str]:
@@ -2045,7 +2084,11 @@ class BenchConfig(BaseModel):
         default=None,
         description="DNS provider credentials for DNS-01 challenge (e.g., {'cloudflare': {...}})",
     )
-
+    ssl_pending: dict[str, SSLOperationRecord] = Field(
+        default_factory=dict,
+        description="Domains with an SSL add/remove in progress (`[ssl.pending]`), keyed by "
+        "domain; see SSLOperationRecord.",
+    )
 
     upload_limit: str = Field(default="50M", description="Maximum upload size (e.g., '50M', '100M', '500M', '1G')")
 
@@ -2236,6 +2279,21 @@ class BenchConfig(BaseModel):
                 return cert
         return SSLCertificate(domain=domain, ssl_type=SUPPORTED_SSL_TYPES.none)
 
+    def begin_ssl_operation(self, domain: str, action: str, ssl_type: str = "") -> None:
+        """Record `domain`'s add/remove as started (`[ssl.pending."<domain>"]`), BEFORE the
+        certificate manager does anything irreversible. See SSLOperationRecord."""
+        self.ssl_pending[domain] = SSLOperationRecord(
+            domain=domain,
+            action=action,
+            ssl_type=ssl_type,
+            started_at=datetime.now(UTC).isoformat(),
+        )
+
+    def end_ssl_operation(self, domain: str) -> None:
+        """Clear `domain`'s pending record. Called right before the save that records the
+        operation's own outcome, so the two always land in the same write."""
+        self.ssl_pending.pop(domain, None)
+
     def set_primary_certificate(self, certificate: SSLCertificate):
         """
         Set the primary SSL certificate (certificate for the bench's primary domain).
@@ -2322,9 +2380,16 @@ class BenchConfig(BaseModel):
             certs_array = ssl_certificates_to_toml_array(self.ssl_certificates)
             if len(certs_array) > 0:
                 ssl_table["certificates"] = certs_array
+        if self.ssl_pending:
+            pending = tomlkit.table()
+            for pending_domain, record in self.ssl_pending.items():
+                pending[pending_domain] = record.model_dump(exclude_none=True)
+            if len(pending) > 0:
+                ssl_table["pending"] = pending
         # A stray [ssl] key survives here, not just the warning that reported it: `ssl_table` is
-        # rebuilt from `ssl_certificates`/`dns_providers` alone above, which is exactly the prune
-        # that would otherwise erase it on the very next save (see `_ssl_unknown`'s own comment).
+        # rebuilt from `ssl_certificates`/`dns_providers`/`ssl_pending` alone above, which is
+        # exactly the prune that would otherwise erase it on the very next save (see
+        # `_ssl_unknown`'s own comment).
         for key, value in self._ssl_unknown.items():
             ssl_table[key] = value
         if len(ssl_table) > 0:
@@ -2404,6 +2469,11 @@ class BenchConfig(BaseModel):
             if isinstance(provider_data, dict):
                 dns_providers_dict[provider_name] = DNSProviderConfig.import_from_toml_doc(provider_data)
 
+        ssl_pending_dict: dict[str, SSLOperationRecord] = {}
+        for pending_domain, record_data in (ssl_data.get("pending") or {}).items():
+            if isinstance(record_data, dict):
+                ssl_pending_dict[pending_domain] = SSLOperationRecord(**dict(record_data))
+
         # `[migration_state]` is `[schema]`'s pre-1.0.0 spelling, read but never written: the
         # table is loaded under its new name and v1.0.0's migration removes the old one from disk.
         schema_data = data.get("schema", None) or data.get("migration_state", None)
@@ -2466,6 +2536,7 @@ class BenchConfig(BaseModel):
             "environment_type": data.get("environment", data.get("environment_type", None)),
             "root_path": data.get("root_path", None),
             "ssl_certificates": ssl_certificates_list,
+            "ssl_pending": ssl_pending_dict,
             "dns_providers": dns_providers_dict if dns_providers_dict else None,
             "upload_limit": data.get("upload_limit", "50M"),
             "auth": AuthConfig(**dict(data["auth"])) if data.get("auth") else None,

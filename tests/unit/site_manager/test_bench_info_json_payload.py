@@ -16,6 +16,7 @@ from frappe_manager.site_manager.bench_config import (
     BenchConfig,
     BenchRuntime,
     FMBenchEnvType,
+    SSLOperationRecord,
     resolve_primary_site,
 )
 from frappe_manager.site_manager.modules.bench_info import BenchInfo
@@ -327,6 +328,19 @@ def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp
 
     info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
     assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"
+
+
+def test_unfinished_ssl_is_absent_by_default_and_carries_pending_records_when_set(tmp_path):
+    """P2: `fmx info --json` must carry `[ssl.pending]` the same way it already carries
+    `[site_creation]` as `unfinished_create` -- a scripted check reading the payload had no way
+    to see an interrupted `fmx ssl add`/`remove` otherwise."""
+    assert _info(tmp_path).build_bench_info_data()["unfinished_ssl"] is None
+
+    record = SSLOperationRecord(
+        domain="shop.example.com", action="add", ssl_type="letsencrypt", started_at="2026-01-01T00:00:00+00:00"
+    )
+    info = _info(tmp_path, bench_config=_config(ssl_pending={"shop.example.com": record}))
+    assert info.build_bench_info_data()["unfinished_ssl"] == {"shop.example.com": record.model_dump()}
 
 
 def test_newer_carries_the_published_digest_when_it_differs_from_the_running_one(tmp_path):

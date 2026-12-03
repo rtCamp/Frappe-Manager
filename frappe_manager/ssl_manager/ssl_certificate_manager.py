@@ -15,11 +15,13 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from frappe_manager import SSL_RENEW_BEFORE_DAYS
 from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import (
     SSLCertificateManualRenewalRequired,
@@ -33,6 +35,9 @@ from frappe_manager.ssl_manager.ssl_certificate_service import SSLCertificateSer
 from frappe_manager.ssl_manager.storage_config import SSLStorageConfig
 from frappe_manager.utils.config_keys import declared_field
 from frappe_manager.utils.helpers import get_certificate_expiry_date
+
+if TYPE_CHECKING:
+    from frappe_manager.site_manager.bench_config import BenchConfig
 
 
 @contextmanager
@@ -88,7 +93,8 @@ class SSLCertificateManager:
         nginx_controller: NginxController,
         storage_config: SSLStorageConfig,
         output_handler: OutputHandler,
-        config_save_callback: Callable[[], None] | None = None,
+        config_save_callback: Callable[..., None] | None = None,
+        bench_config: "BenchConfig | None" = None,
     ):
         """
         Initialize the SSL certificate manager.
@@ -101,6 +107,11 @@ class SSLCertificateManager:
             storage_config: Storage configuration for SSL operations
             output_handler: Output handler for user messages
             config_save_callback: Optional callback to save config after modifications
+            bench_config: The owning bench's config, so an add/remove can record itself as
+                in-progress BEFORE acting (`begin_ssl_operation`/`end_ssl_operation`) and a kill
+                leaves `[ssl.pending]` behind instead of nothing. None for standalone
+                certificates, which have no bench config and use their own marker (the nginx
+                vhost file itself) instead.
 
         Raises:
             ValueError: If any required dependency is None or invalid
@@ -126,6 +137,7 @@ class SSLCertificateManager:
         self.link_manager = link_manager
         self.nginx_controller = nginx_controller
         self.config_save_callback = config_save_callback
+        self.bench_config = bench_config
 
         self.dropins = ProxyDropins.for_services_path(storage_config.vhostd_dir.parent.parent)
 
@@ -168,6 +180,17 @@ class SSLCertificateManager:
                 "[fm.muted]No system modifications will be made (no symlinks, nginx restart, or config save)[/fm.muted]",
             )
             self.logger.debug("Enabled staging mode for test-CA rehearsal")
+        elif self.bench_config is not None:
+            # Written BEFORE acme.sh/the local CA issues anything: a kill between here and the
+            # matching `end_ssl_operation` below leaves this domain's certificate possibly live
+            # (symlinked, serving) with no `[[ssl.certificates]]` entry, which is exactly what let
+            # a certificate expire unrenewed and unnoticed before `[ssl.pending]` existed.
+            self.bench_config.begin_ssl_operation(certificate.domain, "add", certificate.ssl_type.value)
+            if self.config_save_callback:
+                # Quiet like every other marker save (see save_bench_config): a bare "Saved bench
+                # config" here would announce the in-progress record, not the add itself, which
+                # `output.effect("SSL certificate added for ...")` reports once it actually lands.
+                self.config_save_callback(print_message=False)
 
         with _letsencrypt_staging(test_ca):
             self.logger.info("Generating certificate", extra_fields={"domain": certificate.domain})
@@ -219,6 +242,8 @@ class SSLCertificateManager:
                 self.certificates.append(certificate)
                 self.logger.info("Restarting nginx")
                 self.nginx_controller.restart()
+                if self.bench_config is not None:
+                    self.bench_config.end_ssl_operation(certificate.domain)
                 if self.config_save_callback:
                     self.config_save_callback()
                     self.logger.debug("Saved configuration")
@@ -235,13 +260,33 @@ class SSLCertificateManager:
                 break
 
         if not cert_to_remove:
-            self.logger.warning("Certificate not found", extra_fields={"domain": domain})
-            raise SSLCertificateNotFoundError(domain)
+            # Not recorded, but a kill mid-`fmx ssl add` can leave it live anyway (see
+            # `begin_ssl_operation`): the pending record is the only place left that still knows
+            # what type it was, which is what lets this undo it instead of refusing outright. A
+            # record left by a KILLED undo (action "remove", `ssl_type` carried over below) is
+            # accepted the same way, so a retry after that kill still finds the files.
+            pending = self.bench_config.ssl_pending.get(domain) if self.bench_config else None
+            if pending and pending.ssl_type:
+                cert_to_remove = SSLCertificate(domain=domain, ssl_type=SUPPORTED_SSL_TYPES(pending.ssl_type))
+            else:
+                self.logger.warning("Certificate not found", extra_fields={"domain": domain})
+                raise SSLCertificateNotFoundError(domain)
 
         service = self.services.get(domain)
         if not service:
-            self.logger.error("No service found for domain", extra_fields={"domain": domain})
-            raise RuntimeError(f"No service found for domain {domain}")
+            service = self.service_factory(cert_to_remove, self.storage_config, self.output_handler)
+            self.services[domain] = service
+
+        if self.bench_config is not None:
+            # Written BEFORE the first destructive step: a kill between here and the matching
+            # `end_ssl_operation` below leaves symlinks/files gone with the proxy not yet told,
+            # which is what can make its next reload fail. `ssl_type` carries over so a kill HERE
+            # (undoing an interrupted add) still leaves a record a retry can resolve, instead of
+            # one `remove_certificate_by_domain` can neither find a cert for nor fall back on.
+            self.bench_config.begin_ssl_operation(domain, "remove", cert_to_remove.ssl_type.value)
+            if self.config_save_callback:
+                # Quiet for the same reason as the add path's begin marker, above.
+                self.config_save_callback(print_message=False)
 
         self.logger.debug("Unlinking certificate symlinks", extra_fields={"domain": domain})
         self.link_manager.unlink_certificate(domain, alias_domains=None)
@@ -252,12 +297,15 @@ class SSLCertificateManager:
         self.logger.debug("Removing certificate files", extra_fields={"domain": domain})
         service.remove_certificate(cert_to_remove)
 
-        self.certificates.remove(cert_to_remove)
-        del self.services[domain]
+        if cert_to_remove in self.certificates:
+            self.certificates.remove(cert_to_remove)
+        self.services.pop(domain, None)
 
         self.logger.info("Restarting nginx")
         self.nginx_controller.restart()
 
+        if self.bench_config is not None:
+            self.bench_config.end_ssl_operation(domain)
         if self.config_save_callback:
             self.config_save_callback()
             self.logger.debug("Saved configuration")

@@ -262,6 +262,7 @@ class Bench:
             storage_config=ssl_storage_config,
             config_save_callback=self.save_bench_config,
             output_handler=self.output,
+            bench_config=self.bench_config,
         )
 
         self.ssl = BenchSSL(
