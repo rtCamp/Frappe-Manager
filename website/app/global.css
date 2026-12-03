@@ -2,8 +2,63 @@
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
 
+/* theme-lab:start — stripped out of production builds by scripts/build.mjs.
+ * Delete this block (and the whole app/variants/ directory) once the
+ * operator's picks have been baked into plain rules below via
+ * scripts/bake-variants.ts. */
+@import './variants/theme-lab.css';
+/* theme-lab:end */
+
 html {
   scrollbar-gutter: stable;
+}
+
+/* ---- scrollbars: present, but quiet until the pointer is over the thing ----
+   `scrollbar-gutter: stable` above means nothing reflows when the thumb fades
+   in. The thumb is transparent rather than `scrollbar-width: none`, so the
+   track still takes wheel and drag events and the page stays scrollable for
+   anyone who never hovers (touch, keyboard). A HORIZONTALLY scrolling code
+   block is excluded below: there the bar is the only sign that the line
+   continues past the right edge. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color 0.2s ease;
+}
+
+*:hover,
+*:focus-within {
+  scrollbar-color: var(--color-fd-border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+*:hover::-webkit-scrollbar-thumb,
+*:focus-within::-webkit-scrollbar-thumb {
+  background: var(--color-fd-border);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-fd-muted-foreground);
+}
+
+figure.shiki [class*='overflow'],
+figure.shiki pre {
+  scrollbar-color: var(--color-fd-border) transparent;
+}
+
+figure.shiki [class*='overflow']::-webkit-scrollbar-thumb,
+figure.shiki pre::-webkit-scrollbar-thumb {
+  background: var(--color-fd-border);
 }
 
 html > body[data-scroll-locked] {
@@ -66,7 +121,11 @@ html > body[data-scroll-locked] {
   --rt-accent-bg: rgba(255, 110, 66, 0.14);
 }
 
-/* ---- links: the accent, used sparingly, inside doc body copy only ---- */
+/* ---- links: the accent, used sparingly, inside doc body copy only ----
+   The exclusion is bare [data-card], not [data-card="true"]: fumadocs wraps every
+   heading's text in an anchor carrying a VALUELESS data-card, while real Cards carry
+   ="true". Matching only ="true" leaves every h2 and h3 coloured and underlined as a
+   body link. */
 .prose a:not([data-card]) {
   color: var(--color-fd-primary);
   font-weight: inherit;
@@ -91,12 +150,12 @@ figure.shiki {
 }
 
 /* ---- cards: no fill change on hover, only the accent border ---- */
-[data-card] {
+[data-card="true"] {
   background-color: var(--color-fd-background);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-[data-card]:hover {
+[data-card="true"]:hover {
   background-color: var(--color-fd-background) !important;
   border-color: var(--color-fd-primary);
 }
@@ -109,3 +168,408 @@ figure.shiki {
 .prose h2 {
   letter-spacing: -0.015em;
 }
+
+/* The prev/next pair at the foot of a page repeats the whole target page's
+   description, which on our pages is a full sentence of prose: two paragraphs
+   of it under every page, saying what the link title already says. */
+#nd-page a:has(> div.inline-flex) > p,
+#nd-page a:has(> div.inline-flex) > div.prose-no-margin {
+  display: none;
+}
+
+/* ---- reference pages: one config/property key per entry ----
+ * A key's heading, metadata strip and `---` divider repeat dozens of times
+ * on pages like reference/configuration.md. Styled as a scannable list of
+ * entries instead of a stack of full-size section headings.
+ */
+
+/* The heading is "demoted" only when it is immediately followed by a
+ * PropertyMeta strip, so real section headings (Quick reference, CI
+ * detection, the `[workers]`/`[jobs]` table sections, …) are untouched. */
+.prose h3:has(+ .fd-property-meta) {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  margin-top: 2.25rem;
+  margin-bottom: 0.5rem;
+  line-height: 1.3;
+}
+
+/* Two columns behind a rail, not pills: boxed labels read as buttons, and a
+ * key entry has three of them stacked above every description on the page. */
+.fd-property-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem 1.1rem;
+  margin: 0 0 1.25rem;
+  border-left: 2px solid var(--color-fd-border);
+  padding-left: 0.875rem;
+}
+
+.fd-property-meta-item {
+  display: contents;
+}
+
+.fd-property-meta-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-property-meta-value {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.8125rem;
+}
+
+.fd-property-meta-value code {
+  color: var(--color-fd-foreground);
+  font-weight: 500;
+}
+
+.fd-property-meta-value span {
+  color: var(--color-fd-muted-foreground);
+}
+
+/* The `---` between entries reads as a short structural tick, not a line
+ * spanning the whole column; the surrounding margin carries the separation. */
+.prose hr {
+  width: 2.5rem;
+  border: none;
+  border-top: 2px solid var(--color-fd-border);
+  margin: 2rem 0 2.5rem;
+}
+
+/* ---- command pages: Usage/Arguments/Options ----
+ * Typer's generated bullets cram the flag, its value placeholder, a
+ * sentence of prose and a trailing [default: ...] onto one line. The flag
+ * gets a scannable head row; placeholder and default are separate small
+ * elements instead of buried at the end of the sentence.
+ */
+.fd-option-list {
+  display: flex;
+  flex-direction: column;
+  margin: 1rem 0 1.5rem;
+  border-top: 1px solid var(--color-fd-border);
+}
+
+.fd-option {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--color-fd-border);
+}
+
+.fd-option-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.fd-option-flag {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-fd-foreground);
+}
+
+.fd-option-placeholder {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.75rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+/* The default is what a reader scans for; give it the same bordered-pill
+ * treatment as a PropertyMeta item, pinned to the end of the head row. */
+.fd-option-default {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  margin-left: auto;
+  padding: 0.1rem 0.5rem 0.15rem;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 6px;
+  background-color: var(--rt-code-bg);
+}
+
+.fd-option-default-label {
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-option-default code {
+  font-size: 0.75rem;
+}
+
+/* A required argument gets a quiet word, not a colour or a badge. */
+.fd-option-required {
+  font-size: 0.6875rem;
+  font-style: italic;
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-option-desc {
+  margin-top: 0.3rem;
+  font-size: 0.875rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-option-desc p {
+  margin: 0;
+}
+
+/* ---- reference entry footer: Set via / Change via / See also ----
+ * The sibling of PropertyMeta, closing an entry instead of opening it, so
+ * it stays visually subordinate: smaller type, no border or background.
+ */
+.fd-property-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 1rem 0 0;
+  font-size: 0.8125rem;
+}
+
+.fd-property-footer-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.fd-property-footer-label {
+  flex: none;
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-property-footer-value {
+  color: var(--color-fd-muted-foreground);
+}
+
+.fd-property-footer-value p {
+  margin: 0;
+  display: inline;
+}
+
+.fd-property-footer-value code {
+  color: var(--color-fd-foreground);
+}
+
+/* ---- inline code: colour, no chip ----
+ * A sentence here names five flags and three config keys; a background plus a
+ * border on each turned prose into a row of chips. Colour alone separates code
+ * from prose without boxing every token. */
+.prose :not(pre) > code {
+  background: none !important;
+  border: none !important;
+  padding: 0 !important;
+  font-size: 0.9em;
+  color: var(--color-fd-primary);
+}
+
+/* ---- callouts: a rule, not a card ----
+ * The filled card with its own border competed with code blocks and tables on
+ * pages carrying a dozen of them. The accent bar (the component's own first
+ * child) stays as the type marker; the body sits on the page's own surface. */
+#nd-page div[style*="--callout-color"] {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 0.1rem 0 0.1rem 0.25rem;
+  gap: 0.75rem;
+}
+
+#nd-page div[style*="--callout-color"] > div[role="none"] {
+  background-color: var(--callout-color);
+  opacity: 0.55;
+}
+
+#nd-page div[style*="--callout-color"] > svg {
+  display: none;
+}
+
+/* ---- mermaid edge labels ----
+   In SVG-label mode the label is drawn straight over the connector it belongs
+   to, and mermaid's own `rect.background` is left unfilled. The halo (a stroke
+   painted UNDER the glyphs via paint-order) knocks the line out around the
+   text whatever width that rect happens to be, which the rect fill alone does
+   not, since mermaid sizes it from its own measurement. */
+#nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: var(--color-fd-card);
+}
+
+#nd-page svg[id^='mermaid-'] .edgeLabel text {
+  paint-order: stroke;
+  stroke: var(--color-fd-card);
+  stroke-width: 6px;
+  stroke-linejoin: round;
+}
+
+/* theme-lab:baked:start — written by scripts/bake-variants.ts from the operator's picks; hand-edit freely, re-running bake only replaces this block. */
+
+/* Typeface: variant f — Serif throughout */
+body {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif !important;
+}
+.prose p {
+  font-size: 1.05rem;
+  line-height: 1.75;
+}
+
+/* Inline code: variant k — Soft accent tint, accent text */
+.prose :not(pre) > code {
+  background: var(--rt-accent-bg) !important;
+  border: none !important;
+  padding: 0.1em 0.38em !important;
+  border-radius: 5px;
+  font-size: 0.87em;
+  color: var(--color-fd-primary);
+}
+
+/* Code blocks: variant j — Flush, thick accent underline */
+figure.shiki {
+  background-color: var(--color-fd-background) !important;
+  border-width: 0 !important;
+  border-radius: 0;
+  border-bottom: 4px solid var(--color-fd-primary) !important;
+}
+
+/* Callouts: variant j — Compact, dense padding, small type */
+#nd-page div[style*='--callout-color'] {
+  padding: 0.5rem 0.65rem;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  border-radius: 6px;
+}
+#nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 2px;
+}
+
+/* Card grids: variant i — Borderless, hairline rule divider */
+[data-card="true"] {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  border-bottom: 1px solid var(--color-fd-border);
+  padding: 1rem 0.25rem;
+}
+[data-card="true"]:hover {
+  background: transparent !important;
+}
+
+/* Steps: variant g — Segmented dashed rail */
+.fd-steps {
+  border-inline-start-style: dashed;
+  border-inline-start-width: 2px;
+}
+.fd-step {
+  padding-bottom: 2.25rem;
+}
+
+/* Left sidebar: variant j — Hairline rows, underline on active */
+#nd-sidebar a[data-active] {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fd-border) 70%, transparent);
+  border-radius: 0;
+}
+#nd-sidebar a[data-active='true'] {
+  background: transparent !important;
+  box-shadow: inset 0 -2px 0 0 var(--color-fd-primary);
+}
+
+/* Prev / next footer: variant d — One row, divided by a hairline */
+#nd-page div.grid.gap-4:has(> a > div.inline-flex) {
+  display: flex;
+  gap: 0;
+  border-top: 1px solid var(--color-fd-border);
+  padding-top: 0.75rem;
+}
+#nd-page a:has(> div.inline-flex) {
+  border: none;
+  border-radius: 0;
+  flex: 1;
+  background: transparent;
+}
+#nd-page a:has(> div.inline-flex):first-child {
+  border-right: 1px solid var(--color-fd-border);
+  padding-right: 1.25rem;
+}
+#nd-page a.text-end {
+  padding-left: 1.25rem;
+}
+
+/* List markers: variant p — tree(1) branches, drawn as rules */
+.prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+.prose ul > li {
+  position: relative;
+}
+.prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-muted-foreground);
+}
+.prose li ul {
+  padding-inline-start: 1.4rem;
+  margin-inline-start: 0.15rem;
+}
+.prose li ul > li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1rem;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-inline-start: 1px dotted var(--color-fd-muted-foreground);
+  color: transparent;
+}
+.prose li ul > li:last-child::before {
+  bottom: auto;
+  height: 0.85em;
+}
+.prose li ul > li::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1rem;
+  top: 0.85em;
+  width: 0.7rem;
+  border-top: 1px dotted var(--color-fd-muted-foreground);
+}
+
+/* Search dialog: variant p — Keyboard-hint footer */
+#fd-search-dialog-content::after {
+  content: '↑↓ navigate · ↵ open · esc close';
+  display: block;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--color-fd-border);
+  font-size: 0.75rem;
+  color: var(--color-fd-muted-foreground);
+  text-align: center;
+}
+
+/* Mermaid diagram panel: variant e — Flush, edge-to-edge */
+.prose .not-prose.bg-fd-card.rounded-lg.border {
+  background: transparent !important;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+/* Mermaid diagram internals: variant g — Sketch: everything dashed and muted */
+#nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-dasharray: 8px 6px !important;
+}
+#nd-page svg[id^='mermaid-'] .node .label-container, #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: transparent !important;
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-dasharray: 5px 4px !important;
+  filter: none !important;
+}
+#nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: var(--color-fd-card) !important;
+}
+
+/* theme-lab:baked:end */

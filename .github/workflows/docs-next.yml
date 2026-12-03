@@ -1,23 +1,37 @@
-name: Deploy Documentation (Next preview)
+name: Deploy Documentation
 
-# Builds the Fumadocs/Next.js static export in website/ and publishes it to the
-# `next/` subdirectory of the SAME gh-pages branch the mkdocs/zensical site
-# (.github/workflows/pages.yml) already publishes to, via `keep_files: true`:
-# every mike-versioned directory, the root CNAME, and versions.json are left
-# untouched. Nothing here replaces the live site; it is a side-by-side preview
-# until parity is agreed, at which point NEXT_BASE_PATH below drops the
-# trailing `/next` and the publish step's `destination_dir` is removed.
+# Publishes the Fumadocs/Next.js static export in website/ to the gh-pages
+# branch in the same shape mike used to (.github/workflows/pages.yml, now
+# retired as the publisher but not yet deleted -- see that file's history):
+# a directory per version, a `latest/` alias refreshed on every release, a
+# `versions.json` at the branch root in mike's own format so versions mike
+# already published stay selectable, and a root redirect into `latest/`.
+# `keep_files: true` on every publish step is what makes this additive: it is
+# the same mechanism the previous `next/`-subdirectory preview build used to
+# leave the mike-published tree alone, just no longer pointed at a side
+# subdirectory.
 
 on:
   push:
     branches:
       - develop
+    tags:
+      - 'v*'
     paths:
       - 'docs/**'
       - 'zensical.toml'
       - 'website/**'
       - 'scripts/docs_to_mdx.py'
+      - 'scripts/generate_llms_txt.py'
   workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Version slug to publish (e.g. v1.0.0). Manual-run only: lets a
+          version directory be rehearsed under its own slug without moving
+          the `latest` alias or touching `dev/`. Blank defaults to `preview`.
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -43,6 +57,12 @@ jobs:
           version: 'latest'
       - name: Install Python dependencies
         run: uv sync --no-dev
+      # app/llms.txt and app/llms-full.txt (website/app/) read these straight
+      # off disk at request time; the build fails outright without them
+      # (see app/llms-full.txt/route.ts), same as pages.yml needs them for
+      # its own llms.txt before the zensical build.
+      - name: Generate llms.txt and llms-full.txt
+        run: uv run python scripts/generate_llms_txt.py
       - name: Generate MDX content from docs/
         run: uv run python scripts/docs_to_mdx.py
 
@@ -52,13 +72,14 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: website
 
-      # A fork's preview must not send readers back to the upstream repo: "Edit
-      # this page", "View on GitHub" and the basePath all need to point at the
+      # A fork's build must not send readers back to the upstream repo: "Edit
+      # this page", "View on GitHub" and every basePath need to point at the
       # fork. Mirrors the equivalent step in pages.yml, which rewrites
       # zensical.toml's site_url/repo_name/repo_url/edit_uri for the same
       # reason; there is no single config file here, so these become env vars
-      # consumed by website/next.config.mjs and website/lib/shared.ts instead.
-      - name: Resolve fork-aware repo info and base path
+      # consumed by website/next.config.mjs, website/lib/shared.ts and
+      # website/components/version-switcher.tsx instead.
+      - name: Resolve fork-aware repo info and site root
         id: repo
         run: |
           owner="${GITHUB_REPOSITORY%%/*}"
@@ -68,34 +89,160 @@ jobs:
           else
             root="/${repo}"
           fi
-          echo "base_path=${root}/next" >> "$GITHUB_OUTPUT"
+          echo "root=${root}" >> "$GITHUB_OUTPUT"
           echo "owner=${owner}" >> "$GITHUB_OUTPUT"
           echo "repo=${repo}" >> "$GITHUB_OUTPUT"
 
-      - name: Build static export
+      # mike's three deploy shapes (pages.yml), ported: a release tag owns its
+      # own slug and takes over `latest`; a push to the default branch is
+      # `dev`, always overwritten in place rather than rotated like mike's
+      # full-version dev slugs, since nothing else ever points at the old
+      # content; anything else (manual dispatch) is a rehearsal slug that
+      # never touches `dev/`, `latest/` or an existing alias.
+      - name: Resolve version slug and mode
+        id: ver
+        run: |
+          full=$(uv run python -c "from frappe_manager.__about__ import __version__; print(__version__)")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            mode="manual"
+            slug="${{ inputs.version }}"
+            slug="${slug:-preview}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            mode="release"
+            slug="${{ github.ref_name }}"
+          else
+            mode="dev"
+            slug="dev"
+          fi
+          echo "full=${full}" >> "$GITHUB_OUTPUT"
+          echo "slug=${slug}" >> "$GITHUB_OUTPUT"
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static export (${{ steps.ver.outputs.slug }})
         working-directory: website
         env:
-          NEXT_BASE_PATH: ${{ steps.repo.outputs.base_path }}
+          NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/${{ steps.ver.outputs.slug }}
+          NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
           NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
           NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
           NEXT_PUBLIC_GITHUB_BRANCH: develop
         run: bun run build
 
-      # GitHub Pages ignores `_next/` (leading underscore) unless `.nojekyll`
-      # is present. The branch root already carries one (see pages.yml /
-      # mike), but writing it into this subtree too means the next/ export
-      # keeps working even if that root file is ever moved or renamed.
+      # GitHub Pages ignores any `_next/` directory (leading underscore)
+      # unless `.nojekyll` is present. The branch root carries one too (see
+      # the root-publish step below), but each version directory needs its
+      # own copy so it still works if that root file is ever moved.
       - name: Write .nojekyll
         run: touch website/out/.nojekyll
 
-      - name: Publish to next/ on gh-pages
+      - name: Publish ${{ steps.ver.outputs.slug }}/ to gh-pages
         uses: peaceiris/actions-gh-pages@v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: gh-pages
           publish_dir: website/out
-          destination_dir: next
+          destination_dir: ${{ steps.ver.outputs.slug }}
           keep_files: true
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
-          commit_message: 'Deploy Next docs preview: ${{ github.sha }}'
+          commit_message: 'Deploy docs (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # mike's `--update-aliases`: a release becomes `latest` by rebuilding
+      # with that basePath baked in (Next inlines it at build time, so the
+      # version directory's own build can't be reused for this) and
+      # republishing. Gated to real tags so a manual rehearsal slug never
+      # steals `latest` off whatever release holds it.
+      - name: Build static export (latest)
+        if: steps.ver.outputs.mode == 'release'
+        working-directory: website
+        env:
+          NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/latest
+          NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
+          NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
+          NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
+          NEXT_PUBLIC_GITHUB_BRANCH: develop
+        run: bun run build
+
+      - name: Write .nojekyll (latest)
+        if: steps.ver.outputs.mode == 'release'
+        run: touch website/out/.nojekyll
+
+      - name: Publish latest/ to gh-pages
+        if: steps.ver.outputs.mode == 'release'
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: website/out
+          destination_dir: latest
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Refresh latest/ (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # versions.json lives at the branch root, alongside every version
+      # directory including mike's, so it has to be read-modify-written
+      # rather than regenerated: `git show` a committed file straight out of
+      # gh-pages without checking out the whole branch, falling back to `[]`
+      # the first time this workflow ever runs against a repo.
+      - name: Read current versions.json from gh-pages
+        run: |
+          git fetch origin gh-pages 2>/dev/null || true
+          git show origin/gh-pages:versions.json 2>/dev/null > /tmp/current-versions.json || echo '[]' > /tmp/current-versions.json
+
+      - name: Merge versions.json and write root redirect
+        env:
+          SLUG: ${{ steps.ver.outputs.slug }}
+          FULL: ${{ steps.ver.outputs.full }}
+          MODE: ${{ steps.ver.outputs.mode }}
+        run: |
+          mkdir -p /tmp/root-publish
+          node - <<'JS'
+          const fs = require('fs');
+          const current = JSON.parse(fs.readFileSync('/tmp/current-versions.json', 'utf8') || '[]');
+          const { SLUG: slug, FULL: full, MODE: mode } = process.env;
+          const title = mode === 'manual' ? slug : full;
+          // mike's update-aliases: moving `latest` onto the new release means
+          // taking it off whatever version held it before -- never done for
+          // a dev push or a manual rehearsal slug, both of which keep their
+          // own empty alias list and leave every other entry untouched.
+          let versions = mode === 'release'
+            ? current.map((v) => ({ ...v, aliases: v.aliases.filter((a) => a !== 'latest') }))
+            : current;
+          const entry = { version: slug, title, aliases: mode === 'release' ? ['latest'] : [] };
+          const idx = versions.findIndex((v) => v.version === slug);
+          if (idx >= 0) versions[idx] = entry; else versions.push(entry);
+          fs.writeFileSync('/tmp/root-publish/versions.json', JSON.stringify(versions, null, 2) + '\n');
+          JS
+          cat > /tmp/root-publish/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="utf-8">
+            <title>Redirecting</title>
+            <noscript>
+              <meta http-equiv="refresh" content="1; url=latest/" />
+            </noscript>
+            <script>
+              window.location.replace(
+                "latest/" + window.location.search + window.location.hash
+              );
+            </script>
+          </head>
+          <body>
+            Redirecting to <a href="latest/">latest/</a>...
+          </body>
+          </html>
+          HTML
+          touch /tmp/root-publish/.nojekyll
+
+      - name: Publish versions.json and root redirect to gh-pages
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: /tmp/root-publish
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Update versions.json (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'

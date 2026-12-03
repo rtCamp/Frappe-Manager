@@ -15,7 +15,13 @@ const docs = defineDocs({
     // ```mermaid fences into `<Mermaid chart="...">` before syntax
     // highlighting ever sees them, so the raw source (incl. any leading
     // `%%{init: ...}%%` directive) reaches the Mermaid component untouched.
-    mdxOptions: applyMdxPreset({ remarkPlugins: [remarkMdxMermaid] }),
+    // `addLanguageClass` keeps shiki's `language-<id>` on the rendered <code>,
+    // which is the only place the language survives to the browser: it is what
+    // components/code-block.tsx reads to label an untitled block.
+    mdxOptions: applyMdxPreset({
+      remarkPlugins: [remarkMdxMermaid],
+      rehypeCodeOptions: { addLanguageClass: true },
+    }),
     postprocess: {
       includeProcessedMarkdown: true,
     },

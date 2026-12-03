@@ -14,6 +14,19 @@ export function Mermaid({ chart }: { chart: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Bumped when the theme or the lab's typeface pick changes: mermaid measures
+  // every label at render time, so a font swapped in afterwards leaves boxes
+  // sized for the old one and the text spills out of them.
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    const observer = new MutationObserver(() => setRevision((n) => n + 1));
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-v-font'],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,11 +38,52 @@ export function Mermaid({ chart }: { chart: string }) {
       // static top-level import would run on the server; this effect only
       // ever runs in the browser.
       const { default: mermaid } = await import('mermaid');
+      // Mermaid measures labels with whatever font is loaded AT RENDER TIME,
+      // then the SVG is painted in the webfont that arrives later -- on a cold
+      // load the boxes are sized for the fallback and the text overruns them.
+      await document.fonts.ready;
+      const styles = getComputedStyle(document.body);
+      const dark = document.documentElement.classList.contains('dark');
+      const token = (name: string) => styles.getPropertyValue(name).trim();
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'loose',
-        fontFamily: 'inherit',
-        theme: document.documentElement.classList.contains('dark') ? 'dark' : 'default',
+        // A real stack, never `inherit`: mermaid measures every label by
+        // laying it out in a detached node with THIS family, and `inherit`
+        // resolves there to the browser default, so every box and edge label
+        // is sized for a font the diagram is not drawn in and the text is cut
+        // off. The site font is read off <body> so the two always agree.
+        fontFamily: styles.fontFamily,
+        theme: 'base',
+        // Root-level, not only under `flowchart`: mermaid 11+ reads the root
+        // flag in the renderers that draw node labels, so the nested one alone
+        // leaves them as foreignObject HTML (measured in a detached div, drawn
+        // in the page's font, hence clipped).
+        htmlLabels: false,
+        // SVG <text>, not foreignObject HTML: mermaid sizes an HTML label by
+        // measuring it in a detached div, which is laid out before the page's
+        // font is applied, so every box came out narrower than the text drawn
+        // into it and the labels were clipped. SVG labels are measured with
+        // the same text metrics that draw them.
+        flowchart: { htmlLabels: false, useMaxWidth: true, padding: 12 },
+        sequence: { useMaxWidth: true },
+        themeVariables: {
+          fontSize: '14px',
+          background: token('--color-fd-card'),
+          primaryColor: token('--color-fd-muted'),
+          primaryTextColor: token('--color-fd-foreground'),
+          primaryBorderColor: token('--color-fd-border'),
+          secondaryColor: token('--color-fd-accent'),
+          tertiaryColor: token('--color-fd-card'),
+          lineColor: token('--color-fd-muted-foreground'),
+          textColor: token('--color-fd-foreground'),
+          mainBkg: token('--color-fd-muted'),
+          nodeBorder: token('--color-fd-border'),
+          clusterBkg: dark ? token('--color-fd-background') : token('--color-fd-accent'),
+          clusterBorder: token('--color-fd-border'),
+          edgeLabelBackground: token('--color-fd-card'),
+          titleColor: token('--color-fd-foreground'),
+        },
       });
 
       try {
@@ -48,7 +102,7 @@ export function Mermaid({ chart }: { chart: string }) {
     return () => {
       cancelled = true;
     };
-  }, [chart, id]);
+  }, [chart, id, revision]);
 
   if (error) {
     return (
@@ -61,7 +115,12 @@ export function Mermaid({ chart }: { chart: string }) {
   return (
     <div
       ref={containerRef}
-      className="not-prose my-4 flex justify-center overflow-auto rounded-lg border bg-fd-card p-4 [&_svg]:max-w-full"
+      // Mermaid writes the family it MEASURED with into the svg's own <style>, so
+      // the drawn text must keep inheriting from there, never from the page: a
+      // lab typeface cascading in would re-size text inside boxes already laid
+      // out. `w-full h-auto` scales the finished drawing to the column instead
+      // of scrolling it.
+      className="not-prose my-4 overflow-hidden rounded-lg border bg-fd-card p-4 [&_svg]:h-auto [&_svg]:w-full" 
       // eslint-disable-next-line react/no-danger
       dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
     >

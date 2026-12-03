@@ -1,0 +1,2777 @@
+/* =============================================================================
+ * GENERATED — do not hand-edit. Run `bun run lab:css` from website/ after
+ * changing app/variants/config.ts to refresh this file.
+ *
+ * Every rule here is gated behind a `data-v-<element>="<b|c|d>"` attribute on
+ * <html>, set by the picker at /variants/ and restored pre-paint by the
+ * inline script in app/layout.tsx. Variant "a" is today's look and needs NO
+ * rule here — it is whatever app/global.css already does unconditionally.
+ *
+ * This whole file (and the `@import` of it in app/global.css, and the
+ * restore script in app/layout.tsx) is stripped out of production builds by
+ * scripts/build.mjs — see that file for how `bun run build` guarantees none
+ * of this reaches website/out.
+ * ========================================================================== */
+
+
+/* -----------------------------------------------------------------------------
+ * 1. Typeface — Every one of the ~74 pages is set in Inter; reference/configuration alone carries 521 inline codes and dozens of headings that all inherit whatever body face is chosen here.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-font='b'] body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif !important;
+}
+
+html[data-v-font='c'] body {
+  font-family: Seravek, 'Gill Sans Nova', Corbel, 'Noto Sans', 'Segoe UI', sans-serif !important;
+}
+
+html[data-v-font='d'] body {
+  font-family: Futura, 'Century Gothic', 'URW Gothic', 'Avenir Next', sans-serif !important;
+}
+
+html[data-v-font='e'] body {
+  font-family: Georgia, Cambria, 'Times New Roman', Times, serif !important;
+}
+
+html[data-v-font='e'] .prose h1,
+html[data-v-font='e'] .prose h2,
+html[data-v-font='e'] .prose h3,
+html[data-v-font='e'] .prose h4 {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  font-weight: 700;
+}
+
+html[data-v-font='f'] body {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif !important;
+}
+
+html[data-v-font='f'] .prose p {
+  font-size: 1.05rem;
+  line-height: 1.75;
+}
+
+html[data-v-font='g'] .prose h1,
+html[data-v-font='g'] .prose h2,
+html[data-v-font='g'] .prose h3,
+html[data-v-font='g'] .prose h4 {
+  font-family: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace !important;
+  letter-spacing: -0.01em;
+  font-weight: 700;
+}
+
+html[data-v-font='g'] .prose p {
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+html[data-v-font='h'] .prose p {
+  font-size: 1.125rem;
+  line-height: 1.9;
+}
+
+html[data-v-font='i'] .prose p {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  letter-spacing: -0.003em;
+}
+
+html[data-v-font='j'] body {
+  font-family: ui-monospace, 'SF Mono', 'Cascadia Code', 'Fira Code', Menlo, Consolas, monospace !important;
+}
+
+html[data-v-font='j'] .prose p {
+  font-size: 0.95rem;
+  line-height: 1.7;
+}
+
+html[data-v-font='k'] body {
+  font-family: 'Atkinson Hyperlegible', Verdana, Tahoma, 'Trebuchet MS', sans-serif !important;
+  letter-spacing: 0.01em;
+}
+
+html[data-v-font='k'] .prose p {
+  font-size: 1.0625rem;
+  line-height: 2;
+}
+
+html[data-v-font='l'] body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif !important;
+}
+
+html[data-v-font='l'] .prose :not(pre) > code {
+  font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, monospace !important;
+  font-size: 0.85em;
+}
+
+html[data-v-font='l'] figure.shiki code {
+  font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, monospace !important;
+}
+
+html[data-v-font='m'] body {
+  font-family: Charter, 'Iowan Old Style', Georgia, 'Times New Roman', serif !important;
+}
+
+html[data-v-font='m'] .prose :not(pre) > code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace !important;
+  font-size: 0.8em;
+  letter-spacing: -0.01em;
+}
+
+html[data-v-font='m'] figure.shiki code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace !important;
+  font-size: 0.9em;
+}
+
+/* -----------------------------------------------------------------------------
+ * 2. Inline code — Inline code spans appear roughly 5,000–7,000 times, on every page.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-code='b'] .prose :not(pre) > code {
+  background: var(--color-fd-muted) !important;
+  border: none !important;
+  padding: 0.05em 0.4em !important;
+  border-radius: 5px;
+  font-size: 0.86em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='c'] .prose :not(pre) > code {
+  background: var(--color-fd-muted) !important;
+  border: 1px solid var(--color-fd-border) !important;
+  padding: 0.05em 0.45em !important;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.82em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='d'] .prose :not(pre) > code {
+  background: none !important;
+  border: none !important;
+  padding: 0 !important;
+  font-size: 1em;
+  color: inherit;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  border-bottom: 1px dotted var(--color-fd-muted-foreground);
+}
+
+html[data-v-code='e'] .prose :not(pre) > code {
+  background: none !important;
+  border: 1px solid var(--color-fd-primary) !important;
+  padding: 0.05em 0.35em !important;
+  border-radius: 3px;
+  font-size: 0.85em;
+  color: var(--color-fd-primary);
+}
+
+html[data-v-code='f'] .prose :not(pre) > code {
+  background: none !important;
+  border: 1.5px solid var(--color-fd-border) !important;
+  padding: 0.1em 0.6em !important;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.85em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='g'] .prose :not(pre) > code {
+  background: var(--color-fd-muted) !important;
+  border: none !important;
+  padding: 0.1em 0.4em !important;
+  border-radius: 8px;
+  font-size: 1.05em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='h'] .prose :not(pre) > code {
+  background: var(--color-fd-foreground) !important;
+  border: none !important;
+  padding: 0.05em 0.4em !important;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 0.82em;
+  color: var(--color-fd-background) !important;
+}
+
+html[data-v-code='i'] .prose :not(pre) > code {
+  background: none !important;
+  border: none !important;
+  padding: 0 !important;
+  font-size: 0.88em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='i'] .prose :not(pre) > code::before {
+  content: '›';
+  color: var(--color-fd-primary);
+  margin-right: 0.15em;
+  font-weight: 700;
+}
+
+html[data-v-code='j'] .prose :not(pre) > code {
+  background: none !important;
+  border: none !important;
+  padding: 0 !important;
+  font-size: 0.92em;
+  font-weight: 600;
+  color: var(--color-fd-primary);
+  border-bottom: 1.5px solid var(--color-fd-primary);
+}
+
+html[data-v-code='k'] .prose :not(pre) > code {
+  background: var(--rt-accent-bg) !important;
+  border: none !important;
+  padding: 0.1em 0.38em !important;
+  border-radius: 5px;
+  font-size: 0.87em;
+  color: var(--color-fd-primary);
+}
+
+html[data-v-code='l'] .prose :not(pre) > code {
+  background: var(--rt-accent-bg) !important;
+  border: none !important;
+  padding: 0.1em 0.38em !important;
+  border-radius: 5px;
+  font-size: 0.87em;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-code='m'] .prose :not(pre) > code {
+  background: var(--color-fd-muted) !important;
+  border: 1px solid var(--color-fd-border) !important;
+  padding: 0.05em 0.36em !important;
+  border-radius: 5px;
+  font-size: 0.86em;
+  color: var(--color-fd-foreground);
+}
+
+/* -----------------------------------------------------------------------------
+ * 3. Code blocks — 554 fenced code blocks; ~490 bash/console, exactly 1 titled — untitled must read well with no header bar.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-codeblock='b'] figure.shiki {
+  background-color: var(--color-fd-background) !important;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-v-codeblock='b'] figure.shiki > div.border-b {
+  border-bottom-color: var(--color-fd-border);
+  padding-inline: 0;
+}
+
+html[data-v-codeblock='c'] figure.shiki {
+  border-radius: 4px;
+  border-top: 3px solid var(--color-fd-primary);
+}
+
+html[data-v-codeblock='c'] figure.shiki > div.border-b {
+  height: 2.25rem;
+  font-weight: 600;
+}
+
+html[data-v-codeblock='c'] figure.shiki > div.border-b figcaption {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+html[data-v-codeblock='d'] figure.shiki {
+  border: 1.5px solid var(--color-fd-border);
+  border-left: 4px solid var(--color-fd-primary);
+  border-radius: 14px;
+  background-color: var(--rt-code-bg) !important;
+}
+
+html[data-v-codeblock='d'] figure.shiki > div.border-b {
+  background: var(--color-fd-muted);
+  border-bottom: none;
+}
+
+html[data-v-codeblock='e'] figure.shiki {
+  background-color: var(--rt-code-bg) !important;
+  border-width: 0 !important;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-fd-foreground) 14%, transparent);
+}
+
+html[data-v-codeblock='e'] figure.shiki > div.border-b {
+  border-bottom-color: var(--color-fd-border);
+}
+
+html[data-v-codeblock='f'] figure.shiki {
+  background-color: var(--color-fd-muted) !important;
+  border-width: 0 !important;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 4px color-mix(in srgb, var(--color-fd-foreground) 18%, transparent);
+}
+
+html[data-v-codeblock='g'] figure.shiki {
+  background-color: var(--rt-code-bg) !important;
+  border: 2px solid var(--color-fd-border) !important;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-v-codeblock='g'] figure.shiki > div.border-b {
+  border-bottom-width: 2px;
+}
+
+html[data-v-codeblock='h'] figure.shiki {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  background-color: var(--rt-code-bg) !important;
+}
+
+html[data-v-codeblock='h'] figure.shiki > div.border-b {
+  background: color-mix(in srgb, var(--color-fd-primary) 14%, var(--color-fd-background));
+  border-bottom: none;
+  font-weight: 600;
+}
+
+html[data-v-codeblock='i'] figure.shiki {
+  background-color: var(--color-fd-background) !important;
+  border-width: 0 !important;
+  border-radius: 12px;
+}
+
+html[data-v-codeblock='i'] figure.shiki pre,
+html[data-v-codeblock='i'] figure.shiki code {
+  font-size: 0.95em !important;
+  line-height: 1.7;
+}
+
+html[data-v-codeblock='j'] figure.shiki {
+  background-color: var(--color-fd-background) !important;
+  border-width: 0 !important;
+  border-radius: 0;
+  border-bottom: 4px solid var(--color-fd-primary) !important;
+}
+
+/* -----------------------------------------------------------------------------
+ * 4. Headings (h2 / h3) — 296 h2s, 274 h3s, 122 h4s (command pages).
+ * --------------------------------------------------------------------------- */
+
+html[data-v-heading='b'] .prose h2 {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fd-border) 60%, transparent);
+  margin-bottom: 1.25rem;
+}
+
+html[data-v-heading='c'] .prose h2 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin-top: 3rem;
+}
+
+html[data-v-heading='c'] .prose h3:not(:has(+ .fd-property-meta)) {
+  font-size: 1.125rem;
+  font-weight: 650;
+  margin-top: 2.25rem;
+}
+
+html[data-v-heading='d'] .prose h2 {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin-top: 1.75rem;
+}
+
+html[data-v-heading='d'] .prose h3:not(:has(+ .fd-property-meta)) {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-top: 1.5rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-heading='e'] .prose h2 {
+  border-top: 1px solid var(--color-fd-border);
+  padding-top: 1rem;
+  margin-top: 2.5rem;
+}
+
+html[data-v-heading='f'] .prose h2 {
+  color: var(--color-fd-primary);
+}
+
+html[data-v-heading='f'] .prose h3:not(:has(+ .fd-property-meta)) {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-heading='g'] .prose h2 {
+  position: relative;
+  padding-left: 1rem;
+}
+
+html[data-v-heading='g'] .prose h2::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.15em;
+  bottom: 0.15em;
+  width: 3px;
+  background: var(--color-fd-primary);
+  border-radius: 2px;
+}
+
+html[data-v-heading='h'] .prose h2 {
+  letter-spacing: 0.03em;
+  font-weight: 500;
+  margin-top: 3.5rem;
+  margin-bottom: 1rem;
+}
+
+html[data-v-heading='h'] .prose h3:not(:has(+ .fd-property-meta)) {
+  letter-spacing: 0.02em;
+  font-weight: 500;
+  margin-top: 2.5rem;
+}
+
+html[data-v-heading='i'] .prose h2 {
+  border-top: 1px solid var(--color-fd-border);
+  border-bottom: 1px solid var(--color-fd-border);
+  padding-block: 0.6rem;
+  margin-top: 2.75rem;
+}
+
+html[data-v-heading='j'] .prose h2 {
+  font-weight: 650;
+  font-size: 1.375rem;
+}
+
+html[data-v-heading='j'] .prose h3:not(:has(+ .fd-property-meta)) {
+  display: inline-block;
+  background: var(--color-fd-muted);
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 700;
+}
+
+/* -----------------------------------------------------------------------------
+ * 5. Links in prose — 739 links inside page prose across 65 of the 74 pages — second only to inline code as the most common clickable thing on a page.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-links='b'] .prose a:not([data-card]) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-fd-primary) 55%, transparent);
+  text-underline-offset: 3px;
+  border-bottom: none;
+}
+
+html[data-v-links='b'] .prose a:not([data-card]):hover {
+  text-decoration-color: var(--color-fd-primary);
+}
+
+html[data-v-links='c'] .prose a:not([data-card]) {
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: none;
+}
+
+html[data-v-links='c'] .prose a:not([data-card]):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+html[data-v-links='d'] .prose a:not([data-card]) {
+  color: inherit;
+  border-bottom: 1px dotted var(--color-fd-muted-foreground);
+}
+
+html[data-v-links='d'] .prose a:not([data-card]):hover {
+  color: var(--color-fd-primary);
+  border-bottom: 1px solid var(--color-fd-primary);
+}
+
+html[data-v-links='e'] .prose a:not([data-card]) {
+  color: var(--color-fd-primary);
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--color-fd-primary);
+  text-underline-offset: 4px;
+  border-bottom: none;
+}
+
+html[data-v-links='f'] .prose a:not([data-card]) {
+  color: var(--color-fd-primary);
+  background: var(--rt-accent-bg);
+  padding: 0.05em 0.35em;
+  border-radius: 5px;
+  text-decoration: none;
+  border-bottom: none;
+}
+
+html[data-v-links='f'] .prose a:not([data-card]):hover {
+  background: color-mix(in srgb, var(--color-fd-primary) 26%, transparent);
+}
+
+html[data-v-links='g'] .prose a:not([data-card]) {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--color-fd-primary);
+  text-underline-offset: 2px;
+  border-bottom: none;
+}
+
+html[data-v-links='h'] .prose a:not([data-card]) {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: none;
+}
+
+html[data-v-links='h'] .prose a:not([data-card]):hover {
+  color: var(--color-fd-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+html[data-v-links='i'] .prose a:not([data-card]) {
+  color: var(--color-fd-muted-foreground);
+  font-weight: 500;
+  text-decoration: none;
+  border-bottom: none;
+}
+
+html[data-v-links='i'] .prose a:not([data-card])[href^="http"]::after {
+  content: ' ↗';
+  font-size: 0.85em;
+  opacity: 0.7;
+}
+
+html[data-v-links='j'] .prose a:not([data-card]) {
+  color: var(--color-fd-primary);
+  text-decoration: underline;
+  text-decoration-style: double;
+  text-decoration-color: color-mix(in srgb, var(--color-fd-primary) 45%, transparent);
+  border-bottom: none;
+}
+
+/* -----------------------------------------------------------------------------
+ * 6. Callouts — 118 callouts on 27 pages — info 49, warn 43, idea 20, error 6; ~19 titles carry inline code.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-callout='b'] #nd-page div[style*='--callout-color'] {
+  background: var(--color-fd-card);
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  gap: 0.6rem;
+}
+
+html[data-v-callout='b'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 3px;
+  opacity: 1;
+  border-radius: 2px;
+}
+
+html[data-v-callout='b'] #nd-page div[style*='--callout-color'] > svg {
+  display: block;
+}
+
+html[data-v-callout='c'] #nd-page div[style*='--callout-color'] {
+  background: none;
+  border: 1px solid color-mix(in srgb, var(--callout-color) 55%, var(--color-fd-border));
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  gap: 0.6rem;
+}
+
+html[data-v-callout='c'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  display: none;
+}
+
+html[data-v-callout='c'] #nd-page div[style*='--callout-color'] > svg {
+  display: block;
+}
+
+html[data-v-callout='d'] #nd-page div[style*='--callout-color'] {
+  background: color-mix(in srgb, var(--callout-color) 12%, var(--color-fd-background));
+  border: 1px solid color-mix(in srgb, var(--callout-color) 50%, transparent);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  gap: 0.65rem;
+}
+
+html[data-v-callout='d'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  align-self: flex-start;
+  opacity: 1;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--callout-color) 70%, var(--color-fd-background));
+}
+
+html[data-v-callout='d'] #nd-page div[style*='--callout-color'] > svg {
+  display: none;
+}
+
+html[data-v-callout='e'] #nd-page div[style*='--callout-color'] {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 0.75rem 1rem;
+}
+
+html[data-v-callout='e'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 8px;
+  opacity: 1;
+  border-radius: 0;
+}
+
+html[data-v-callout='f'] #nd-page div[style*='--callout-color'] {
+  background: color-mix(in srgb, var(--callout-color) 8%, var(--color-fd-background));
+  border: none;
+  border-radius: 0;
+  padding: 0.85rem 1rem;
+}
+
+html[data-v-callout='f'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  border-radius: 0;
+}
+
+html[data-v-callout='g'] #nd-page div[style*='--callout-color'] > div:last-child > p {
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--callout-color);
+  margin-bottom: 0.3rem;
+}
+
+html[data-v-callout='h'] #nd-page div[style*='--callout-color'] {
+  background: none;
+  border: none;
+  padding: 0.4rem 0 0.4rem 0.9rem;
+  font-size: 0.875em;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-callout='h'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 2px;
+  opacity: 1;
+  background: color-mix(in srgb, var(--callout-color) 45%, transparent) !important;
+}
+
+html[data-v-callout='h'] #nd-page div[style*='--callout-color'] > svg {
+  display: none;
+}
+
+html[data-v-callout='i'] #nd-page div[style*='--callout-color'] {
+  background: color-mix(in srgb, var(--callout-color) 18%, var(--color-fd-background));
+  border: none;
+  border-top: 4px solid var(--callout-color);
+  border-radius: 6px;
+  padding: 1.1rem 1.25rem;
+}
+
+html[data-v-callout='i'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  display: none;
+}
+
+html[data-v-callout='i'] #nd-page div[style*='--callout-color'] > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+html[data-v-callout='i'] #nd-page div[style*='--callout-color'] > div:last-child > p {
+  font-size: 1.05em;
+  font-weight: 700;
+}
+
+html[data-v-callout='j'] #nd-page div[style*='--callout-color'] {
+  padding: 0.5rem 0.65rem;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  border-radius: 6px;
+}
+
+html[data-v-callout='j'] #nd-page div[style*='--callout-color'] > div[role='none'] {
+  width: 2px;
+}
+
+/* -----------------------------------------------------------------------------
+ * 7. Tables — 92 tables on 40 pages; 9 cells run past 40 words, so the long-cell variant is load-bearing, not an edge case.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-table='b'] .prose table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+html[data-v-table='b'] .prose thead tr,
+html[data-v-table='b'] .prose tbody tr:nth-child(even) {
+  background: var(--color-fd-muted);
+}
+
+html[data-v-table='b'] .prose tbody tr {
+  border-bottom: none;
+}
+
+html[data-v-table='b'] .prose th,
+html[data-v-table='b'] .prose td {
+  border: none;
+  padding: 0.5rem 0.75rem;
+}
+
+html[data-v-table='c'] .prose table {
+  border: 1px solid var(--color-fd-border);
+  border-collapse: collapse;
+}
+
+html[data-v-table='c'] .prose th,
+html[data-v-table='c'] .prose td {
+  border: 1px solid var(--color-fd-border);
+  padding: 0.45rem 0.75rem;
+}
+
+html[data-v-table='c'] .prose thead th {
+  background: var(--color-fd-muted);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-table='d'] .prose table {
+  width: 100%;
+}
+
+html[data-v-table='d'] .prose td,
+html[data-v-table='d'] .prose th {
+  vertical-align: top;
+  line-height: 1.55;
+  padding-top: 0.6rem;
+  padding-bottom: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+html[data-v-table='d'] .prose th:first-child,
+html[data-v-table='d'] .prose td:first-child {
+  width: 1%;
+  white-space: nowrap;
+  padding-inline-end: 1.25rem;
+}
+
+html[data-v-table='e'] .prose table {
+  border-collapse: collapse;
+}
+
+html[data-v-table='e'] .prose thead th {
+  background: color-mix(in srgb, var(--color-fd-primary) 16%, var(--color-fd-background));
+  border-bottom: 2px solid var(--color-fd-primary);
+  font-weight: 600;
+}
+
+html[data-v-table='f'] .prose thead th {
+  background: none;
+  border-bottom: 2px solid var(--color-fd-foreground);
+  font-weight: 600;
+}
+
+html[data-v-table='f'] .prose tbody tr {
+  border-bottom: none;
+}
+
+html[data-v-table='g'] .prose th,
+html[data-v-table='g'] .prose td {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.8125rem;
+}
+
+html[data-v-table='h'] .prose th,
+html[data-v-table='h'] .prose td {
+  padding: 0.95rem 1.15rem;
+  line-height: 1.6;
+}
+
+html[data-v-table='i'] .prose table {
+  border-collapse: collapse;
+}
+
+html[data-v-table='i'] .prose th,
+html[data-v-table='i'] .prose td {
+  border: none;
+  padding: 0.6rem 0.75rem;
+}
+
+html[data-v-table='i'] .prose thead th {
+  font-weight: 600;
+}
+
+html[data-v-table='j'] .prose table {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 12px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  box-shadow: 0 2px 8px -4px color-mix(in srgb, var(--color-fd-foreground) 18%, transparent);
+  background: var(--color-fd-card);
+}
+
+html[data-v-table='j'] .prose thead th {
+  background: var(--color-fd-muted);
+}
+
+/* -----------------------------------------------------------------------------
+ * 8. Card grids — 14 grids, 66 cards on 11 pages.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-cards='b'] [data-card="true"] {
+  border-radius: 14px;
+  border-color: transparent;
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--color-fd-foreground) 20%, transparent);
+}
+
+html[data-v-cards='b'] [data-card="true"]:hover {
+  box-shadow: 0 14px 34px -10px color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  background-color: color-mix(in srgb, var(--color-fd-primary) 5%, var(--color-fd-background)) !important;
+}
+
+html[data-v-cards='c'] .grid.grid-cols-2.gap-3 {
+  grid-template-columns: 1fr;
+}
+
+html[data-v-cards='c'] [data-card="true"] {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.85rem 1.1rem;
+}
+
+html[data-v-cards='c'] [data-card="true"] h3 {
+  flex: 0 0 15rem;
+  margin: 0 !important;
+}
+
+html[data-v-cards='c'] [data-card="true"] > div:last-child {
+  flex: 1;
+  margin: 0;
+}
+
+html[data-v-cards='d'] [data-card="true"] {
+  border-top: 3px solid var(--color-fd-primary);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-fd-primary) 4%, var(--color-fd-background));
+}
+
+html[data-v-cards='d'] [data-card="true"]:hover {
+  background: color-mix(in srgb, var(--color-fd-primary) 4%, var(--color-fd-background)) !important;
+}
+
+html[data-v-cards='e'] [data-card="true"] {
+  border-color: transparent;
+  border-radius: 10px;
+  background: var(--color-fd-muted);
+  box-shadow: none;
+}
+
+html[data-v-cards='e'] [data-card="true"]:hover {
+  background: color-mix(in srgb, var(--color-fd-primary) 6%, var(--color-fd-muted)) !important;
+}
+
+html[data-v-cards='f'] [data-card="true"] {
+  box-shadow: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html[data-v-cards='f'] [data-card="true"]:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--color-fd-foreground) 22%, transparent);
+}
+
+html[data-v-cards='g'] [data-card="true"] h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+html[data-v-cards='g'] [data-card="true"] h3::before {
+  content: '';
+  display: inline-block;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-fd-primary) 18%, var(--color-fd-background));
+  border: 1px solid color-mix(in srgb, var(--color-fd-primary) 35%, transparent);
+}
+
+html[data-v-cards='h'] .grid.grid-cols-2.gap-3 {
+  gap: 0.5rem;
+}
+
+html[data-v-cards='h'] [data-card="true"] {
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+}
+
+html[data-v-cards='h'] [data-card="true"] h3 {
+  font-size: 0.8125rem;
+  margin-bottom: 0.15rem;
+}
+
+html[data-v-cards='i'] [data-card="true"] {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  border-bottom: 1px solid var(--color-fd-border);
+  padding: 1rem 0.25rem;
+}
+
+html[data-v-cards='i'] [data-card="true"]:hover {
+  background: transparent !important;
+}
+
+html[data-v-cards='j'] .grid.grid-cols-2.gap-3 {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+html[data-v-cards='j'] [data-card="true"] {
+  border-radius: 0;
+  border-inline: none;
+  border-block: 1px solid var(--color-fd-border);
+  margin-top: -1px;
+  padding: 1.25rem 0.25rem;
+}
+
+/* -----------------------------------------------------------------------------
+ * 9. Steps — Steps blocks appear on 3 pages (deploy/index, guides/ssl-dns, guides/hosting) — rare enough that a marker-shape or rail change should still read clearly with only 3-5 steps on screen.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-steps='b'] .fd-step:before {
+  background-color: var(--color-fd-primary);
+  color: var(--color-fd-primary-foreground);
+  border: none;
+}
+
+html[data-v-steps='b'] .fd-steps {
+  border-inline-start-color: var(--color-fd-primary);
+  border-inline-start-width: 2px;
+}
+
+html[data-v-steps='b'] .fd-step {
+  padding-bottom: 1.75rem;
+}
+
+html[data-v-steps='c'] .fd-step:before {
+  border-radius: 6px;
+  background-color: var(--color-fd-muted);
+  color: var(--color-fd-foreground);
+  border: 1px solid var(--color-fd-border);
+}
+
+html[data-v-steps='d'] .fd-step:before {
+  background: transparent;
+  border: none;
+  color: var(--color-fd-primary);
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+html[data-v-steps='e'] .fd-steps {
+  border-inline-start-width: 4px;
+}
+
+html[data-v-steps='e'] .fd-step:before {
+  border: 2px solid var(--color-fd-border);
+  background: var(--color-fd-background);
+}
+
+html[data-v-steps='f'] .fd-steps {
+  border-inline-start-color: var(--color-fd-primary);
+  border-inline-start-width: 2px;
+  border-inline-start-style: dashed;
+}
+
+html[data-v-steps='f'] .fd-step:before {
+  background: var(--color-fd-muted);
+  color: var(--color-fd-muted-foreground);
+  border: none;
+}
+
+html[data-v-steps='g'] .fd-steps {
+  border-inline-start-style: dashed;
+  border-inline-start-width: 2px;
+}
+
+html[data-v-steps='g'] .fd-step {
+  padding-bottom: 2.25rem;
+}
+
+html[data-v-steps='h'] .fd-step > :first-child {
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+
+html[data-v-steps='i'] .fd-steps {
+  padding-inline-start: calc(var(--spacing) * 10);
+  margin-inline-start: calc(var(--spacing) * 3);
+}
+
+html[data-v-steps='j'] .fd-steps {
+  padding-inline-start: calc(var(--spacing) * 3);
+  margin-inline-start: 0;
+}
+
+html[data-v-steps='j'] .fd-step:before {
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.75rem;
+  background: transparent;
+  border: 1px solid var(--color-fd-border);
+  inset-inline-start: calc(var(--spacing) * -3);
+}
+
+/* -----------------------------------------------------------------------------
+ * 10. Blockquotes — Exactly one blockquote on the whole site — two lines, changelog.mdx only. The rarest element measured; genuinely distinct looks run out around five before further variants would differ only by colour or spacing nobody could compare on a single two-line quote.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-blockquote='b'] .prose blockquote {
+  font-style: normal;
+  background: var(--color-fd-muted);
+  border-left: 3px solid var(--color-fd-primary);
+  border-radius: 0 8px 8px 0;
+  padding: 0.75rem 1rem;
+  color: var(--color-fd-foreground);
+}
+
+html[data-v-blockquote='c'] .prose blockquote {
+  font-style: normal;
+  border: none;
+  padding-left: 0;
+  padding-top: 1.75rem;
+  position: relative;
+}
+
+html[data-v-blockquote='c'] .prose blockquote::before {
+  content: '\201C';
+  position: absolute;
+  top: -0.5rem;
+  left: 0;
+  font-size: 2.75rem;
+  line-height: 1;
+  font-family: Georgia, serif;
+  color: color-mix(in srgb, var(--color-fd-primary) 55%, var(--color-fd-muted-foreground));
+}
+
+html[data-v-blockquote='d'] .prose blockquote {
+  font-style: normal;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+  background: var(--color-fd-card);
+  text-align: center;
+}
+
+html[data-v-blockquote='e'] .prose blockquote {
+  border: none;
+  padding-left: 0;
+  font-style: italic;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.95em;
+}
+
+/* -----------------------------------------------------------------------------
+ * 11. Right-hand table of contents — TOC runs as deep as 56, 40, 37 entries on the densest command pages.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-toc='b'] #nd-toc svg {
+  display: none;
+}
+
+html[data-v-toc='b'] #nd-toc a {
+  box-shadow: inset 2px 0 0 0 transparent;
+}
+
+html[data-v-toc='b'] #nd-toc a[data-active='true'] {
+  box-shadow: inset 2px 0 0 0 var(--color-fd-primary);
+  font-weight: 600;
+}
+
+html[data-v-toc='c'] #nd-toc a {
+  padding-block: 0.2rem !important;
+  font-size: 0.8rem;
+}
+
+html[data-v-toc='c'] #nd-toc h3 svg {
+  display: none;
+}
+
+html[data-v-toc='c'] #nd-toc svg {
+  opacity: 0.35;
+}
+
+html[data-v-toc='d'] #nd-toc svg {
+  display: none;
+}
+
+html[data-v-toc='d'] #nd-toc a {
+  border-radius: 6px;
+  padding-block: 0.3rem !important;
+  padding-inline-end: 0.6rem !important;
+}
+
+html[data-v-toc='d'] #nd-toc a[data-active='true'] {
+  background: var(--rt-accent-bg);
+  color: var(--color-fd-primary);
+  font-weight: 600;
+}
+
+html[data-v-toc='e'] #nd-toc svg {
+  display: none;
+}
+
+html[data-v-toc='e'] #nd-toc a {
+  position: relative;
+}
+
+html[data-v-toc='e'] #nd-toc a::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -0.85rem;
+  top: 0.9em;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-fd-muted-foreground);
+}
+
+html[data-v-toc='e'] #nd-toc a[data-active='true']::before {
+  background: var(--color-fd-primary);
+  width: 7px;
+  height: 7px;
+}
+
+html[data-v-toc='f'] #nd-toc a {
+  font-size: 0.95rem;
+  padding-block: 0.45rem !important;
+  line-height: 1.5;
+}
+
+html[data-v-toc='f'] #nd-toc h3 {
+  font-size: 0.95rem;
+}
+
+html[data-v-toc='g'] #nd-toc h3 {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.7rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--color-fd-border);
+}
+
+html[data-v-toc='g'] #nd-toc h3 svg {
+  display: none;
+}
+
+html[data-v-toc='h'] #nd-toc svg {
+  display: none;
+}
+
+html[data-v-toc='h'] #nd-toc h3 {
+  display: none;
+}
+
+html[data-v-toc='h'] #nd-toc a[data-active='true'] {
+  color: var(--color-fd-foreground);
+  font-weight: 600;
+}
+
+html[data-v-toc='i'] #nd-toc > div {
+  border-inline-start: 2px solid var(--color-fd-border);
+  padding-inline-start: 0.75rem;
+}
+
+html[data-v-toc='i'] #nd-toc svg {
+  opacity: 0;
+}
+
+html[data-v-toc='j'] #nd-toc {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  padding-inline: 0.85rem;
+  background: var(--color-fd-card);
+}
+
+html[data-v-toc='j'] #nd-toc h3 {
+  border-bottom: 1px solid var(--color-fd-border);
+  padding-bottom: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+
+html[data-v-toc='j'] #nd-toc svg {
+  opacity: 0.5;
+}
+
+/* -----------------------------------------------------------------------------
+ * 12. Left sidebar — 6 named sections cover all 74 pages; Commands alone holds 28 of them — more pages than the other five sections combined.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-sidebar='b'] #nd-sidebar a[data-active] {
+  padding-block: 0.3rem !important;
+  font-size: 0.8125rem;
+}
+
+html[data-v-sidebar='c'] #nd-sidebar a[data-active] {
+  border-radius: 0;
+}
+
+html[data-v-sidebar='c'] #nd-sidebar a[data-active='true'] {
+  background: transparent !important;
+  border-inline-start: 2px solid var(--color-fd-primary);
+  padding-inline-start: calc(0.5rem - 2px);
+}
+
+html[data-v-sidebar='c'] #nd-sidebar a:has(svg.lucide-chevron-down) {
+  border-top: 1px solid var(--color-fd-border);
+  margin-top: 0.35rem;
+  padding-top: 0.6rem;
+}
+
+html[data-v-sidebar='d'] #nd-sidebar a[data-active='true'] {
+  border-radius: 999px;
+  background: var(--rt-accent-bg) !important;
+}
+
+html[data-v-sidebar='d'] #nd-sidebar a:has(svg.lucide-chevron-down) {
+  border-top: 1px dashed var(--color-fd-border);
+  margin-top: 0.4rem;
+  padding-top: 0.65rem;
+}
+
+html[data-v-sidebar='e'] #nd-sidebar a {
+  margin-inline-start: 0.4rem;
+}
+
+html[data-v-sidebar='f'] #nd-sidebar a[data-active] {
+  padding-block: 0.65rem !important;
+  font-size: 0.9375rem;
+}
+
+html[data-v-sidebar='g'] #nd-sidebar svg.lucide-chevron-down {
+  color: var(--color-fd-primary);
+  width: 18px;
+  height: 18px;
+}
+
+html[data-v-sidebar='h'] #nd-sidebar {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 0 12px 12px 0;
+  box-shadow: 2px 0 12px -6px color-mix(in srgb, var(--color-fd-foreground) 15%, transparent);
+}
+
+html[data-v-sidebar='i'] #nd-sidebar {
+  border-inline-end: none !important;
+  background: var(--color-fd-background) !important;
+}
+
+html[data-v-sidebar='j'] #nd-sidebar a[data-active] {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fd-border) 70%, transparent);
+  border-radius: 0;
+}
+
+html[data-v-sidebar='j'] #nd-sidebar a[data-active='true'] {
+  background: transparent !important;
+  box-shadow: inset 0 -2px 0 0 var(--color-fd-primary);
+}
+
+html[data-v-sidebar='k'] #nd-docs-layout[data-sidebar-collapsed] #nd-sidebar {
+  transform: translateX(100%) !important;
+}
+
+html[data-v-sidebar='k'] #nd-docs-layout {
+  grid-template-areas: "toc toc header sidebar sidebar" "toc toc toc-popover sidebar sidebar" "toc toc tabs sidebar sidebar" "toc toc main sidebar sidebar" !important;
+  grid-template-columns: minmax(min-content, 1fr) var(--fd-toc-width) minmax(0, calc(var(--fd-layout-width,97rem) - var(--fd-sidebar-width) - var(--fd-toc-width))) var(--fd-sidebar-col) minmax(min-content, 1fr) !important;
+}
+
+html[data-v-sidebar='k'] #nd-sidebar {
+  border-inline-end: none !important;
+  border-inline-start: 1px solid var(--color-fd-border) !important;
+  align-items: flex-start !important;
+}
+
+html[data-v-sidebar='l'] #nd-docs-layout[data-sidebar-collapsed] #nd-sidebar {
+  transform: translateX(100%) !important;
+}
+
+html[data-v-sidebar='l'] #nd-docs-layout {
+  grid-template-areas: ". header toc sidebar sidebar" ". toc-popover toc sidebar sidebar" ". tabs toc sidebar sidebar" ". main toc sidebar sidebar" !important;
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, calc(var(--fd-layout-width,97rem) - var(--fd-sidebar-width) - var(--fd-toc-width))) var(--fd-toc-width) var(--fd-sidebar-col) minmax(min-content, 1fr) !important;
+}
+
+html[data-v-sidebar='l'] #nd-sidebar {
+  border-inline-end: none !important;
+  border-inline-start: 1px solid var(--color-fd-border) !important;
+  align-items: flex-start !important;
+}
+
+html[data-v-sidebar='m'] #nd-sidebar {
+  inset-inline: 0.75rem !important;
+  inset-block: 0.75rem !important;
+  width: auto !important;
+  border-inline: 1px solid var(--color-fd-border) !important;
+  border-block: 1px solid var(--color-fd-border) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 16px 32px -16px color-mix(in srgb, var(--color-fd-foreground) 28%, transparent);
+  background: var(--color-fd-card) !important;
+}
+
+html[data-v-sidebar='m'] #nd-sidebar > * {
+  width: 100% !important;
+}
+
+html[data-v-sidebar='n'] #nd-docs-layout {
+  --fd-sidebar-width: clamp(0px, (100vw - 767.98px) * 9999, 220px) !important;
+}
+
+html[data-v-sidebar='n'] #nd-sidebar > * {
+  width: 220px !important;
+}
+
+html[data-v-sidebar='o'] #nd-docs-layout {
+  --fd-sidebar-width: clamp(0px, (100vw - 767.98px) * 9999, 316px) !important;
+}
+
+html[data-v-sidebar='o'] #nd-sidebar > * {
+  width: 316px !important;
+}
+
+/* -----------------------------------------------------------------------------
+ * 13. Page header block — Every one of 74 pages opens with this block — title, the breadcrumb back to its section, and the copy-markdown row — before any body content loads.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-pageheader='b'] #nd-page h1 {
+  font-size: 2.25em;
+  letter-spacing: -0.02em;
+}
+
+html[data-v-pageheader='b'] #nd-page h1 + div {
+  border-top: 1px solid var(--color-fd-border);
+  padding-top: 0.75rem;
+}
+
+html[data-v-pageheader='c'] #nd-page h1 {
+  font-size: 1.4em;
+  font-weight: 500;
+}
+
+html[data-v-pageheader='c'] #nd-page div:has(+ h1) {
+  text-transform: uppercase;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+}
+
+html[data-v-pageheader='d'] #nd-page div:has(+ h1) a:last-child,
+html[data-v-pageheader='d'] #nd-page div:has(+ h1) span:last-child {
+  color: var(--color-fd-primary) !important;
+  font-weight: 600;
+}
+
+html[data-v-pageheader='d'] #nd-page h1 + div {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 8px;
+  padding: 0.4rem 0.6rem;
+  width: fit-content;
+}
+
+html[data-v-pageheader='e'] #nd-page div:has(+ h1) {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--color-fd-primary);
+  font-weight: 600;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+html[data-v-pageheader='e'] #nd-page div:has(+ h1)::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-fd-primary);
+}
+
+html[data-v-pageheader='e'] #nd-page div:has(+ h1) a {
+  color: inherit;
+}
+
+html[data-v-pageheader='e'] #nd-page h1 {
+  font-size: 1.9em;
+}
+
+html[data-v-pageheader='f'] #nd-page div:has(+ h1) {
+  display: none;
+}
+
+html[data-v-pageheader='f'] #nd-page h1 {
+  font-size: 2.5em;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+html[data-v-pageheader='g'] #nd-page h1 + div {
+  justify-content: flex-end;
+}
+
+html[data-v-pageheader='h'] #nd-page div:has(+ h1),
+html[data-v-pageheader='h'] #nd-page div:has(+ h1) a {
+  color: var(--color-fd-muted-foreground) !important;
+  font-weight: 400;
+}
+
+html[data-v-pageheader='h'] #nd-page h1 {
+  font-weight: 500;
+}
+
+html[data-v-pageheader='i'] #nd-page div:has(+ h1) {
+  border-top: 1px solid var(--color-fd-border);
+  padding-top: 1rem;
+  margin-top: 0.25rem;
+}
+
+html[data-v-pageheader='j'] #nd-page h1 {
+  font-size: 1.15em;
+  font-weight: 600;
+}
+
+html[data-v-pageheader='j'] #nd-page div:has(+ h1) {
+  font-size: 0.75rem;
+  margin-bottom: -0.25rem;
+}
+
+html[data-v-pageheader='j'] #nd-page h1 + div {
+  gap: 0.35rem;
+}
+
+html[data-v-pageheader='j'] #nd-page h1 + div button {
+  border: none;
+  padding-inline: 0.3rem;
+}
+
+/* -----------------------------------------------------------------------------
+ * 14. Prev / next footer — Every page ends with one; today's cards repeat two paragraphs of the target page's own description under every link.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-footer='b'] #nd-page a:has(> div.inline-flex) {
+  border: none;
+  padding: 0.25rem 0;
+  background: transparent;
+}
+
+html[data-v-footer='b'] #nd-page a:has(> div.inline-flex):hover {
+  background: transparent;
+}
+
+html[data-v-footer='b'] #nd-page a:has(> div.inline-flex) > div.inline-flex {
+  font-weight: 500;
+  color: var(--color-fd-primary);
+}
+
+html[data-v-footer='c'] #nd-page a:has(> div.inline-flex)::before {
+  display: block;
+  content: 'Previous';
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-fd-muted-foreground);
+  margin-bottom: 0.3rem;
+}
+
+html[data-v-footer='c'] #nd-page a.text-end:has(> div.inline-flex)::before {
+  content: 'Next';
+  text-align: right;
+}
+
+html[data-v-footer='d'] #nd-page div.grid.gap-4:has(> a > div.inline-flex) {
+  display: flex;
+  gap: 0;
+  border-top: 1px solid var(--color-fd-border);
+  padding-top: 0.75rem;
+}
+
+html[data-v-footer='d'] #nd-page a:has(> div.inline-flex) {
+  border: none;
+  border-radius: 0;
+  flex: 1;
+  background: transparent;
+}
+
+html[data-v-footer='d'] #nd-page a:has(> div.inline-flex):first-child {
+  border-right: 1px solid var(--color-fd-border);
+  padding-right: 1.25rem;
+}
+
+html[data-v-footer='d'] #nd-page a.text-end {
+  padding-left: 1.25rem;
+}
+
+html[data-v-footer='e'] #nd-page div.grid.gap-4:has(> a > div.inline-flex) {
+  grid-template-columns: 1fr;
+}
+
+html[data-v-footer='f'] #nd-page a:has(> div.inline-flex) {
+  border: none;
+  background: var(--color-fd-muted);
+  border-radius: 999px;
+  padding: 0.6rem 1rem;
+}
+
+html[data-v-footer='g'] #nd-page a:has(> div.inline-flex) svg {
+  color: var(--color-fd-primary);
+  width: 20px;
+  height: 20px;
+}
+
+html[data-v-footer='h'] #nd-page a:has(> div.inline-flex) {
+  border-color: transparent;
+  border-radius: 16px;
+  box-shadow: 0 2px 10px -4px color-mix(in srgb, var(--color-fd-foreground) 18%, transparent);
+}
+
+html[data-v-footer='h'] #nd-page a:has(> div.inline-flex):hover {
+  box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--color-fd-foreground) 28%, transparent);
+}
+
+html[data-v-footer='i'] #nd-page a:has(> div.inline-flex) {
+  padding: 0.5rem 0.65rem;
+  gap: 0.25rem;
+}
+
+html[data-v-footer='i'] #nd-page a:has(> div.inline-flex) > div.inline-flex {
+  font-size: 0.8125rem;
+}
+
+html[data-v-footer='j'] #nd-page a:has(> div.inline-flex) {
+  border-top: 3px solid var(--color-fd-primary);
+  border-radius: 0 0 10px 10px;
+  background: color-mix(in srgb, var(--color-fd-primary) 5%, var(--color-fd-background));
+}
+
+/* -----------------------------------------------------------------------------
+ * 15. Key metadata strip — 39 PropertyMeta entries, all on one page (reference/configuration).
+ * --------------------------------------------------------------------------- */
+
+html[data-v-propertymeta='b'] .fd-property-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  border-left: none;
+  padding-left: 0;
+}
+
+html[data-v-propertymeta='b'] .fd-property-meta-item {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  border: 1px solid var(--color-fd-border);
+  background: var(--color-fd-muted);
+  border-radius: 6px;
+  padding: 0.15rem 0.55rem;
+}
+
+html[data-v-propertymeta='c'] .fd-property-meta {
+  display: flex;
+  flex-wrap: wrap;
+  border-left: none;
+  padding-left: 0;
+}
+
+html[data-v-propertymeta='c'] .fd-property-meta-item {
+  display: inline-flex;
+  gap: 0.45rem;
+  align-items: baseline;
+  padding: 0 0.9rem;
+  border-left: 1px solid var(--color-fd-border);
+}
+
+html[data-v-propertymeta='c'] .fd-property-meta-item:first-child {
+  padding-inline-start: 0;
+  border-left: none;
+}
+
+html[data-v-propertymeta='d'] .fd-property-meta {
+  display: block;
+  border-left: none;
+  padding-left: 0;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.875rem;
+}
+
+html[data-v-propertymeta='d'] .fd-property-meta-item {
+  display: inline;
+}
+
+html[data-v-propertymeta='d'] .fd-property-meta-item:not(:last-child)::after {
+  content: ' · ';
+}
+
+html[data-v-propertymeta='d'] .fd-property-meta-label {
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 400;
+  font-size: inherit;
+}
+
+html[data-v-propertymeta='d'] .fd-property-meta-label::after {
+  content: ': ';
+}
+
+html[data-v-propertymeta='e'] .fd-property-meta {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+}
+
+html[data-v-propertymeta='e'] .fd-property-meta-label {
+  font-weight: 800;
+}
+
+html[data-v-propertymeta='f'] .fd-property-meta {
+  border-left-color: var(--color-fd-primary);
+}
+
+html[data-v-propertymeta='f'] .fd-property-meta-value {
+  font-size: 0.95rem;
+}
+
+html[data-v-propertymeta='g'] .fd-property-meta {
+  gap: 0.05rem 0.6rem;
+  padding-left: 0.5rem;
+}
+
+html[data-v-propertymeta='g'] .fd-property-meta-label {
+  font-size: 0.625rem;
+}
+
+html[data-v-propertymeta='h'] .fd-property-meta {
+  grid-template-columns: 6rem minmax(0, 1fr);
+}
+
+html[data-v-propertymeta='h'] .fd-property-meta-label {
+  text-align: end;
+  padding-inline-end: 0.75rem;
+  border-inline-end: 1px solid var(--color-fd-border);
+}
+
+html[data-v-propertymeta='i'] .fd-property-meta {
+  border: none;
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  background: var(--color-fd-card);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--color-fd-foreground) 10%, transparent);
+}
+
+html[data-v-propertymeta='j'] .fd-property-meta {
+  border-left: none;
+  padding-left: 0;
+  gap: 0.4rem 1.25rem;
+}
+
+html[data-v-propertymeta='j'] .fd-property-meta-label {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  text-transform: none;
+  font-weight: 500;
+}
+
+/* -----------------------------------------------------------------------------
+ * 16. Option / argument lists — ~300 option/arg bullets across 28 command pages — not yet emitted by the docs generator, so these are the heaviest hand-authored markup in the corpus.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-optionlist='b'] .fd-option {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 0.6rem;
+  row-gap: 0.2rem;
+}
+
+html[data-v-optionlist='b'] .fd-option-head {
+  display: contents;
+}
+
+html[data-v-optionlist='b'] .fd-option-flag {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+html[data-v-optionlist='b'] .fd-option-placeholder,
+html[data-v-optionlist='b'] .fd-option-required {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+html[data-v-optionlist='b'] .fd-option-desc {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin-top: 0.3rem;
+}
+
+html[data-v-optionlist='b'] .fd-option-default {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-left: 0;
+  margin-top: 0.4rem;
+  width: fit-content;
+}
+
+html[data-v-optionlist='c'] .fd-option-list {
+  display: grid;
+  grid-template-columns: minmax(9rem, max-content) minmax(6rem, max-content) minmax(5.5rem, max-content) minmax(0, 1fr);
+  column-gap: 0.75rem;
+  border-top: 1px solid var(--color-fd-border);
+}
+
+html[data-v-optionlist='c'] .fd-option,
+html[data-v-optionlist='c'] .fd-option-head {
+  display: contents;
+}
+
+html[data-v-optionlist='c'] .fd-option-flag,
+html[data-v-optionlist='c'] .fd-option-placeholder,
+html[data-v-optionlist='c'] .fd-option-default,
+html[data-v-optionlist='c'] .fd-option-required,
+html[data-v-optionlist='c'] .fd-option-desc {
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--color-fd-border);
+}
+
+html[data-v-optionlist='c'] .fd-option-flag {
+  grid-column: 1;
+}
+
+html[data-v-optionlist='c'] .fd-option-placeholder {
+  grid-column: 2;
+}
+
+html[data-v-optionlist='c'] .fd-option-default,
+html[data-v-optionlist='c'] .fd-option-required {
+  grid-column: 3;
+  margin-left: 0;
+}
+
+html[data-v-optionlist='c'] .fd-option-desc {
+  grid-column: 4;
+  margin-top: 0;
+}
+
+html[data-v-optionlist='d'] .fd-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5rem;
+  row-gap: 0.1rem;
+  padding: 0.35rem 0;
+}
+
+html[data-v-optionlist='d'] .fd-option-head {
+  display: contents;
+}
+
+html[data-v-optionlist='d'] .fd-option-default {
+  margin-left: 0;
+}
+
+html[data-v-optionlist='d'] .fd-option-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-optionlist='d'] .fd-option-desc p {
+  display: inline;
+}
+
+html[data-v-optionlist='e'] .fd-option-list {
+  border-top: none;
+  gap: 0.6rem;
+}
+
+html[data-v-optionlist='e'] .fd-option {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+}
+
+html[data-v-optionlist='f'] .fd-option-flag {
+  color: var(--color-fd-primary);
+}
+
+html[data-v-optionlist='f'] .fd-option-placeholder {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  background: var(--color-fd-muted);
+}
+
+html[data-v-optionlist='g'] .fd-option {
+  padding: 0.4rem 0.5rem;
+  border-bottom: none;
+}
+
+html[data-v-optionlist='g'] .fd-option:nth-child(even) {
+  background: var(--color-fd-muted);
+}
+
+html[data-v-optionlist='h'] .fd-option {
+  border-inline-start: 3px solid var(--color-fd-primary);
+  padding-inline-start: 0.75rem;
+}
+
+html[data-v-optionlist='i'] .fd-option-list {
+  counter-reset: fm-opt;
+}
+
+html[data-v-optionlist='i'] .fd-option {
+  position: relative;
+  padding-inline-start: 2.25rem;
+}
+
+html[data-v-optionlist='i'] .fd-option::before {
+  counter-increment: fm-opt;
+  content: counter(fm-opt);
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.65rem;
+  width: 1.3rem;
+  height: 1.3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.65rem;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 999px;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-optionlist='j'] .fd-option-flag {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+
+html[data-v-optionlist='j'] .fd-option-desc {
+  border-inline-start: 2px solid var(--color-fd-border);
+  padding-inline-start: 0.75rem;
+  margin-inline-start: 0.1rem;
+}
+
+/* -----------------------------------------------------------------------------
+ * 17. List markers — 1,059 bullet points and 78 numbered steps across 65 of 74 pages, 32 of the bullets nested one level — the most repeated structural element after inline code.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-listmarkers='b'] .prose ul > li::marker,
+html[data-v-listmarkers='b'] .prose ol > li::marker {
+  color: var(--color-fd-primary);
+}
+
+html[data-v-listmarkers='b'] .prose li ul {
+  list-style-type: circle;
+}
+
+html[data-v-listmarkers='c'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.25rem;
+}
+
+html[data-v-listmarkers='c'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='c'] .prose ul > li::before {
+  content: '\2013';
+  position: absolute;
+  inset-inline-start: -1.1rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='c'] .prose ol > li::marker {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.9em;
+}
+
+html[data-v-listmarkers='d'] .prose ul > li::marker {
+  content: '\25CB  ';
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='d'] .prose ol {
+  list-style: none;
+  padding-inline-start: 0;
+  counter-reset: fm-step;
+}
+
+html[data-v-listmarkers='d'] .prose ol > li {
+  position: relative;
+  padding-inline-start: 2rem;
+}
+
+html[data-v-listmarkers='d'] .prose ol > li::before {
+  counter-increment: fm-step;
+  content: counter(fm-step);
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.05em;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75em;
+}
+
+html[data-v-listmarkers='e'] .prose ul > li::marker {
+  content: '\25AA  ';
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='e'] .prose ol > li::marker {
+  font-weight: 700;
+}
+
+html[data-v-listmarkers='f'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.25rem;
+}
+
+html[data-v-listmarkers='f'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='f'] .prose ul > li::before {
+  content: '\203A';
+  position: absolute;
+  inset-inline-start: -1rem;
+  color: var(--color-fd-primary);
+  font-weight: 700;
+}
+
+html[data-v-listmarkers='f'] .prose li ul > li::before {
+  content: '\2013';
+  color: var(--color-fd-muted-foreground);
+  font-weight: 400;
+}
+
+html[data-v-listmarkers='f'] .prose li li ul > li::before {
+  content: '\00B7';
+  color: var(--color-fd-muted-foreground);
+  font-weight: 700;
+}
+
+html[data-v-listmarkers='g'] .prose ol {
+  list-style: none;
+  padding-inline-start: 0;
+  counter-reset: fm-hang;
+}
+
+html[data-v-listmarkers='g'] .prose ol > li {
+  position: relative;
+  padding-inline-start: 1.75rem;
+}
+
+html[data-v-listmarkers='g'] .prose ol > li::before {
+  counter-increment: fm-hang;
+  content: counter(fm-hang) '.';
+  position: absolute;
+  inset-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fd-muted-foreground);
+  font-weight: 600;
+}
+
+html[data-v-listmarkers='h'] .prose ul > li,
+html[data-v-listmarkers='h'] .prose ol > li {
+  margin-block: 0.1rem;
+}
+
+html[data-v-listmarkers='h'] .prose ul,
+html[data-v-listmarkers='h'] .prose ol {
+  line-height: 1.35;
+}
+
+html[data-v-listmarkers='i'] .prose ul > li,
+html[data-v-listmarkers='i'] .prose ol > li {
+  margin-block: 0.65rem;
+}
+
+html[data-v-listmarkers='i'] .prose ul,
+html[data-v-listmarkers='i'] .prose ol {
+  line-height: 1.75;
+}
+
+html[data-v-listmarkers='j'] .prose li > ul,
+html[data-v-listmarkers='j'] .prose li > ol {
+  border-inline-start: 1px solid var(--color-fd-border);
+  padding-inline-start: 1rem;
+  margin-inline-start: 0.3rem;
+}
+
+html[data-v-listmarkers='k'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.25rem;
+}
+
+html[data-v-listmarkers='k'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='k'] .prose ul > li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -0.95rem;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-fd-primary);
+}
+
+html[data-v-listmarkers='k'] .prose li ul > li::before {
+  background: transparent;
+  border: 1.5px solid var(--color-fd-muted-foreground);
+  width: 7px;
+  height: 7px;
+}
+
+html[data-v-listmarkers='k'] .prose li li ul > li::before {
+  content: '\2013';
+  background: none;
+  border: none;
+  top: 0;
+  width: auto;
+  height: auto;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='l'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+
+html[data-v-listmarkers='l'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='l'] .prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='l'] .prose li ul {
+  padding-inline-start: 1.35rem;
+}
+
+html[data-v-listmarkers='l'] .prose li ul > li::before {
+  content: '\251C\2500';
+  inset-inline-start: -1.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='l'] .prose li ul > li:last-child::before {
+  content: '\2514\2500';
+}
+
+html[data-v-listmarkers='m'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+
+html[data-v-listmarkers='m'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='m'] .prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-primary);
+}
+
+html[data-v-listmarkers='m'] .prose li ul {
+  border-inline-start: 2px solid var(--color-fd-border);
+  padding-inline-start: 0.85rem;
+  margin-inline-start: 0.1rem;
+}
+
+html[data-v-listmarkers='m'] .prose li ul > li::before {
+  content: none;
+}
+
+html[data-v-listmarkers='n'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+
+html[data-v-listmarkers='n'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='n'] .prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='n'] .prose li ul {
+  position: relative;
+  padding-inline-start: 1.35rem;
+  border-inline-start: 1px dotted var(--color-fd-muted-foreground);
+  margin-inline-start: 0.15rem;
+}
+
+html[data-v-listmarkers='n'] .prose li ul > li::before {
+  content: '\2500';
+  inset-inline-start: -1.2rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='n'] .prose li ul > li:last-child::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1.36rem;
+  top: 0.95em;
+  bottom: -0.5rem;
+  width: 3px;
+  background: var(--color-fd-background);
+}
+
+html[data-v-listmarkers='o'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+
+html[data-v-listmarkers='o'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='o'] .prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='o'] .prose li ul {
+  position: relative;
+  padding-inline-start: 1.35rem;
+  border-inline-start: 1px dotted var(--color-fd-muted-foreground);
+  margin-inline-start: 0.15rem;
+}
+
+html[data-v-listmarkers='o'] .prose li ul > li::before {
+  content: '\251C\2500';
+  inset-inline-start: -1.36rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--color-fd-muted-foreground);
+  background: var(--color-fd-background);
+}
+
+html[data-v-listmarkers='o'] .prose li ul > li:last-child::before {
+  content: '\2514\2500';
+}
+
+html[data-v-listmarkers='o'] .prose li ul > li:last-child::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1.36rem;
+  top: 0.95em;
+  bottom: -0.6rem;
+  width: 3px;
+  background: var(--color-fd-background);
+}
+
+html[data-v-listmarkers='p'] .prose ul {
+  list-style: none;
+  padding-inline-start: 1.1rem;
+}
+
+html[data-v-listmarkers='p'] .prose ul > li {
+  position: relative;
+}
+
+html[data-v-listmarkers='p'] .prose ul > li::before {
+  content: '\2022';
+  position: absolute;
+  inset-inline-start: -0.9rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+html[data-v-listmarkers='p'] .prose li ul {
+  padding-inline-start: 1.4rem;
+  margin-inline-start: 0.15rem;
+}
+
+html[data-v-listmarkers='p'] .prose li ul > li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1rem;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-inline-start: 1px dotted var(--color-fd-muted-foreground);
+  color: transparent;
+}
+
+html[data-v-listmarkers='p'] .prose li ul > li:last-child::before {
+  bottom: auto;
+  height: 0.85em;
+}
+
+html[data-v-listmarkers='p'] .prose li ul > li::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: -1rem;
+  top: 0.85em;
+  width: 0.7rem;
+  border-top: 1px dotted var(--color-fd-muted-foreground);
+}
+
+/* -----------------------------------------------------------------------------
+ * 18. Horizontal rules — 100 real dividers across 14 pages; 76 of those sit on the 6 reference pages, and reference/configuration alone carries 47 of them.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-hr='b'] .prose hr {
+  width: 100%;
+  border-top: 1px solid var(--color-fd-border);
+}
+
+html[data-v-hr='c'] .prose hr {
+  width: 100%;
+  border: none;
+  text-align: center;
+  height: 1.2rem;
+}
+
+html[data-v-hr='c'] .prose hr::after {
+  content: '\2022';
+  color: var(--color-fd-muted-foreground);
+  font-size: 1.2rem;
+}
+
+html[data-v-hr='d'] .prose hr {
+  width: 100%;
+  border: none;
+  border-top: 1px dashed var(--color-fd-border);
+  margin: 1.25rem 0 1.5rem;
+}
+
+html[data-v-hr='e'] .prose hr {
+  width: 60%;
+  margin-inline: auto;
+  border: none;
+  border-top: 1px solid var(--color-fd-border);
+  margin-block: 2rem;
+}
+
+html[data-v-hr='f'] .prose hr {
+  width: 100%;
+  height: 1px;
+  border: none;
+  background: linear-gradient(to right, transparent, var(--color-fd-border) 20%, var(--color-fd-border) 80%, transparent);
+}
+
+html[data-v-hr='g'] .prose hr {
+  width: 100%;
+  border: none;
+  text-align: center;
+  height: 1.4rem;
+}
+
+html[data-v-hr='g'] .prose hr::after {
+  content: '\2042';
+  color: var(--color-fd-muted-foreground);
+  font-size: 1rem;
+  letter-spacing: 0.3em;
+}
+
+html[data-v-hr='h'] .prose hr {
+  border: none;
+  height: 0;
+  margin: 3rem 0;
+}
+
+html[data-v-hr='i'] .prose hr {
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--color-fd-border);
+  box-shadow: 0 4px 0 0 var(--color-fd-border);
+  margin-block: 1.75rem;
+}
+
+html[data-v-hr='j'] .prose hr {
+  border: none;
+  border-top: 4px solid var(--color-fd-border);
+  margin: 3.5rem 0;
+}
+
+/* -----------------------------------------------------------------------------
+ * 19. Search dialog — One shared ⌘K dialog sits behind the trigger on all 74 pages — the one piece of chrome a reader touches before reading anything.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-search='b'] [data-search-full],
+html[data-v-search='b'] [data-search] {
+  background: var(--rt-accent-bg) !important;
+  border-color: color-mix(in srgb, var(--color-fd-primary) 40%, transparent) !important;
+  color: var(--color-fd-primary) !important;
+}
+
+html[data-v-search='b'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: transparent !important;
+  border-inline-start: 2px solid var(--color-fd-primary);
+}
+
+html[data-v-search='c'] [data-search-full] {
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+html[data-v-search='c'] #fd-search-dialog-content {
+  border-radius: 4px !important;
+}
+
+html[data-v-search='c'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: transparent !important;
+  font-weight: 700;
+}
+
+html[data-v-search='d'] [data-search-full] svg,
+html[data-v-search='d'] [data-search] svg {
+  color: var(--color-fd-primary);
+}
+
+html[data-v-search='d'] #fd-search-list [role='option'] {
+  padding-block: 0.35rem !important;
+}
+
+html[data-v-search='d'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: transparent !important;
+  box-shadow: inset 0 -2px 0 0 var(--color-fd-primary);
+}
+
+html[data-v-search='e'] [data-search-full] {
+  border-radius: 999px;
+  padding-inline: 1rem;
+}
+
+html[data-v-search='e'] [data-search] {
+  border-radius: 999px;
+}
+
+html[data-v-search='e'] #fd-search-dialog-content {
+  border-radius: 28px !important;
+}
+
+html[data-v-search='e'] #fd-search-list [role='option'][aria-selected='true'] {
+  border-radius: 999px !important;
+}
+
+html[data-v-search='f'] [data-search-full] {
+  border-radius: 999px;
+  padding: 0.4rem 0.6rem;
+  gap: 0.35rem;
+}
+
+html[data-v-search='f'] [data-search-full] > div:last-child {
+  display: none;
+}
+
+html[data-v-search='f'] #fd-search-dialog-content > div:first-child {
+  padding: 0.3rem 0.5rem !important;
+}
+
+html[data-v-search='f'] #fd-search-list [role='option'] {
+  padding-block: 0.25rem !important;
+}
+
+html[data-v-search='g'] #fd-search-dialog-content {
+  border-radius: 20px !important;
+  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--color-fd-popover) 85%, transparent) !important;
+  box-shadow: 0 20px 50px -12px color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+}
+
+html[data-v-search='h'] #fd-search-list [role='option'] {
+  border-radius: 0;
+  border-bottom: 1px solid var(--color-fd-border);
+}
+
+html[data-v-search='h'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: transparent !important;
+  color: var(--color-fd-primary);
+}
+
+html[data-v-search='i'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: transparent !important;
+  box-shadow: inset 0 0 0 1.5px var(--color-fd-primary);
+  border-radius: 8px;
+}
+
+html[data-v-search='j'] [data-search-full] {
+  background: transparent !important;
+  border: none !important;
+  padding-inline: 0.25rem;
+}
+
+html[data-v-search='j'] #fd-search-dialog-content > div:first-child {
+  padding: 0.5rem 0.75rem !important;
+}
+
+html[data-v-search='k'] #fd-search-dialog-content {
+  border-color: transparent !important;
+  border-radius: 16px !important;
+  box-shadow: 0 32px 64px -20px color-mix(in srgb, var(--color-fd-foreground) 35%, transparent) !important;
+}
+
+html[data-v-search='k'] #fd-search-list [role='option'] {
+  border: 1px solid var(--color-fd-border);
+  border-radius: 10px;
+  margin-block-end: 0.4rem;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-fd-foreground) 8%, transparent);
+}
+
+html[data-v-search='k'] #fd-search-list [role='option'][aria-selected='true'] {
+  border-color: var(--color-fd-primary);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--color-fd-primary) 25%, transparent);
+}
+
+html[data-v-search='l'] [data-fd-search-dialog-input] {
+  background: var(--color-fd-background) !important;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 8px;
+  padding: 0.4rem 0.6rem;
+}
+
+html[data-v-search='l'] #fd-search-dialog-content > div:first-child {
+  border-bottom: 2px solid var(--color-fd-border) !important;
+  padding-block: 1rem !important;
+}
+
+html[data-v-search='m'] #fd-search-list [role='option'] {
+  border-radius: 0 !important;
+}
+
+html[data-v-search='m'] #fd-search-list [role='option']:nth-child(even) {
+  background: var(--color-fd-muted) !important;
+}
+
+html[data-v-search='m'] #fd-search-list [role='option'][aria-selected='true'] {
+  background: var(--color-fd-primary) !important;
+  color: var(--color-fd-primary-foreground) !important;
+}
+
+html[data-v-search='n'] #fd-search-list [role='option'] > div.text-xs {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 700;
+  color: var(--color-fd-primary) !important;
+}
+
+html[data-v-search='n'] #fd-search-list [role='option'] .prose.font-medium {
+  font-weight: 400 !important;
+  color: var(--color-fd-muted-foreground) !important;
+}
+
+html[data-v-search='o'] #fd-search-list [role='status'] {
+  padding: 2rem 1rem !important;
+  margin: 0.5rem;
+  border: 1px dashed var(--color-fd-primary);
+  border-radius: 12px;
+  color: var(--color-fd-primary) !important;
+  font-weight: 600;
+}
+
+html[data-v-search='p'] #fd-search-dialog-content::after {
+  content: '↑↓ navigate · ↵ open · esc close';
+  display: block;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--color-fd-border);
+  font-size: 0.75rem;
+  color: var(--color-fd-muted-foreground);
+  text-align: center;
+}
+
+/* -----------------------------------------------------------------------------
+ * 20. Mermaid diagram panel — 8 diagrams on 5 pages, 4 of them in deploy/pipeline alone — few in number, each one a full-width focal panel no other entry touches.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-mermaid='b'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  background: var(--color-fd-muted) !important;
+  border: none;
+  border-radius: 0;
+}
+
+html[data-v-mermaid='c'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  border-radius: 0;
+  border-top: 3px solid var(--color-fd-primary);
+  padding-top: 1.25rem;
+}
+
+html[data-v-mermaid='d'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  border-style: dashed;
+  border-radius: 16px;
+  padding: 1.5rem;
+}
+
+html[data-v-mermaid='e'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  background: transparent !important;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+html[data-v-mermaid='f'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  padding-bottom: 2.5rem;
+  margin-bottom: 1.75rem;
+}
+
+html[data-v-mermaid='g'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  border: none;
+  background: color-mix(in srgb, var(--color-fd-primary) 4%, var(--color-fd-card));
+  box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--color-fd-foreground) 22%, transparent);
+  padding: 1.75rem;
+}
+
+html[data-v-mermaid='h'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--color-fd-background), 0 0 0 3px var(--color-fd-border);
+}
+
+html[data-v-mermaid='i'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  border: none;
+  border-inline-start: 4px solid var(--color-fd-primary);
+  border-radius: 0;
+  padding-inline-start: 1.25rem;
+}
+
+html[data-v-mermaid='j'] .prose .not-prose.bg-fd-card.rounded-lg.border {
+  padding: 0.6rem;
+  border-radius: 6px;
+}
+
+/* -----------------------------------------------------------------------------
+ * 21. Mermaid diagram internals — 8 diagrams on 5 pages carry their own nodes, connectors and labels — the mermaid element only covers the card around them.
+ * --------------------------------------------------------------------------- */
+
+html[data-v-diagram='b'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='b'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: color-mix(in srgb, var(--color-fd-primary) 10%, var(--color-fd-card)) !important;
+  stroke: none !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='b'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-width: 1px !important;
+}
+
+html[data-v-diagram='c'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='c'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: transparent !important;
+  stroke: var(--color-fd-primary) !important;
+  stroke-width: 2px !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='c'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-primary) !important;
+}
+
+html[data-v-diagram='c'] #nd-page svg[id^='mermaid-'] marker path,
+html[data-v-diagram='c'] #nd-page svg[id^='mermaid-'] marker polygon {
+  fill: var(--color-fd-primary) !important;
+  stroke: var(--color-fd-primary) !important;
+}
+
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: var(--color-fd-background) !important;
+  stroke: var(--color-fd-foreground) !important;
+  stroke-width: 2.5px !important;
+  rx: 0 !important;
+  ry: 0 !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-foreground) !important;
+  stroke-width: 1.5px !important;
+}
+
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] marker path,
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] marker polygon {
+  fill: var(--color-fd-foreground) !important;
+  stroke: var(--color-fd-foreground) !important;
+}
+
+html[data-v-diagram='d'] #nd-page svg[id^='mermaid-'] .node .text-inner-tspan {
+  font-weight: 600 !important;
+}
+
+html[data-v-diagram='e'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='e'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: var(--color-fd-background) !important;
+  stroke: none !important;
+  rx: 10px !important;
+  ry: 10px !important;
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.18)) !important;
+}
+
+html[data-v-diagram='e'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-border) !important;
+  stroke-width: 1.5px !important;
+}
+
+html[data-v-diagram='f'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-primary) !important;
+  stroke-width: 3px !important;
+}
+
+html[data-v-diagram='f'] #nd-page svg[id^='mermaid-'] marker path,
+html[data-v-diagram='f'] #nd-page svg[id^='mermaid-'] marker polygon {
+  fill: var(--color-fd-primary) !important;
+  stroke: var(--color-fd-primary) !important;
+  transform: scale(1.6) !important;
+}
+
+html[data-v-diagram='f'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='f'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: var(--color-fd-card) !important;
+  stroke: var(--color-fd-border) !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='g'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-dasharray: 8px 6px !important;
+}
+
+html[data-v-diagram='g'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='g'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: transparent !important;
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-dasharray: 5px 4px !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='g'] #nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: var(--color-fd-card) !important;
+}
+
+html[data-v-diagram='h'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='h'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: var(--color-fd-foreground) !important;
+  stroke: none !important;
+  rx: 6px !important;
+  ry: 6px !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='h'] #nd-page svg[id^='mermaid-'] .node .text-inner-tspan,
+html[data-v-diagram='h'] #nd-page svg[id^='mermaid-'] .node text {
+  fill: var(--color-fd-background) !important;
+}
+
+html[data-v-diagram='h'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-foreground) !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] {
+  background: #0b2545;
+  border-radius: 8px;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: #0b2545 !important;
+  stroke: #cfe3ff !important;
+  stroke-width: 1.25px !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .node .text-inner-tspan,
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .node text,
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .edgeLabel text {
+  fill: #cfe3ff !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .edgeLabel text {
+  stroke: #0b2545 !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: #0b2545 !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: #7ea8e0 !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] marker path,
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] marker polygon {
+  fill: #7ea8e0 !important;
+  stroke: #7ea8e0 !important;
+}
+
+html[data-v-diagram='i'] #nd-page svg[id^='mermaid-'] .cluster rect {
+  fill: #0e2f5a !important;
+  stroke: #7ea8e0 !important;
+}
+
+html[data-v-diagram='j'] #nd-page svg[id^='mermaid-'] .cluster rect {
+  fill: color-mix(in srgb, var(--color-fd-primary) 8%, transparent) !important;
+  stroke: var(--color-fd-primary) !important;
+  stroke-dasharray: 6px 4px !important;
+  rx: 8px !important;
+}
+
+html[data-v-diagram='j'] #nd-page svg[id^='mermaid-'] .cluster-label .text-inner-tspan,
+html[data-v-diagram='j'] #nd-page svg[id^='mermaid-'] .cluster text {
+  font-weight: 700 !important;
+}
+
+html[data-v-diagram='j'] #nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: var(--color-fd-background) !important;
+  stroke: var(--color-fd-border) !important;
+  rx: 4px !important;
+  opacity: 1 !important;
+}
+
+html[data-v-diagram='j'] #nd-page svg[id^='mermaid-'] .edgeLabel text {
+  stroke-width: 0 !important;
+}
+
+html[data-v-diagram='k'] #nd-page svg[id^='mermaid-'] .node .label-container,
+html[data-v-diagram='k'] #nd-page svg[id^='mermaid-'] .node .label-container path {
+  fill: color-mix(in srgb, var(--color-fd-primary) 10%, var(--color-fd-card)) !important;
+  stroke: none !important;
+  filter: none !important;
+}
+
+html[data-v-diagram='k'] #nd-page svg[id^='mermaid-'] .edgePaths path {
+  stroke: var(--color-fd-muted-foreground) !important;
+  stroke-dasharray: 7px 5px !important;
+}
+
+html[data-v-diagram='k'] #nd-page svg[id^='mermaid-'] .edgeLabel .background {
+  fill: var(--color-fd-card) !important;
+}
