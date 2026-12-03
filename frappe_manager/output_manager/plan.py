@@ -152,12 +152,23 @@ class Section:
 
 @dataclass
 class Plan:
-    """A migration plan: a headline, named sections of facts, and an optional ordered step list."""
+    """A migration plan: a headline, named sections of facts, and an optional ordered step list.
+
+    `from_version`/`to_version`/`services`/`benches` carry the same span and scope the card
+    narrates (the title's arrow, the "scope" section's rows) a second way: as the flat shape
+    `fmx migrate --dry-run --json` and `fmx services migrate --dry-run --json` have always
+    returned. `document()` exposes them verbatim instead of a caller re-deriving an equivalent
+    dict from the inputs that built this same `Plan`.
+    """
 
     title: str
     summary: str = ""
     sections: list[Section] = field(default_factory=list)
     steps: list[Step] = field(default_factory=list)
+    from_version: str | None = None
+    to_version: str | None = None
+    services: bool = False
+    benches: list[dict] = field(default_factory=list)
 
     def section(self, name: str) -> Section:
         section = Section(name)
@@ -201,4 +212,13 @@ class Plan:
         doc: dict = {"title": self.title, "summary": self.summary, "sections": sections}
         if self.steps:
             doc["steps"] = [step.document() for step in self.steps]
+        # `from_version=None` is the signal this Plan was never given a migration span: the
+        # generic shape (sections/steps only) stays generic instead of growing four keys that
+        # are meaningless for a caller outside the two migration commands.
+        if self.from_version is not None:
+            doc["from_version"] = self.from_version
+            doc["to_version"] = self.to_version
+            doc["migrations"] = [step.description for step in self.steps]
+            doc["services"] = self.services
+            doc["benches"] = self.benches
         return doc

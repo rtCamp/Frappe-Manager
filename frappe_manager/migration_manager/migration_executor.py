@@ -14,8 +14,9 @@ from frappe_manager.migration_manager.migration_helpers import MigrationBench, M
 from frappe_manager.migration_manager.migration_orchestrator import MigrationOrchestrator
 from frappe_manager.migration_manager.migration_validator import BenchFilter, MigrationValidator
 from frappe_manager.migration_manager.version import Version
-from frappe_manager.output_manager import OutputHandler, get_global_output_handler, railcard
+from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.output_manager.context_managers import temporary_stop
+from frappe_manager.output_manager.plan import Plan
 from frappe_manager.utils.helpers import get_current_fm_version
 
 
@@ -142,6 +143,57 @@ class MigrationExecutor:
                 running.append(bench_name)
         return running
 
+    def _build_plan(
+        self,
+        effective_prev_version: Version,
+        bench_scope: list[tuple[str, Version]],
+        running: list[str],
+    ) -> Plan:
+        """The one `Plan` behind both the pre-migration card and `--dry-run --json`: a fact
+        added here reaches both, so the two can never show something the other forgot.
+        """
+        steps = len(self.migrations)
+        # `effective_prev_version`, not `self.prev_version`: the latter is the SERVICES
+        # ledger, so a bench-only upgrade read "re-running v1.0.0" while the bench in the
+        # scope below was plainly moving from v0.19.0. The effective version is the lowest
+        # thing actually being migrated, which is what the arrow is about.
+        move = (
+            f"[fm.warn]re-running v{self.current_version}[/fm.warn]"
+            if effective_prev_version >= self.current_version
+            else f"[fm.warn]v{effective_prev_version}[/fm.warn] → [fm.ok]v{self.current_version}[/fm.ok]"
+        )
+        plan = Plan(
+            "migration plan",
+            f"{move} [fm.muted]· {steps} step{'s' if steps != 1 else ''} · may take a while[/fm.muted]",
+            from_version=str(effective_prev_version),
+            to_version=str(self.current_version),
+            services=self.global_services_need_migration,
+            benches=[{"bench": name, "from_version": str(version)} for name, version in bench_scope],
+        )
+
+        scope = plan.section("scope")
+        if self.global_services_need_migration:
+            scope.fact("services", "fmx configuration, shared services (mariadb, nginx-proxy)")
+
+        labelled = False
+        for bench_name, bench_version in bench_scope:
+            scope.fact(
+                "benches" if not labelled else "",
+                f"{bench_name}  [fm.muted]v{bench_version} →[/fm.muted] v{self.current_version}",
+            )
+            labelled = True
+
+        for migration in self.migrations:
+            plan.step(str(migration.version))
+
+        if running:
+            warning = plan.section("warning")
+            warning.fact("restart", f"{', '.join(running)} [fm.muted]· containers recreated[/fm.muted]")
+            warning.fact("", f"[fm.muted]to avoid it: fmx stop {running[0]}, then migrate[/fm.muted]")
+
+        plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
+        return plan
+
     def _execute(self):  # noqa: PLR0911 - each early return is a distinct terminal outcome (nothing-to-do, unknown version, dry run, abort, failure policy)
         """The migration run itself; `execute` holds the host grip around it."""
 
@@ -192,60 +244,9 @@ class MigrationExecutor:
                     continue
                 bench_scope.append((bench_name, bench_version))
 
-        def plan_data(running: list[str]) -> dict:
-            """Every field is one of the locals the card below prints -- never a second computation that could drift from it."""
-            return {
-                "kind": "plan",
-                "from_version": str(effective_prev_version),
-                "to_version": str(self.current_version),
-                "migrations": [str(migration.version) for migration in self.migrations],
-                "services": global_services_need_migration,
-                "benches": [{"bench": name, "from_version": str(version)} for name, version in bench_scope],
-                "restarts": running,
-            }
-
         if self.migrations:
-            # One card, the same grammar `fm list` and `fm info` use, rather than hand-placed
-            # blank `print("")` lines: those rendered as a bare rail glyph on an otherwise empty
-            # row, so the plan came out as a column of stray marks between paragraphs. The card
-            # owns its own spacing, so there is none to place.
             running = self._running_target_benches()
-            steps = len(self.migrations)
-            # `effective_prev_version`, not `self.prev_version`: the latter is the SERVICES
-            # ledger, so a bench-only upgrade read "re-running v1.0.0" while the bench in the
-            # scope below was plainly moving from v0.19.0. The effective version is the lowest
-            # thing actually being migrated, which is what the arrow is about.
-            move = (
-                f"[fm.warn]re-running v{self.current_version}[/fm.warn]"
-                if effective_prev_version >= self.current_version
-                else f"[fm.warn]v{effective_prev_version}[/fm.warn] → [fm.ok]v{self.current_version}[/fm.ok]"
-            )
-            card = railcard.Card(
-                "migration plan",
-                f"{move} [fm.muted]· {steps} step{'s' if steps != 1 else ''} · may take a while[/fm.muted]",
-            )
-
-            card.section("scope")
-            if global_services_need_migration:
-                card.fact("services", "fmx configuration, shared services (mariadb, nginx-proxy)")
-
-            labelled = False
-            for bench_name, bench_version in bench_scope:
-                card.fact(
-                    "benches" if not labelled else "",
-                    f"{bench_name}  [fm.muted]v{bench_version} →[/fm.muted] v{self.current_version}",
-                )
-                labelled = True
-
-            card.fact("steps", ", ".join(f"v{migration.version}" for migration in self.migrations))
-
-            if running:
-                card.section("warning")
-                card.fact("restart", f"{', '.join(running)} [fm.muted]· containers recreated[/fm.muted]")
-                card.fact("", f"[fm.muted]to avoid it: fmx stop {running[0]}, then migrate[/fm.muted]")
-
-            card.section("docs")
-            card.fact("manual", MIGRATION_DOCS_URL)
+            plan = self._build_plan(effective_prev_version, bench_scope, running)
 
             # The caller wraps this whole run in a spinner, and a spinner is a LIVE region: it
             # repaints over whatever is beneath it. Rendered inside one, the card's first rows
@@ -253,12 +254,12 @@ class MigrationExecutor:
             # redrew the prompt a second time. Both go outside the live region instead.
             with temporary_stop(self.output):
                 if self.output.wants_structured_data:
-                    # A `--json` caller gets the plan dict instead of the card, never both, so
-                    # stdout stays one document rather than a card's text sitting ahead of it.
+                    # A `--json` caller gets the plan document instead of the card, never both,
+                    # so stdout stays one document rather than a card's text sitting ahead of it.
                     if self.dry_run:
-                        self.output.print_data(plan_data(running))
+                        self.output.print_data(plan.document())
                 else:
-                    self.output.print_data(card)
+                    self.output.print_data(plan.render())
 
                 if self.dry_run:
                     # The scriptable plan viewer: the plan above IS the output, and the
@@ -294,7 +295,7 @@ class MigrationExecutor:
             # shown-plan path returned above. NOT the already-current case, which the gate at the
             # top of this method returns before discovery ever runs.
             if self.output.wants_structured_data:
-                self.output.print_data(plan_data([]))
+                self.output.print_data(self._build_plan(effective_prev_version, bench_scope, []).document())
             self.output.print("Dry run: nothing migrated", emoji_code="")
             return True
 
