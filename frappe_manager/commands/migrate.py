@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from enum import Enum
 from typing import Annotated
 
@@ -13,6 +14,7 @@ from frappe_manager.migration_manager.bench_migration_state import (
     set_bench_migration_version,
 )
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
+from frappe_manager.migration_manager.migration_guard import migration_guard
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, resolve_bench_targets
@@ -104,11 +106,29 @@ def migrate(
             help="What to do when a bench fails: prompt (ask, the default), archive (set failed benches aside and keep the rest migrated), rollback (revert every bench). A single-bench run always rolls back.",
         ),
     ] = None,
+    drain: Annotated[
+        bool,
+        typer.Option(
+            "--drain/--no-drain",
+            help="Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \\[workers].drain_timeout; --no-drain interrupts them instead.",
+            show_default=True,
+        ),
+    ] = True,
+    maintenance: Annotated[
+        bool,
+        typer.Option(
+            "--maintenance/--no-maintenance",
+            help="Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.",
+            show_default=True,
+        ),
+    ] = True,
 ):
     """
     Bring benches up to the current version. Benches only: fmx's own global services & configuration are migrated by fmx services migrate, never implicitly by this command, and this command refuses to run while they are behind.
 
     Most bench commands refuse to run against a bench that is behind, so migrate first: the exceptions are stop and delete, which must keep working on a bench you cannot migrate, and the image commands bake, switch and prune.
+
+    Every running target bench is drained first (in-flight RQ jobs waited for, same as fmx restart) and gets fmx's own maintenance page while the run is in progress; the page comes down once the bench answers again, or stays up with a notice if the run stops with the bench down. --no-drain and --no-maintenance opt out of each.
     """
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
     output = get_global_output_handler()
@@ -173,7 +193,12 @@ def migrate(
         output_handler=output_handler,
     )
 
-    with spinner(output_handler, "Starting migration..."):
+    guard = (
+        nullcontext()
+        if dry_run
+        else migration_guard(target_benches, drain=drain, maintenance=maintenance, action="bench migrate", output=output_handler)
+    )
+    with guard, spinner(output_handler, "Starting migration..."):
         migration_status = migrations.execute()
 
     if not migration_status:

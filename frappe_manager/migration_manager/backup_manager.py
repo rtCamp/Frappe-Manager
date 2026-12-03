@@ -18,6 +18,11 @@ class BackupData:
     bench_path: Path | None = None
     prefix_timestamp: bool = False
     allow_restore: bool = True
+    # Set only by park_directory(): the live path was MOVED into the backup, not copied, so
+    # restore() must move it back, not copy -- a copy would leave the parked directory behind
+    # at real_dest forever, and for a multi-GB datadir a copy is also the slow rollback this
+    # path exists to avoid.
+    restore_by_move: bool = False
     _is_restored: bool = False
 
     _used_timestamps: ClassVar[set[str]] = set()
@@ -152,9 +157,45 @@ class BackupManager:
 
         return backup_data
 
+    def park_directory(self, src: Path, dest: Path, allow_restore: bool = True):
+        """
+        Move (not copy) a directory into this backup session: for a datadir-sized tree,
+        copying it just to have a pristine original is the slow half of the upgrade, and the
+        live path is about to be upgraded in place anyway, so moving the original out of the
+        way and upgrading what is left at `src` is both the backup and the room for the
+        upgrade to run in. Restored by moving it straight back (see `restore_by_move` on
+        `BackupData`), which is what makes that rollback instant.
+        """
+        if not src.exists():
+            return None
+
+        # First write wins, same reasoning as `backup()`: a retried step must not park an
+        # already-upgraded directory over the one pristine copy this session took.
+        existing = next((b for b in self.backups if b.src == src and b.dest == dest), None)
+        if existing is not None:
+            self.logger.debug(f"Already parked this session, keeping the first: {src}")
+            return existing
+
+        backup_data = BackupData(src, dest, allow_restore=allow_restore, restore_by_move=True)
+
+        if not backup_data.real_dest.parent.exists():
+            backup_data.real_dest.parent.mkdir(parents=True, exist_ok=True)
+
+        self.logger.debug(f"Park: {backup_data.src} => {backup_data.real_dest} ")
+
+        # shutil.move renames when src/dest share a filesystem and falls back to a copy +
+        # rmtree only when they do not -- exactly the two cases this method promises.
+        shutil.move(str(backup_data.src), str(backup_data.real_dest))
+
+        self.backups.append(backup_data)
+
+        return backup_data
+
     def restore(self, backup_data, force=False):
         """
-        Restore a file from a backup.
+        Restore a backup. `backup()` takes a directory backup with copytree, so restoring it
+        must come back the same way `shutil.copy` cannot: a bare `copy` raised on every
+        directory restore until this handled both shapes.
         """
         if not backup_data.allow_restore:
             return None
@@ -179,7 +220,15 @@ class BackupManager:
                 else:
                     backup_data.src.unlink()
 
-        dest = shutil.copy(backup_data.real_dest, backup_data.src)
+        if backup_data.restore_by_move:
+            # A park moved the directory OUT; restoring moves it back IN, a rename whenever
+            # possible -- the only way a multi-GB datadir rollback is instant rather than a
+            # second multi-GB copy.
+            dest = shutil.move(str(backup_data.real_dest), str(backup_data.src))
+        elif backup_data.real_dest.is_dir():
+            dest = shutil.copytree(backup_data.real_dest, backup_data.src, dirs_exist_ok=True)
+        else:
+            dest = shutil.copy(backup_data.real_dest, backup_data.src)
 
         backup_data.is_restored = True
 

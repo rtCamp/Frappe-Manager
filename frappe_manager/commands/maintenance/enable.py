@@ -12,12 +12,9 @@ from frappe_manager.commands.maintenance._helpers import (
     _ALLOW_PATH_RE,
     _bench_domains,
     _extract_token,
-    _page_filename,
-    _resolve_page_html,
-    _vhost_conf,
     conf_state,
-    domain_secure_cookie,
     proxy_paths,
+    write_maintenance_fragments,
 )
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme, public_url
@@ -189,29 +186,22 @@ def enable(
     if rotate_token or token is None:
         token = secrets.token_hex(16)
 
-    html_host_dir.mkdir(parents=True, exist_ok=True)
-    (html_host_dir / _page_filename(benchname)).write_text(_resolve_page_html(benchname, page, message))
-    for domain in domains:
-        # The Secure flag on the bypass cookie is decided per domain (own certificate) OR
-        # host-wide (a trusted front terminates TLS): an alias served over plain http, with no
-        # front either, must not be handed a cookie the browser will only ever send back over
-        # TLS.
-        dropins.set(
-            domain,
-            "maintenance",
-            _vhost_conf(
-                benchname,
-                token,
-                html_container_dir,
-                response_code,
-                retry_after,
-                allow_ip,
-                allow_path,
-                domain_secure_cookie(services, domain_ssl[domain]),
-            ),
-        )
-
-    services.nginx_controller.reload()
+    write_maintenance_fragments(
+        benchname,
+        services,
+        dropins,
+        html_host_dir,
+        html_container_dir,
+        domains,
+        domain_ssl,
+        token,
+        response_code=response_code,
+        retry_after=retry_after,
+        allow_ip=allow_ip,
+        allow_path=allow_path,
+        message=message,
+        page=page,
+    )
 
     front, http_port, https_port = host_proxy_state()
     base = public_url(domains[0], public_scheme(bool(domain_ssl.get(domains[0])), front), http_port, https_port)

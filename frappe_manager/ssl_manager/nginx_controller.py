@@ -65,12 +65,16 @@ class NginxController:
         """
         # Named, because a bench command reloads BOTH nginxes -- the bench's own and the shared
         # proxy -- and two identical "Reloading nginx" lines read as one reload done twice.
-        which = "the global proxy" if self.service_name == "nginx-proxy" else "bench nginx"
+        # Either proxy service name: a pre-v1.0.0 install (or a v1.0.0 rollback, which restores
+        # the pre-rename compose) still calls it `global-nginx-proxy`, the exact same
+        # docker-gen-backed image under its old name, not a different service.
+        is_docker_gen_proxy = self.service_name in ("nginx-proxy", "global-nginx-proxy")
+        which = "the global proxy" if is_docker_gen_proxy else "bench nginx"
         self.output.change_head(f"Reloading {which}")
 
         if self.docker_client.compose.is_service_running(self.service_name):
             reloaded = True
-            if self.service_name == "nginx-proxy":
+            if is_docker_gen_proxy:
                 self.docker_client.compose.exec(
                     service=self.service_name,
                     command="sh -c 'kill -HUP $(pidof docker-gen)'",

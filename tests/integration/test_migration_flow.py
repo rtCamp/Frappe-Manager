@@ -23,11 +23,11 @@ class TestMigrationFlowIntegration:
             assert len(executor.migrations) == 0
             assert config.get_system_migration_version() == Version("0.19.0")  # seeded from the retired `version` key
 
-    def test_upgrade_from_0_18_0_to_0_19_0_discovers_migration(self, tmp_path):
+    def test_upgrade_from_0_19_0_to_0_20_0_discovers_migration(self, tmp_path):
         config_path = tmp_path / "fm_config.toml"
-        config_path.write_text('version = "0.18.0"')
+        config_path.write_text('version = "0.19.0"')
 
-        with patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"):
+        with patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"):
             config = FMConfigManager.import_from_toml(config_path)
             executor = MigrationExecutor(config)
 
@@ -37,7 +37,7 @@ class TestMigrationFlowIntegration:
 
     def test_upgrade_from_below_minimum_version_blocked(self, tmp_path):
         config_path = tmp_path / "fm_config.toml"
-        config_path.write_text('version = "0.17.0"')
+        config_path.write_text('version = "0.18.0"')
 
         with (
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
@@ -76,7 +76,7 @@ services:
         config_file.write_text('{"db_host": "mariadb"}')
 
         config_path = tmp_path / "fm_config.toml"
-        config_path.write_text('version = "0.18.0"')
+        config_path.write_text('version = "0.19.0"')
 
         with (
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
@@ -93,10 +93,10 @@ class TestMigrationRollback:
     def test_user_abort_triggers_rollback_install(self, tmp_path):
         """Test that when user aborts migration, executor returns False and displays rollback instructions."""
         config_path = tmp_path / "fm_config.toml"
-        config_path.write_text('version = "0.18.0"')
+        config_path.write_text('version = "0.19.0"')
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_discovery.pkgutil.iter_modules", return_value=[]),
         ):
             config = FMConfigManager.import_from_toml(config_path)
@@ -106,8 +106,8 @@ class TestMigrationRollback:
             executor = MigrationExecutor(config, migrate_global_services=True, output_handler=mock_output)
 
             mock_migration = Mock()
-            mock_migration.version = Version("0.19.0")
-            mock_migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+            mock_migration.version = Version("0.20.0")
+            mock_migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
             with patch.object(executor.discovery, "discover_migrations", return_value=[mock_migration]):
                 result = executor.execute()

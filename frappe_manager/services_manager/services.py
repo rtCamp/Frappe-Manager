@@ -38,6 +38,7 @@ from frappe_manager.site_manager.modules.realip import (
 )
 from frappe_manager.ssl_manager.nginx_controller import NginxController
 from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
+from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.docker import host_run_cp
 from frappe_manager.utils.helpers import (
     get_template_path,
@@ -244,6 +245,22 @@ class ServicesManager:
             f"Postgres does not upgrade a datadir in place, so starting it would fail with "
             f"'database files are incompatible with server'. Dump every database with the {on_disk} "
             f"image, move {marker.parent} aside, and restore into the new one."
+        )
+        raise typer.Exit(1)
+
+    def _refuse_if_datadir_parked(self) -> None:
+        """Refuse to start (or recreate) the engine while a migration rollback has the datadir
+        moved aside. Starting over the gap is exactly how an empty bind-mount path gets a fresh,
+        empty database created over it -- the migration itself clears this marker once the
+        rollback resolves, successfully or not.
+        """
+        marker = read_marker(self.path)
+        if marker is None:
+            return
+        self.output.display_error(
+            f"The {marker.engine} datadir is parked mid-rollback at {marker.parked_to}. Starting the "
+            "engine now would create an empty database over the gap. Resolve the rollback (or restore "
+            "the parked directory by hand) before starting services."
         )
         raise typer.Exit(1)
 
@@ -483,6 +500,7 @@ class ServicesManager:
             # no host lock so they can run DURING a migration -- an auto-start here would boot
             # the half-migrated stack; they report the stack as they find it instead.
             if command.split(" ")[0] not in STACK_AUTOSTART_EXEMPT_PREFIXES and command not in OBSERVE_ONLY_COMMANDS:
+                self._refuse_if_datadir_parked()
                 # A previous first install may have died at `compose up`, leaving a directory that
                 # makes creation be skipped forever. Re-validate before replaying its compose.
                 self.heal_unstarted_stack()
@@ -973,6 +991,7 @@ class ServicesManager:
         return created
 
     def create(self, backup: bool = False, clean_install: bool = True):
+        self._refuse_if_datadir_parked()
         envs = {
             "mariadb": {
                 "MYSQL_ROOT_PASSWORD_FILE": "/run/secrets/db_root_password",

@@ -37,6 +37,7 @@ from frappe_manager.services_manager.services_exceptions import (
     ServicesException,
     ServicesNotCreated,
 )
+from frappe_manager.utils.datadir_park import write_marker
 from frappe_manager.utils.helpers import get_template_path
 
 SERVICES_MODULE = "frappe_manager.services_manager.services"
@@ -416,6 +417,23 @@ def test_status_rows_for_foreign_containers_are_ignored(tmp_path):
     manager = make_manager(tmp_path, containers=containers, statuses=statuses)
     maria, info = _patch_database_manager()
     with maria, info:
+        manager.entrypoint_checks(start=True)
+
+    manager.docker_client.compose.up.assert_not_called()
+
+
+# --- entrypoint_checks: parked datadir marker ---
+
+
+def test_entrypoint_checks_refuses_to_start_while_the_datadir_is_parked(tmp_path):
+    """A migration rollback moved the datadir aside and left this marker; starting the engine
+    now is exactly how an empty bind-mount path gets a fresh database created over the gap."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    write_marker(tmp_path, engine="mariadb", parked_to=tmp_path / "backups" / "mariadb-datadir-upgraded")
+    maria, info = _patch_database_manager()
+
+    with maria, info, pytest.raises(typer.Exit):
         manager.entrypoint_checks(start=True)
 
     manager.docker_client.compose.up.assert_not_called()
@@ -860,6 +878,17 @@ class CreateHarness:
 def create_harness(tmp_path: Path, *, system: str = "Linux", configured: bool = True):
     with contextlib.ExitStack() as stack:
         yield CreateHarness(stack, tmp_path, system, configured)
+
+
+def test_create_refuses_while_the_datadir_is_parked(tmp_path):
+    manager = _create_manager(tmp_path)
+    manager.path.mkdir(parents=True, exist_ok=True)
+    write_marker(manager.path, engine="mariadb", parked_to=manager.path / "parked")
+
+    with create_harness(tmp_path), pytest.raises(typer.Exit):
+        manager.create()
+
+    assert not (manager.path / "mariadb" / "data").exists()
 
 
 def test_create_lays_out_every_directory_the_stack_mounts(tmp_path):

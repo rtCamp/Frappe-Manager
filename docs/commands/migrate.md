@@ -4,6 +4,8 @@ Bring benches up to the current version. Benches only: fmx's own global services
 
 Most bench commands refuse to run against a bench that is behind, so migrate first: the exceptions are stop and delete, which must keep working on a bench you cannot migrate, and the image commands bake, switch and prune.
 
+Every running target bench is drained first (in-flight RQ jobs waited for, same as fmx restart) and gets fmx's own maintenance page while the run is in progress; the page comes down once the bench answers again, or stays up with a notice if the run stops with the bench down. --no-drain and --no-maintenance opt out of each.
+
 **Usage**:
 
 ```console
@@ -24,6 +26,8 @@ $ fmx migrate BENCH|all [OPTIONS]
 * `--dry-run`: Print the migration plan and exit without migrating; never prompts.  [default: false]
 * `--rerun`: Re-run the migration steps on a bench that is already up to date.  [default: false]
 * `--on-failure [prompt|archive|rollback]`: What to do when a bench fails: prompt (ask, the default), archive (set failed benches aside and keep the rest migrated), rollback (revert every bench). A single-bench run always rolls back.
+* `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.  [default: true]
+* `--maintenance/--no-maintenance`: Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.  [default: true]
 
 ## Examples
 

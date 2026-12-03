@@ -213,6 +213,62 @@ def _resolve_page_html(benchname: str, page: Path | None, message: str | None) -
     return _PAGE_TEMPLATE.format(message=_DEFAULT_MESSAGE)
 
 
+def write_maintenance_fragments(
+    benchname: str,
+    services,
+    dropins: ProxyDropins,
+    html_host_dir: Path,
+    html_container_dir: str,
+    domains: list[str],
+    domain_ssl: dict[str, bool],
+    token: str,
+    *,
+    response_code: int = 503,
+    retry_after: int = 300,
+    allow_ip: list[str] = (),
+    allow_path: list[str] = (),
+    message: str | None = None,
+    page: Path | None = None,
+) -> None:
+    """The mechanical half of `maintenance enable`: write the page and every domain's fragment,
+    then reload nginx. `enable` itself keeps the CLI-only parts (confirmation, the migration
+    gate, token reuse/rotation, the printed bypass URL) around this, and the migrate guard -- which
+    runs non-interactively and must never hit the migration gate it is itself racing to clear --
+    calls this directly with its own freshly-minted token.
+    """
+    html_host_dir.mkdir(parents=True, exist_ok=True)
+    (html_host_dir / _page_filename(benchname)).write_text(_resolve_page_html(benchname, page, message))
+    for domain in domains:
+        dropins.set(
+            domain,
+            "maintenance",
+            _vhost_conf(
+                benchname,
+                token,
+                html_container_dir,
+                response_code,
+                retry_after,
+                list(allow_ip),
+                list(allow_path),
+                domain_secure_cookie(services, domain_ssl[domain]),
+            ),
+        )
+    services.nginx_controller.reload()
+
+
+def clear_maintenance_fragments(dropins: ProxyDropins, domains: list[str]) -> list[str]:
+    """The mechanical half of `maintenance disable`: drop the fragment from each of DOMAINS that
+    currently carries one, returning which ones changed. `disable` itself keeps the CLI-only
+    orphan sweep and the migration gate around this."""
+    disabled = []
+    for domain in domains:
+        if not conf_state(dropins, domain):
+            continue
+        dropins.remove(domain, "maintenance")
+        disabled.append(domain)
+    return disabled
+
+
 
 def optional_bench_site_callback(ctx: typer.Context, value: str | None):
     """`fm maintenance status` takes no bench and then lists every domain in maintenance, so a

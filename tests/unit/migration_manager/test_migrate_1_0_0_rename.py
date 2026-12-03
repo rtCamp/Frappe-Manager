@@ -12,11 +12,17 @@ The decisions defended here are the ones whose failure mode is data loss or a da
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 import tomlkit
+import typer
 from ruamel.yaml import YAML
 
+from frappe_manager.docker.docker_exceptions import DockerException
+from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     MigrationV100,
     _add_site_network_aliases,
@@ -381,6 +387,14 @@ class TestDbHostRewrite:
         assert m.output.warning.called
 
 
+def _docker_exception() -> DockerException:
+    """A real DockerException, as raised by the docker compose wrapper when the daemon fails."""
+    return DockerException(
+        ["docker", "compose", "up"],
+        SubprocessOutput(stdout=[], stderr=["Cannot connect to the Docker daemon"], combined=[], exit_code=1),
+    )
+
+
 class TestRollbackPath:
     """The undo code only ever runs during a real disaster, so it is rehearsed HERE.
     Both of these pin bugs that were found live on a failed cutover: the services compose
@@ -394,12 +408,14 @@ class TestRollbackPath:
         m._old_subnets = {"frontend-network": "10.0.1.0/24", "backend-network": None}
         m.backup_manager = MagicMock()
         m.services_manager = MagicMock()
+        m.benches_manager = MagicMock()
+        m.benches_manager.get_all_benches.return_value = {}
         compose_path = tmp_path / "docker-compose.yml"
         compose_path.write_text(compose_text)
         m.services_manager.compose_file_manager.compose_path = compose_path
         return m, compose_path
 
-    def test_the_services_compose_is_restored_explicitly_before_the_stack_comes_up(self, tmp_path):
+    def test_the_services_compose_is_restored_explicitly_after_the_renamed_stack_is_torn_down(self, tmp_path):
         m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
         backup = MagicMock()
         backup.src = compose_path
@@ -411,9 +427,121 @@ class TestRollbackPath:
             m._undo_service_rename_services()
 
         m.backup_manager.restore.assert_called_once_with(backup, force=True)
-        # order: renamed stack down, THEN restore, THEN the restored stack up
+        # order: renamed stack down, THEN restore. Starting the stack back up is deliberately
+        # NOT this function's job any more -- `undo_services_migrate` only does that last, via
+        # `_start_restored_global_stack`, after the engine datadir rollback has had its turn.
         m.services_manager.compose.down.assert_called_once()
-        m.services_manager.compose.up.assert_called_once()
+        m.services_manager.compose.up.assert_not_called()
+
+    def test_a_stuck_bench_down_ahead_of_the_network_rollback_warns_the_operator(self, tmp_path, monkeypatch):
+        """A bench that will not come down keeps its containers on the RENAMED network -- the
+        exact state that strands the restored proxy on the other side of it. Logging it to a
+        file nobody is tailing and reporting "Rollback complete." anyway is the bug; this pins
+        that the operator sees it on screen instead."""
+        m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
+        m.backup_manager.backups = []
+        bench_compose = tmp_path / "benches" / "shop.localhost" / "docker-compose.yml"
+        m.benches_manager.get_all_benches.return_value = {"shop.localhost": bench_compose}
+
+        class _StuckBench:
+            def __init__(self, name, path, output=None):
+                self.name = name
+                self.path = path
+                self.running = True
+                self.compose = MagicMock()
+                self.compose.down.side_effect = _docker_exception()
+
+        monkeypatch.setattr(migrate_mod, "MigrationBench", _StuckBench)
+
+        with patch(
+            "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+        ):
+            m._undo_service_rename_services()
+
+        warnings = " ".join(str(c.args[0]) for c in m.output.warning.call_args_list if c.args)
+        assert "shop.localhost" in warnings
+        # A stuck bench is not a reason to also leave the services compose untorn-down.
+        m.services_manager.compose.down.assert_called_once()
+
+    def test_a_stuck_renamed_stack_down_warns_the_operator(self, tmp_path):
+        """Same shape one level up: the renamed services stack itself refusing to go down is
+        the most direct way to end up with the 1.0.0 proxy still holding :80 while every
+        restored bench lands on the old network -- a silent `logger.exception` is invisible to
+        the operator reading "Rollback complete." on their screen."""
+        m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
+        m.backup_manager.backups = []
+        m.services_manager.compose.down.side_effect = _docker_exception()
+
+        with patch(
+            "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+        ):
+            m._undo_service_rename_services()
+
+        warnings = " ".join(str(c.args[0]) for c in m.output.warning.call_args_list if c.args)
+        assert "renamed global stack" in warnings
+
+    def test_the_restored_stack_is_started_last_and_benches_follow(self, tmp_path, monkeypatch):
+        """`_start_restored_global_stack` -- not `_undo_service_rename_services` -- is what
+        brings the stack and the benches back, and it does so in that order, with the proxy
+        reload last: it has to see whatever addresses the bench restart just produced."""
+        m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
+        m.backup_manager.backups = []
+        benches_dir = tmp_path / "benches"
+        bench_path = benches_dir / "shop.localhost"
+        bench_path.mkdir(parents=True)
+        (bench_path / "docker-compose.yml").write_text("services: {}\n")
+        monkeypatch.setattr(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir)
+        m._was_running = {"shop.localhost"}
+        m._start_bench = MagicMock()
+        m._reload_proxy = MagicMock()
+        order = []
+        m.services_manager.compose.up.side_effect = lambda **_: order.append("stack-up")
+        m._start_bench.side_effect = lambda *_: order.append("bench-start")
+        m._reload_proxy.side_effect = lambda: order.append("proxy-reload")
+
+        m._start_restored_global_stack()
+
+        m.services_manager.compose.up.assert_called_once_with(
+            services=[], detach=True, pull="missing", stream=False
+        )
+        m._start_bench.assert_called_once()
+        m._reload_proxy.assert_called_once()
+        assert order == ["stack-up", "bench-start", "proxy-reload"]
+
+    def test_a_failed_proxy_reload_warns_but_does_not_fail_the_rollback(self, tmp_path):
+        """The stack and the bench are already confirmed up by this point; a reload hiccup is
+        worth flagging, not a reason to report the whole rollback as failed."""
+        m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
+        m.backup_manager.backups = []
+        m._was_running = set()
+        m._reload_proxy = MagicMock(side_effect=_docker_exception())
+
+        m._start_restored_global_stack()
+
+        m.output.warning.assert_called_once()
+        m.output.display_error.assert_not_called()
+
+    def test_a_failed_restart_stops_the_rollback_instead_of_warning(self, tmp_path, monkeypatch):
+        """A rollback that cannot bring the stack back up has not delivered a serving host,
+        so this must be fatal (exit 1) rather than a warning the operator can miss, and must
+        not go on to attempt benches against a stack that is known to be down."""
+        m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
+        m.backup_manager.backups = []
+        benches_dir = tmp_path / "benches"
+        bench_path = benches_dir / "shop.localhost"
+        bench_path.mkdir(parents=True)
+        (bench_path / "docker-compose.yml").write_text("services: {}\n")
+        monkeypatch.setattr(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir)
+        m._was_running = {"shop.localhost"}
+        m._start_bench = MagicMock()
+        m.services_manager.compose.up.side_effect = _docker_exception()
+
+        with pytest.raises(typer.Exit):
+            m._start_restored_global_stack()
+
+        m.output.display_error.assert_called_once()
+        m.output.warning.assert_not_called()
+        m._start_bench.assert_not_called()
 
     def test_a_legacy_externally_declared_network_is_recreated_with_the_captured_subnet(self, tmp_path):
         legacy = (
@@ -448,6 +576,43 @@ class TestRollbackPath:
             m._undo_service_rename_services()
 
         assert not any(c.args[0][:3] == ["docker", "network", "create"] for c in run_cmd.call_args_list)
+
+
+class TestBenchRestartReloadsTheProxyBeforeWaiting:
+    """The explicit docker-gen kick used to run exactly once, at the very tail of
+    `_start_restored_global_stack`, AFTER every bench had already spent its own 90-second
+    `_wait_bench_answers` budget against a proxy nobody had told to re-render -- the deadline
+    the e2e rollback drill reported as missed was spent entirely before the one reload that
+    could have fixed it. Moving the kick INTO `_start_bench`, ahead of the wait, is what lets
+    the wait observe a route that actually exists."""
+
+    def _bench(self, tmp_path, name="shop.localhost"):
+        (tmp_path / "docker-compose.yml").write_text("services: {}\n")
+        return SimpleNamespace(name=name, path=tmp_path)
+
+    def test_the_proxy_is_reloaded_before_the_bench_is_asked_to_answer(self, tmp_path, monkeypatch):
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        order = []
+        m._reload_proxy = MagicMock(side_effect=lambda: order.append("proxy-reload"))
+        m._wait_bench_answers = MagicMock(side_effect=lambda *_: order.append("wait-answers"))
+
+        m._start_bench(self._bench(tmp_path))
+
+        assert order == ["proxy-reload", "wait-answers"]
+
+    def test_a_failed_reload_still_lets_the_wait_run(self, tmp_path, monkeypatch):
+        """A reload hiccup is worth a warning, not a reason to skip finding out whether the
+        bench answers anyway."""
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        m._reload_proxy = MagicMock(side_effect=_docker_exception())
+        m._wait_bench_answers = MagicMock()
+
+        m._start_bench(self._bench(tmp_path))
+
+        m._wait_bench_answers.assert_called_once()
+        m.output.warning.assert_called_once()
 
 
 def _write_bench_config(bench, text: str):

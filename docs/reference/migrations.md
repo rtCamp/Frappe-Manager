@@ -75,11 +75,11 @@ version = "1.0.0"
 
 ### Minimum supported version {#minimum-supported-version}
 
-Migrations only reach back to **v0.18.0**. From anything older, FM refuses and prints the required path:
+Migrations only reach back to **v0.19.0**. From anything older, FM refuses and prints the required path:
 
 ```
-Cannot migrate from v0.17.0. Minimum supported version is v0.18.0.
-Migration path: v0.17.0 → v0.18.0 → v1.0.0
+Cannot migrate from v0.18.0. Minimum supported version is v0.19.0.
+Migration path: v0.18.0 → v0.19.0 → v1.0.0
 ```
 
 ---
@@ -144,7 +144,7 @@ fmx migrate all --skip-config-backup   # the reverse
 fmx migrate all --skip-backup          # skip both kinds
 ```
 
-`fmx services migrate` takes the same three flags. There, `--skip-db-backup` covers whole-engine dumps like v1.0.0's pre-upgrade dump, where the dump is the only route back from a one-way engine upgrade: reach for it only when taking the dump is genuinely impossible, and prefer it over `--skip-backup`, which also throws away the near-free config backups the rollback restores.
+`fmx services migrate` takes the same three flags. There, `--skip-db-backup` covers both the pre-upgrade datadir copy/archive and the whole-engine dump v1.0.0 takes before an engine upgrade, where one or the other is the only route back from a one-way move: reach for it only when taking either is genuinely impossible, and prefer it over `--skip-backup`, which also throws away the near-free config backups the rollback restores.
 
 !!! danger "No backups means no rollback"
     Rollback restores files from the backup directory. Without it, a failed migration leaves the bench where it stopped. Use these only when you have external backups, when backup creation itself is what is failing (disk space, permissions), or on disposable benches.

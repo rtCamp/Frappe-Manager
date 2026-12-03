@@ -175,7 +175,7 @@ class TestExecutorHostGrip:
         from frappe_manager.migration_manager.migration_executor import MigrationExecutor
         from frappe_manager.migration_manager.version import Version
 
-        mock_fm_config.version = Version("0.18.0")
+        mock_fm_config.version = Version("0.19.0")
         with (
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),

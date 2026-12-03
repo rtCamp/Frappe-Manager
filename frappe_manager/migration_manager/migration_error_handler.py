@@ -257,6 +257,18 @@ class MigrationErrorHandler:
         orchestrator.undo_stack = self.executor.undo_stack
         orchestrator.rollback_migrations()
 
+        # `rollback_version` is a FLOOR that picks which migrations rollback_migrations() just
+        # undid (version > floor) -- it is not necessarily the version of anything still
+        # standing. Two migrations can share one ledger version: a dev build testing its own
+        # release sorts `current_version` BELOW the release `migration.version` it targets, so
+        # one migration completing floats the floor up to `current_version`, and a LATER
+        # migration failing at that same nominal version then gets undone too, leaving nothing
+        # at the floor to keep. The true post-rollback ledger is the highest version among
+        # migrations rollback_migrations() did NOT undo (version <= the floor) -- `prev_version`
+        # if none did, which is also what a first-migration failure already left here.
+        kept_versions = [m.version for m in self.executor.undo_stack if m.version <= self.executor.rollback_version]
+        self.executor.rollback_version = max(kept_versions, default=self.executor.prev_version)
+
         # Rewind the SAME key the gates read, and only when this run actually touched the
         # services tier: a bench-only `fm migrate` failure must leave the host ledger alone.
         if self.executor.global_services_need_migration:

@@ -18,8 +18,8 @@ import pytest
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
 from frappe_manager.migration_manager.version import Version
 
-CURRENT = "0.19.0"
-RELEASE_DEV_FLOOR = Version("0.19.0.dev0")
+CURRENT = "0.20.0"
+RELEASE_DEV_FLOOR = Version("0.20.0.dev0")
 
 
 def _run_execute(mock_fm_config, *, rerun: bool, current: str = CURRENT):
@@ -54,9 +54,9 @@ class TestRerunDiscoveryFloor:
         assert result is True
         discover.assert_called_once()
         from_version, to_version = discover.call_args.args[0], discover.call_args.args[1]
-        # Narrowed to this release only: 0.19.0's migration is included, 0.18.0's is not.
+        # Narrowed to this release only: 0.20.0's migration is included, 0.19.0's is not.
         assert from_version == RELEASE_DEV_FLOOR
-        assert from_version > Version("0.18.0")
+        assert from_version > Version("0.19.0")
         assert to_version == Version(CURRENT)
 
     def test_without_rerun_an_up_to_date_version_is_passed_through_unwidened(self, mock_fm_config):

@@ -31,7 +31,7 @@ import tomlkit
 from frappe_manager.docker import DockerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
-from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
+from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _major_minor
 from frappe_manager.site_manager.bench_config import BenchConfig
 from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.utils.helpers import get_template_path, upstream_images
@@ -1295,16 +1295,33 @@ def test_the_rollback_is_harmless_when_the_plugin_is_already_gone(step, tmp_path
 # ------------------------------- the engine upgrade itself (wiring + order)
 
 
-def _engine_step(step, tmp_path, monkeypatch, *, image="mariadb:10.6", exists=True, has_engine=True):
+def _engine_step(
+    step,
+    tmp_path,
+    monkeypatch,
+    *,
+    image="mariadb:10.6",
+    exists=True,
+    has_engine=True,
+    datadir_stamp: str | None = None,
+):
     """`rewrite_global_db_service` is tested on its own; this covers the STEP that wires it to the
-    file and to the container lifecycle, which no test reached."""
+    file and to the container lifecycle. `datadir_stamp`, when given, makes the engine's volume a
+    real bind mount under `tmp_path` carrying that `mysql_upgrade_info` content."""
     events: list[str] = []
 
     cfm = MagicMock()
     cfm.exists.return_value = exists
+    cfm.compose_path = tmp_path / "docker-compose.yml"
     services = {"global-db": {"image": image}} if has_engine else {}
     cfm.yml = {"services": services}
     cfm.write_to_file.side_effect = lambda *a, **k: events.append("write")
+
+    if has_engine and datadir_stamp is not None:
+        services["global-db"]["volumes"] = ["./mariadb/data:/var/lib/mysql"]
+        datadir = tmp_path / "mariadb" / "data"
+        datadir.mkdir(parents=True)
+        (datadir / "mysql_upgrade_info").write_text(datadir_stamp)
 
     step.services_manager = MagicMock()
     step.services_manager.compose_file_manager = cfm
@@ -1312,7 +1329,14 @@ def _engine_step(step, tmp_path, monkeypatch, *, image="mariadb:10.6", exists=Tr
     step.services_manager.compose.up.side_effect = lambda **k: events.append("up")
     step.logger = MagicMock()
 
-    monkeypatch.setattr(migrate_mod, "MariaDBManager", MagicMock())
+    step.backup_manager = MagicMock()
+    step.backup_manager.migration_timestamp = "20260101010101"
+    step.backup_manager.backup_dir = tmp_path / "backups"
+
+    maria_cls = MagicMock()
+    maria_cls.return_value.get_all_databases.return_value = []
+    maria_cls.return_value.db_run_query.return_value = MagicMock(stdout=[])
+    monkeypatch.setattr(migrate_mod, "MariaDBManager", maria_cls)
     monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
     monkeypatch.setattr(migrate_mod, "spinner", lambda *a, **k: contextlib.nullcontext())
 
@@ -1366,8 +1390,13 @@ def test_the_container_is_recreated_rather_than_restarted(step, tmp_path, monkey
 
 def test_a_bench_already_on_the_target_engine_is_left_completely_alone(step, tmp_path, monkeypatch):
     """`0.21.0.dev0` sorts below `1.0.0`, so this re-runs on every dev-build host. A second pass
-    that dumped and bounced the shared database would be an outage per migration."""
-    events, cfm = _engine_step(step, tmp_path, monkeypatch, image=upstream_images()["mariadb"])
+    that dumped and bounced the shared database would be an outage per migration. The datadir's
+    own stamp has to agree the image is already on, not just the compose field (B131)."""
+    target_image = upstream_images()["mariadb"]
+    major, minor = _major_minor(target_image.split("@", 1)[0])
+    events, cfm = _engine_step(
+        step, tmp_path, monkeypatch, image=target_image, datadir_stamp=f"{major}.{minor}.9-MariaDB\n"
+    )
 
     step._upgrade_global_db_engine()
 

@@ -35,18 +35,18 @@ class TestMigrationExecutorVersionEnforcement:
 
     def test_rerun_triggers_migration_when_versions_equal(self, mock_fm_config):
         """--rerun forces migration discovery even when prev_version == current_version."""
-        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.20.0")
         mock_fm_config.export_to_toml = Mock(return_value=True)
 
         mock_migration = Mock()
-        mock_migration.version = Version("0.19.0")
+        mock_migration.version = Version("0.20.0")
         mock_migration.up = Mock()
         mock_migration.down = Mock()
         mock_migration.set_migration_executor = Mock()
-        mock_migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        mock_migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
         ):
             mock_output = Mock()
@@ -94,7 +94,7 @@ class TestMigrationExecutorVersionEnforcement:
             assert executor.rerun is False
 
     def test_blocks_migration_below_minimum_version(self, mock_fm_config):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.17.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
 
         with (
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
@@ -108,14 +108,14 @@ class TestMigrationExecutorVersionEnforcement:
             assert mock_output.display_error.call_count >= 3
 
             error_calls = [call[0][0] for call in mock_output.display_error.call_args_list]
-            assert any("Cannot migrate from v0.17.0" in str(call) for call in error_calls)
-            assert any("v0.18.0" in str(call) for call in error_calls)
+            assert any("Cannot migrate from v0.18.0" in str(call) for call in error_calls)
+            assert any("v0.19.0" in str(call) for call in error_calls)
 
     def test_allows_migration_from_minimum_version(self, mock_fm_config):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.migration_manager.migration_discovery.pkgutil.iter_modules", return_value=[]),
         ):
@@ -125,21 +125,21 @@ class TestMigrationExecutorVersionEnforcement:
 
             assert result is True
 
-    def test_minimum_supported_version_is_0_18_0(self):
-        assert Version("0.18.0") == MINIMUM_SUPPORTED_VERSION
+    def test_minimum_supported_version_is_0_19_0(self):
+        assert Version("0.19.0") == MINIMUM_SUPPORTED_VERSION
 
     def test_migration_executor_sets_correct_versions(self, mock_fm_config):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
         ):
             executor = MigrationExecutor(mock_fm_config)
 
-            assert executor.prev_version == Version("0.18.0")
-            assert executor.current_version == Version("0.19.0")
-            assert executor.rollback_version == Version("0.18.0")
+            assert executor.prev_version == Version("0.19.0")
+            assert executor.current_version == Version("0.20.0")
+            assert executor.rollback_version == Version("0.19.0")
 
 
 class TestMigrationExecutorMigrationDiscovery:
@@ -233,18 +233,18 @@ class TestMigrationExecutorUserPrompt:
         ``ServicesManager`` (imported inside MigrationOrchestrator._ensure_global_services_running)
         is replaced by a stub reporting an already-running installation.
         """
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         mock_migration = Mock()
-        mock_migration.version = Version("0.19.0")
+        mock_migration.version = Version("0.20.0")
         mock_migration.up = Mock()
-        mock_migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        mock_migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
         mock_output.prompt_ask = Mock(return_value=answer)
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.services_manager.services.ServicesManager") as mock_services_cls,
         ):
@@ -308,19 +308,19 @@ class TestMigrationExecutorUserPrompt:
         "Rollback complete." was printed with every backup unrestored and the
         half-migrated state left in place (found live by the v1.0.0 rename cutover,
         whose unrolled-back failure leaves every bench on the host dark)."""
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         failing = Mock()
-        failing.version = Version("0.19.0")
+        failing.version = Version("0.20.0")
         failing.up = Mock(side_effect=RuntimeError("boom"))
-        failing.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        failing.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
         mock_output.prompt_ask = Mock(return_value="yes")
 
         with (
             patch(
-                "frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"
+                "frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"
             ),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.services_manager.services.ServicesManager") as mock_services_cls,
@@ -347,19 +347,19 @@ class TestMigrationExecutorUserPrompt:
         pressed, of course, at exactly the moment a cutover looks hung. It now routes
         through the same --on-failure machinery and then re-raises, so the process still
         dies as interrupted."""
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         interrupted = Mock()
-        interrupted.version = Version("0.19.0")
+        interrupted.version = Version("0.20.0")
         interrupted.up = Mock(side_effect=KeyboardInterrupt)
-        interrupted.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        interrupted.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
         mock_output.prompt_ask = Mock(return_value="yes")
 
         with (
             patch(
-                "frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"
+                "frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"
             ),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.services_manager.services.ServicesManager") as mock_services_cls,
@@ -382,13 +382,13 @@ class TestMigrationExecutorUserPrompt:
         interrupted.down.assert_called_once_with()
 
     def test_aborts_and_reverts_when_user_says_no(self, mock_fm_config):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         mock_migration = Mock()
-        mock_migration.version = Version("0.19.0")
+        mock_migration.version = Version("0.20.0")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
         ):
             mock_output = Mock()
@@ -439,18 +439,18 @@ class TestExecutorIsTheSoleLedgerStamper:
 
     @staticmethod
     def _run(mock_fm_config, *, migrate_global_services, up=None):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         migration = Mock()
-        migration.version = Version("0.19.0")
+        migration.version = Version("0.20.0")
         migration.up = up or Mock()
-        migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
         mock_output.prompt_ask = Mock(return_value="yes")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.services_manager.services.ServicesManager") as mock_services_cls,
         ):
@@ -479,7 +479,7 @@ class TestExecutorIsTheSoleLedgerStamper:
         result = self._run(mock_fm_config, migrate_global_services=True)
 
         assert result is True
-        mock_fm_config.set_system_migration_version.assert_called_once_with(Version("0.19.0"))
+        mock_fm_config.set_system_migration_version.assert_called_once_with(Version("0.20.0"))
 
     @pytest.mark.timeout(15)
     def test_a_failed_services_run_rewinds_the_ledger_it_reads(self, mock_fm_config):
@@ -488,7 +488,7 @@ class TestExecutorIsTheSoleLedgerStamper:
         result = self._run(mock_fm_config, migrate_global_services=True, up=Mock(side_effect=RuntimeError("boom")))
 
         assert result is False
-        mock_fm_config.set_system_migration_version.assert_called_once_with(Version("0.18.0"))
+        mock_fm_config.set_system_migration_version.assert_called_once_with(Version("0.19.0"))
 
     @pytest.mark.timeout(15)
     def test_a_bench_only_run_never_touches_the_host_ledger(self, mock_fm_config):
@@ -526,18 +526,18 @@ class TestMigrationNeverPrunesOnlyHints:
     def _run(mock_fm_config, *, up=None):
         """A services-tier run like TestExecutorIsTheSoleLedgerStamper._run, but returning
         the output handler so the hint text itself can be asserted."""
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         migration = Mock()
-        migration.version = Version("0.19.0")
+        migration.version = Version("0.20.0")
         migration.up = up or Mock()
-        migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
         mock_output.prompt_ask = Mock(return_value="yes")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.services_manager.services.ServicesManager") as mock_services_cls,
         ):
@@ -604,16 +604,16 @@ class TestDryRun:
         """--dry-run is the scriptable plan viewer: the preamble prints, then a clean exit --
         no prompt (the -n path without --yes is a refusal by design), no orchestration, no
         ledger stamp."""
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
 
         migration = Mock()
-        migration.version = Version("0.19.0")
-        migration.get_rollback_version = Mock(return_value=Version("0.19.0"))
+        migration.version = Version("0.20.0")
+        migration.get_rollback_version = Mock(return_value=Version("0.20.0"))
 
         mock_output = Mock()
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
         ):
             executor = MigrationExecutor(

@@ -108,15 +108,28 @@ import os
 import platform
 import re
 import shutil
+import subprocess
+import tarfile
+import time
+import zlib
 from collections.abc import MutableMapping, MutableSequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import tomlkit
+import typer
 from ruamel.yaml import YAML
 
-from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_FM_CONFIG_PATH, CLI_SERVICES_DIRECTORY, MARIADB_IMAGE
+from frappe_manager import (
+    CLI_BENCHES_DIRECTORY,
+    CLI_DEFAULT_DELIMETER,
+    CLI_FM_CONFIG_PATH,
+    CLI_SERVICES_DIRECTORY,
+    MARIADB_IMAGE,
+)
 from frappe_manager.docker import DockerClient, DockerException
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
@@ -124,6 +137,7 @@ from frappe_manager.migration_manager.migration_helpers import MigrationBench
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.context_managers import spinner
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
+from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.site_manager.bench_config import (
     REMOVED_CONFIG_KEYS,
     REMOVED_CONFIG_TABLES,
@@ -132,8 +146,10 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from frappe_manager.utils import toml_document
+from frappe_manager.utils.datadir_park import clear_marker, write_marker
 from frappe_manager.utils.docker import run_command_with_exit_code
-from frappe_manager.utils.helpers import get_template_path, upstream_images
+from frappe_manager.utils.helpers import get_container_name_prefix, get_template_path, upstream_images
+from frappe_manager.utils.prune import dir_size, format_size
 from frappe_manager.utils.site import host_bench_dir
 
 
@@ -160,6 +176,41 @@ STALE_ENGINE_FLAG = "--skip-innodb-read-only-compressed"
 # there and copied out with `compose cp`, which needs no extra bind mount and
 # leaves nothing behind once the container is recreated.
 CONTAINER_TMP = Path("/tmp")  # noqa: S108
+
+# Below this much free space, writing a pre-upgrade copy or archive risks spending a struggling
+# host's last bytes on backup machinery that is itself optional (`--skip-db-backup` exists for
+# exactly this). Checked both choosing a tier and while a copy/archive is being written.
+DISK_SAFETY_FLOOR_BYTES = 512 * 1024 * 1024
+
+# How much of the datadir gzip samples to estimate an archive's size, rather than assume a
+# ratio: InnoDB pages and bookkeeping files compress very differently, and which dominates is a
+# property of the actual data, not something safe to guess.
+ARCHIVE_SAMPLE_BYTES = 64 * 1024 * 1024
+
+# information_schema.tables rows for these are expected to differ across a major-version
+# upgrade even when every bench database is untouched, so the rollback's pre/post comparison
+# (database list, tables, row counts) excludes them rather than failing on engine-internal drift.
+ENGINE_SYSTEM_SCHEMAS = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
+
+
+def _major_minor(text: str) -> tuple[int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)", text)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+@dataclass
+class _EngineUpgradeRollbackState:
+    """What `_upgrade_global_db_engine` captured before touching the live engine, read back by
+    the rollback ladder. `datadir_backup`/`dump_path` are None exactly when `--skip-db-backup`
+    was in effect, the one case the ladder has nothing to restore from.
+    """
+
+    datadir: Path | None
+    datadir_backup: dict | None
+    pre_upgrade_record: dict | None
+    dump_path: Path | None
+    old_image: str
+
 
 # The label a certificate that names no `dns_provider` resolves to, at bench scope then global.
 # Credentials relocated by this migration land there, which is where they were already being read
@@ -456,6 +507,14 @@ class MigrationV100(MigrationBase):
         self._old_subnets: dict[str, str | None] = {}
         # The proxy's address before the rename; every bench's `extra_hosts` already names it.
         self._old_proxy_ip: str | None = None
+        # Guards _backup_global_db_before_upgrade() against running twice: migrate_services calls
+        # it first, _upgrade_global_db_engine calls it again on a direct invocation (tests, or a
+        # retry), and only the first call should touch the filesystem.
+        self._pre_upgrade_backup_done = False
+        self._pre_upgrade_datadir_backup: dict | None = None
+        # Set only once the engine step actually stops the live container; None means the
+        # rollback has nothing of this migration's to undo at the datadir level.
+        self._engine_rollback_state: _EngineUpgradeRollbackState | None = None
 
     def migrate_bench(self, bench: MigrationBench):
         self._admin_tools_and_config_bench(bench)
@@ -463,6 +522,12 @@ class MigrationV100(MigrationBase):
         self._cap_container_logs(bench.path)
 
     def migrate_services(self):
+        # FIRST, ahead of everything else below (an insertion, not a reshuffle -- every step
+        # after this one is order-load-bearing already): on a mac, the rename step's own volume
+        # copy (_copy_data_volume, inside _service_rename_services) runs AFTER the engine
+        # upgrade and so no longer holds pre-upgrade data by the time it copies. This is the one
+        # copy that still does (B129/B132).
+        self._backup_global_db_before_upgrade()
         self._admin_tools_and_config_services()
         # Before the rename: that step ends in a `compose up`, which is what puts a changed
         # environment into the running proxy. Docker reads env once, at container creation, so a
@@ -943,9 +1008,25 @@ class MigrationV100(MigrationBase):
         self.output.effect("Added the postgres service to the global services (switched off)")
 
     def undo_services_migrate(self):
-        # The rename ran last, so its rollback must undo first.
+        # The rename ran last, so its FILE-level rollback must undo first -- but starting
+        # anything has to wait: `_undo_service_rename_services` only restores the compose file
+        # and networks now, `_undo_admin_tools_and_config_services` runs the engine datadir
+        # rollback (if this run's engine step touched it) on top of that, and only once the
+        # datadir is back in a shape the old engine can read does `_start_restored_global_stack`
+        # try to bring anything up. Starting first and rolling the datadir back after -- what
+        # this used to do -- means the old engine's very first start is against the still-
+        # upgraded files, which it refuses, and nothing ever retries the start once the datadir
+        # rollback finishes.
+        # A rollback restarts benches against the RESTORED (pre-upgrade) composes, which name
+        # the old images, not the ones this run just re-tagged -- so the re-tag flag from the
+        # forward pass must not survive into it. Left True, `_start_bench` below would pull
+        # v1.0.0 images for a bench about to run its v0.20.0 compose: wasted bandwidth on every
+        # rollback, pinned here rather than at the flag's own forward-pass site because THIS is
+        # the boundary between what the forward run touched and what the undo is allowed to see.
+        self._images_retagged = False
         self._undo_service_rename_services()
         self._undo_admin_tools_and_config_services()
+        self._start_restored_global_stack()
 
     def undo_bench_migrate(self, bench: MigrationBench):
         compose_path = bench.path / "docker-compose.admin-tools.yml"
@@ -975,6 +1056,7 @@ class MigrationV100(MigrationBase):
         self._migrate_upload_limit_layout(bench)
         self._refresh_nginx_default_conf(bench)
         self._add_nginx_depends_on(bench)
+        self._add_fm_sockets_volume(bench)
         self._move_admin_tools_credentials(bench)
         # Ahead of the key drop: this one renames keys the drop list may later be told to remove.
         self._rewrite_ssl_table(bench)
@@ -1073,6 +1155,60 @@ class MigrationV100(MigrationBase):
         with compose_path.open("w") as f:
             yaml.dump(compose_data, f)
         self.output.info(f"Ordered nginx after {', '.join(wanted)} for {bench.name}")
+
+    def _add_fm_sockets_volume(self, bench: MigrationBench):
+        """A bench created before 0.19.0.dev0 never gained the shared `/fm-sockets` volume, so
+        the workers compose's `external: true` reference to it (docker-compose.workers.tmpl)
+        fails with "could not be found" and no container shares its socket directory with another.
+
+        The workers file is left alone: `BenchWorkers.generate_compose` re-renders it whole, with
+        the same prefix, on every worker sync.
+        """
+        compose_path = bench.path / "docker-compose.yml"
+        if not compose_path.exists():
+            return
+
+        yaml = YAML()
+        yaml.preserve_quotes = True
+        compose_data = yaml.load(compose_path.read_text())
+        services = (compose_data or {}).get("services") or {}
+        if not services:
+            return
+
+        volume_name = f"{get_container_name_prefix(bench.name)}{CLI_DEFAULT_DELIMETER}fm-sockets"
+        volumes = compose_data.get("volumes")
+        if volumes is None:
+            volumes = {}
+            compose_data["volumes"] = volumes
+        existing = volumes.get("fm-sockets")
+        has_volume = isinstance(existing, dict) and existing.get("name") == volume_name
+
+        missing_mounts = [
+            name
+            for name in ("frappe", "socketio", "schedule")
+            if name in services and "fm-sockets:/fm-sockets" not in (services[name].get("volumes") or [])
+        ]
+
+        if has_volume and not missing_mounts:
+            return
+
+        self.backup_manager.backup(compose_path, bench_name=bench.name)
+
+        if existing is None:
+            entry = {"name": volume_name}
+            if hasattr(volumes, "insert"):
+                volumes.insert(0, "fm-sockets", entry)
+            else:
+                volumes["fm-sockets"] = entry
+        else:
+            existing["name"] = volume_name
+
+        for name in missing_mounts:
+            services[name].setdefault("volumes", []).insert(0, "fm-sockets:/fm-sockets")
+
+        with compose_path.open("w") as f:
+            yaml.dump(compose_data, f)
+        self.output.info(f"Added the shared socket volume to {bench.name}'s compose")
 
     def _heal_adminer_mount(self, bench: MigrationBench, compose_path: Path) -> None:
         """Place the login plugin, and recreate the container if that just recreated its directory.
@@ -1990,15 +2126,6 @@ class MigrationV100(MigrationBase):
             domain = certificate.get("domain") or bench.name
             cert_changes: list[str] = []
 
-            if "preferred_challenge" in certificate:
-                challenge = certificate["preferred_challenge"]
-                del certificate["preferred_challenge"]
-                # An existing challenge_type wins: it is the newer spelling, so it is the one a
-                # later fm wrote, and preferred_challenge is whatever it superseded.
-                if "challenge_type" not in certificate:
-                    certificate["challenge_type"] = challenge
-                cert_changes.append("preferred_challenge -> challenge_type")
-
             # Before the sweep below, which drops the email that belongs with these credentials.
             api_token = certificate.get("api_token")
             api_key = certificate.get("api_key")
@@ -2161,33 +2288,298 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info("Renamed \\[migration_state] to \\[schema] in the global fmx config")
 
+    def _global_db_engine(self) -> dict | None:
+        compose_file_manager = self.services_manager.compose_file_manager
+        if not compose_file_manager.exists():
+            return None
+        services = compose_file_manager.yml.get("services") or {}
+        engine = services.get("global-db")
+        if not engine or "image" not in engine:
+            return None
+        return engine
+
+    @staticmethod
+    def _mariadb_volume_source(engine: dict) -> str | None:
+        for volume in engine.get("volumes") or []:
+            if isinstance(volume, str) and volume.endswith(":/var/lib/mysql"):
+                return volume.split(":", 1)[0]
+        return None
+
+    def _global_db_datadir(self, engine: dict) -> Path | None:
+        """Host path of global-db's datadir, when it is a bind mount. None for a named volume
+        (macOS, or a legacy Linux install predating the bind mount) -- there is no host path to
+        gate, copy or stamp-check, and the whole-engine SQL dump is that shape's only backup.
+        """
+        source = self._mariadb_volume_source(engine)
+        if not source or not source.startswith((".", "/")):
+            return None
+        compose_dir = self.services_manager.compose_file_manager.compose_path.parent
+        return (compose_dir / source).resolve()
+
+    def _datadir_version_stamp(self, engine: dict) -> tuple[int, int] | None:
+        """Major/minor `mysql_upgrade_info` records in the datadir itself, never the compose
+        image: a halted half-migration can rewrite the compose image before the engine ever
+        boots on it, which is what let the image lie "already upgraded" (B131). Missing or
+        unreadable counts as NOT upgraded, so the backup below is taken rather than skipped.
+        """
+        datadir = self._global_db_datadir(engine)
+        if datadir is not None:
+            try:
+                text = (datadir / "mysql_upgrade_info").read_text()
+            except OSError:
+                return None
+            return _major_minor(text)
+        return self._named_volume_version_stamp(engine)
+
+    @staticmethod
+    def _named_volume_version_stamp(engine: dict) -> tuple[int, int] | None:
+        volume = MigrationV100._mariadb_volume_source(engine)
+        if volume is None:
+            return None
+        try:
+            output = run_command_with_exit_code(
+                ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine", "cat", "/data/mysql_upgrade_info"],
+                stream=False,
+            )
+        except Exception:
+            return None
+        return _major_minor("".join(output.stdout))  # type: ignore[union-attr]
+
+    def _engine_already_upgraded(self, engine: dict, target_image: str) -> bool:
+        # Cheap first check, kept -- but no longer the only one (B131): a compose image that
+        # already matches can still belong to a half-migration that never actually ran the
+        # engine on it, so the datadir's own stamp has to agree before this skips anything.
+        if str(engine.get("image")) != target_image:
+            return False
+        stamp = self._datadir_version_stamp(engine)
+        target_version = _major_minor(target_image.split("@", 1)[0])
+        return stamp is not None and target_version is not None and stamp >= target_version
+
+    def _backup_global_db_before_upgrade(self) -> None:
+        """The pre-upgrade datadir copy, taken before anything touches the live engine.
+
+        Idempotent per migration run: `migrate_services` calls this FIRST, ahead of
+        `_admin_tools_and_config_services` -- so on a mac the rename step's own volume copy,
+        taken later, is no longer the only pre-upgrade state on disk. A direct call into
+        `_upgrade_global_db_engine` (a retry, or a test) calls it again and gets the cached
+        result instead of a second copy.
+        """
+        if getattr(self, "_pre_upgrade_backup_done", False):
+            return
+        self._pre_upgrade_backup_done = True
+        self._pre_upgrade_datadir_backup = None
+
+        engine = self._global_db_engine()
+        if engine is None:
+            return
+
+        target_image = upstream_images()["mariadb"]
+        if self._engine_already_upgraded(engine, target_image):
+            return
+
+        if bool(self.migration_executor) and (
+            self.migration_executor.skip_backup or self.migration_executor.skip_db_backup
+        ):
+            return
+
+        datadir = self._global_db_datadir(engine)
+        if datadir is None:
+            return
+
+        self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir)
+
+    def _choose_disk_tier(self, datadir: Path, session_dir: Path) -> dict:
+        """Three tiers, decided before anything is written: room for a full copy (reflink makes
+        this nearly free, so the floor alone is the bar when it is available), room only for a
+        compressed archive, or neither.
+        """
+        total_bytes = dir_size(datadir)
+        session_dir.mkdir(parents=True, exist_ok=True)
+        free_bytes = shutil.disk_usage(session_dir).free
+        reflink = self._probe_reflink(datadir, session_dir)
+
+        copy_floor = DISK_SAFETY_FLOOR_BYTES if reflink else total_bytes + DISK_SAFETY_FLOOR_BYTES
+        if free_bytes >= copy_floor:
+            return {"tier": "copy", "total_bytes": total_bytes, "free_bytes": free_bytes, "reflink": reflink}
+
+        estimated_archive_bytes = self._estimate_archive_bytes(datadir, total_bytes)
+        if free_bytes >= estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES:
+            return {
+                "tier": "archive",
+                "total_bytes": total_bytes,
+                "free_bytes": free_bytes,
+                "estimated_archive_bytes": estimated_archive_bytes,
+                "reflink": reflink,
+            }
+
+        raise FrappeManagerException(
+            "Not enough disk space to safely back up the global database before the engine "
+            f"upgrade: the datadir is {format_size(total_bytes)}, an archive would be about "
+            f"{format_size(estimated_archive_bytes)}, and only {format_size(free_bytes)} is free "
+            f"at {session_dir}. Free up space, or accept an upgrade with no way back by "
+            "re-running with --skip-db-backup."
+        )
+
+    @staticmethod
+    def _probe_reflink(datadir: Path, session_dir: Path) -> bool:
+        """`cp --reflink=always` on one real file: exit 0 means the pair of filesystems share
+        extents, which is what makes tier one's full copy nearly free. Never assumed -- ext4
+        refuses it outright (measured), where xfs/btrfs/apfs can allow it.
+        """
+        sample = next((p for p in datadir.rglob("*") if p.is_file()), None)
+        if sample is None:
+            return False
+        probe_dest = session_dir / f".reflink-probe-{os.getpid()}"
+        try:
+            output = run_command_with_exit_code(
+                ["cp", "--reflink=always", str(sample), str(probe_dest)], stream=False, expected_failure=True
+            )
+        except Exception:
+            return False
+        finally:
+            probe_dest.unlink(missing_ok=True)
+        return output.exit_code == 0  # type: ignore[union-attr]
+
+    @staticmethod
+    def _estimate_archive_bytes(datadir: Path, total_bytes: int) -> int:
+        """Samples real bytes through gzip rather than assuming a ratio: InnoDB pages and
+        bookkeeping files compress very differently, and which dominates is a property of the
+        actual data on this host, not something safe to guess.
+        """
+        compressor = zlib.compressobj()
+        sampled_in = 0
+        sampled_out = 0
+        for path in datadir.rglob("*"):
+            if sampled_in >= ARCHIVE_SAMPLE_BYTES or not path.is_file():
+                continue
+            try:
+                with path.open("rb") as fh:
+                    chunk = fh.read(min(1024 * 1024, ARCHIVE_SAMPLE_BYTES - sampled_in))
+                    while chunk:
+                        sampled_out += len(compressor.compress(chunk))
+                        sampled_in += len(chunk)
+                        if sampled_in >= ARCHIVE_SAMPLE_BYTES:
+                            break
+                        chunk = fh.read(min(1024 * 1024, ARCHIVE_SAMPLE_BYTES - sampled_in))
+            except OSError:
+                continue
+        sampled_out += len(compressor.flush())
+        if sampled_in == 0:
+            return total_bytes
+        return int(total_bytes * (sampled_out / sampled_in))
+
+    @staticmethod
+    def _run_with_disk_watch(cmd: list[str], watch_path: Path) -> None:
+        """Runs `cmd`, polling free space at `watch_path`; kills it and raises if free space
+        drops below the floor. Safe to abort here, and only here: nothing has touched the live
+        engine yet at this point in the sequence.
+        """
+        # Popen, not the shared run_command_with_exit_code helper: free space must be polled
+        # WHILE this runs, which a blocking wrapper cannot do. `cmd` is always one of the two
+        # fixed cp/tar templates built by the caller, never operator input.
+        process = subprocess.Popen(cmd)  # noqa: S603
+        try:
+            while process.poll() is None:
+                if shutil.disk_usage(watch_path).free < DISK_SAFETY_FLOOR_BYTES:
+                    process.kill()
+                    process.wait()
+                    raise FrappeManagerException(
+                        f"Aborted the pre-upgrade backup: free space at {watch_path} dropped below the "
+                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. Nothing has "
+                        "touched the live database; free up space and re-run, or pass --skip-db-backup."
+                    )
+                time.sleep(2)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+        if process.returncode != 0:
+            raise FrappeManagerException(f"Command failed (exit {process.returncode}): {' '.join(cmd)}")
+
+    def _copy_datadir_with_disk_gate(self, datadir: Path) -> dict:
+        session_dir = self.backup_manager.backup_dir
+        decision = self._choose_disk_tier(datadir, session_dir)
+
+        if decision["tier"] == "copy":
+            dest = session_dir / "mariadb-datadir"
+            dest.mkdir(parents=True, exist_ok=True)
+            cmd = ["cp", "-a"]
+            if decision["reflink"]:
+                cmd.append("--reflink=auto")
+            cmd += [f"{datadir}/.", str(dest)]
+            self._run_with_disk_watch(cmd, session_dir)
+            self._verify_datadir_copy(datadir, dest, decision["total_bytes"])
+            return {"tier": "copy", "path": dest, "total_bytes": decision["total_bytes"]}
+
+        dest = session_dir / "mariadb-datadir.tar.gz"
+        self._run_with_disk_watch(["tar", "-czf", str(dest), "-C", str(datadir.parent), datadir.name], session_dir)
+        return {
+            "tier": "archive",
+            "path": dest,
+            "total_bytes": decision["total_bytes"],
+            "estimated_archive_bytes": decision["estimated_archive_bytes"],
+        }
+
+    @staticmethod
+    def _verify_datadir_copy(src: Path, dest: Path, total_bytes: int) -> None:
+        src_files = sum(1 for p in src.rglob("*") if p.is_file())
+        dest_files = sum(1 for p in dest.rglob("*") if p.is_file())
+        dest_bytes = dir_size(dest)
+        if src_files != dest_files or dest_bytes != total_bytes:
+            raise FrappeManagerException(
+                f"The pre-upgrade datadir copy at {dest} does not match its source: "
+                f"{dest_files}/{src_files} files, {format_size(dest_bytes)}/{format_size(total_bytes)} bytes. "
+                "Refusing to upgrade on an unverified backup."
+            )
+        if (src / "mysql_upgrade_info").is_file() and not (dest / "mysql_upgrade_info").is_file():
+            raise FrappeManagerException(
+                f"The pre-upgrade datadir copy at {dest} is missing mysql_upgrade_info, present in "
+                "the source. Refusing to upgrade on an unverified backup."
+            )
+
+    def _engine_state_snapshot(self, database_manager: MariaDBManager) -> dict:
+        """Database list, and each one's tables and row counts: the rollback's health record.
+        Excludes ENGINE_SYSTEM_SCHEMAS, which legitimately differ in content across a
+        major-version upgrade even when no bench database changed.
+        """
+        databases = sorted(db for db in database_manager.get_all_databases() if db not in ENGINE_SYSTEM_SCHEMAS)
+        system_list = ",".join(f'"{schema}"' for schema in sorted(ENGINE_SYSTEM_SCHEMAS))
+        query = f"'SELECT table_schema, table_name, table_rows FROM information_schema.tables WHERE table_schema NOT IN ({system_list});'"  # noqa: S608 -- system_list is ENGINE_SYSTEM_SCHEMAS, a fixed frozenset, never operator input
+        output = database_manager.db_run_query(query, capture_output=True)
+        tables: dict[str, dict[str, int]] = {db: {} for db in databases}
+        for line in output.stdout:  # type: ignore[union-attr]
+            schema, table, rows = line.split("\t")
+            tables.setdefault(schema, {})[table] = int(rows)
+        return {"databases": databases, "tables": tables}
+
+    def _record_pre_upgrade_state(self, database_manager: MariaDBManager) -> dict:
+        snapshot = self._engine_state_snapshot(database_manager)
+        record_path = (
+            self.backup_manager.backup_dir / f"pre-upgrade-db-state-{self.backup_manager.migration_timestamp}.json"
+        )
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(snapshot, indent=1, sort_keys=True))
+        return snapshot
+
     def _upgrade_global_db_engine(self):
         """Move global-db onto the engine tag frappe tests against.
 
-        New installs get it straight from the services template. Existing ones are
-        only ever moved here, deliberately and once, because an InnoDB datadir
-        upgrade cannot be undone: a downgrade needs the dump this step takes first.
-        A direct 10.6 to 11.x jump is supported for a single node (the one-major-at-
-        a-time rule applies to rolling Galera upgrades), and the engine's own
-        MARIADB_AUTO_UPGRADE handles the system tables on first boot.
+        New installs get it straight from the services template. Existing ones are only ever
+        moved here, deliberately and once, because an InnoDB datadir upgrade cannot be undone:
+        a rollback needs the pre-upgrade copy/archive and dump this step takes first. A direct
+        10.6 to 11.x jump is supported for a single node (the one-major-at-a-time rule applies
+        to rolling Galera upgrades), and the engine's own MARIADB_AUTO_UPGRADE handles the
+        system tables on first boot.
         """
+        engine = self._global_db_engine()
+        if engine is None:
+            self.logger.debug("[_upgrade_global_db_engine] no global-db to upgrade, skipping")
+            return
+
         compose_file_manager = self.services_manager.compose_file_manager
-
-        if not compose_file_manager.exists():
-            self.logger.debug("[_upgrade_global_db_engine] services compose not found, skipping")
-            return
-
-        services = compose_file_manager.yml.get("services") or {}
-        engine = services.get("global-db")
-
-        if not engine or "image" not in engine:
-            self.logger.debug("[_upgrade_global_db_engine] no global-db image to upgrade, skipping")
-            return
-
         current_image = str(engine["image"])
         target_image = upstream_images()["mariadb"]
 
-        if current_image == target_image:
+        if self._engine_already_upgraded(engine, target_image):
             self.logger.debug(f"[_upgrade_global_db_engine] already on {target_image}")
             return
 
@@ -2200,24 +2592,35 @@ class MigrationV100(MigrationBase):
             output_handler=self.output,
         )
 
-        # --skip-backup / --skip-db-backup on `fm services migrate` skips this dump: it exists so a
-        # host whose data is too large to dump can still upgrade, but the dump is the ONLY route back
-        # from the one-way datadir upgrade, so skipping it is loud about the cost. It also bypasses the
-        # shared backup chokepoints (BackupManager.backup, bench_db_backup), hence the local guard.
-        # For future engine-scale migrations: prefer a PHYSICAL datadir snapshot via a shared
-        # MigrationBase helper over a logical dump like this one -- bit-perfect, an order of magnitude
-        # faster, and reachable by the skip policy centrally.
+        # --skip-backup / --skip-db-backup on `fm services migrate` skips the pre-upgrade copy AND
+        # this dump: both are backups of the same one-way move, and the flag is the operator's one
+        # "do not keep a copy of my data" switch. It bypasses the shared backup chokepoints
+        # (BackupManager.backup, bench_db_backup), hence the local guard here too.
         skip_dump = bool(self.migration_executor) and (
             self.migration_executor.skip_backup or self.migration_executor.skip_db_backup
         )
+
+        datadir = self._global_db_datadir(engine)
+
         if skip_dump:
             dump_path = None
+            pre_upgrade_record = None
             self.output.warning(
-                "Skipping the whole-engine dump: the datadir upgrade is one-way and this dump "
-                "is the only route back. Proceeding WITHOUT a rollback path."
+                "Skipping the pre-upgrade datadir copy and whole-engine dump: the datadir upgrade is "
+                "one-way and these are the only route back. Proceeding WITHOUT a rollback path."
             )
         else:
+            self._backup_global_db_before_upgrade()
+            pre_upgrade_record = self._record_pre_upgrade_state(database_manager)
             dump_path = self._dump_whole_engine(database_manager)
+
+        self._engine_rollback_state = _EngineUpgradeRollbackState(
+            datadir=datadir,
+            datadir_backup=getattr(self, "_pre_upgrade_datadir_backup", None),
+            pre_upgrade_record=pre_upgrade_record,
+            dump_path=dump_path,
+            old_image=current_image,
+        )
 
         # A version change is only safe from a clean shutdown; crash recovery across
         # engine versions is not supported. compose stop sends SIGTERM, which is what
@@ -2241,6 +2644,8 @@ class MigrationV100(MigrationBase):
         self.output.effect(f"Global database engine is now {target_image}")
         if dump_path is not None:
             self.output.effect(f"Pre-upgrade dump of every database kept at {dump_path}")
+        if self._engine_rollback_state.datadir_backup is not None:
+            self.output.effect(f"Pre-upgrade datadir backup kept at {self._engine_rollback_state.datadir_backup['path']}")
         self.output.info(
             f"{target_image} is the engine frappe v16 tests against. Benches still on frappe v15 will print a "
             "MariaDB version warning when creating or restoring a site, because v15 is tested on 10.6 and warns from "
@@ -2281,12 +2686,8 @@ class MigrationV100(MigrationBase):
         return compressed_dump_path
 
     def _undo_admin_tools_and_config_services(self):
-        """Put the compose file and the global fm config back; the datadir stays on the newer engine.
-
-        A restored compose alone would point an older engine at a datadir it cannot
-        read, so this only rewinds the file and tells the operator where the dump is.
-        Rolling the data back is a deliberate restore, not something to do implicitly
-        during a rollback.
+        """Put the compose file and the global fm config back, then run the engine datadir
+        rollback ladder if this run's engine step touched the live datadir.
         """
         compose_path = self.services_manager.compose_file_manager.compose_path
 
@@ -2302,10 +2703,166 @@ class MigrationV100(MigrationBase):
                 self.output.effect("Restored the global fmx config")
                 break
 
-        self.output.warning(
-            "The global database datadir was upgraded in place and is NOT rolled back. To return to the previous "
-            f"engine, restore the dump in {self.backup_manager.backup_dir} into a fresh datadir.",
-        )
+        self._rollback_engine_datadir()
+
+    def _rollback_engine_datadir(self):
+        """Unconditional, destroys nothing: move the upgraded directory aside, put the
+        pre-upgrade copy/archive back, start the old engine and verify it against the
+        pre-upgrade record (database list, tables, row counts). On a mismatch -- OR on a
+        failure to even start the restored engine -- move the restored directory aside too
+        and load the pre-upgrade dump into a fresh one. Only once THAT also fails (loading
+        the dump, or starting the fresh engine to load it into) does this stop, exit 1, and
+        name all three paths.
+        """
+        state = getattr(self, "_engine_rollback_state", None)
+        if state is None or state.datadir is None:
+            return
+
+        if state.datadir_backup is None and state.dump_path is None:
+            self.output.warning(
+                "The global database datadir was upgraded in place and there is no pre-upgrade "
+                "backup (--skip-db-backup was in effect). It is NOT rolled back."
+            )
+            return
+
+        compose_file_manager = self.services_manager.compose_file_manager
+        # The generic restore loop in down() already put the ORIGINAL compose back on disk,
+        # ahead of this call; reload picks that up instead of the in-memory, already-upgraded
+        # document this migration instance built.
+        compose_file_manager.reload()
+        engine = (compose_file_manager.yml.get("services") or {}).get("global-db")
+        if engine is None:
+            self.output.warning(
+                f"Could not find global-db in the restored compose file; the datadir is left "
+                f"as upgraded at {state.datadir}."
+            )
+            return
+
+        session_dir = self.backup_manager.backup_dir
+        services_dir = compose_file_manager.compose_path.parent
+        parked_upgraded_dir = session_dir / "mariadb-datadir-upgraded"
+        parked_mismatch_dir: Path | None = None
+
+        write_marker(services_dir, engine="mariadb", parked_to=parked_upgraded_dir)
+        try:
+            with (
+                spinner(self.output, "Stopping the upgraded engine to roll back its datadir"),  # type: ignore[arg-type]
+                contextlib.suppress(DockerException),
+            ):
+                self.services_manager.compose.stop(services=["global-db"], timeout=120)
+
+            self.backup_manager.park_directory(state.datadir, parked_upgraded_dir, allow_restore=False)
+
+            if state.datadir_backup is not None:
+                self._restore_datadir_backup(state.datadir_backup, state.datadir)
+
+                try:
+                    with spinner(self.output, f"Starting the previous engine ({state.old_image}) on the restored datadir"):  # type: ignore[arg-type]
+                        self.services_manager.compose.up(
+                            services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                        )
+                    restored_manager = MariaDBManager(
+                        DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+                        compose_file_manager,
+                        self.services_manager.docker,
+                        output_handler=self.output,
+                    )
+                    restored_manager.wait_till_db_start()
+                except (DockerException, DatabaseServiceStartTimeout):
+                    # A failure to even START the restored engine is the same unusable-restore
+                    # outcome a verification mismatch is: fall through to parking this copy and
+                    # trying the dump, same as a mismatch would, instead of letting the start
+                    # failure escape past the ladder's remaining rung.
+                    verified = False
+                else:
+                    verified = state.pre_upgrade_record is not None and (
+                        self._engine_state_snapshot(restored_manager) == state.pre_upgrade_record
+                    )
+                if verified:
+                    clear_marker(services_dir)
+                    self.output.effect(
+                        f"Rolled back the global database engine to {state.old_image}, verified "
+                        "against the pre-upgrade record."
+                    )
+                    return
+
+                parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
+                with contextlib.suppress(DockerException):
+                    self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
+
+            if state.dump_path is None:
+                self.output.display_error(
+                    "The restored datadir copy did not verify, and there is no pre-upgrade dump to "
+                    f"fall back to. Nothing destroyed: the upgraded datadir is at {parked_upgraded_dir}"
+                    + (f", the restored-but-unverified one at {parked_mismatch_dir}" if parked_mismatch_dir else "")
+                    + ". Restore one of them by hand."
+                )
+                raise typer.Exit(1)
+
+            state.datadir.mkdir(parents=True, exist_ok=True)
+            try:
+                with spinner(self.output, f"Starting a fresh {state.old_image} to load the pre-upgrade dump"):  # type: ignore[arg-type]
+                    self.services_manager.compose.up(
+                        services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                    )
+                fresh_manager = MariaDBManager(
+                    DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+                    compose_file_manager,
+                    self.services_manager.docker,
+                    output_handler=self.output,
+                )
+                fresh_manager.wait_till_db_start()
+                # A failure to START the fresh engine is folded into the SAME "also failed"
+                # report as a failure to load the dump into it: both leave the three
+                # recovery paths below as the only way forward, so both are reported there.
+                self._restore_dump_into_server(fresh_manager, state.dump_path)
+            except Exception as e:
+                self.output.display_error(
+                    "Loading the pre-upgrade dump into a fresh datadir ALSO failed "
+                    f"({e}). Nothing destroyed. Three paths to recover from by hand: the upgraded "
+                    f"datadir at {parked_upgraded_dir}, "
+                    + (f"the restored-but-unverified one at {parked_mismatch_dir}, " if parked_mismatch_dir else "")
+                    + f"and the pre-upgrade dump at {state.dump_path}."
+                )
+                raise typer.Exit(1) from e
+
+            clear_marker(services_dir)
+            self.output.effect(
+                f"Rolled back the global database engine to {state.old_image} by loading the "
+                "pre-upgrade dump into a fresh datadir."
+            )
+        finally:
+            self._engine_rollback_state = None
+
+    @staticmethod
+    def _restore_datadir_backup(backup: dict, canonical_path: Path) -> None:
+        """Puts the pre-upgrade copy/archive back with a COPY, never a move: the session's own
+        backup must survive in case this exact restore turns out wrong and the ladder falls
+        back further.
+        """
+        if backup["tier"] == "copy":
+            shutil.copytree(backup["path"], canonical_path)
+        else:
+            canonical_path.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(backup["path"], "r:gz") as tar:
+                tar.extractall(canonical_path, filter="data")
+
+    def _restore_dump_into_server(self, database_manager: MariaDBManager, dump_path: Path) -> None:
+        """Loads the whole-engine dump into a server already running against a fresh, empty
+        datadir -- the deepest rung of the ladder, reached only once the physical restore's
+        own verification has failed.
+        """
+        plain_name = dump_path.name.removesuffix(".gz")
+        container_dump_path = CONTAINER_TMP / plain_name
+        host_plain_path = dump_path.parent / plain_name
+        with gzip.open(dump_path, "rb") as compressed, host_plain_path.open("wb") as plain:
+            shutil.copyfileobj(compressed, plain)
+        try:
+            self.services_manager.compose.cp(str(host_plain_path), f"global-db:{container_dump_path}", stream=False)
+            database_manager.db_run_query(f"-e 'source {container_dump_path}'")
+        finally:
+            host_plain_path.unlink(missing_ok=True)
 
     def _service_rename_bench(self, bench: MigrationBench):
         # Idempotent re-application: normally `migrate_services` already rewrote this
@@ -2693,6 +3250,28 @@ class MigrationV100(MigrationBase):
         with a loud report: the cutover itself is complete at this point, and failing
         the whole migration because one bench would not start would roll back every
         other bench's working state."""
+        # The nginx entrypoint renders `conf.d/default.conf` once, when it is missing, and
+        # never again -- so whichever image this call is about to bring up (a freshly
+        # retagged one going forward, the reverted OLD one on a rollback) must find it
+        # missing, or nginx keeps serving whatever the PREVIOUS image's entrypoint wrote.
+        # Every caller of `_start_bench` takes the bench down first, so this never races a
+        # running nginx; it just deletes, and the `compose up` below renders it fresh against
+        # whichever compose is actually on disk right now.
+        #
+        # Without this: `_migrate_all_benches_files` restarts the bench onto the NEW image
+        # here, whose entrypoint renders a default.conf that resolves `frappe-site` (the
+        # site-network alias `_add_site_network_aliases` just added) -- untracked by the
+        # backup manager, since no fm code touched the file. `fmx services migrate` migrates
+        # the services tier only and never reaches `_admin_tools_and_config_bench` (the
+        # bench-tier step that normally owns this file's backup), so a rollback after this
+        # point restores the compose and networks to their OLD shape -- dropping the
+        # `frappe-site` alias nothing else ever created -- but has no backup to put this file
+        # back with. The OLD image's entrypoint then finds a default.conf that is not missing
+        # and leaves it exactly as regenerated by the NEW image: nginx is up and answering,
+        # but its upstream name resolves nothing on the restored network, and the bench 502s
+        # with no further event ever going to retry it.
+        self._refresh_nginx_default_conf(bench)
+
         # `up` below runs with pull="never", so a bench whose images were just re-tagged has
         # nothing local to start from. Only when the re-tag actually moved, so a re-run cannot
         # fail on a transient registry error.
@@ -2726,26 +3305,110 @@ class MigrationV100(MigrationBase):
             self.output.warning(
                 f"{bench.name} was renamed but did not come back up ({e}); start it with: fmx start {bench.name}"
             )
+            return
+
+        # The proxy's own upstream can still name a container that no longer exists at the
+        # address it resolved before this bench went down, and docker-gen's own event-driven
+        # re-render is not fast enough to trust: `_wait_bench_answers` below has its own
+        # deadline, and a reload issued only once everything is already started -- the OLD
+        # placement, at the tail of `_start_restored_global_stack` -- means that deadline is
+        # spent entirely against a proxy that was never told anything changed. Kicking it HERE,
+        # before the wait, is what lets the wait actually observe the bench instead of timing
+        # out against a stale render every single time.
+        try:
+            self._reload_proxy()
+        except DockerException as e:
+            self.output.warning(f"Could not reload the global proxy for {bench.name} ({e}); it may answer stale routes.")
+
+        self._wait_bench_answers(bench)
+
+    def _wait_bench_answers(self, bench: MigrationBench, deadline_seconds: int = 90):
+        """A bench's containers being up is not the bench answering: gunicorn still has to boot and
+        the proxy has to re-resolve the new address. Returning before that makes a rollback's
+        'the host is back' claim true of docker and false of every visitor.
+        """
+        import http.client
+
+        domains = [host.split(":", 1)[0] for host in self._bench_extra_hosts(bench)] or [bench.name]
+        domain = domains[0]
+        end = time.time() + deadline_seconds
+        while time.time() < end:
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=5)
+                conn.request("GET", "/", headers={"Host": domain})
+                if conn.getresponse().status < 500:
+                    return
+            except Exception:
+                pass
+            finally:
+                with contextlib.suppress(Exception):
+                    conn.close()
+            time.sleep(2)
+        self.output.warning(
+            f"{bench.name} is up but {domain} did not answer within {deadline_seconds}s; check it with: fmx info {bench.name}"
+        )
 
     def _undo_service_rename_services(self):
-        """Put the RUNNING state back after the framework restored the backed-up files.
+        """Put the files and networks back after the framework restored the backed-up files.
 
-        The services compose is additionally restored EXPLICITLY (the same defense
-        `_undo_admin_tools_and_config_services` carries): the framework's restore loop is not
-        something this rollback can afford to assume ran first. The macOS data needs nothing --
-        the old volume was never touched. On a legacy install the restored compose declares the
-        networks `external`, so nothing would recreate them on up: they are recreated here from
-        the subnets captured before deletion.
+        Restores STATE ONLY -- nothing here is started. The services compose is additionally
+        restored EXPLICITLY (the same defense `_undo_admin_tools_and_config_services` carries):
+        the framework's restore loop is not something this rollback can afford to assume ran
+        first. The macOS data needs nothing -- the old volume was never touched. On a legacy
+        install the restored compose declares the networks `external`, so nothing would recreate
+        them on up: they are recreated here from the subnets captured before deletion.
+
+        Starting anything -- the global stack, the benches that were running -- is deliberately
+        NOT this function's job: `undo_services_migrate` only does that last, via
+        `_start_restored_global_stack`, once `_undo_admin_tools_and_config_services` has had its
+        turn to roll the engine datadir back. Starting here, before the datadir rollback runs,
+        is what used to make the old engine's first start happen against the still-upgraded
+        files -- a start it refuses -- with nothing left afterwards to retry it.
         """
+        # Mirrors the forward rename's own first step: a bench can be running again by the time
+        # a rollback reaches here (the services migration restarts benches it took down for its
+        # own cutover), and its containers stay attached to the RENAMED networks until something
+        # removes them. The old-named networks below are recreated on the SAME subnet the renamed
+        # ones hold -- subnets travel unchanged through the rename -- so docker refuses to create
+        # one while a bench container still occupies that subnet under the other name. Best-
+        # effort: one bench that will not go down does not stop the rest of the rollback, though
+        # its own leftover attachment may still make the network recreation below fail behind it.
+        for bench_name, compose_path in self.benches_manager.get_all_benches().items():
+            bench = MigrationBench(bench_name, compose_path.parent, output=self.output)
+            if not bench.running:
+                continue
+            try:
+                bench.compose.down(
+                    remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
+                )
+            except DockerException as e:
+                self.logger.exception(f"[rename-rollback] could not take {bench_name} down ahead of network rollback")
+                # Logged above for the record, but a bench stuck on the renamed network is
+                # exactly what leaves the proxy unreachable from the restored one -- the
+                # operator needs this on screen, not only in a log file nobody is tailing.
+                self.output.warning(
+                    f"Could not take {bench_name} down ahead of the network rollback ({e}); "
+                    "it may still hold the renamed network open."
+                )
+
         try:
             self.services_manager.compose.down(
                 remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
             )
-        except DockerException:
+        except DockerException as e:
             self.logger.exception("[rename-rollback] down of the renamed stack failed")
+            self.output.warning(
+                f"Could not take the renamed global stack down ({e}); the restored proxy may not start cleanly."
+            )
         for network in NETWORK_NAME_RENAMES.values():
-            with contextlib.suppress(Exception):
+            try:
                 run_command_with_exit_code(["docker", "network", "rm", network], stream=False)
+            except Exception as e:
+                # Best-effort and routine on a re-run (the network may already be gone), but a
+                # surviving attachment here is what makes the subnet collide with the one
+                # `_recreate_external_networks` is about to create below -- worth a line, not
+                # a silent pass.
+                self.logger.debug(f"[rename-rollback] network rm {network}: {e}")
 
         compose_path = self.services_manager.compose_file_manager.compose_path
         for backup in self.backup_manager.backups:
@@ -2756,16 +3419,45 @@ class MigrationV100(MigrationBase):
 
         self._recreate_external_networks(compose_path)
 
+    def _start_restored_global_stack(self):
+        """Bring the restored global stack, and any bench that was running before the cutover,
+        back up. Called LAST, from `undo_services_migrate`, after `_undo_admin_tools_and_config_services`
+        has already rolled the engine datadir back (or confirmed there was nothing to roll back):
+        by this point the compose file on disk and the datadir it points at agree, so this start
+        is the old engine's first attempt against data it can actually read, not a race against
+        a datadir rollback that has not happened yet.
+
+        Fatal, not a warning: the whole point of a rollback is a host that serves again, and one
+        that ends with the stack down has not delivered that, no matter how clean the file and
+        datadir restores were. The operator is told exactly where things stand rather than being
+        handed a "Rollback complete." over a dead host.
+        """
+        compose_path = self.services_manager.compose_file_manager.compose_path
         try:
             self.services_manager.compose.up(services=[], detach=True, pull="missing", stream=False)
-        except DockerException:
-            self.output.warning(
-                "Could not start the restored global stack; run 'fmx services start all' after checking docker."
+        except DockerException as e:
+            self.output.display_error(
+                f"The datadir and {compose_path} are restored, but the global stack would not "
+                f"start ({e}). Check docker, then run 'fmx services start all'."
             )
+            raise typer.Exit(1) from e
+
         for bench_name in self._was_running:
             bench_path = CLI_BENCHES_DIRECTORY / bench_name
             if (bench_path / "docker-compose.yml").exists():
                 self._start_bench(MigrationBench(bench_name, bench_path, output=self.output))
+
+        # The proxy's own upstream can still point at a container that no longer exists: the
+        # engine datadir rollback and the bench restarts above both recreate containers, and the
+        # proxy does not re-resolve a new address on its own the way bench nginx's upstream
+        # resolver does. Without this, a rollback reports success while every bench it just
+        # brought back up answers 502 through the one route visitors actually use.
+        try:
+            self._reload_proxy()
+        except DockerException as e:
+            self.output.warning(
+                f"Could not reload the global proxy after the rollback ({e}); it may still be serving stale routes."
+            )
 
     def _recreate_external_networks(self, compose_path) -> None:
         """Recreate networks a restored legacy compose expects to pre-exist."""

@@ -45,6 +45,8 @@ This is the host-wide half of a migration: the shared services every bench depen
 
 A migration here can briefly take every bench on the host down, because the shared services are every bench's database and only route in.
 
+Every running bench on the host is drained first (in-flight RQ jobs waited for, same as fmx restart) and gets fmx's own maintenance page while the run is in progress; the page comes down once the bench answers again, or stays up with a notice if the run stops with the bench down. --no-drain and --no-maintenance opt out of each.
+
 **Usage**:
 
 ```console
@@ -57,9 +59,11 @@ $ fmx services migrate [OPTIONS]
 * `--dry-run`: Print the migration plan and exit without migrating; never prompts.  [default: false]
 * `--skip-backup`: Skip every pre-migration backup, both kinds (DANGEROUS; prefer --skip-db-backup, which keeps the near-free config backups the rollback restores).  [default: false]
 * `--skip-config-backup`: Skip the config-file backups (the services compose, fmx's own config).  [default: false]
-* `--skip-db-backup`: Skip whole-engine database dumps (DANGEROUS; such a dump can be the only route back from a one-way engine upgrade, so use this only when taking it is impossible).  [default: false]
+* `--skip-db-backup`: Skip the pre-upgrade datadir copy/archive and the whole-engine dump (DANGEROUS; one or the other is the only route back from a one-way engine upgrade, so use this only when taking either is impossible).  [default: false]
 * `--on-failure [prompt|rollback|halt]`: What to do when the migration fails: rollback (revert, the default), halt (leave everything as it stopped and report), prompt (ask).
 * `--rerun`: Re-run the migration steps even when already up to date.  [default: false]
+* `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.  [default: true]
+* `--maintenance/--no-maintenance`: Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.  [default: true]
 
 ### Examples
 

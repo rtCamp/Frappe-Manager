@@ -82,11 +82,11 @@ class TestMigrationExecutorWithOptions:
 
 class TestMigrationExecutorAutoProceedFlag:
     def test_auto_proceed_skips_initial_confirmation_prompt(self, mock_fm_config):
-        mock_fm_config.get_system_migration_version.return_value = Version("0.18.0")
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
         mock_fm_config.export_to_toml = Mock(return_value=True)
 
         class MockMigration:
-            version = Version("0.19.0")
+            version = Version("0.20.0")
 
             def __init__(self, output_handler=None):
                 self.output = output_handler
@@ -101,18 +101,18 @@ class TestMigrationExecutorAutoProceedFlag:
                 self.migration_executor = migration_executor
 
             def get_rollback_version(self):
-                return Version("0.19.0")
+                return Version("0.20.0")
 
         with (
-            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
             patch("frappe_manager.migration_manager.migration_discovery.pkgutil.iter_modules") as mock_iter,
             patch("frappe_manager.migration_manager.migration_discovery.importlib.import_module") as mock_import,
         ):
-            mock_iter.return_value = [(None, "migrate_0_19_0", False)]
+            mock_iter.return_value = [(None, "migrate_0_20_0", False)]
 
             mock_module = Mock()
-            mock_module.MigrationV0190 = MockMigration
+            mock_module.MigrationV0200 = MockMigration
             mock_import.return_value = mock_module
 
             mock_output = Mock()

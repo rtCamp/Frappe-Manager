@@ -5,6 +5,7 @@ from pathlib import Path
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_SERVICES_DIRECTORY
 from frappe_manager.docker import ComposeFile, DockerClient
 from frappe_manager.migration_manager.migration_constants import MIGRATION_BENCH_STOP_TIMEOUT_SECONDS
+from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
 
 
@@ -145,10 +146,33 @@ class MigrationBenches:
                     benches[name] = dir
         return benches
 
-    def stop_benches(self, timeout: int = MIGRATION_BENCH_STOP_TIMEOUT_SECONDS):
+    def stop_benches(self, timeout: int = MIGRATION_BENCH_STOP_TIMEOUT_SECONDS, *, drain: bool = True) -> None:
         compose_list = self.get_all_benches()
+        output = get_global_output_handler()
+        services = None
         for name, compose_path in compose_list.items():
             bench = MigrationBench(name, compose_path.parent)
+            if drain and bench.running:
+                # Built lazily, only once a bench actually needs it: a host with nothing running
+                # never pays for a ServicesManager/Bench/DeployOrchestrator it has no use for.
+                if services is None:
+                    from frappe_manager.services_manager.services import ServicesManager
+
+                    services = ServicesManager(output_handler=output)
+                    services.init()
+                from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
+                from frappe_manager.site_manager.modules.worker_drain import rq_suspended
+                from frappe_manager.site_manager.site import Bench
+
+                site_bench = Bench.get_object(
+                    name, services, benches_path=self.benches_path, output_handler=output
+                )
+                orchestrator = DeployOrchestrator(site_bench, output_handler=output)
+                # Resumed BEFORE the stop below, exactly like `fmx stop`: `rq:suspended` is a
+                # redis key the bench's own RDB-persisted queue keeps, so clearing it after the
+                # container is gone leaves it set for whatever starts the bench back up.
+                with rq_suspended(orchestrator, output, action="migrate"):
+                    pass
             bench.docker.compose.stop(timeout=timeout, stream=False)
 
 

@@ -8,7 +8,7 @@ from frappe_manager.commands.maintenance._helpers import (
     _bench_domains,
     _extract_bench,
     _maintenance_domains,
-    conf_state,
+    clear_maintenance_fragments,
     proxy_paths,
 )
 from frappe_manager.output_manager import get_global_output_handler
@@ -53,12 +53,7 @@ def disable(
     site = ctx.obj.get("site") if ctx.obj else None
     domains, _domain_ssl, all_domains = _bench_domains(benchname, site)
 
-    disabled: list[str] = []
-    for domain in domains:
-        if not conf_state(dropins, domain):
-            continue
-        dropins.remove(domain, "maintenance")
-        disabled.append(domain)
+    disabled = clear_maintenance_fragments(dropins, domains)
 
     # A domain dropped from the bench (`fm domain remove B/x`) keeps its fragment, and the loop
     # above only knows the CURRENT bench_config.toml -- so it would stay live: still listed by

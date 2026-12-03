@@ -1,0 +1,194 @@
+"""`migration_guard` (B133): both migrate tiers drain running benches and raise fmx's own
+maintenance page before touching them, and resolve each page once the guarded block ends.
+"""
+
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import typer
+
+from frappe_manager.migration_manager import migration_guard as guard_mod
+from frappe_manager.migration_manager.migration_guard import migration_guard
+
+BENCHES_DIR = Path("/benches")
+
+
+def _out():
+    return MagicMock()
+
+
+def _bench_factory(running: dict):
+    """A `MigrationBench(name, path, output=...)` stand-in whose `.running` reads live off
+    RUNNING, so a test can flip a bench's state between entering and leaving the guard."""
+
+    def factory(name, path, output=None):
+        return MagicMock(running=running.get(name, False))
+
+    return factory
+
+
+@contextmanager
+def _patched(
+    *,
+    running: dict,
+    domains_by_bench: dict | None = None,
+    already_in_maintenance: set | None = None,
+    rq_suspended_impl=None,
+):
+    """Stub every external seam `migration_guard` reaches into: the cheap running-check, the
+    services/bench/orchestrator trio, and the maintenance fragment helpers. Returns the mocks a
+    test asserts against."""
+    domains_by_bench = domains_by_bench or {name: [name] for name in running}
+    already_in_maintenance = already_in_maintenance or set()
+
+    def fake_bench_domains(name):
+        domains = domains_by_bench[name]
+        return domains, dict.fromkeys(domains, False), domains
+
+    def fake_conf_state(dropins, domain):
+        return domain in already_in_maintenance
+
+    write_fragments = MagicMock()
+    clear_fragments = MagicMock(side_effect=lambda dropins, domains: list(domains))
+    proxy_paths = MagicMock(return_value=(MagicMock(), "DROPINS", "HOST_DIR", "CONTAINER_DIR"))
+    services_cls = MagicMock()
+    services_cls.return_value.init = MagicMock()
+    bench_cls = MagicMock()
+    orchestrator_cls = MagicMock()
+
+    rq_suspended_mock = MagicMock(side_effect=rq_suspended_impl) if rq_suspended_impl else MagicMock(
+        side_effect=lambda *a, **k: _noop_cm()
+    )
+
+    with (
+        patch.object(guard_mod, "MigrationBench", side_effect=_bench_factory(running)),
+        patch.object(guard_mod, "rq_suspended", rq_suspended_mock),
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", side_effect=fake_bench_domains),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", side_effect=fake_conf_state),
+        patch("frappe_manager.commands.maintenance._helpers.proxy_paths", proxy_paths),
+        patch("frappe_manager.commands.maintenance._helpers.write_maintenance_fragments", write_fragments),
+        patch("frappe_manager.commands.maintenance._helpers.clear_maintenance_fragments", clear_fragments),
+        patch("frappe_manager.services_manager.services.ServicesManager", services_cls),
+        patch("frappe_manager.site_manager.site.Bench", bench_cls),
+        patch("frappe_manager.site_manager.modules.deploy_orchestrator.DeployOrchestrator", orchestrator_cls),
+    ):
+        yield {
+            "write": write_fragments,
+            "clear": clear_fragments,
+            "rq_suspended": rq_suspended_mock,
+            "orchestrator_cls": orchestrator_cls,
+        }
+
+
+@contextmanager
+def _noop_cm():
+    yield
+
+
+def _real_drain_timeout_orchestrator():
+    """A `DeployOrchestrator` double that reaches the REAL `rq_suspended`/`drain_gate` and times
+    out through it, so the timeout message (naming --no-drain) is the real one, not a stand-in."""
+    orchestrator = MagicMock()
+    orchestrator.rq_already_suspended.return_value = False
+    orchestrator.drain_workers.return_value = False
+    orchestrator.workers_config.drain_timeout = 300
+    return orchestrator
+
+
+# --- drain ------------------------------------------------------------------- #
+def test_a_drain_timeout_stops_the_run_with_nothing_changed_and_names_no_drain():
+    out = _out()
+    with (
+        patch.object(guard_mod, "MigrationBench", side_effect=_bench_factory({"a": True})),
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a"], {"a": False}, ["a"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=False),
+        patch("frappe_manager.commands.maintenance._helpers.proxy_paths", return_value=(MagicMock(), "DROPINS", "H", "C")),
+        patch("frappe_manager.commands.maintenance._helpers.write_maintenance_fragments") as write_fragments,
+        patch("frappe_manager.commands.maintenance._helpers.clear_maintenance_fragments") as clear_fragments,
+        patch("frappe_manager.services_manager.services.ServicesManager"),
+        patch("frappe_manager.site_manager.site.Bench"),
+        patch(
+            "frappe_manager.site_manager.modules.deploy_orchestrator.DeployOrchestrator",
+            return_value=_real_drain_timeout_orchestrator(),
+        ),
+    ):
+        ran = False
+        with pytest.raises(typer.Exit), migration_guard(
+            ["a"], drain=True, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR
+        ):
+            ran = True
+
+        assert not ran, "the body must never run once a drain times out"
+        write_fragments.assert_called_once()
+        # Nothing changed: the page this call itself raised comes straight back down.
+        clear_fragments.assert_called_once()
+        assert "--no-drain" in str(out.display_error.call_args)
+
+
+def test_no_drain_skips_the_wait_entirely():
+    out = _out()
+    with _patched(running={"a": True}) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["rq_suspended"].assert_not_called()
+        mocks["orchestrator_cls"].assert_not_called()
+        # Maintenance is independent of drain, and the bench answers again on the way out.
+        mocks["write"].assert_called_once()
+        mocks["clear"].assert_called_once()
+
+
+# --- maintenance page --------------------------------------------------------- #
+def test_the_page_is_raised_only_for_running_benches():
+    out = _out()
+    with _patched(running={"a": True, "b": False}) as mocks:
+        with migration_guard(["a", "b"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["write"].assert_called_once()
+        assert mocks["write"].call_args.args[0] == "a"
+
+
+def test_a_page_the_operator_raised_is_left_alone():
+    out = _out()
+    with _patched(running={"a": True}, already_in_maintenance={"a"}) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["write"].assert_not_called()
+        mocks["clear"].assert_not_called()
+
+
+def test_a_halted_run_leaves_the_page_up(monkeypatch):
+    out = _out()
+    running = {"a": True}
+    with _patched(running=running) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            # The migration stopped with the bench down: simulate that between entry and exit.
+            running["a"] = False
+
+        mocks["write"].assert_called_once()
+        mocks["clear"].assert_not_called()
+        assert "maintenance" in str(out.warning.call_args).lower()
+        assert "a" in str(out.warning.call_args)
+
+
+def test_a_clean_run_lowers_the_page_immediately():
+    out = _out()
+    with _patched(running={"a": True}) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["clear"].assert_called_once()
+        out.warning.assert_not_called()
+
+
+def test_no_benches_or_nothing_enabled_is_a_pure_no_op():
+    out = _out()
+    ran = False
+    with migration_guard([], drain=True, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+        ran = True
+    assert ran
+
+    ran = False
+    with migration_guard(["a"], drain=False, maintenance=False, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+        ran = True
+    assert ran

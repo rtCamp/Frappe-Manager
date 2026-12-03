@@ -904,7 +904,7 @@ def _run_migrate(
         patch.object(
             migrate_mod,
             "get_bench_migration_version",
-            side_effect=lambda p: Version(versions.get(p.name, "0.18.0")),
+            side_effect=lambda p: Version(versions.get(p.name, "0.19.0")),
         ),
         patch.object(migrate_mod, "spinner"),
     ):

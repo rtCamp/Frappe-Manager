@@ -516,7 +516,7 @@ class TestHstsSurvivesTheTomlRoundTrip:
     """`ssl_certificate_to_toml_doc` dumps the whole model, so hsts reaches disk, but the reader
     rebuilt the certificate from an explicit field list that omitted it. Every bench therefore
     reloaded as hsts="off" and nginx-proxy never received the header the config asked for, silently
-    undoing the value migrate_0_19_0 goes out of its way to carry forward."""
+    undoing the value the v0.19.0 migration goes out of its way to carry forward."""
 
     def test_the_configured_value_is_read_back(self, tmp_path):
         cert = _import(tmp_path, _BASE + _SSL_WITH_HSTS).get_primary_certificate()
@@ -655,7 +655,7 @@ class TestPreMigrationBenchConfigNeverWarns:
     by name any more.
     """
 
-    # The shape `migrate_0_19_0.py` actually produces: `alias_domains` written at the top level
+    # The shape the v0.19.0 migration actually produced: `alias_domains` written at the top level
     # (`_add_new_config_fields`), `admin_tools_username`/`admin_tools_password` from an even
     # earlier version untouched by that migration, and a site-keyed `[database]` table
     # (`_write_sites_table`'s docstring: "the [database] table already had a site as its key").

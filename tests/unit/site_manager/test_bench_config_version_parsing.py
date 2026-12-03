@@ -15,8 +15,7 @@ tuple), so the disagreements below are the contract. The ugly corners are delibe
 ``parse_node_version_for_runtime(">=3.14,<3.15")`` returning ``"3"``, the runtime parsers
 swallowing every exception while the validators do not, and the validators rejecting
 ``"3.14.2"``/``"18.x"`` that the runtime parsers happily accept. Callers in
-``commands/update.py``, ``migrate_0_19_0.py`` and ``modules/bench_app.py`` branch on
-exactly these values.
+``commands/update.py`` and ``modules/bench_app.py`` branch on exactly these values.
 """
 
 import pytest

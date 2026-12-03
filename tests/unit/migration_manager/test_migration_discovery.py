@@ -158,7 +158,7 @@ class TestDiscoveryAbortsOnLoadFailure:
     """
 
     def _discover_with_one_broken_module(self, discovery, broken_module: str, broken_exc: Exception):
-        modules = {"migrate_0_19_0": SimpleNamespace(M=make_migration_class("0.19.0"))}
+        modules = {"migrate_0_20_0": SimpleNamespace(M=make_migration_class("0.20.0"))}
 
         def fake_import(rel, _pkg=None):
             name = rel.rsplit(".", 1)[-1]
@@ -169,7 +169,7 @@ class TestDiscoveryAbortsOnLoadFailure:
         with (
             patch(
                 f"{DISCOVERY_MODULE}.pkgutil.iter_modules",
-                return_value=[(None, "migrate_0_19_0", False), (None, broken_module, False)],
+                return_value=[(None, "migrate_0_20_0", False), (None, broken_module, False)],
             ),
             patch(f"{DISCOVERY_MODULE}.importlib.import_module", side_effect=fake_import),
         ):

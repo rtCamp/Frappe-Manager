@@ -179,12 +179,12 @@ class TestValidateVersionSupport:
         """Too-old version => migration must be REFUSED (False), with guidance printed."""
         validator = make_validator(target_benches=None, current="1.0.0")
 
-        result = validator.validate_version_support(Version("0.17.0"))
+        result = validator.validate_version_support(Version("0.18.0"))
 
         assert result is False, "Migration from an unsupported version must be refused"
         assert validator.output.display_error.call_count == 3
         messages = " ".join(str(call.args[0]) for call in validator.output.display_error.call_args_list)
-        assert "0.17.0" in messages
+        assert "0.18.0" in messages
         assert MINIMUM_SUPPORTED_VERSION.version in messages
 
     def test_minimum_supported_version_is_accepted(self):
@@ -196,7 +196,7 @@ class TestValidateVersionSupport:
         assert result is True
         validator.output.display_error.assert_not_called()
 
-    @pytest.mark.parametrize("version", ["0.19.0", "0.20.0", "1.0.0"])
+    @pytest.mark.parametrize("version", ["0.20.0", "1.0.0"])
     def test_versions_above_minimum_are_accepted(self, version):
         validator = make_validator(target_benches=None, current="1.0.0")
 

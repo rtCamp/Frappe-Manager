@@ -87,6 +87,34 @@ class TestNginxControllerReload:
             "expected_failure": True,
         }
 
+    def test_reload_signals_dockergen_for_the_legacy_proxy_name_too(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        """A pre-v1.0.0 install -- or a v1.0.0 rollback, which restores the pre-rename compose --
+        still calls the SAME docker-gen-backed image `global-nginx-proxy`. Reloading it with a
+        bare `nginx -s reload` (the regular-nginx path) reloads the stale config docker-gen never
+        re-rendered, so the proxy keeps routing to containers a rollback just replaced."""
+        mock_output = mocker.Mock()
+
+        controller = NginxController(
+            "global-nginx-proxy",
+            mock_compose_file_manager,
+            mock_docker_client,
+            output_handler=mock_output,
+        )
+        controller.reload()
+
+        mock_output.change_head.assert_called_once_with("Reloading the global proxy")
+        mock_output.effect.assert_called_once_with("Reloaded the global proxy")
+
+        calls = mock_docker_client.compose.exec.call_args_list
+        assert len(calls) == 2
+        assert calls[0].kwargs == {
+            "service": "global-nginx-proxy",
+            "command": "sh -c 'kill -HUP $(pidof docker-gen)'",
+            "stream": False,
+        }
+
     def test_reload_retries_when_nginx_reload_races_dockergen(
         self, mocker, mock_compose_file_manager, mock_docker_client
     ):

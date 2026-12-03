@@ -28,7 +28,12 @@ from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
-from frappe_manager.migration_manager.migrations.migrate_1_0_0 import ADMINER_VOLUMES, MigrationV100
+from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
+    ADMINER_VOLUMES,
+    MigrationV100,
+    _EngineUpgradeRollbackState,
+    _major_minor,
+)
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo
 from frappe_manager.utils.helpers import upstream_images
@@ -1484,13 +1489,43 @@ def test_the_engine_upgrade_is_skipped_when_there_is_no_global_db_image(v100, se
     services.compose_file_manager.write_to_file.assert_not_called()
 
 
-def test_an_engine_already_on_the_pinned_image_is_left_alone(v100, services):
-    services.compose_file_manager.yml["services"]["global-db"]["image"] = upstream_images()["mariadb"]
+def test_an_engine_already_on_the_pinned_image_is_left_alone(v100, services, tmp_path):
+    """The compose image alone is not enough any more (B131): the datadir's own stamp has to
+    agree too, or a halted half-migration's rewritten image would skip the backup."""
+    target_image = upstream_images()["mariadb"]
+    services.compose_file_manager.yml["services"]["global-db"]["image"] = target_image
+    services.compose_file_manager.yml["services"]["global-db"]["volumes"] = ["./mariadb/data:/var/lib/mysql"]
+    datadir = tmp_path / "services" / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    major, minor = _major_minor(target_image.split("@", 1)[0])
+    (datadir / "mysql_upgrade_info").write_text(f"{major}.{minor}.9-MariaDB\n")
 
     v100._admin_tools_and_config_services()
 
     services.compose.stop.assert_not_called()
     services.compose_file_manager.write_to_file.assert_not_called()
+
+
+def test_a_halted_half_migration_still_gets_backed_up(v100, services, tmp_path):
+    """B131: a compose image that already reads as the target can belong to a half migration
+    that rewrote the file before the engine ever booted on it. The datadir's own stamp says
+    otherwise here, so the backup runs instead of being silently skipped."""
+    target_image = upstream_images()["mariadb"]
+    services.compose_file_manager.yml["services"]["global-db"]["image"] = target_image
+    services.compose_file_manager.yml["services"]["global-db"]["volumes"] = ["./mariadb/data:/var/lib/mysql"]
+    datadir = tmp_path / "services" / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "mysql_upgrade_info").write_text("10.6.28-MariaDB\n")
+    (datadir / "ibdata1").write_bytes(b"x" * 1024)
+    _dump_lands_on_host(services)
+
+    with patch(f"{V100}.MariaDBManager"), patch(f"{V100}.DatabaseServerServiceInfo"):
+        v100._admin_tools_and_config_services()
+
+    services.compose.stop.assert_called_once_with(services=["global-db"], timeout=120)
+    services.compose_file_manager.write_to_file.assert_called_once()
+    copied = v100.backup_manager.backup_dir / "mariadb-datadir" / "ibdata1"
+    assert copied.read_bytes() == b"x" * 1024
 
 
 def test_the_engine_is_dumped_before_it_is_stopped_rewritten_and_restarted(v100, services):
@@ -1569,7 +1604,23 @@ def test_undoing_the_services_migration_restores_only_the_services_compose(v100,
 
     assert compose_path.read_text() == "original\n"
     assert unrelated_backup.is_restored is False
-    # The datadir is not rolled back, and the operator is told where the dump is.
+    # The engine step never ran this time, so there is nothing for the datadir ladder to undo.
+    output.warning.assert_not_called()
+
+
+def test_undoing_a_skip_db_backup_run_warns_instead_of_rolling_back(v100, services, output, tmp_path):
+    """--skip-db-backup leaves neither a datadir copy/archive nor a dump: the ladder has
+    nothing to restore from, so it warns rather than pretending to roll back."""
+    v100._engine_rollback_state = _EngineUpgradeRollbackState(
+        datadir=tmp_path / "services" / "mariadb" / "data",
+        datadir_backup=None,
+        pre_upgrade_record=None,
+        dump_path=None,
+        old_image="mariadb:10.6",
+    )
+
+    v100._undo_admin_tools_and_config_services()
+
     assert "NOT rolled back" in output.warning.call_args.args[0]
 
 

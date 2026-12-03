@@ -1,11 +1,15 @@
+from contextlib import nullcontext
 from enum import Enum
 from typing import Annotated
 
 import typer
 from typer_examples import example
 
+from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
+from frappe_manager.migration_manager.migration_guard import migration_guard
+from frappe_manager.migration_manager.migration_helpers import MigrationBenches
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.utils.helpers import get_current_fm_version
@@ -65,7 +69,7 @@ def migrate_services(
         bool,
         typer.Option(
             "--skip-db-backup",
-            help="Skip whole-engine database dumps (DANGEROUS; such a dump can be the only route back from a one-way engine upgrade, so use this only when taking it is impossible).",
+            help="Skip the pre-upgrade datadir copy/archive and the whole-engine dump (DANGEROUS; one or the other is the only route back from a one-way engine upgrade, so use this only when taking either is impossible).",
         ),
     ] = False,
     on_failure: Annotated[
@@ -79,6 +83,22 @@ def migrate_services(
         bool,
         typer.Option("--rerun", help="Re-run the migration steps even when already up to date."),
     ] = False,
+    drain: Annotated[
+        bool,
+        typer.Option(
+            "--drain/--no-drain",
+            help="Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \\[workers].drain_timeout; --no-drain interrupts them instead.",
+            show_default=True,
+        ),
+    ] = True,
+    maintenance: Annotated[
+        bool,
+        typer.Option(
+            "--maintenance/--no-maintenance",
+            help="Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.",
+            show_default=True,
+        ),
+    ] = True,
 ):
     """
     Bring fmx's global services & configuration up to the current version.
@@ -86,6 +106,8 @@ def migrate_services(
     This is the host-wide half of a migration: the shared services every bench depends on (mariadb, nginx-proxy) and fmx's own configuration. Benches are never migrated here; fmx migrate refuses to run while this half is behind, so after a CLI update this command comes first.
 
     A migration here can briefly take every bench on the host down, because the shared services are every bench's database and only route in.
+
+    Every running bench on the host is drained first (in-flight RQ jobs waited for, same as fmx restart) and gets fmx's own maintenance page while the run is in progress; the page comes down once the bench answers again, or stays up with a notice if the run stops with the bench down. --no-drain and --no-maintenance opt out of each.
     """
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
     output = get_global_output_handler()
@@ -114,7 +136,13 @@ def migrate_services(
         output_handler=output,
     )
 
-    with spinner(output, "Starting migration..."):
+    bench_names = list(MigrationBenches(CLI_BENCHES_DIRECTORY).get_all_benches())
+    guard = (
+        nullcontext()
+        if dry_run
+        else migration_guard(bench_names, drain=drain, maintenance=maintenance, action="services migrate", output=output)
+    )
+    with guard, spinner(output, "Starting migration..."):
         migration_status = migrations.execute()
 
     if not migration_status:
