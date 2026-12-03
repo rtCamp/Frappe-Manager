@@ -642,6 +642,109 @@ def test_a_bench_with_no_switch_table_is_untouched(step, tmp_path):
     assert path.read_text() == before
 
 
+
+# -------------------------------------------- retired maintenance_mode keys
+
+
+"""`[switch].maintenance_mode`/`maintenance_mode_phases` never shipped (added and removed within
+this cycle; absent from 0.19.0/0.20.0), so a bench that still carries them is a dev build of THIS
+migration. `maintenance_mode = false` or an empty `maintenance_mode_phases` becomes
+`maintenance = "never"`; any other combination needs no key at all, since the model's own default
+is already `"drain"`. Both old keys are dropped either way, and an explicit `maintenance` already
+on the file always wins over a stale old-style one.
+"""
+
+
+def test_maintenance_mode_false_becomes_never(step, tmp_path):
+    bench, path = _bench(
+        tmp_path, BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance_mode = false\nmigrate = true\n'
+    )
+
+    step._rewrite_switch_maintenance(bench)
+
+    switch = tomlkit.parse(path.read_text())["switch"]
+    assert switch["maintenance"] == "never"
+    assert "maintenance_mode" not in switch
+    assert "maintenance_mode_phases" not in switch
+
+
+def test_empty_phases_becomes_never(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance_mode_phases = []\n')
+
+    step._rewrite_switch_maintenance(bench)
+
+    switch = tomlkit.parse(path.read_text())["switch"]
+    assert switch["maintenance"] == "never"
+    assert "maintenance_mode_phases" not in switch
+
+
+def test_default_old_values_translate_to_no_key_at_all(step, tmp_path):
+    bench, path = _bench(
+        tmp_path,
+        BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance_mode = true\nmaintenance_mode_phases = ["migrate"]\n',
+    )
+
+    step._rewrite_switch_maintenance(bench)
+
+    switch = tomlkit.parse(path.read_text())["switch"]
+    assert "maintenance" not in switch
+    assert "maintenance_mode" not in switch
+    assert "maintenance_mode_phases" not in switch
+
+
+def test_an_explicit_maintenance_key_wins_over_the_old_ones(step, tmp_path):
+    bench, path = _bench(
+        tmp_path,
+        BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance = "migrate"\nmaintenance_mode = false\n',
+    )
+
+    step._rewrite_switch_maintenance(bench)
+
+    switch = tomlkit.parse(path.read_text())["switch"]
+    assert switch["maintenance"] == "migrate"
+    assert "maintenance_mode" not in switch
+
+
+def test_the_translated_config_loads(step, tmp_path):
+    bench, path = _bench(
+        tmp_path, BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance_mode = false\nmigrate = true\n'
+    )
+
+    step._rewrite_switch_maintenance(bench)
+
+    assert BenchConfig.import_from_toml(path).switch.maintenance == "never"
+
+
+def test_a_bench_with_neither_old_key_is_untouched(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + f'\n[sites."{SITE}"]\n[switch]\nmigrate = true\n')
+    before = path.read_text()
+
+    step._rewrite_switch_maintenance(bench)
+
+    assert path.read_text() == before
+
+
+def test_a_bench_with_no_switch_table_is_untouched_by_maintenance_rewrite(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + f'\n[sites."{SITE}"]\n')
+    before = path.read_text()
+
+    step._rewrite_switch_maintenance(bench)
+
+    assert path.read_text() == before
+
+
+def test_a_second_run_is_a_no_op(step, tmp_path):
+    bench, path = _bench(
+        tmp_path, BASE + f'\n[sites."{SITE}"]\n[switch]\nmaintenance_mode = false\nmigrate = true\n'
+    )
+
+    step._rewrite_switch_maintenance(bench)
+    once = path.read_text()
+    step._rewrite_switch_maintenance(bench)
+
+    assert path.read_text() == once
+
+
 # ----------------------------------------------------- default_site backfill
 
 

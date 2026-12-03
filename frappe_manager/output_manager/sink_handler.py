@@ -111,10 +111,16 @@ class SinkOutputHandler(OutputHandler):
             self.terminal.display_error(text, emoji_code=emoji_code)
 
     def emit_failure(
-        self, text: str, next_commands: list[str], kind: str, subject: str | None = None, path: str | None = None
+        self,
+        text: str,
+        next_commands: list[str],
+        kind: str,
+        subject: str | None = None,
+        path: str | None = None,
+        details: dict | None = None,
     ) -> None:
         """A failure with everything a reader acts on: the reason, the class, what it was about,
-        where, and what to run.
+        where, what to run, and any extra structured facts the raising exception carried.
 
         The `--json` envelope has carried all of it for a while; the stream carried only the
         reason, so one failure was actionable as a result and a dead end as a stream. The two
@@ -122,7 +128,13 @@ class SinkOutputHandler(OutputHandler):
         machine-readable run, which is why there is no second render here.
         """
         self._emit(
-            "display_error", text, next=next_commands or None, exception=kind, subject=subject, path=path
+            "display_error",
+            text,
+            next=next_commands or None,
+            exception=kind,
+            subject=subject,
+            path=path,
+            details=details or None,
         )
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:

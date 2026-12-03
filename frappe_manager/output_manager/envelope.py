@@ -25,6 +25,7 @@ def json_error_envelope(
     next_commands: list[str] | None = None,
     error_type: str = "Exception",
     exit_code: int = 1,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`subject` is what the error is about -- a bench, a site, a domain -- and `next` carries
     commands to run, which fm already computes for the human rendering as bullet points.
@@ -32,6 +33,10 @@ def json_error_envelope(
     `error_type` and `exit_code` are additive: every field fm has ever emitted here still means
     what it meant, these are the only two new ones, on every failure regardless of what raised it
     -- a caller must not have to special-case an unexpected crash to learn how fm exited.
+
+    `details` is the same kind of additive field: whatever extra facts the raising exception
+    carried on its own `.details` (e.g. a failed `fmx switch`'s outcome/parked/image/stage), empty
+    for every exception that carries none.
     """
     return {
         "v": SCHEMA_VERSION,
@@ -43,6 +48,7 @@ def json_error_envelope(
         "next": next_commands or [],
         "error_type": error_type,
         "exit_code": exit_code,
+        "details": details or {},
     }
 
 

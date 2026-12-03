@@ -44,6 +44,8 @@ $ fmx maintenance enable BENCH(/SITE) [OPTIONS]
 * `--page PATH`: HTML file served as the page, instead of --message. A bench's configs/maintenance.html is used automatically.
 * `--rotate-token`: Mint a fresh bypass token, invalidating every bypass URL and cookie already handed out.  [default: false]
 * `-y, --yes`: Serve the maintenance page without asking for confirmation.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -80,12 +82,17 @@ A bare bench name covers every domain it serves; BENCH/SITE covers that one site
 **Usage**:
 
 ```console
-$ fmx maintenance disable BENCH(/SITE)
+$ fmx maintenance disable BENCH(/SITE) [OPTIONS]
 ```
 
 **Arguments**:
 
 * `BENCH(/SITE)`: Bench, or BENCH/SITE for one site's hostnames only. A bare bench name covers every domain it serves.
+
+**Options**:
+
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -126,17 +133,23 @@ $ fmx maintenance status BENCH(/SITE) [OPTIONS]
 
 #### Check one bench
 
+Reports fmx's own nginx-level maintenance page only -- what 'fmx maintenance enable' writes -- never Frappe's own maintenance_mode flag, which fmx switch/restart/update set independently during a deploy window. A bench can read 'off' here while a visitor is served Frappe's maintenance page right now, or 'on' here while Frappe's own flag has never been touched; check fmx info's leftovers section for the Frappe-side flag.
+
 ```bash
 fmx maintenance status mybench
 ```
 
 #### Check one site's hostnames only
 
+Narrows to shop.example.com's own domains and aliases, leaving every other site on the bench out of the report -- for a bench with more than one site when only one needs checking.
+
 ```bash
 fmx maintenance status mybench/shop.example.com
 ```
 
 #### See every domain in maintenance, across every bench
+
+Host-wide, grouped by bench: every domain fmx itself is currently serving its own maintenance page for. Same gap as the single-bench form -- it never looks at Frappe's maintenance_mode, so a bench mid-deploy can show up here as entirely 'off' while its site answers Frappe's own maintenance page instead.
 
 ```bash
 fmx maintenance status

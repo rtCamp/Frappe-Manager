@@ -893,12 +893,11 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 
 | Key | Default | Meaning |
 |---|---|---|
-| `migrate` | `true` | `true` / `false`: run `bench migrate` during the deploy, once per site the bench serves (there is no detect-it-for-me mode; see the note below) |
+| `migrate` | `true` | `true` / `false`: run `bench migrate` during the deploy, once per site the bench serves (there is no detect-it-for-me mode; see the note below). A stopped bench refuses a migrating switch outright, naming `fmx start` as the fix, since a schema step needs the bench it's changing to be up |
 | `migrate_timeout` | `300` | seconds the one-shot migrate may run before it is killed, applied per site (`0` disables the budget) |
 | `migrate_command` | (none) | custom migrate command override; run once exactly as written, since it replaces the site selector too |
 | `startup_timeout` | `300` | seconds a newly started frappe container may take to answer before the deploy's health gate calls it failed; a boot budget, not a per-request timeout |
-| `maintenance_mode` | `true` | show the maintenance page during schema-changing steps |
-| `maintenance_mode_phases` | `["migrate"]` | `[]` asserts a backward-compatible migration (enables rolling with migrate) |
+| `maintenance` | `"drain"` | `"drain"` / `"migrate"` / `"never"`: the maintenance window for schema-changing steps (migrate or `--restore-db`). See [The maintenance window](../deploy/index.md#the-maintenance-window) below; `fmx switch --maintenance VALUE` overrides it for one run |
 | `backup_db` | `true` | `true` / `false` / `"auto"` (dump only when a schema step runs); one dump per site, since each site has its own schema. If a dump fails for a site a migrating switch is about to touch, the switch stops before migrating or swapping, regardless of `rollback_db`, and the old image keeps serving; `backup_db = false` is the only way to migrate without a dump |
 | `rollback_image` | `true` | on a failed health gate: re-pin the previous image, but only if this deploy never migrated a schema. Once a schema has moved, the bench parks instead (see [`[deployments.in_progress]`](#deployments)) rather than rolling back (code only, never touches the DB) |
 | `rollback_db` | `false` | on failure, also restore every touched site's DB dump (requires `backup_db`). The image only rolls back once every touched site's dump has been restored; if any restore is declined or fails, the bench parks instead |
@@ -911,12 +910,10 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 !!! info "Why `migrate` has no detect-it-for-me mode"
     The key is `true` or `false`. fmx cannot work out for you whether a given deploy needs a schema step: a DocType field change ships with no patch and no app version bump, so probing the new image for pending patches and app-version drift reports "clean" while `bench migrate` would still run `sync_schema` and alter the table. A mode that can silently skip a schema change it could not see is worse than no mode, so it was removed rather than patched.
 
-    If what you wanted was to skip the maintenance window on migrations that turn out to be cheap, keep `migrate = true` and set `maintenance_mode_phases = []`. That is the supported way to assert a migration is backward compatible: the maintenance page stays down and the deploy becomes eligible for the [rolling web swap](../deploy/index.md#the-rolling-web-swap).
-
     A bench file that still carries the removed `"auto"` value for this key fails validation. Set it to `true` or `false`.
 
 !!! info "The maintenance page is instant and verified"
-    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache, then polls the site until it actually answers with Frappe's maintenance page (or, once cleared, a normal response) before the step returns; a site that never confirms aborts the switch before anything schema-level runs. On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down. A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
+    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache, then polls the site until it answers 503 (the maintenance response, regardless of the page's language or wording) or, once cleared, a normal response, before the step returns; a site that never confirms aborts the switch before anything schema-level runs. On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down. A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
 
 !!! warning "A backward migrate warns before it runs"
     `fmx switch` keys a "backward" migrate off the deploy record, not off `--previous` itself: whenever the target image is the one [`[deployments].previous`](#deployments) already points to and `[deployments].current.migrate_status` is `migrated`, that image's older code would sync the schema from ITS OWN definitions on migrate, reverting type/index changes and deleting doctypes it does not know, whether reached via `--previous --migrate` or an explicit older image with `--migrate`. fmx warns and asks before running it; `--allow-backward-migrate` answers that question up front for an unattended run, `--yes` does not (it only ever answers `--restore-db`), and a run with no terminal to ask on refuses, naming `--allow-backward-migrate`.
@@ -1119,9 +1116,9 @@ Exception: if `[switch].rollback_db` restored every touched site's dump, the swi
 
 There are three ways out of a parked bench:
 
-- `fmx switch BENCH IMAGE`, with the same image, re-runs the stopped switch.
+- `fmx switch BENCH IMAGE`, with the same image, re-runs the stopped switch; add `--restore-db` to import the park's own pre-migrate dumps first. Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever was recorded as there before the original switch: a pre-existing operator `maintenance_mode`/`pause_scheduler` is left on.
 - `fmx switch BENCH --previous --restore-db` returns to the image the switch started from and restores that switch's dumps.
-- `fmx switch BENCH --dismiss` clears the record, turns maintenance off, and resumes jobs.
+- `fmx switch BENCH --dismiss` clears the record, turns off the maintenance page it raised, and resumes the jobs it suspended; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start BENCH` first.
 
 While parked, a switch to a *different* image refuses, and `--previous` without `--restore-db` refuses too. `fmx start`/`fmx restart` warn once and proceed; a restart leaves a parked bench's job suspension in place.
 
@@ -1137,6 +1134,9 @@ A parked bench skips the lighter **leftovers** check every other bench-changing 
 | `sites` | optional | per-site migrate progress, keyed by site name; a site absent here was never started |
 | `all_sites` | `false` | a custom `[switch].migrate_command` ran once for every site, so one sentinel entry stands in for all of them |
 | `backup_dir` | optional | pre-migrate DB dump directory for this switch, once dumps exist |
+| `worker_image` | optional | what the workers compose is pinned to right now, once the workers diverge from `app_image` -- a rollback or abort pins them back while the record still names the target |
+| `worker_nginx_image` | optional | its nginx companion, paired with `worker_image` |
+| `worker_pin_set` | `false` | whether the two above were ever recorded; false means "not yet diverged", so both fall back to `app_image`/`nginx_image` rather than reading an unset `worker_image` as "no image" |
 | `maintenance_recorded` | `false` | whether the switch has already recorded what it found before turning maintenance on; a retry reuses that record instead of reading fmx's own earlier writes as yours |
 | `maintenance_mode_already_on` | `false` | Frappe's `maintenance_mode` was on before the switch; clearing leaves it on |
 | `pause_scheduler_already_on` | `false` | `pause_scheduler` was on before the switch; clearing leaves it on |

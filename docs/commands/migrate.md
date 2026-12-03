@@ -28,6 +28,8 @@ $ fmx migrate BENCH|all [OPTIONS]
 * `--on-failure [prompt|archive|rollback]`: What to do when a bench fails: prompt (ask, the default), archive (set failed benches aside and keep the rest migrated), rollback (revert every bench). A single-bench run always rolls back.
 * `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.  [default: true]
 * `--maintenance/--no-maintenance`: Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.  [default: true]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 

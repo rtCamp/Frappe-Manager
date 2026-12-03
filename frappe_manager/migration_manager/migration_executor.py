@@ -178,6 +178,32 @@ class MigrationExecutor:
 
         self.migrations = self.discovery.discover_migrations(effective_prev_version, self.current_version, self)
 
+        # Computed once: `--dry-run --json` and the card's "benches" fact must read the same
+        # scope, never two independent loops over `target_benches` that could drift apart.
+        bench_scope: list[tuple[str, Version]] = []
+        if benches_need_migration and self.target_benches:
+            benches_manager = MigrationBenches(CLI_BENCHES_DIRECTORY)
+            all_benches = benches_manager.get_all_benches()
+            for bench_name in self.target_benches:
+                if bench_name in self.exclude_benches or bench_name not in all_benches:
+                    continue
+                bench_version = get_bench_migration_version(all_benches[bench_name].parent)
+                if bench_version >= self.current_version:
+                    continue
+                bench_scope.append((bench_name, bench_version))
+
+        def plan_data(running: list[str]) -> dict:
+            """Every field is one of the locals the card below prints -- never a second computation that could drift from it."""
+            return {
+                "kind": "plan",
+                "from_version": str(effective_prev_version),
+                "to_version": str(self.current_version),
+                "migrations": [str(migration.version) for migration in self.migrations],
+                "services": global_services_need_migration,
+                "benches": [{"bench": name, "from_version": str(version)} for name, version in bench_scope],
+                "restarts": running,
+            }
+
         if self.migrations:
             # One card, the same grammar `fm list` and `fm info` use, rather than hand-placed
             # blank `print("")` lines: those rendered as a bare rail glyph on an otherwise empty
@@ -203,21 +229,13 @@ class MigrationExecutor:
             if global_services_need_migration:
                 card.fact("services", "fmx configuration, shared services (mariadb, nginx-proxy)")
 
-            if benches_need_migration and self.target_benches:
-                benches_manager = MigrationBenches(CLI_BENCHES_DIRECTORY)
-                all_benches = benches_manager.get_all_benches()
-                labelled = False
-                for bench_name in self.target_benches:
-                    if bench_name in self.exclude_benches or bench_name not in all_benches:
-                        continue
-                    bench_version = get_bench_migration_version(all_benches[bench_name].parent)
-                    if bench_version >= self.current_version:
-                        continue
-                    card.fact(
-                        "benches" if not labelled else "",
-                        f"{bench_name}  [fm.muted]v{bench_version} →[/fm.muted] v{self.current_version}",
-                    )
-                    labelled = True
+            labelled = False
+            for bench_name, bench_version in bench_scope:
+                card.fact(
+                    "benches" if not labelled else "",
+                    f"{bench_name}  [fm.muted]v{bench_version} →[/fm.muted] v{self.current_version}",
+                )
+                labelled = True
 
             card.fact("steps", ", ".join(f"v{migration.version}" for migration in self.migrations))
 
@@ -234,7 +252,13 @@ class MigrationExecutor:
             # came out with `Starting migration...` sitting on top of them, and questionary
             # redrew the prompt a second time. Both go outside the live region instead.
             with temporary_stop(self.output):
-                self.output.print_data(card)
+                if self.output.wants_structured_data:
+                    # A `--json` caller gets the plan dict instead of the card, never both, so
+                    # stdout stays one document rather than a card's text sitting ahead of it.
+                    if self.dry_run:
+                        self.output.print_data(plan_data(running))
+                else:
+                    self.output.print_data(card)
 
                 if self.dry_run:
                     # The scriptable plan viewer: the plan above IS the output, and the
@@ -269,6 +293,8 @@ class MigrationExecutor:
             # Reached when something needed migrating but discovery selected nothing to show; the
             # shown-plan path returned above. NOT the already-current case, which the gate at the
             # top of this method returns before discovery ever runs.
+            if self.output.wants_structured_data:
+                self.output.print_data(plan_data([]))
             self.output.print("Dry run: nothing migrated", emoji_code="")
             return True
 

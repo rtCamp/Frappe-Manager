@@ -853,3 +853,79 @@ def test_an_operators_own_logging_block_is_never_rewritten(tmp_path):
 
     assert cf.yml["services"]["frappe"]["logging"]["driver"] == "local"
     assert cf.yml["services"]["frappe"]["logging"]["options"]["max-size"] == "500m"
+
+
+class TestGetContainerNames:
+    """A rolling swap strips `container_name` off the scaled web services (frappe, nginx) so
+    `compose up --scale` is accepted, and restores it once it finishes. A process killed
+    mid-swap leaves that stripped shape on disk -- every caller here used to KeyError the
+    instant it touched one of those services, which is exactly the state fm most needs to
+    still answer (fmx info, start, restart --recreate, switch finish/--dismiss)."""
+
+    def _write(self, path, services: str) -> None:
+        path.write_text(f"services:\n{services}")
+
+    def test_a_canonical_compose_returns_every_services_own_name_unchanged(self, tmp_path):
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v1\n"
+            "    container_name: fm__mysite__frappe\n"
+            "  nginx:\n"
+            "    image: app-nginx:v1\n"
+            "    container_name: fm__mysite__nginx\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {"frappe": "fm__mysite__frappe", "nginx": "fm__mysite__nginx"}
+
+    def test_a_rolling_stuck_render_derives_the_stripped_names_from_a_sibling_service(self, tmp_path):
+        """frappe/nginx are scaled (no `container_name`, exactly what a rolling render in
+        flight leaves); socketio is untouched by rolling and still carries fm's own
+        "{prefix}{delim}{service}" naming -- the stripped pair is reconstructed from it rather
+        than dropped, so the already-running, canonically-named old replica is still found."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v2\n"
+            "  nginx:\n"
+            "    image: app-nginx:v2\n"
+            "  socketio:\n"
+            "    image: app:v2\n"
+            "    container_name: fm__mysite__socketio\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {
+            "frappe": "fm__mysite__frappe",
+            "nginx": "fm__mysite__nginx",
+            "socketio": "fm__mysite__socketio",
+        }
+
+    def test_every_service_stripped_returns_empty_rather_than_raising(self, tmp_path):
+        """No sibling left to derive a prefix from (every service stripped, or none ever had a
+        name) -- there is nothing to reconstruct from, so this stays empty instead of guessing
+        or KeyError-ing."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(path, "  frappe:\n    image: app:v2\n  nginx:\n    image: app-nginx:v2\n")
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {}
+
+    def test_a_siblings_non_standard_name_is_never_guessed_from(self, tmp_path):
+        """A sibling whose name does not end in "{delim}{its own service}" (hand-edited, or a
+        naming scheme this fix does not know about) must not be used to invent a prefix --
+        leaving the stripped services out is safer than naming them wrong."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v2\n"
+            "  nginx:\n"
+            "    image: app-nginx:v2\n"
+            "  socketio:\n"
+            "    image: app:v2\n"
+            "    container_name: custom-name-nobody-renamed\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {"socketio": "custom-name-nobody-renamed"}
+

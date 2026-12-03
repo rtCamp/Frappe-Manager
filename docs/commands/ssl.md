@@ -453,8 +453,18 @@ $ fmx ssl ca status [OPTIONS]
 
 ##### Is fmx's dev CA trusted on this host?
 
+Which of this host's trust stores carry fmx's development CA, and where the certificate itself lives.
+
 ```bash
 fmx ssl ca status
+```
+
+##### Check it as data
+
+trusted_stores is the same list the plain-text view calls trusted, but the JSON result skips the prose warnings: on a host with Firefox installed and no certutil, fmx silently skipped the NSS store, so Firefox still shows an untrusted-certificate page even though this JSON reports every other store as trusting the CA.
+
+```bash
+fmx ssl ca status --json
 ```
 
 ### `fmx ssl ca install`
@@ -474,6 +484,8 @@ $ fmx ssl ca install
 #### Examples
 
 ##### Trust the dev CA on this host
+
+Only THIS host's stores: its keychain, its CA directories, its own NSS databases. Reaching the bench over SSH and browsing from a laptop leaves the laptop untouched, which is why it still warns -- copy the certificate ('fmx ssl ca status' prints its path) and trust it there too.
 
 ```bash
 fmx ssl ca install
@@ -498,6 +510,8 @@ $ fmx ssl ca remove [OPTIONS]
 * `-y, --yes`: Remove without asking for confirmation.  [default: false]
 * `--dry-run`: Print the stores that would be touched and exit; never prompts.  [default: false]
 * `--delete-ca`: Also delete the CA key and certificate from disk.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 

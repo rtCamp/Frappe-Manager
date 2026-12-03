@@ -10,6 +10,13 @@ from frappe_manager.site_manager.site import Bench
 @example(
     "List a bench's domains",
     "{benchname}",
+    detail="Every hostname the bench answers on: its own site domains and any alias added with fmx domain add, and which of them carries a certificate.",
+    benchname="mybench",
+)
+@example(
+    "See which site is primary, as data",
+    "{benchname} --json",
+    detail="primary is false on every row when none of the bench's recorded sites is named after the bench -- the state a migrated multi-site bench can land in -- and that means fmx cannot tell which is primary, not that none exists.",
     benchname="mybench",
 )
 def list_domains(

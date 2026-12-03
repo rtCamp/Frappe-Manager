@@ -69,11 +69,15 @@ $ fmx self update-images [OPTIONS]
 
 #### Pull the images fmx's stack runs on
 
+Pulls the tags this installed fmx version pins. A running container keeps the image it started with, so nothing in flight changes until it is recreated: 'fmx restart mybench --recreate'.
+
 ```bash
 fmx self update-images
 ```
 
-#### Say which images have a newer build published, without pulling any
+#### Ask whether this host is behind, and pull nothing
+
+fmx republishes a release's tags when their base picks up fixes, and a pull is skipped while the tag is already on disk, so this is how a host learns an image moved under it.
 
 ```bash
 fmx self update-images --check
@@ -102,17 +106,23 @@ $ fmx self stop [OPTIONS]
 
 #### Stop everything
 
+Every bench on the host stops, then nginx-proxy and mariadb stop behind them: nginx-proxy is the one shared front door for every bench, so every site on this host goes unreachable the moment it does, not just the bench whose containers happened to still be up. There is no --yes gate before any of this -- narrow it with --global-only or --benches-only below if 'everything' is wider than you meant.
+
 ```bash
 fmx self stop
 ```
 
 #### Stop the global services, leave the benches up
 
+Bench containers are left running, but nginx-proxy is what fronts every one of them, so every site on the host still goes unreachable -- this flag narrows WHICH containers stop, not how many sites feel it. mariadb stops too, so a bench using fmx's own database loses it under a proxy that is also down.
+
 ```bash
 fmx self stop --global-only
 ```
 
 #### Stop the benches, leave the global services up
+
+Every bench container stops but nginx-proxy and mariadb are left running, so nginx-proxy keeps answering with nothing behind it to proxy to. Use this before a change to the benches themselves that should not also take down a global service change in progress.
 
 ```bash
 fmx self stop --benches-only
@@ -151,6 +161,8 @@ $ fmx self uninstall [OPTIONS]
 * `--keep-backups`: Leave the backups directory in fmx's home (~/frappe/backups by default) on disk.  [default: false]
 * `-y, --yes`: Uninstall without asking, including the typed confirmation.  [default: false]
 * `--dry-run`: Print the plan and exit without removing anything; never prompts.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 

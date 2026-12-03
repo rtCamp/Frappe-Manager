@@ -30,12 +30,14 @@ from frappe_manager.site_manager.modules.db_probe import (
     CHECK_SCHEMA_STATE,
     CHECK_SERVER_VERSION,
     CHECK_TLS_IN_FORCE,
+    MANAGED_DB_HOST_HINT,
     PSQL_ERROR_RE,
     CheckStatus,
     ProbeCheck,
     ProbeResult,
     Runner,
     SchemaState,
+    is_fm_managed_db_host,
     require_safe_name,
     run_query,
     summarize,
@@ -43,6 +45,9 @@ from frappe_manager.site_manager.modules.db_probe import (
 
 PSQL_CLIENT = "/usr/bin/psql"
 DEFAULT_CONNECT_TIMEOUT = 10
+
+# fm's own compose service name for its managed Postgres (services_manager/services.py DATABASE_SERVICES).
+MANAGED_DB_HOST = "postgres"
 
 # Frappe's Postgres support lands in 12; its schema module uses `GENERATED ... AS IDENTITY` and
 # `ON CONFLICT`, both of which predate 12 comfortably -- the floor is about what Frappe tests against, not syntax.
@@ -201,6 +206,8 @@ def _connect_failure(text: str, *, host: str, port: int, user: str, secrets: tup
     the probe reads the same prose rather than pretending to a code it never receives.
     """
     lowered = text.lower()
+    # Same rule as the MariaDB probe: the hint belongs to the hostname, not to one failure mode.
+    hint = MANAGED_DB_HOST_HINT if is_fm_managed_db_host(host, MANAGED_DB_HOST) else None
     if any(marker in lowered for marker in AUTH_FAILURE_MARKERS):
         reason = f"{user} was refused by {host}:{port}"
     elif any(marker in lowered for marker in UNREACHABLE_MARKERS):
@@ -209,7 +216,7 @@ def _connect_failure(text: str, *, host: str, port: int, user: str, secrets: tup
         reason = f"{host}:{port} answered, but the database named does not exist on it"
     else:
         reason = f"{host}:{port} did not answer a query"
-    return ProbeCheck(CHECK_CONNECT, CheckStatus.fail, f"{reason}: {summarize(text, *secrets)}")
+    return ProbeCheck(CHECK_CONNECT, CheckStatus.fail, f"{reason}: {summarize(text, *secrets)}", hint=hint)
 
 
 def _flavour_check(banner: str) -> ProbeCheck:

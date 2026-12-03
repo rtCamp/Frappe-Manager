@@ -181,19 +181,31 @@ def test_the_site_panels_say_what_happens_without_a_site_part():
 
 def test_the_other_address_commands_are_still_small_enough_for_one_list():
     """The reason only two commands are panelled. If one of the other eight grows past a screenful
-    it wants the same treatment, and this is where that shows up."""
+    it wants the same treatment, and this is where that shows up.
+
+    `--json` and `--fields` do not count: they are the same machine-channel pair on every command
+    that answers as data, so they say nothing about THIS command's scope, and counting them would
+    fire this tripwire on the next verb that gains a result rather than on one that actually grew.
+    """
     group = _group()
+    machine_channel = {"json_result", "json", "fields"}
     others = {
         "delete": group.commands["delete"],
         "migrate": group.commands["migrate"],
         "reset": group.commands["reset"],
         "shell": group.commands["shell"],
     }
-    # `migrate` is the one exception, and not because it is shorter: its options choose what a RUN
-    # does -- which backups to skip, what a failure does, whether workers are drained -- and none of
-    # them lands a value on either half of BENCH/SITE, which is the only question these panels
-    # answer. Splitting it would need a different axis, so the ceiling records the count instead.
+    # `migrate` is the one exception, and not because nobody noticed it grew: its options choose
+    # what a RUN does -- which backups to skip, what a failure does, whether workers are drained,
+    # whether visitors see a maintenance page -- and none of them lands a value on either half of
+    # BENCH/SITE, which is the only question these panels answer. Splitting it would need a
+    # different axis, so the ceiling records the count instead.
     ceilings = {"migrate": 10}
     for name, command in others.items():
-        count = len([p for p in command.params if getattr(p, "param_type_name", "") == "option" and p.name != "help"])
-        assert count <= ceilings.get(name, 8), f"{name} now has {count} options and may deserve scope panels"
+        scope_options = [
+            p
+            for p in command.params
+            if getattr(p, "param_type_name", "") == "option" and p.name not in {"help", *machine_channel}
+        ]
+        ceiling = ceilings.get(name, 8)
+        assert len(scope_options) <= ceiling, f"{name} now has {len(scope_options)} options and may deserve scope panels"

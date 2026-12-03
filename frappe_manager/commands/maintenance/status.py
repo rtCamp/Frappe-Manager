@@ -25,16 +25,19 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback
 @example(
     "Check one bench",
     "{benchname}",
+    detail="Reports fmx's own nginx-level maintenance page only -- what 'fmx maintenance enable' writes -- never Frappe's own maintenance_mode flag, which fmx switch/restart/update set independently during a deploy window. A bench can read 'off' here while a visitor is served Frappe's maintenance page right now, or 'on' here while Frappe's own flag has never been touched; check fmx info's leftovers section for the Frappe-side flag.",
     benchname="mybench",
 )
 @example(
     "Check one site's hostnames only",
     "{benchname}/shop.example.com",
+    detail="Narrows to shop.example.com's own domains and aliases, leaving every other site on the bench out of the report -- for a bench with more than one site when only one needs checking.",
     benchname="mybench",
 )
 @example(
     "See every domain in maintenance, across every bench",
     "",
+    detail="Host-wide, grouped by bench: every domain fmx itself is currently serving its own maintenance page for. Same gap as the single-bench form -- it never looks at Frappe's maintenance_mode, so a bench mid-deploy can show up here as entirely 'off' while its site answers Frappe's own maintenance page instead.",
 )
 def status(
     ctx: typer.Context,

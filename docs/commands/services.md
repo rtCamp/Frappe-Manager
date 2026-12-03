@@ -37,6 +37,24 @@ $ fmx services info [OPTIONS]
 * `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
 * `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
+### Examples
+
+#### Show this host's shared services
+
+The proxy and database every bench shares, fmx's own version, where its home and log live, and how many benches exist and are running.
+
+```bash
+fmx services info
+```
+
+#### Pull just the bench count, not the database password
+
+Every other form of this card, plain or --json, prints the root database password in cleartext; naming only the fields you need is the one way to leave it off the screen or out of a log.
+
+```bash
+fmx services info --json --fields benches
+```
+
 ## `fmx services migrate`
 
 Bring fmx's global services & configuration up to the current version.
@@ -64,6 +82,8 @@ $ fmx services migrate [OPTIONS]
 * `--rerun`: Re-run the migration steps even when already up to date.  [default: false]
 * `--drain/--no-drain`: Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.  [default: true]
 * `--maintenance/--no-maintenance`: Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.  [default: true]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -143,9 +163,17 @@ $ fmx services stop SERVICE_NAME
 
 ### Examples
 
+#### Stop one shared service
+
+Bench containers that depend on it stay up, but unreachable and without a database, until it is running again.
+
+```bash
+fmx services stop mariadb
+```
+
 #### Take the global stack down
 
-Services already stopped are left alone.
+Stops nginx-proxy and mariadb together, so every bench on this host loses its route in and its database at once; there is no per-bench version of this command. Services already stopped are left alone.
 
 ```bash
 fmx services stop all
@@ -207,11 +235,15 @@ $ fmx services shell SERVICE_NAME [OPTIONS]
 
 #### Open a shell in the global database
 
+Drops you into fmx's own shared mariadb container, not a bench's database -- for that use 'fmx shell BENCH -c "bench mariadb"'. /var/lib/mysql, /etc/mysql and the logs are bind-mounted from the host, so edits there and the data itself survive a plain 'fmx services restart mariadb' (same container, restarted in place). Anything else you change in here -- a package installed for debugging, a file outside those paths -- lives only in the container's own layer and is gone the next time this container is recreated rather than restarted (e.g. by 'fmx services ports' or a trusted-proxies change), since a recreate rebuilds it from the compose file and image.
+
 ```bash
 fmx services shell mariadb
 ```
 
 #### Open a shell in the proxy
+
+This is the one shared proxy fronting every bench on the host, not a per-bench nginx. certs, dhparam and conf.d are bind-mounted and survive both a restart and a recreate; anything else typed here (an installed tool, a hand-edited file elsewhere in the container) is lost the next time nginx-proxy is recreated -- which 'fmx services ports' and a trusted-proxies change both do -- since only a restart keeps the same container.
 
 ```bash
 fmx services shell nginx-proxy
@@ -239,6 +271,8 @@ $ fmx services ports [OPTIONS]
 * `--https INTEGER`: Host port published to the proxy's :443.
 * `--bind TEXT`: Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.
 * `-y, --yes`: Apply to a running stack without asking; the proxy is recreated.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -284,6 +318,8 @@ $ fmx services prune [OPTIONS]
 * `--rotate-over TEXT`: Rotate log files larger than this (e.g. '500K', '10M') instead of \[prune].rotate_logs_over.
 * `-y, --yes`: Prune without asking for confirmation.  [default: false]
 * `--dry-run`: Print the plan and exit without deleting anything; never prompts.  [default: false]
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ### Examples
 
@@ -348,6 +384,14 @@ Prints the rendered configuration, not the setting that produced it, which is wh
 fmx services trusted-proxies status
 ```
 
+##### Check this before blaming the redirect or the cookie
+
+This is not a logging setting: whether a range is trusted here decides whether gunicorn believes the X-Forwarded-Proto header at all, which is what the post-login redirect, the session cookie's Secure flag and OAuth's advertised endpoints read to pick http or https.
+
+```bash
+fmx services trusted-proxies status --json
+```
+
 ### `fmx services trusted-proxies set`
 
 Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop.
@@ -368,6 +412,8 @@ $ fmx services trusted-proxies set [OPTIONS]
 * `--trust TEXT`: CIDR range or single IP of a proxy in front of fmx (repeatable).
 * `--local`: Trust a reverse proxy running on this machine.  [default: false]
 * `--client-ip-header TEXT`: Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 
@@ -395,6 +441,14 @@ Resolves the address a same-machine connection actually reaches fmx from; it is 
 fmx services trusted-proxies set --local
 ```
 
+##### Check the CIDR fmx actually resolved and wrote, as data
+
+Prose only logs a range count; `--local` resolves a gateway address that differs on every host, and `trusted_ranges` is the only place that CIDR comes back.
+
+```bash
+fmx services trusted-proxies set --local --json
+```
+
 ### `fmx services trusted-proxies clear`
 
 Trust nothing in front of fmx.
@@ -404,14 +458,19 @@ Use this whenever a front is removed: leaving its range trusted lets anyone reac
 **Usage**:
 
 ```console
-$ fmx services trusted-proxies clear
+$ fmx services trusted-proxies clear [OPTIONS]
 ```
+
+**Options**:
+
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 #### Examples
 
 ##### Stop trusting anything in front
 
-Every request is then judged on the connection fmx itself received, which is the right setting whenever nothing sits in front.
+Run it the moment a CDN or load balancer is retired: its range stays trusted until this does, and until then anyone reaching fmx directly can forge the client IP and scheme that range was allowed to set, for every bench on the host. After it, every request is judged on the connection fmx itself received.
 
 ```bash
 fmx services trusted-proxies clear

@@ -418,6 +418,32 @@ def update(
     )
 
     if dry_run:
+        if output.wants_structured_data:
+            output.print_data(
+                {
+                    "kind": "plan",
+                    "bench": bench.name,
+                    "settings": _update_settings_report(
+                        plan,
+                        config_before,
+                        bench,
+                        environment=environment,
+                        developer_mode=developer_mode,
+                        restart_policy=restart_policy,
+                        upload_limit=upload_limit,
+                        upload_limit_site=site_arg,
+                        python_version=python_version,
+                        node_version=node_version,
+                        default_site_target=default_site_target,
+                        db_ca=db_ca,
+                        redis_cache=redis_cache,
+                        redis_queue=redis_queue,
+                        no_redis_cache=no_redis_cache,
+                        no_redis_queue=no_redis_queue,
+                        no_redis=no_redis,
+                    ),
+                }
+            )
         return
 
     if plan.is_empty:
@@ -927,7 +953,7 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
         output.print(f"Recreated {len(running)} container(s): {', '.join(running)}")
         # Unlike `recreate_everything` above, this arm never calls `bench.workers.generate_compose()`,
         # so a `compose up` here would read whatever image the workers file was last written
-        # with. Re-pin to `deployments.current` first so this lighter recreate cannot leave the
+        # with. Re-pin to the bench's record first so this lighter recreate cannot leave the
         # workers on a different image than the frappe container it just recreated.
         if bench.workers.compose_file_manager.compose_path.exists():
             from frappe_manager.site_manager.modules.deploy_orchestrator import pin_workers_to_current_deployment

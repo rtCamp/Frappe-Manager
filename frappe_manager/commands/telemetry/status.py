@@ -13,7 +13,14 @@ from ._helpers import describe_newrelic
 @example(
     "Show APM state for a bench",
     "{benchname}",
+    detail="Whether this bench reports to NewRelic, and whether a licence key is recorded -- never the key itself.",
     benchname="mybench",
+)
+@example(
+    "Check one bench, not the whole host",
+    "{benchname} --json",
+    detail="There is no host-wide APM switch: every bench records and reports its own newrelic state independently, so this only ever answers for {benchname} -- a second bench reporting to NewRelic needs its own fmx telemetry status.",
+    benchname="otherbench",
 )
 def status(
     ctx: typer.Context,

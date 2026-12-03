@@ -10,10 +10,12 @@ from frappe_manager.utils.site import check_docker_images, pull_docker_images
 @example(
     "Pull the images fmx's stack runs on",
     "",
+    detail="Pulls the tags this installed fmx version pins. A running container keeps the image it started with, so nothing in flight changes until it is recreated: 'fmx restart mybench --recreate'.",
 )
 @example(
-    "Say which images have a newer build published, without pulling any",
+    "Ask whether this host is behind, and pull nothing",
     "--check",
+    detail="fmx republishes a release's tags when their base picks up fixes, and a pull is skipped while the tag is already on disk, so this is how a host learns an image moved under it.",
 )
 def update_images(
     ctx: typer.Context,

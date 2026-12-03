@@ -30,7 +30,7 @@ fmx create prodbench --runtime image --app-image repo:tag   # or create a bench 
 
 In that second form, `--app-image` names the release the bench is *born* on, not a permanent pin: fmx persists only the repository half, in the bench's top-level `image` key, while the full reference lives in `[deployments].current.app_image`, rewritten by `fmx switch` on every deploy.
 
-A bake produces two images: the app image holds the code, the venv and the built assets at its own bench root, and the paired `<repo>-nginx` image holds those assets again for the bench's nginx to serve. The bench itself keeps only mutable data host-side: the whole site directory (`apps.txt`, `common_site_config.json`, every site, and an `assets` symlink into the image's own asset directory), logs and config. The database is never in an image; it stays on whichever server the bench uses, `mariadb` or an external one.
+A bake produces two images: the app image holds the code, the venv and the built assets at its own bench root, and the paired `<repo>-nginx` image holds those assets again for the bench's nginx to serve. The bench itself keeps only mutable data host-side: the whole site directory (`apps.txt`, refreshed from the target image on every switch rather than independently kept; `common_site_config.json`, every site, and an `assets` symlink into the image's own asset directory), logs and config. The database is never in an image; it stays on whichever server the bench uses, `mariadb` or an external one.
 
 There is nothing to edit on an image bench, and that is the point:
 

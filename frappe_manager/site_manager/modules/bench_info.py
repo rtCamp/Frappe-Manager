@@ -177,21 +177,40 @@ class BenchInfo:
         except Exception:
             return None, None
 
-    def _report_image_drift(self, card, reference: str, running_digest: str | None) -> None:
+    def _newer_build(self, reference: str, running_digest: str | None) -> str | None:
+        """Digest the registry publishes for ``reference`` when it differs from the running one.
+
+        None when there is nothing to compare: a digest-pinned reference cannot move, and an
+        unreachable registry or a local build answers nothing rather than a guess.
+        """
+        if not running_digest or self.docker_client is None or "@" in reference:
+            return None
+        published = self.docker_client.registry_digest(reference)
+        return published if published and published != running_digest else None
+
+    def _report_image_drift(
+        self, card, reference: str, running_digest: str | None, nginx_reference: str | None, image_bench: bool
+    ) -> None:
         """fm skips a pull whenever the tag is already on disk, so a republished tag (release
         images are rebuilt with base-image fixes) never reaches an existing host by itself.
+
+        The remedy differs by runtime: an image bench runs the operator's own repository, which
+        only ``docker pull`` fetches (with its nginx companion, rebuilt alongside it) and only
+        ``fmx switch`` deploys; a mount bench runs fm's stock image, which ``fmx self
+        update-images`` does pull, and which only a recreate puts into the running containers.
         """
-        if not running_digest or self.docker_client is None:
+        published = self._newer_build(reference, running_digest)
+        if not published:
             return
-        if "@" in reference:
-            return
-        published = self.docker_client.registry_digest(reference)
-        if published and published != running_digest:
-            card.fact(
-                "",
-                "[fm.warn]newer build published[/fm.warn] "
-                f"[fm.muted]{_short_digest(published)} · pull with 'fmx self update-images'[/fm.muted]",
-            )
+        if image_bench:
+            card.fact("newer", f"[fm.warn]{_short_digest(published)}[/fm.warn]  published, not deployed")
+            pulls = f"{reference} {nginx_reference}" if nginx_reference else reference
+            card.fact("", f"[fm.muted]docker pull {pulls}[/fm.muted]")
+            card.fact("", f"[fm.muted]fmx switch {self.bench_name} {reference}[/fm.muted]")
+        else:
+            card.fact("newer", f"[fm.warn]{_short_digest(published)}[/fm.warn]  published, not running")
+            card.fact("", "[fm.muted]fmx self update-images[/fm.muted]")
+            card.fact("", f"[fm.muted]fmx restart {self.bench_name} --recreate[/fm.muted]")
 
     @staticmethod
     def _short_ts(iso: str) -> str:
@@ -622,6 +641,7 @@ class BenchInfo:
         }
 
         leftovers = check_leftovers(self, lock_held_by_caller=False)
+        running_ref, running_digest = self.get_running_image()
 
         return {
             "name": self.bench_name,
@@ -644,7 +664,8 @@ class BenchInfo:
             "node_version": str(self.get_node_version()),
             "apps": apps,
             "image": image,
-            "running_image": dict(zip(("reference", "digest"), self.get_running_image(), strict=True)),
+            "running_image": {"reference": running_ref, "digest": running_digest},
+            "newer": self._newer_build(image or running_ref, running_digest) if (image or running_ref) else None,
             "previous_image": previous_image,
             "base_image": config.base_image,
             "apps_from": config.apps_from,
@@ -661,7 +682,7 @@ class BenchInfo:
             },
             "disk": disk,
             "leftovers": {
-                "jobs_paused": leftovers.jobs_paused,
+                "jobs_paused_untracked": leftovers.jobs_paused_untracked,
                 "maintenance_on": leftovers.maintenance_on,
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
@@ -751,7 +772,7 @@ class BenchInfo:
 
         if leftovers.any:
             card.section("leftovers")
-            if leftovers.jobs_paused:
+            if leftovers.jobs_paused_untracked:
                 card.fact("jobs", "paused, no command running")
             if leftovers.maintenance_on:
                 card.fact("maintenance", "on (Frappe flag)")
@@ -931,7 +952,8 @@ class BenchInfo:
             fingerprint = f"  [fm.muted]{_short_digest(running_digest)}[/fm.muted]" if running_digest else ""
             card.fact("image", f"{image}{fingerprint}" if image else "[fm.muted]N/A (not yet deployed)[/fm.muted]")
             if image:
-                self._report_image_drift(card, image, running_digest)
+                nginx_reference = getattr(deployments.current, "nginx_image", None) if deployments and deployments.current else None
+                self._report_image_drift(card, image, running_digest, nginx_reference, image_bench=True)
             if deployments and deployments.previous:
                 card.fact("previous", deployments.previous.app_image)
         else:
@@ -940,7 +962,7 @@ class BenchInfo:
             if running_ref:
                 short = _short_digest(running_digest) if running_digest else "local build"
                 card.fact("image", f"{running_ref}  [fm.muted]{short}[/fm.muted]")
-                self._report_image_drift(card, running_ref, running_digest)
+                self._report_image_drift(card, running_ref, running_digest, None, image_bench=False)
             if config.base_image:
                 card.fact("base", config.base_image)
             if config.apps_from:

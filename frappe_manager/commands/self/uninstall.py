@@ -9,7 +9,9 @@ import typer
 from typer_examples import example
 
 from frappe_manager import CLI_DIR
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerClient
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 from frappe_manager.utils.prune import format_size
@@ -66,6 +68,37 @@ def _print_plan(output, plan: TeardownPlan, *, keep_backups: bool, keep_images: 
     # it out from under a stopped container. Name the holder: that is what makes it checkable.
     for image, container in plan.images_in_use:
         output.print(f"Kept     : {image}  (container '{container}' still uses it)", emoji_code="")
+
+
+def _plan_data(plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> dict:
+    """The `--dry-run --json` payload: the same `plan` fields `_print_plan` renders as prose,
+    split into what goes (`removed`) and what the flags leave behind (`kept`)."""
+    return {
+        "kind": "plan",
+        "removed": {
+            "benches": plan.benches,
+            "incomplete": plan.incomplete,
+            "containers": plan.containers,
+            "networks": plan.networks,
+            "volumes": plan.volumes,
+            "paths": [
+                {"path": str(entry.path), "bytes": entry.size, "privileged": entry.privileged}
+                for entry in plan.paths
+            ],
+            "total_bytes": plan.total_size,
+            "images": plan.images,
+            "trust": [
+                {"store": entry.store, "location": entry.location, "privileged": entry.privileged}
+                for entry in plan.trust
+            ],
+        },
+        "kept": {
+            "backups": str(CLI_DIR / "backups") if keep_backups else None,
+            "images": keep_images,
+            "networks_in_use": [{"network": name, "benches": benches} for name, benches in plan.networks_in_use],
+            "images_in_use": [{"image": image, "container": container} for image, container in plan.images_in_use],
+        },
+    }
 
 
 def _container_rm(docker, image: str, path: Path) -> bool:
@@ -177,6 +210,8 @@ def uninstall(
         bool,
         typer.Option("--dry-run", help="Print the plan and exit without removing anything; never prompts."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA.
@@ -198,6 +233,9 @@ def uninstall(
     fmx's own package is not uninstalled here: the command to do that is printed at the end, because a running process cannot reliably delete the environment it is executing from.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     scopes = set(only) if only else set(Scope)
 
     docker = DockerClient()
@@ -211,6 +249,8 @@ def uninstall(
         plan = plan_teardown(docker, scopes, keep_backups=keep_backups, include_images=not keep_images)
 
     if plan.is_empty():
+        if output.wants_structured_data:
+            output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
         output.print("Nothing of fmx's is on this host.", emoji_code="")
         return
 
@@ -218,6 +258,8 @@ def uninstall(
     _print_plan(output, plan, keep_backups=keep_backups, keep_images=keep_images)
 
     if dry_run:
+        if output.wants_structured_data:
+            output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
         output.print("Nothing was changed.", emoji_code="")
         return
 
@@ -233,6 +275,9 @@ def uninstall(
             raise typer.Exit(1)
 
     failures: list[str] = []
+    # Counted here rather than at each block: every counter below lives inside its own `if`,
+    # so a result built from them would hit an unbound name on any host missing that scope.
+    removed_counts = {"containers": 0, "volumes": 0, "networks": 0, "images": 0, "trust_stores": 0, "bytes": 0}
 
     if docker is not None and plan.containers:
         removed_containers = 0
@@ -247,6 +292,7 @@ def uninstall(
         # What WENT, not what was planned: reporting len(plan.containers) told the operator eight
         # were removed while three of them sat in `failures` printed directly below.
         output.effect(f"Removed {removed_containers} container(s)")
+        removed_counts["containers"] = removed_containers
 
     # After the containers, never before: docker refuses to remove a volume or a network that is
     # still referenced, and `docker rm -v` above only took the anonymous ones.
@@ -260,6 +306,7 @@ def uninstall(
                 else:
                     failures.append(f"volume {name}: could not be removed")
         output.effect(f"Removed {removed_volumes} volume(s)")
+        removed_counts["volumes"] = removed_volumes
 
     if docker is not None and plan.networks:
         removed_networks = 0
@@ -271,6 +318,7 @@ def uninstall(
                 else:
                     failures.append(f"network {network}: could not be removed")
         output.effect(f"Removed {removed_networks} network(s)")
+        removed_counts["networks"] = removed_networks
 
     if plan.paths:
         freed = 0
@@ -287,6 +335,7 @@ def uninstall(
         # Summing only the entries that survived _remove_path: plan.total_size counted the
         # root-owned mariadb directory -- the documented failure -- as space reclaimed.
         output.effect(f"Removed {format_size(freed)} of files")
+        removed_counts["bytes"] = freed
 
     # CLI_DIR itself only goes when nothing was asked to be kept inside it; --only and
     # --keep-backups both leave a populated tree that must survive.
@@ -304,18 +353,40 @@ def uninstall(
                 except Exception as e:
                     failures.append(f"image {image}: {e}")
         output.effect(f"Removed {removed_images} image(s)")
+        removed_counts["images"] = removed_images
 
     if plan.trust:
         removed, trust_failures = TrustStoreManager(output).uninstall()
         failures += trust_failures
         if removed:
             output.effect(f"Removed fmx's dev CA from {len(removed)} trust store(s)")
+            removed_counts["trust_stores"] = len(removed)
+
+    teardown = {
+        "removed": removed_counts,
+        # Not "nothing to remove": a false flag means the daemon was unreachable and every
+        # container, volume, network and image was skipped wholesale rather than removed.
+        "docker": docker is not None,
+    }
 
     if failures:
         for failure in failures:
             output.display_error(failure)
-        output.display_error("Some things could not be removed; they are listed above.")
-        raise typer.Exit(1)
+        # The SAME facts, on the error envelope rather than a success one. Emitting them through
+        # `print_data` here reported `ok: true` beside exit 1, and -- because a command that has
+        # already answered is never answered twice -- it also suppressed the failure envelope, so
+        # a caller branching on `ok` read a half-finished teardown as a success.
+        raise FrappeManagerException(
+            "Some things could not be removed.",
+            suggestions=[*failures, "Re-run once whatever holds them is stopped."],
+            details={**teardown, "failures": failures},
+        )
+
+    if output.wants_structured_data:
+        # No `kind` here: it discriminates the two DRY-RUN shapes, plan and config, which both
+        # describe something that has not happened. A real result needs none -- `ok` already says
+        # the run finished, and a field that appears on some results teaches a reader nothing.
+        output.print_data({**teardown, "failures": []})
 
     if scopes == set(Scope):
         if docker is None:

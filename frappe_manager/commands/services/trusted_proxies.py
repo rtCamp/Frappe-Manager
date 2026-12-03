@@ -91,6 +91,11 @@ def _apply_downstream_trust(services, output) -> None:
     "",
     detail="Prints the rendered configuration, not the setting that produced it, which is what a trust problem needs.",
 )
+@example(
+    "Check this before blaming the redirect or the cookie",
+    "--json",
+    detail="This is not a logging setting: whether a range is trusted here decides whether gunicorn believes the X-Forwarded-Proto header at all, which is what the post-login redirect, the session cookie's Secure flag and OAuth's advertised endpoints read to pick http or https.",
+)
 def status(ctx: typer.Context, json_results: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
     Show which proxies this host trusts and what is read from them.
@@ -147,6 +152,11 @@ def status(ctx: typer.Context, json_results: JsonResultOption = False, fields: J
     "--local",
     detail="Resolves the address a same-machine connection actually reaches fmx from; it is never 127.0.0.1, because fmx's proxy is a container and docker rewrites the source.",
 )
+@example(
+    "Check the CIDR fmx actually resolved and wrote, as data",
+    "--local --json",
+    detail="Prose only logs a range count; `--local` resolves a gateway address that differs on every host, and `trusted_ranges` is the only place that CIDR comes back.",
+)
 def set_trusted(
     ctx: typer.Context,
     cdn: Annotated[
@@ -177,6 +187,8 @@ def set_trusted(
             show_default=False,
         ),
     ] = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop.
@@ -186,6 +198,9 @@ def set_trusted(
     Each run replaces the whole set.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     services = ctx.obj["services"]
 
     confd_dir = Path(services.proxy_storage.dirs.confd.host)
@@ -281,25 +296,34 @@ def set_trusted(
 
     _report_self_call_risk(ctx, output)
     _refresh_bench_web_servers(ctx, output)
+    if output.wants_structured_data:
+        output.print_data({"trusted_ranges": ranges, "client_ip_header": resolved_header, "recursive": True})
 
 
 @example(
     "Stop trusting anything in front",
     "",
-    detail="Every request is then judged on the connection fmx itself received, which is the right setting whenever nothing sits in front.",
+    detail="Run it the moment a CDN or load balancer is retired: its range stays trusted until this does, and until then anyone reaching fmx directly can forge the client IP and scheme that range was allowed to set, for every bench on the host. After it, every request is judged on the connection fmx itself received.",
 )
-def clear(ctx: typer.Context):
+def clear(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
     Trust nothing in front of fmx.
 
     Use this whenever a front is removed: leaving its range trusted lets anyone reaching fmx directly claim to be any client, over any scheme.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     services = ctx.obj["services"]
 
     conf_path = Path(services.proxy_storage.dirs.confd.host) / PROXY_CONF_FILENAME
 
     if not (conf_path.exists() and is_fm_realip_conf(conf_path.read_text())):
+        # The no-op answers too: empty stdout on a `--json` run cannot be told apart from a
+        # command that printed nothing, which is the state this is asking about.
+        if output.wants_structured_data:
+            output.print_data({"trusted_ranges": [], "cleared": False})
         return
 
     conf_path.unlink()
@@ -312,6 +336,8 @@ def clear(ctx: typer.Context):
         output.effect("No proxies are trusted any more (the global proxy was not reloaded)")
 
     _refresh_bench_web_servers(ctx, output)
+    if output.wants_structured_data:
+        output.print_data({"trusted_ranges": [], "cleared": True})
 
 
 def _refresh_bench_web_servers(ctx, output) -> None:

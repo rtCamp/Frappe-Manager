@@ -94,8 +94,18 @@ $ fmx domain remove BENCH(/DOMAIN) [OPTIONS]
 
 #### Remove an alias from a bench
 
+Drops the alias from the bench's served domains and from the proxy; the bench's own mybench.localhost is not an alias and cannot be removed this way.
+
 ```bash
 fmx domain remove mybench/www.example.com
+```
+
+#### Name the domain, not just the bench
+
+Naming the bench alone is refused with 'needs a domain: use BENCH/DOMAIN' -- the address has to say which alias to drop, the same shape fmx ssl remove takes.
+
+```bash
+fmx domain remove mybench/www.example.com --json
 ```
 
 ## `fmx domain list`
@@ -123,6 +133,16 @@ $ fmx domain list BENCH [OPTIONS]
 
 #### List a bench's domains
 
+Every hostname the bench answers on: its own site domains and any alias added with fmx domain add, and which of them carries a certificate.
+
 ```bash
 fmx domain list mybench
+```
+
+#### See which site is primary, as data
+
+primary is false on every row when none of the bench's recorded sites is named after the bench -- the state a migrated multi-site bench can land in -- and that means fmx cannot tell which is primary, not that none exists.
+
+```bash
+fmx domain list mybench --json
 ```

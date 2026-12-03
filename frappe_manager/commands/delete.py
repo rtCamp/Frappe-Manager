@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Annotated
 
+import tomlkit
 import typer
 from typer_examples import example
 
@@ -18,6 +19,67 @@ from frappe_manager.utils.process_lock import bench_lock
 def _plural(count: int, noun: str) -> str:
     """`1 site` / `2 sites`. The counts are read out loud in a blast radius, so they must agree."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _baked_images(bench: Bench) -> list[str]:
+    """The images `fmx bake` built from THIS bench, minus any another bench still needs.
+
+    Asked of the daemon by label, not reconstructed from names and not kept in a config key.
+    `fm.baked` marks an image as fm's and `fm.bench` says whose; the companion comes from the
+    pair recorded on the artifact itself (`fm.nginx.image`), because bake's own rule is that a
+    name rebuilt from another image's name is a guess about somebody else's artifact. A label
+    also survives what a config cannot: an edited bench_config, and a bake on another machine.
+
+    A mount bench is the case that matters. `[deployments]` is written by `fmx switch`, which
+    refuses a mount bench, so a baked mount bench has no record at all and its images were
+    unreachable by any fmx command the moment the bench was deleted.
+
+    Other benches are read raw rather than through `BenchConfig`: one unparseable config must not
+    take a delete down, and -- the direction that matters -- an unreadable neighbour must never
+    shrink the in-use set, so anything unreadable keeps every image rather than risking one.
+    """
+    docker = bench.docker_client
+    mine: list[str] = []
+    for row in docker.images(label=f"fm.bench={bench.name}"):
+        tag = row.get("Tag") or ""
+        if not tag or tag == "<none>":
+            continue
+        reference = f"{row.get('Repository', '')}:{tag}"
+        if reference not in mine:
+            mine.append(reference)
+    if not mine:
+        return []
+
+    # The companion is read off the app image's own label rather than rebuilt from its name:
+    # `default_nginx_image` is bake CHOOSING a name for something it is about to create, and
+    # applying that rule to an existing artifact is a guess about somebody else's.
+    for image in list(mine):
+        companion = docker.image_labels(image).get("fm.nginx.image")
+        if companion and companion not in mine:
+            mine.append(companion)
+
+    in_use: set[str] = set()
+    for other in sorted(CLI_BENCHES_DIRECTORY.iterdir()):
+        config = other / "bench_config.toml"
+        if other.name == bench.name or not config.is_file():
+            continue
+        try:
+            parsed = tomlkit.parse(config.read_text())
+        except Exception as e:
+            get_global_output_handler().warning(f"Could not read {other.name}'s config, so no image is removed: {e}")
+            return []
+        deployed = parsed.get("deployments") or {}
+        for key in ("current", "previous"):
+            entry = deployed.get(key) or {}
+            for image in (entry.get("app_image"), entry.get("nginx_image")):
+                if image:
+                    in_use.add(str(image))
+        # The same set `prune_releases` protects: a bench seeded from an image, or built on a
+        # pinned base, still needs it even though nothing deployed it.
+        for key in ("apps_from", "base_image"):
+            if parsed.get(key):
+                in_use.add(str(parsed[key]))
+    return [image for image in mine if image not in in_use]
 
 
 def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str]:
@@ -259,6 +321,13 @@ def delete(
             help="Also delete the removed site's recorded database dumps. Off by default: a dump is the last copy of something, and once its history row is gone fmx can no longer offer to prune it, so the paths are printed instead.",
         ),
     ] = False,
+    delete_baked_images: Annotated[
+        bool,
+        typer.Option(
+            "--delete-baked-images",
+            help="Also remove the app images this bench was built onto with 'fmx bake', and their paired nginx images. Off by default, and it decides what happens rather than confirming it, so --yes never answers it: an image is a build artifact that outlives the bench, and another bench switched onto the same one keeps it. A baked image is several gigabytes, and once the bench is gone no fmx command can find it again.",
+        ),
+    ] = False,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Print the deletion plan and exit without deleting anything; never prompts."),
@@ -307,8 +376,30 @@ def delete(
         output.warning(
             f"Removing the site '{site}' from bench '{address}' drops its schema when the schema is fmx's to drop, removes its certificate and deletes its files. The bench and its other sites keep running."
         )
+
+        # Captured before any removal: the site's own schema row and its backup paths, read
+        # fresh off disk. Feeds the `--json` result below AND the `--dry-run --json` plan, so a
+        # dry run reports the exact facts the real run would act on. Computed only for `--json`,
+        # and never via `bench.site_schemas()`, which enumerates every site the bench serves --
+        # this address names exactly one, and the result must never say anything about the rest.
+        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
+        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
+
         if dry_run:
             output.print("Dry run: nothing deleted.", emoji_code="")
+            if output.wants_structured_data:
+                data: dict = {"kind": "plan", "bench": address, "site": site}
+                if site_entry is not None:
+                    rows = _database_rows([site_entry], delete_fm_managed_db)
+                    if rows:
+                        data["database"] = rows[0]
+                if backup_paths:
+                    data["backups"] = (
+                        {"kept": [], "deleted": backup_paths}
+                        if delete_backups
+                        else {"kept": backup_paths, "deleted": []}
+                    )
+                output.print_data(data)
             return
         if not yes:
             choice = output.prompt_ask(
@@ -320,14 +411,6 @@ def delete(
             if choice != "yes":
                 output.print("Cancelled.", emoji_code=":x:")
                 raise typer.Exit(1)
-
-        # Captured before the removal empties the records they are read from: the site's own
-        # schema row and its backup paths, the facts the result below reports. Both computed only
-        # for `--json`, and never via `bench.site_schemas()`, which enumerates every site the
-        # bench serves -- this address names exactly one, and the result must never say anything
-        # about the rest.
-        site_entry = _single_site_schema(bench, site) if output.wants_structured_data else None
-        backup_paths = _site_backup_paths(bench.bench_config, site) if output.wants_structured_data else None
 
         bench.remove_site(
             site, delete_fm_managed_db=delete_fm_managed_db, delete_backups=delete_backups
@@ -350,10 +433,32 @@ def delete(
         return
 
     schemas = _site_schemas(bench_service, address)
+    images = (
+        _baked_images(
+            bench_service.get_bench(address, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
+        )
+        if delete_baked_images
+        else []
+    )
 
     _print_deletion_plan(output, address, schemas, delete_fm_managed_db)
+    if images:
+        output.print(f"  Images built from this bench ({_plural(len(images), 'image')}):", emoji_code="")
+        for image in images:
+            output.print(f"image       {image}", emoji_code="", prefix="    ")
     if dry_run:
         output.print("Dry run: nothing deleted.", emoji_code="")
+        if output.wants_structured_data:
+            data: dict = {
+                "kind": "plan",
+                "bench": address,
+                "dir": str(CLI_BENCHES_DIRECTORY / address),
+                "sites": [s.site for s in schemas],
+                "database": _database_rows(schemas, delete_fm_managed_db),
+            }
+            if delete_baked_images:
+                data["images"] = images
+            output.print_data(data)
         return
 
     # Asked here, before a single container is removed. The question used to surface per site
@@ -382,14 +487,44 @@ def delete(
         # about the same decision, so it is skipped exactly as --yes skips it.
         confirmed = True
 
+    # Held before the bench goes: the delete takes the directory its docker client is built from.
+    docker = (
+        bench_service.get_bench(
+            address, start_workers_if_stopped=False, start_admin_tools_if_stopped=False
+        ).docker_client
+        if images
+        else None
+    )
     bench_service.delete_bench(address, yes=yes or confirmed, delete_fm_managed_db=delete_fm_managed_db)
 
-    if output.wants_structured_data:
-        output.print_data(
-            {
-                "bench": address,
-                "dir": str(CLI_BENCHES_DIRECTORY / address),
-                "sites": [s.site for s in schemas],
-                "database": _database_rows(schemas, delete_fm_managed_db),
-            }
+    removed_images: list[str] = []
+    refused_images: list[str] = []
+    for image in images:
+        # After the bench: its containers hold these, and docker refuses an image in use.
+        try:
+            docker.rmi(image, stream=False)  # type: ignore[union-attr]  -- images is empty when docker is None
+            removed_images.append(image)
+        except Exception as e:
+            refused_images.append(image)
+            get_global_output_handler().info(f"Could not remove {image}: {e}")
+    if removed_images:
+        output.effect(f"Removed {_plural(len(removed_images), 'image')} built from this bench")
+    if refused_images:
+        output.warning(
+            f"Could not remove {_plural(len(refused_images), 'image')} built from this bench:\n"
+            + "\n".join(f"  {image}" for image in refused_images)
+            + f"\n  Remove them once nothing holds them: docker rmi {' '.join(refused_images)}"
         )
+
+    if output.wants_structured_data:
+        data = {
+            "bench": address,
+            "dir": str(CLI_BENCHES_DIRECTORY / address),
+            "sites": [s.site for s in schemas],
+            "database": _database_rows(schemas, delete_fm_managed_db),
+        }
+        if delete_baked_images:
+            data["images"] = [
+                {"image": image, "removed": image in removed_images} for image in removed_images + refused_images
+            ]
+        output.print_data(data)

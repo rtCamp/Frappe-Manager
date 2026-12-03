@@ -22,11 +22,14 @@ was created with, so `docker restart` would re-run the old `NEWRELIC_ENABLED` an
 success while changing nothing.
 """
 
+import configparser
+
 import typer
 
 from frappe_manager.site_manager.bench_config import NewRelicConfig, TelemetryConfig
 from frappe_manager.site_manager.modules.telemetry_state import telemetry_state
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.site import host_bench_dir
 
 
 def newrelic_state(bench: Bench) -> NewRelicConfig | None:
@@ -44,6 +47,22 @@ def describe_newrelic(bench: Bench) -> tuple[bool, bool]:
     # Delegates: `fm info` reports the same pair, and two derivations of "is this bench reporting"
     # would drift the moment one of them learned about a second provider.
     return telemetry_state(bench.bench_config, "newrelic")
+
+
+def read_app_name(bench: Bench) -> str | None:
+    """The `app_name` newrelic.ini actually carries, read off the file rather than re-derived
+    from the bench name: `_write_newrelic_config` leaves an operator-owned file untouched, so
+    fm's own naming convention is not guaranteed to be what is still on disk. None when the file
+    is missing or unparsable -- never guessed."""
+    path = host_bench_dir(bench.path) / "config" / "newrelic.ini"
+    if not path.is_file():
+        return None
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read(path)
+        return parser.get("newrelic", "app_name", fallback=None)
+    except configparser.Error:
+        return None
 
 
 def apply_newrelic(
@@ -95,3 +114,17 @@ def require_license_key(bench: Bench, license_key: str | None) -> None:
     _, has_key = describe_newrelic(bench)
     if not license_key and not has_key:
         raise typer.BadParameter("--license-key is required the first time you enable NewRelic.")
+
+
+def telemetry_result(bench: Bench) -> dict:
+    """The bench's current NewRelic state, for `fm telemetry enable`/`disable --json`: the same
+    `(enabled, has_key)` pair `fm telemetry status` reports, plus the agent's own `app_name` when
+    fm can read it off `newrelic.ini`. `app_name` is left out rather than guessed when the file
+    is missing. `license_key` names whether one is recorded, never its value."""
+    enabled, has_key = describe_newrelic(bench)
+    result: dict = {"bench": bench.name, "enabled": enabled}
+    app_name = read_app_name(bench)
+    if app_name is not None:
+        result["app_name"] = app_name
+    result["license_key"] = "recorded" if has_key else "absent"
+    return result

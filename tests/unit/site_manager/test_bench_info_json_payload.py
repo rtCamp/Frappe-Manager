@@ -294,12 +294,12 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted
         bench_info,
         "check_leftovers",
         lambda info, lock_held_by_caller=False: BenchLeftovers(
-            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+            jobs_paused_untracked=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
         ),
     )
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {
-        "jobs_paused": True,
+        "jobs_paused_untracked": True,
         "maintenance_on": True,
         "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
@@ -314,7 +314,7 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
     monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {
-        "jobs_paused": False,
+        "jobs_paused_untracked": False,
         "maintenance_on": False,
         "scheduler_paused": False,
         "mismatched_containers": [],
@@ -327,3 +327,23 @@ def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp
 
     info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
     assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"
+
+
+def test_newer_carries_the_published_digest_when_it_differs_from_the_running_one(tmp_path):
+    """`--json` answers the same question as the card's `newer` row, as the bare digest."""
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
+
+    assert info.build_bench_info_data()["newer"] == "sha256:" + "ab" * 32
+
+
+def test_newer_is_null_when_up_to_date_or_pinned_by_digest(tmp_path):
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "11" * 32
+    assert info.build_bench_info_data()["newer"] is None
+
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe@sha256:" + "11" * 32, "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
+    assert info.build_bench_info_data()["newer"] is None

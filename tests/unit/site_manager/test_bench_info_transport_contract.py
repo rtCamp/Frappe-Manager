@@ -617,6 +617,76 @@ def test_display_info_image_runtime_shows_current_and_previous_image(tmp_path, c
     assert "deploys" not in card.sections  # empty history: no section at all
 
 
+NEWER = "sha256:" + "ab12cd34" + "00" * 28
+
+
+def _image_bench_with_newer_build(tmp_path, current):
+    info = _displayable(tmp_path)
+    info.bench_config.runtime = BenchRuntime.image
+    info.bench_config.deployments = SimpleNamespace(current=current, previous=None, history=[])
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/shop:prod", "sha256:" + "11" * 32))
+    info.docker_client = MagicMock()
+    info.docker_client.registry_digest.return_value = NEWER
+    return info
+
+
+def test_image_bench_drift_pulls_both_images_then_switches(tmp_path, card_spy):
+    """B94: `fmx self update-images` never pulls a bench's own repository, so the fix is `docker
+    pull` of the app image and its nginx partner, then `fmx switch` onto the app image."""
+    info = _image_bench_with_newer_build(
+        tmp_path,
+        SimpleNamespace(app_image="ghcr.io/acme/shop:prod", nginx_image="ghcr.io/acme/shop-nginx:prod", deployed_at="d1"),
+    )
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    newer, pull, switch = card.labelled("newer")
+    assert "ab12cd34" in newer
+    assert "not deployed" in newer
+    assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod ghcr.io/acme/shop-nginx:prod[/fm.muted]"
+    assert switch == "[fm.muted]fmx switch bench.localhost ghcr.io/acme/shop:prod[/fm.muted]"
+
+
+def test_image_bench_drift_pulls_only_the_app_image_when_no_nginx_is_recorded(tmp_path, card_spy):
+    """No nginx partner recorded on the deploy: pulling one that does not exist would fail."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    _, pull, _ = card.labelled("newer")
+    assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod[/fm.muted]"
+
+
+def test_mount_bench_drift_names_update_images_and_a_recreate_not_switch(tmp_path, card_spy):
+    """A mount bench runs fm's stock image, which `fmx self update-images` does pull; `fmx switch`
+    refuses a mount bench, and only a recreate puts the pulled image into its containers."""
+    info = _displayable(tmp_path)
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client = MagicMock()
+    info.docker_client.registry_digest.return_value = NEWER
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    newer, pull, recreate = card.labelled("newer")
+    assert "not running" in newer
+    assert pull == "[fm.muted]fmx self update-images[/fm.muted]"
+    assert recreate == "[fm.muted]fmx restart bench.localhost --recreate[/fm.muted]"
+
+
+def test_no_newer_row_when_the_running_build_is_the_published_one(tmp_path, card_spy):
+    """Up to date: the card says nothing, rather than a reassuring row on every bench."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+    info.docker_client.registry_digest.return_value = "sha256:" + "11" * 32
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    assert "newer" not in card.facts
+
+
 def _deploy_entry(image, status, backups=None):
     return SimpleNamespace(app_image=image, deployed_at="2026-01-02T03:04:05", migrate_status=status, backups=backups or {})
 
@@ -853,7 +923,7 @@ def test_display_info_headline_gains_the_leftovers_token_and_section(tmp_path, m
         bench_info,
         "check_leftovers",
         lambda info, lock_held_by_caller=False: BenchLeftovers(
-            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+            jobs_paused_untracked=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
         ),
     )
     info = _displayable(tmp_path)

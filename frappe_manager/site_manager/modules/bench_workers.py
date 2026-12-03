@@ -206,13 +206,26 @@ class BenchWorkers:
             # present on the same bench.
             ca_bundle_host = resolve_ca_trust(self.bench.path, self.bench.bench_config, CLI_SERVICES_DIRECTORY)
 
-            from frappe_manager.site_manager.modules.compose_shape import bind_strings, worker_service_specs
+            from frappe_manager.site_manager.modules.compose_shape import (
+                RenderContext,
+                bind_strings,
+                record_pin,
+                worker_service_specs,
+            )
 
             # Mode shape (image + binds) is projected per worker from bench_config via
-            # compose_shape -- same specs deploy re-pins use, so every regen
-            # (create/update/restart/reconfigure) yields the correct runtime shape.
+            # compose_shape -- same specs deploy re-pins use, resolved through the SAME
+            # `record_pin` derivation `pin_workers_to_current_deployment` uses, so every regen
+            # (create/update/restart/reconfigure/ssl add) agrees with a deploy's own pin even
+            # while a switch is open.
+            pin_image, pin_nginx_image = record_pin(self.bench.bench_config)
             shape_specs = {
-                s.name: s for s in worker_service_specs(self.bench.bench_config, workers_expected_service_names)
+                s.name: s
+                for s in worker_service_specs(
+                    self.bench.bench_config,
+                    workers_expected_service_names,
+                    RenderContext(deploy_image=pin_image, deploy_nginx_image=pin_nginx_image),
+                )
             }
             for worker in workers_expected_service_names:
                 worker_config = deepcopy(template_worker_config)
@@ -494,6 +507,18 @@ class BenchWorkerCoordinator:
             worker_services = self.workers.compose_file_manager.get_services_list()
         else:
             worker_services = []
+
+        if recreate and worker_services:
+            # Re-pin BEFORE compose up: `compose up --force-recreate` recreates onto whatever
+            # the FILE says, not onto the bench's record, so a stale workers pin (a failed
+            # rolling swap, a pin-only `fm ssl add`) would otherwise survive a
+            # `restart --recreate` untouched -- the one guard `start`/`update` already apply to
+            # every other bring-up of an existing workers compose, missing here until now.
+            from frappe_manager.site_manager.modules.deploy_orchestrator import (
+                pin_workers_to_current_deployment,
+            )
+
+            pin_workers_to_current_deployment(self.workers)
 
         for service in worker_services:
             self.output.change_head(f"Restarting worker service - {service}")

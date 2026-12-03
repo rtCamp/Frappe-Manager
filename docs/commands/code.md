@@ -31,17 +31,23 @@ $ fmx code BENCH [OPTIONS]
 
 ### Open the bench in VSCode
 
+Always rewrites the frappe container's devcontainer.metadata label first; on the first 'code' run for a bench, or any later run whose --user or --extension differ from last time, that write recreates the running frappe container before VSCode attaches -- this is not a read-only peek.
+
 ```bash
 fmx code mybench
 ```
 
 ### Open it with the Frappe debug config
 
+Writes .vscode/tasks.json, launch.json and settings.json into the bench's workspace (into the container instead for an image-mode bench, lost at the next deploy or switch). An existing file with different content is overwritten, with a timestamped backup made first -- your own debug config does not survive this unmodified.
+
 ```bash
 fmx code mybench --debugger
 ```
 
 ### Add your own extension
+
+An extension list that differs from last time triggers the same label rewrite as the bare call, so adding one extension still recreates the frappe container once.
 
 ```bash
 fmx code mybench -e vscodevim.vim

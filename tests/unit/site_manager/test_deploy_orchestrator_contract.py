@@ -41,6 +41,7 @@ from frappe_manager.site_manager.bench_config import (
     Deployment,
     Deployments,
     InProgressDeploy,
+    JobsConfig,
     RedisConfig,
     SiteMigration,
     SwitchConfig,
@@ -52,6 +53,8 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    NGINX_QUIT_GRACE,
+    PROXY_DROP_DEADLINE,
     BackgroundTierSwapError,
     DeployError,
     DeployOrchestrator,
@@ -92,7 +95,9 @@ def _current_state(image, deployed_at="t0", migrate_status="migrated"):
 class FakeConfig:
     """Duck-typed stand-in for BenchConfig: only what the orchestrator reads."""
 
-    def __init__(self, root_path, switch=None, workers=None, deployments=None, site_names=None, redis=None):
+    def __init__(
+        self, root_path, switch=None, workers=None, deployments=None, site_names=None, redis=None, jobs=None
+    ):
         self.runtime = BenchRuntime.image
         self.image = NEW_TAG
         # The bench name, which the halted-rollback message needs to hand back a runnable
@@ -121,6 +126,9 @@ class FakeConfig:
         # collide, so `_refuse_redis_identity_collision` no-ops without touching `_exec_frappe`
         # at all and every existing phase-order assertion below is unaffected by its presence.
         self.redis = redis
+        # None (the default) is an un-paused bench: `fmx jobs pause` is the only writer, and its
+        # `paused_at` is what `resume_workers` checks before lifting any suspend THIS pipeline made.
+        self.jobs = jobs
         self.export_to_toml = MagicMock()
 
     def get_database_config(self, site):
@@ -155,10 +163,11 @@ def make_bench(tmp_path, config):
         set_common_bench_config=MagicMock(),
         set_bench_site_config=MagicMock(),
         unmanaged_site_dirs=MagicMock(return_value=[]),
+        restart_workers_containers_services=MagicMock(),
     )
 
 
-def make_orch(tmp_path, switch=None, workers=None, deployments=None, site_names=None, redis=None):
+def make_orch(tmp_path, switch=None, workers=None, deployments=None, site_names=None, redis=None, jobs=None):
     config = FakeConfig(
         tmp_path,
         switch=switch,
@@ -166,6 +175,7 @@ def make_orch(tmp_path, switch=None, workers=None, deployments=None, site_names=
         deployments=deployments,
         site_names=site_names,
         redis=redis,
+        jobs=jobs,
     )
     bench = make_bench(tmp_path, config)
     return DeployOrchestrator(bench, output_handler=MagicMock())
@@ -190,6 +200,7 @@ SPIED = (
     "_pin_workers",
     "set_maintenance_mode",
     "drain_workers",
+    "suspend_workers_now",
     "resume_workers",
     "_backup_all",
     "_restore_db",
@@ -201,6 +212,7 @@ SPIED = (
     "_up_workers",
     "_health_check",
     "_ensure_nginx",
+    "_refresh_apps_txt",
     "_install_new_apps",
     "_apply_config_merges",
     "_exec_frappe",
@@ -213,6 +225,9 @@ DEFAULT_RESULTS = {
     "_snapshot_compose": {"return_value": {"snap": b"x"}},
     "drain_workers": {"return_value": True},
     "_health_check": {"return_value": True},
+    # (started, error): matches `_ensure_nginx`'s real return shape, so a test that never
+    # overrides it still gets a plain success instead of an unconfigured MagicMock to unpack.
+    "_ensure_nginx": {"return_value": (True, None)},
     # list[str] of pinned worker service names; empty keeps the phase-order transcript free of
     # the `__bool__`/`__iter__` magic-method calls an unconfigured MagicMock would log.
     "_pin_workers": {"return_value": []},
@@ -283,6 +298,7 @@ def rig(tmp_path):
             (orch.docker, "run", "preflight_run"),
             (orch.docker.compose, "up", "compose_up"),
             (orch.docker_ops, "render_image_compose", "render_image_compose"),
+            (orch.bench, "restart_workers_containers_services", "restart_workers_containers_services"),
         ):
             spy = MagicMock(**results.get(label, {}))
             manager.attach_mock(spy, label)
@@ -466,6 +482,27 @@ class TestDrainWorkers:
         assert "timed out" not in str(exc.value)
         assert "fmx self update-images" not in str(exc.value), "not the missing-fmx remedy"
 
+    def test_a_caller_can_name_its_own_escape_text(self, tmp_path):
+        """A caller can pass its own escape wording instead of the `--no-drain` default --
+        `fmx switch` names both its own `--no-drain` flag and the permanent `[workers].drain =
+        false` escape."""
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(
+            side_effect=docker_error(
+                "Error: Failed to connect to Redis: Error 111 connecting to r.example:6379.",
+                exit_code=3,
+            )
+        )
+
+        with pytest.raises(DrainQueueUnreachable) as exc:
+            orch.drain_workers(
+                escape="re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+                "interrupt whatever the workers are doing."
+            )
+
+        assert "--no-drain" in str(exc.value)
+        assert "\\[workers].drain = false" in str(exc.value)
+
     def test_resume_is_a_noop_when_drain_is_disabled(self, tmp_path):
         orch = self._drainable(tmp_path, drain=False)
         orch.resume_workers()
@@ -482,6 +519,15 @@ class TestDrainWorkers:
         orch._exec_frappe = MagicMock(side_effect=docker_error("no container"))
         orch.resume_workers()  # must not raise
         assert orch.output.warning.called
+
+    def test_resume_is_a_noop_when_an_operator_pause_is_recorded(self, tmp_path):
+        """`fmx jobs pause`'s hold is independent of whatever this switch suspended RQ for;
+        lifting it here would silently undo an operator's explicit pause with no trace."""
+        orch = make_orch(tmp_path, jobs=JobsConfig(paused_at="2024-01-01T00:00:00+00:00"))
+        orch._frappe_running = MagicMock(return_value=True)
+        orch._exec_frappe = MagicMock()
+        orch.resume_workers()
+        orch._exec_frappe.assert_not_called()
 
 
 # ========================================================= deploy: ordering
@@ -500,6 +546,7 @@ class TestDeployPhaseOrder:
             "set_maintenance_mode",  # ON
             "drain_workers",
             "_backup_all",
+            "_refresh_apps_txt",  # before migrate -- migrate reads the host apps.txt too
             "_run_host_hook",  # host_before_migrate
             "_run_container_hook",  # before_migrate
             "_migrate",
@@ -509,6 +556,7 @@ class TestDeployPhaseOrder:
             "_run_container_hook",  # before_restart
             "_rolling_swap",
             "_health_check",
+            "_refresh_apps_txt",  # before install_new_apps
             "_install_new_apps",
             "_apply_config_merges",
             "_exec_frappe",  # clear-cache
@@ -758,10 +806,13 @@ class TestMaintenanceWindow:
         r.orch.deploy(NEW_TAG)
         r.orch.set_maintenance_mode.assert_not_called()
 
-    def test_maintenance_mode_false_migrates_without_the_page(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
+    def test_retired_maintenance_mode_key_has_no_effect_on_the_pipeline(self, rig):
+        """`maintenance_mode`/`maintenance_mode_phases` never shipped and are gone from the
+        model: a stray value under either name is a plain unrecognised extra, so it changes
+        nothing here -- `maintenance` still defaults to `drain` and the page still goes up."""
+        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False, maintenance_mode_phases=[]))
         r.orch.deploy(NEW_TAG)
-        r.orch.set_maintenance_mode.assert_not_called()
+        assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
         r.orch._migrate.assert_called_once()
 
     def test_a_migrating_switch_on_a_stopped_bench_refuses_before_touching_anything(self, rig):
@@ -780,23 +831,82 @@ class TestMaintenanceWindow:
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
         r.orch._restore_db.assert_called_once_with(SITE, dump, requested=True, confirmed=False)
 
-    def test_empty_maintenance_phases_skips_the_maintenance_window(self, rig):
-        """``maintenance_mode_phases = []`` is the operator asserting the migration is
-        backward-compatible, and the field's own description promises "no page". It used to
-        buy nothing but rolling eligibility (`rolling_eligible` is the only other reader):
-        the 503 still went up for the whole migrate + swap, so the operator who cleared
-        phases to get a page-less additive migrate took the downtime anyway."""
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=True, maintenance_mode_phases=[]))
-        r.orch.deploy(NEW_TAG)
-        assert r.calls("set_maintenance_mode") == []
-        r.orch._migrate.assert_called_once_with(NEW_TAG)
 
-    def test_a_populated_phases_list_still_opens_the_window_for_a_restore(self, rig, tmp_path):
-        """The list gates the window's EXISTENCE, not which steps it spans: 'restore' is not a
-        phase name, and a restore under the default ``["migrate"]`` still gets the page."""
-        r = rig(switch=SwitchConfig(migrate=False, maintenance_mode_phases=["migrate"]))
-        r.orch.deploy(NEW_TAG, restore_db_dumps={SITE: tmp_path / "old.sql"})
+class TestMaintenanceThreeValues:
+    """`[switch].maintenance`: 'drain' (page before the drain gate, today's order), 'migrate'
+    (page after the drain gate instead, while the site still served the drain), 'never' (no
+    page at all). Placement is the only thing that changes; the window's other guarantees
+    (TestMaintenanceWindow above) hold for every value that raises one at all."""
+
+    def test_drain_mode_raises_the_page_before_the_drain_gate(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="drain"))
+        r.orch.deploy(NEW_TAG)
+        on = r.order.index("set_maintenance_mode")
+        assert on < r.order.index("drain_workers")
+
+    def test_migrate_mode_raises_the_page_after_the_drain_gate_not_before(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
+        order = r.order
+        on = order.index("set_maintenance_mode")
+        assert order.index("drain_workers") < on < order.index("_backup_all")
+
+    def test_never_mode_raises_no_page_even_while_migrating(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="never"))
+        r.orch.deploy(NEW_TAG)
+        r.orch.set_maintenance_mode.assert_not_called()
+        r.orch._migrate.assert_called_once_with(NEW_TAG)
+        r.orch._rolling_swap.assert_called_once()
+
+    def test_no_drain_in_migrate_mode_suspends_and_interrupts_before_the_page(self, rig):
+        """Approved order for migrate + --no-drain: suspend + interrupt first (site still
+        serving), THEN the page goes up -- not the other way around."""
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG, drain=False)
+        order = r.order
+        on = order.index("set_maintenance_mode")
+        assert order.index("suspend_workers_now") < on
+        assert order.index("restart_workers_containers_services") < on
+
+    def test_per_run_flag_overrides_the_config_value(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG, maintenance_override="never")
+        r.orch.set_maintenance_mode.assert_not_called()
+
+
+class TestMaintenanceWindowReport:
+    """The one line "The maintenance window gets one name and three settings" promises before
+    the pipeline's own steps: silent for the default, otherwise names the value and its
+    source, with 'never' also naming what fmx cannot verify."""
+
+    def _lines(self, r):
+        return [c.args[0] for c in r.orch.output.print.call_args_list if c.args]
+
+    def test_default_drain_with_no_flag_prints_nothing(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
+        r.orch.deploy(NEW_TAG)
+        assert not any("Maintenance window" in line for line in self._lines(r))
+
+    def test_config_migrate_names_the_config_key_as_the_source(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
+        lines = [line for line in self._lines(r) if "Maintenance window" in line]
+        assert lines == ["  Maintenance window: migrate (from \\[switch].maintenance)"]
+
+    def test_flag_override_names_this_run_only_and_never_names_what_fmx_cannot_check(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="drain"))
+        r.orch.deploy(NEW_TAG, maintenance_override="never")
+        lines = [line for line in self._lines(r) if "Maintenance window" in line]
+        assert lines == [
+            "  Maintenance window: never (this run only); fmx cannot check that this "
+            "migration only adds things"
+        ]
+
+    def test_no_schema_step_prints_nothing_regardless_of_mode(self, rig):
+        r = rig(switch=SwitchConfig(migrate=False, maintenance="migrate"))
+        r.orch.deploy(NEW_TAG)
+        assert not any("Maintenance window" in line for line in self._lines(r))
 
 
 # ======================================================== deploy: backup rule
@@ -876,6 +986,58 @@ class TestDrainAbortGate:
             r.orch.deploy(NEW_TAG)
         r.orch._restore_compose.assert_called_once_with({"snap": b"x"})
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [1, 0]
+
+    def test_switch_names_both_no_drain_and_bench_config_as_its_escape(self, rig):
+        """A full drain (`drain=True`) that hits an unreachable queue names both the per-run
+        escape (`--no-drain`) and the permanent one (`[workers].drain = false`)."""
+        r = rig()
+        r.orch.deploy(NEW_TAG)
+        _, kwargs = r.orch.drain_workers.call_args
+        assert kwargs["escape"] == (
+            "re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+            "interrupt whatever the workers are doing."
+        )
+
+
+class TestSwitchNoDrain:
+    """``--no-drain`` suspends immediately (no wait) instead of draining, and only when
+    ``[workers].drain`` allows a drain at all -- ``[workers].drain = false`` keeps today's
+    no-suspend-at-all behaviour regardless of the flag."""
+
+    def test_no_drain_suspends_without_waiting_and_leaves_the_interrupt_to_the_swap(self, rig):
+        r = rig(switch=SwitchConfig(migrate=False))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.drain_workers.assert_not_called()
+        r.orch.suspend_workers_now.assert_called_once()
+        r.orch.bench.restart_workers_containers_services.assert_not_called()
+        warning = r.orch.output.warning.call_args[0][0]
+        assert "WITHOUT draining" in warning
+        assert "swap" in warning
+
+    def test_no_drain_interrupts_workers_before_migrate_starts(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.bench.restart_workers_containers_services.assert_called_once_with(recreate=False, force=False)
+        order = r.order
+        assert order.index("suspend_workers_now") < order.index("restart_workers_containers_services")
+        assert order.index("restart_workers_containers_services") < order.index("_migrate")
+        warning = r.orch.output.warning.call_args[0][0]
+        assert "before migration starts" in warning
+        assert "SIGUSR1" in warning
+
+    def test_no_drain_is_a_noop_when_the_config_disables_drain_entirely(self, rig):
+        r = rig(workers=WorkersConfig(drain=False))
+        r.orch.deploy(NEW_TAG, drain=False)
+        r.orch.suspend_workers_now.assert_not_called()
+        r.orch.bench.restart_workers_containers_services.assert_not_called()
+        r.orch.drain_workers.assert_called_once()
+
+    def test_drain_true_takes_the_full_drain_path_unchanged(self, rig):
+        r = rig()
+        r.orch.deploy(NEW_TAG)
+        r.orch.drain_workers.assert_called_once()
+        r.orch.suspend_workers_now.assert_not_called()
+
 
 
 # ================================================ deploy: pre-swap abort path
@@ -1115,6 +1277,17 @@ class TestMigrateInterrupt:
         assert f"fmx switch mybench {NEW_TAG}" in suggestions
         assert "fmx switch mybench --previous --restore-db" in suggestions
         assert "fmx switch mybench --dismiss" in suggestions
+
+    def test_a_sigint_parked_abort_also_pins_workers_back_to_the_old_image(self, rig):
+        """The generic pre-swap handler (`except BaseException`) reverts the compose files via
+        `_restore_compose` AND re-pins the workers via `_pin_workers(old_image, ...)` -- the SAME
+        guard `_abort_rolling` applies, now here too: a park surviving this (schema moved) must
+        not leave the record still naming the image this attempt never actually brought up."""
+        error = DockerException(["docker", "compose", "run"], SubprocessOutput(["^C"], [], ["^C"], 130))
+        r = self._interrupt_rig(rig, error=error, deployments=_current_state(OLD_TAG))
+        with pytest.raises(KeyboardInterrupt):
+            r.orch.deploy(NEW_TAG)
+        assert r.orch._pin_workers.call_args_list[-1].args == (OLD_TAG, OLD_NGINX_TAG)
 
     def test_a_bare_keyboardinterrupt_in_this_thread_parks_identically(self, rig):
         r = self._interrupt_rig(rig, deployments=_current_state(OLD_TAG))
@@ -1368,23 +1541,15 @@ class TestHookRunners:
 
 
 class TestSwapSelection:
-    def test_migrate_under_a_maintenance_window_still_rolls(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=True))
+    def test_migrate_under_the_maintenance_window_still_rolls(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once_with(NEW_TAG, NEW_NGINX_TAG, None, None, {"snap": b"x"})
         r.orch.docker.compose.up.assert_not_called()
         r.orch._ensure_nginx.assert_not_called()
 
-    def test_migrate_without_the_window_must_recreate(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
-        r.orch.deploy(NEW_TAG)
-        r.orch._rolling_swap.assert_not_called()
-        r.orch.docker.compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
-        r.orch._up_workers.assert_called_once()
-        r.orch._ensure_nginx.assert_called_once()
-
-    def test_additive_assertion_empty_phases_rolls_without_the_window(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False, maintenance_mode_phases=[]))
+    def test_never_mode_rolls_without_the_window(self, rig):
+        r = rig(switch=SwitchConfig(migrate=True, maintenance="never"))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once()
 
@@ -1395,7 +1560,7 @@ class TestSwapSelection:
         r.orch.docker.compose.up.assert_called_once()
 
     def test_rolling_override_forces_rolling_for_a_bare_migrate(self, rig):
-        r = rig(switch=SwitchConfig(migrate=True, maintenance_mode=False))
+        r = rig(switch=SwitchConfig(migrate=True))
         r.orch.deploy(NEW_TAG, rolling=True)
         r.orch._rolling_swap.assert_called_once()
 
@@ -1410,6 +1575,22 @@ class TestSwapSelection:
         r = rig(deployments=_current_state(OLD_TAG))
         r.orch.deploy(NEW_TAG)
         r.orch._rolling_swap.assert_called_once_with(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"snap": b"x"})
+
+    def test_a_stuck_rolling_render_forces_recreate_swap_instead_of_resuming(self, rig):
+        """`fmx switch <bench> <image>` resuming a park an earlier rolling swap left mid-flight:
+        frappe/nginx are already scaled with no `container_name`, so `_rolling_swap` could not
+        tell its own new replica apart from the one already there. This run must route to the
+        recreate-swap instead -- its own canonical render reduces the stuck pair back to one
+        container per service -- rather than retrying into the same dead end."""
+        r = rig(deployments=_current_state(OLD_TAG))
+        r.orch.compose.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+        r.orch.compose.yml = {
+            "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "shop-socketio"}}
+        }
+        r.orch.deploy(NEW_TAG)
+        r.orch._rolling_swap.assert_not_called()
+        r.orch.docker.compose.up.assert_called_once()
+        assert any("rolling switch was interrupted" in str(c.args) for c in r.orch.output.warning.call_args_list)
 
 
 # ================================================ deploy: swap failure unwind
@@ -1510,6 +1691,70 @@ class TestBackgroundTierSwapFailure:
         r.orch.rollback.assert_not_called()
         r.orch.resume_workers.assert_not_called()
         assert r.orch._deploy_outcome == "halted"
+
+
+# =================================== deploy: --json failure details (outcome/parked/image/stage)
+
+
+class TestSwitchFailureJsonDetails:
+    """`fmx switch --json` on a failure: `main.py` renders whatever `.details` dict lands on the
+    propagating exception, built by `DeployOrchestrator._switch_failure_details` inside
+    `deploy()`'s own except block (see deploy_orchestrator.py). These pin the three shapes an
+    agent reading `--json` output needs to tell apart: rolled back, parked, and aborted before
+    anything changed.
+    """
+
+    def _failure(self, service="socketio", image=NEW_TAG):
+        return BackgroundTierSwapError(f"{service} failed to come up on {image}: boom")
+
+    def test_a_rollback_reports_the_restored_old_image_not_parked(self, rig):
+        """A rolled-back failure's `image` must name the OLD image now actually running, not NEW_TAG."""
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        with pytest.raises(DeployError) as exc:
+            r.orch.deploy(NEW_TAG)
+        assert exc.value.details == {
+            "outcome": "rolled_back",
+            "parked": False,
+            "maintenance": False,
+            "stage": "swap",
+            "image": OLD_TAG,
+        }
+
+    def test_a_park_reports_the_swapped_new_image_and_phase_not_the_recorded_current(self, rig):
+        """Parked mid-swap: `current` still names OLD_TAG (parking's own contract), but the web
+        containers already swapped -- `image` must say NEW_TAG, the one actually running now."""
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        r.orch._schema_moved = MagicMock(return_value=True)
+        with pytest.raises(DeployError) as exc:
+            r.orch.deploy(NEW_TAG)
+        assert exc.value.details == {
+            "outcome": "halted",
+            "parked": True,
+            "maintenance": True,
+            "stage": "swap",
+            "image": NEW_TAG,
+            "sites_migrated": {"done": [], "in_progress": []},
+        }
+
+    def test_a_park_with_the_window_off_reports_no_maintenance_page(self, rig):
+        """`maintenance` is whether a page is UP, never a restatement of `parked`: under
+        `[switch].maintenance = never` a parked bench is still serving traffic."""
+        r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
+        r.orch._schema_moved = MagicMock(return_value=True)
+        with pytest.raises(DeployError) as exc:
+            r.orch.deploy(NEW_TAG, maintenance_override="never")
+        assert exc.value.details["parked"] is True
+        assert exc.value.details["maintenance"] is False
+
+    def test_an_early_abort_before_any_write_reports_no_stage_and_no_image(self, rig):
+        """The pre-flight boot check fails before `_begin_in_progress` ever runs: nothing to park,
+        nothing swapped, so `stage` is omitted and `image` is whatever `current` already was (here
+        nothing -- the bench had never deployed)."""
+        r = rig(preflight_run={"side_effect": docker_error("no such image")})
+        with pytest.raises(DeployError, match="Pre-flight boot check failed") as exc:
+            r.orch.deploy(NEW_TAG)
+        assert r.orch._deploy_outcome == "aborted"
+        assert exc.value.details == {"outcome": "aborted", "parked": False, "maintenance": False, "image": None}
 
 
 # ============================================ deploy: Ctrl-C mid-switch unwinds too
@@ -1624,12 +1869,24 @@ class TestHealthGate:
         r.orch.deploy(NEW_TAG, rolling=False)
         r.orch._ensure_nginx.assert_called_once()
 
-    def test_a_failed_nginx_restart_on_the_recreate_path_skips_the_healthy_line(self, rig):
-        """`_ensure_nginx` used to swallow its own failure, so a dead nginx on the recreate
-        path still got reported as "New containers are healthy"."""
-        r = rig(_ensure_nginx=False)
-        r.orch.deploy(NEW_TAG, rolling=False)
+    def test_a_failed_nginx_restart_on_the_recreate_path_errors_instead_of_deployed(self, rig):
+        """`_ensure_nginx` used to swallow its own failure entirely, so a dead nginx on the
+        recreate path still got reported as "Deployed" with nothing serving the site.
+
+        The message must name a command that actually recovers nginx in this exact state (image
+        live, nginx down): `fmx restart --service nginx` refuses outright because the bench is
+        not fully running (B20) -- only `fmx start` does, and it also handles a squatter on the
+        container name by naming the `docker rm -f` that clears it."""
+        r = rig(_ensure_nginx=(False, "boom"))
+        with pytest.raises(DeployError, match=f"Could not start nginx for {r.orch.config.name}: boom") as excinfo:
+            r.orch.deploy(NEW_TAG, rolling=False)
         assert all("New containers are healthy" not in str(c.args) for c in r.orch.output.info.call_args_list)
+        assert all("Deployed" not in str(c.args) for c in r.orch.output.effect.call_args_list)
+        r.orch._record.assert_called_once()
+        message = str(excinfo.value)
+        assert f"fmx start {r.orch.config.name}" in message
+        assert "fmx restart" not in message
+        assert f"docker rm -f fm__{r.orch.config.name}__nginx" in message
 
     def test_rollback_raising_before_its_own_record_still_clears_the_park(self, rig):
         """Schema never moved (no migrate reached): the auto-rollback this branch calls is
@@ -1757,6 +2014,63 @@ class TestParkedMessage:
         assert text.startswith(f"The switch to {NEW_TAG} stopped while migrating {SITE2}; {SITE} was migrated.")
         assert "What failed: bench migrate exited 1" in text
 
+    def test_all_sites_wildcard_done_says_the_migration_finished(self, rig):
+        """``[switch].migrate_command`` marks the single '*' entry 'done' when the one-shot
+        run completes; the parked report must say so, not the generic 'during' wording."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={"*": SiteMigration(status="done", image=NEW_TAG)},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("after_restart hook exited 1"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped after the migration finished.")
+
+    def test_all_sites_wildcard_started_says_during_the_migration(self, rig):
+        """The one-shot run was still in progress when it failed -- the '*' entry reads
+        'started', and the unchanged 'during the migration' wording still applies."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={"*": SiteMigration(status="started", image=NEW_TAG)},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("bench migrate exited 1"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped during the migration.")
+
+    def test_all_sites_wildcard_absent_says_before_the_migration(self, rig):
+        """Nothing ever marked the '*' entry -- the one-shot run never started -- so the
+        report must say the switch stopped before the migration, not during it."""
+        r = rig(site_names=[SITE])
+        r.orch.config.deployments = Deployments(
+            in_progress=InProgressDeploy(
+                app_image=NEW_TAG,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="migrate",
+                all_sites=True,
+                sites={},
+            )
+        )
+
+        text, _ = r.orch._unfinished_switch_message(DeployError("drain unavailable"))
+
+        assert text.startswith(f"The switch to {NEW_TAG} stopped before the migration.")
+
 
 class TestParkCarryOver:
     """Re-entering `deploy()` while `[deployments.in_progress]` is already set -- finishing a
@@ -1786,6 +2100,30 @@ class TestParkCarryOver:
         assert ip is not None
         assert ip.from_image == OLD_TAG
         assert ip.backup_dir == "/b/deploy-old"
+
+    def test_a_fresh_begin_in_progress_resets_a_carried_divergence(self, tmp_path):
+        """A prior attempt's abort recorded a divergence (`worker_image` reverted away from its
+        OWN target, `worker_pin_set=True`); a fresh finish/go-back run must start this run's own
+        forward pin from "not yet diverged", not carry the PRIOR attempt's revert forward as if
+        it were this run's."""
+        carried = InProgressDeploy(
+            app_image=OLD_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="swap",
+            sites={SITE: SiteMigration(status="done", image=OLD_TAG)},
+        )
+        carried.worker_image = OLD_TAG
+        carried.worker_nginx_image = OLD_NGINX_TAG
+        carried.worker_pin_set = True
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=carried))
+
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG)
+
+        ip = orch._in_progress()
+        assert ip.worker_pin_set is False
+        assert ip.worker_image is None
+        assert ip.pinned_image == NEW_TAG  # falls back to this run's OWN target, not the stale revert
 
     def test_a_finish_run_reuses_the_carried_dumps_instead_of_a_fresh_one(self, rig, tmp_path):
         """The dumps under the carried ``backup_dir`` are the pre-migrate state; a fresh
@@ -1859,6 +2197,53 @@ class TestParkCarryOver:
         ip = r.orch.config.deployments.in_progress
         assert ip is not None
         assert ip.backup_dir == "/b/deploy-old"
+
+    def test_finishing_a_park_with_migrate_off_still_clears_its_recorded_maintenance(self, rig):
+        """Finishing with `--no-migrate` makes THIS run's own `maintenance` flag False, but the
+        ORIGINAL park may have put the page up -- clearing must still happen, or the park's 503
+        is orphaned with no record left to explain it (should-fix 6)."""
+        carried = InProgressDeploy(
+            app_image=NEW_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="migrate",
+            sites={SITE: SiteMigration(status="done", image=NEW_TAG)},
+            maintenance_recorded=True,
+            maintenance_mode_already_on=False,
+        )
+        r = rig(deployments=Deployments(in_progress=carried), switch=SwitchConfig(migrate=False))
+
+        r.orch.deploy(NEW_TAG, migrate_override=False)
+
+        assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [0]
+
+
+class TestWorkerPinOrdering:
+    """`_pin_workers` must write `in_progress.worker_image` BEFORE deriving and writing the
+    file -- that ordering is the fix this ticket makes: a kill between the two must find the
+    record already naming what the file either already shows or will show on the next re-pin."""
+
+    def test_the_record_already_names_the_target_when_the_file_write_runs(self, tmp_path, monkeypatch):
+        ip = InProgressDeploy(app_image=OLD_TAG, started_at="t0", phase="prepare")
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=ip))
+        seen = {}
+
+        def _spy_write(workers):
+            # Read the SAME `in_progress` object `_pin_workers` is about to derive from, at the
+            # moment the file write would happen -- proving the record update already landed.
+            # `workers` is a bare MagicMock here (`make_bench`), so read straight off `orch`.
+            seen["worker_image"] = ip.worker_image
+            seen["worker_pin_set"] = ip.worker_pin_set
+            return []
+
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.deploy_orchestrator.pin_workers_to_current_deployment",
+            _spy_write,
+        )
+
+        orch._pin_workers(NEW_TAG, NEW_NGINX_TAG)
+
+        assert seen == {"worker_image": NEW_TAG, "worker_pin_set": True}
 
 
 class TestDismissUnfinishedSwitch:
@@ -1995,6 +2380,7 @@ class TestRollback:
         for name, result in (
             ("_fetch_image", {}),
             ("_pin_workers", {}),
+            ("_refresh_apps_txt", {}),
             ("_restore_db", {}),
             ("_up_workers", {}),
             ("_health_check", {"return_value": healthy}),
@@ -2027,6 +2413,7 @@ class TestRollback:
             "_fetch_image",
             "render_image_compose",
             "_pin_workers",
+            "_refresh_apps_txt",
             "compose_up",
             "_health_check",
             "_up_workers",
@@ -2035,6 +2422,7 @@ class TestRollback:
             "set_maintenance_mode",
             "_record",
         ]
+        orch._refresh_apps_txt.assert_called_once_with(OLD_TAG)
         orch.docker_ops.render_image_compose.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG)
         orch._pin_workers.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG)
         orch._record.assert_called_once_with(OLD_TAG, "rollback", nginx_image=OLD_NGINX_TAG)
@@ -2207,6 +2595,24 @@ class TestRollingRestart:
         with pytest.raises(DeployError, match="fmx switch") as excinfo:
             orch.rolling_restart()
         assert "fmx restart --recreate" in str(excinfo.value)
+        orch._rolling_swap.assert_not_called()
+        orch._fetch_image.assert_not_called()
+
+    def test_rolling_restart_refuses_a_stuck_rolling_render(self, tmp_path):
+        """A prior `--rolling` killed mid-swap leaves frappe/nginx scaled with no
+        `container_name` and the SAME image still in the file -- the image-pin guard above never
+        fires for it. `_rolling_swap` cannot tell its own new replica apart from the one the
+        killed attempt already brought up, so this must refuse rather than retry into that dead
+        end, naming the verb that actually recovers it -- `fmx restart --recreate` runs against
+        the stuck compose as found and would NOT restore the shape, so it is deliberately not
+        named here."""
+        orch = self._restart_rig(tmp_path, _current_state(OLD_TAG))
+        orch.compose.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+        orch.compose.yml = {"services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "shop-socketio"}}}
+        with pytest.raises(DeployError, match="rolling restart of .* was interrupted") as excinfo:
+            orch.rolling_restart()
+        assert "fmx start" in str(excinfo.value)
+        assert "restart --recreate" not in str(excinfo.value)
         orch._rolling_swap.assert_not_called()
         orch._fetch_image.assert_not_called()
 
@@ -2521,7 +2927,7 @@ class TestRollingSwap:
         not there and the drain count would otherwise include it. That probe is not a step in
         the swap's order, so it is not recorded here.
         """
-        flag_arity = {"-f": 0, "-u": 1}
+        flag_arity = {"-f": 0, "-u": 1, "-t": 1}
         calls = []
         for c in orch._raw_docker.call_args_list:
             verb, *rest = c.args
@@ -2574,14 +2980,14 @@ class TestRollingSwap:
         assert orch._pin_workers.call_args_list[-1].args == (OLD_TAG, OLD_NGINX_TAG)
         assert any("before old left" in str(c.args) for c in orch.output.warning.call_args_list)
 
-    def test_old_nginx_is_quit_then_removed_once_the_proxy_drops_it(self, tmp_path):
+    def test_old_nginx_is_stopped_then_removed_once_the_proxy_drops_it(self, tmp_path):
         orch = self._swap(tmp_path)
         orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
         assert self._docker_argv(orch) == [
             ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: new is reachable before old is touched
             ("exec", "fm_nginx-proxy"),  # proxy settle 2/2
-            ("exec", "oldN"),  # quit: closes the listener while still on the proxy's network
-            ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: marks the now-quit oldN down in
+            ("stop", "oldN"),  # the entrypoint's SIGTERM trap quits gracefully while still on
+            ("exec", "fm_nginx-proxy"),  # proxy settle 1/2: marks the now-stopped oldN down in
             ("exec", "fm_nginx-proxy"),  # proxy settle 2/2: every worker before it is removed
             ("rm", "oldN"),
             ("exec", "oldF"),  # drain: fuser closes port 80 while oldF stays on the network
@@ -2593,6 +2999,51 @@ class TestRollingSwap:
             ("rename", "newF"),
             ("rename", "newN"),
         ]
+
+    def test_a_prompt_proxy_drop_prints_no_warning(self, tmp_path):
+        """The rig's default `_wait_for_proxy_ip` confirms the drop immediately -- the common
+        case -- so nothing about the late-drop warning should fire."""
+        orch = self._swap(tmp_path)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        assert not any("still lists the old nginx replica" in str(c.args) for c in orch.output.warning.call_args_list)
+
+    def test_old_nginx_is_retired_via_a_single_docker_stop_with_the_grace(self, tmp_path):
+        """`_retire_old_nginx` is nothing but `docker stop -t NGINX_QUIT_GRACE`: the entrypoint's
+        own SIGTERM trap performs the graceful quit, so there is no separate exec'd quit to poll
+        around and no second escalating `docker stop` -- issuing one undid itself by exiting the
+        replica on its own, which the restart policy read as a crash and immediately revived."""
+        orch = self._swap(tmp_path)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
+        assert not any(c.args[:2] == ("exec", "oldN") for c in orch._raw_docker.call_args_list)
+        orch._wait_for_proxy_ip.assert_any_call("10.1.0.9", present=False, deadline=PROXY_DROP_DEADLINE)
+
+    def test_old_nginx_still_running_after_the_stop_is_a_hard_failure(self, tmp_path):
+        """A replica `docker stop` could not actually bring down (its own SIGKILL fired and it
+        is STILL up, or the stop call itself failed) must hard-fail immediately -- the
+        proxy-drop wait never runs against a container that may still be serving."""
+        orch = self._swap(tmp_path)
+        orch._nginx_still_running = MagicMock(return_value=True)
+        with pytest.raises(DeployError, match="is still running after being stopped"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
+        assert not any(c.kwargs.get("present") is False for c in orch._wait_for_proxy_ip.call_args_list)
+
+    def test_finish_rolling_after_old_retired_also_stops_old_nginx_via_the_same_helper(self, tmp_path):
+        """`_finish_rolling_after_old_retired` retires its own old replicas through the same
+        `_retire_old_nginx` helper as the normal retiring loop, not a separate code path.
+        Triggered here by a plain failure reading the old replica's own IP right as retirement
+        begins -- a Ctrl-C or any other BaseException at that point lands the same way, since old
+        cannot resume once told to retire."""
+        orch = self._swap(tmp_path)
+        orch._container_ip = MagicMock(side_effect=["10.1.0.9", RuntimeError("died before retiring")])
+        with pytest.raises(RuntimeError, match="died before retiring"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
+        assert ("stop", "-t", str(int(NGINX_QUIT_GRACE)), "oldN") in stop_calls
+        assert ("rm", "oldN") in self._docker_argv(orch)
 
     def test_frappe_drain_closes_port_80_directly_not_via_supervisorctl(self, tmp_path):
         """`supervisorctl` shares one `/fm-sockets/frappe.sock` control socket across replicas
@@ -2637,31 +3088,34 @@ class TestRollingSwap:
         ]
         assert len(settle_calls) == 4
 
-    def test_old_nginx_never_leaving_the_proxy_keeps_new_as_the_normal_bench(self, tmp_path):
-        """B15: once old nginx is quit it cannot resume serving, so a timeout confirming it
-        left must land FORWARD instead of back -- new survives, renamed to canonical, a
-        normal (non-rolling) compose rendered for the NEW image -- not restored to a stack
-        that already stopped serving."""
+    def test_a_late_proxy_drop_warns_and_the_swap_still_completes(self, tmp_path):
+        """Measured clean under load (148,033 requests, 0 failures): once `_retire_old_nginx`
+        has actually stopped the old replica, a stale rendered IP is just the proxy being slow
+        to notice -- nginx's own retry already covers it, so this warns and keeps going
+        instead of parking a bench that is already serving fine on the new image."""
         orch = self._swap(tmp_path)
-        orch._wait_for_proxy_ip = MagicMock(side_effect=[True, False])  # new added, old never dropped
-        with pytest.raises(DeployError, match="still lists old nginx replica"):
-            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        orch._wait_for_proxy_ip = MagicMock(side_effect=lambda ip, present, deadline=None: present)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        assert any(
+            "still lists the old nginx replica" in str(c.args) and "continuing" in str(c.args)
+            for c in orch.output.warning.call_args_list
+        )
         assert ("rm", "oldN") in self._docker_argv(orch)
         renames = [c.args for c in orch._raw_docker.call_args_list if c.args[0] == "rename"]
         assert renames == [("rename", "newF", "shop-frappe"), ("rename", "newN", "shop-nginx")]
         assert orch.docker_ops.render_image_compose.call_args_list[-1].kwargs["rolling"] is False
         assert orch.docker_ops.render_image_compose.call_args_list[-1].args[0] == NEW_TAG
         orch._restore_compose.assert_not_called()
-        assert orch._pin_workers.call_args_list[-1].args == (NEW_TAG, NEW_NGINX_TAG)
-        assert any("after old left" in str(c.args) for c in orch.output.warning.call_args_list)
 
     def test_finishing_forward_records_the_new_image_as_current(self, tmp_path):
         """Should-fix 5: landing forward onto the new image must update
         deployments.current to match it -- otherwise the next bring-up re-pins the workers
-        to the OLD image while web already runs the new one."""
+        to the OLD image while web already runs the new one. Triggered here by the canonical
+        re-render failing right after old left, the same BaseException-at-any-point-past-
+        retirement the forward unwind exists for."""
         orch = self._swap(tmp_path)
-        orch._wait_for_proxy_ip = MagicMock(side_effect=[True, False])  # new added, old never dropped
-        with pytest.raises(DeployError, match="still lists old nginx replica"):
+        orch.docker_ops.render_image_compose = MagicMock(side_effect=[None, RuntimeError("render failed"), None])
+        with pytest.raises(RuntimeError, match="render failed"):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         assert orch.config.deployments.current.app_image == NEW_TAG
         assert orch.config.deployments.current.nginx_image == NEW_NGINX_TAG
@@ -2681,8 +3135,8 @@ class TestRollingSwap:
                 sites={SITE: SiteMigration(status="done", image=NEW_TAG)},
             ),
         )
-        orch._wait_for_proxy_ip = MagicMock(side_effect=[True, False])
-        with pytest.raises(DeployError, match="still lists old nginx replica"):
+        orch.docker_ops.render_image_compose = MagicMock(side_effect=[None, RuntimeError("render failed"), None])
+        with pytest.raises(RuntimeError, match="render failed"):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         assert orch.config.deployments.current.app_image == OLD_TAG
         assert orch.config.deployments.in_progress is not None
@@ -2703,10 +3157,10 @@ class TestRollingSwap:
 
     def test_a_ctrl_c_once_old_nginx_starts_retiring_keeps_new_as_the_normal_bench(self, tmp_path):
         """Same BaseException reasoning, the other side of the line: old nginx has already
-        been told to quit (cannot resume), so the SAME interrupt must land forward instead --
+        been told to retire (cannot resume), so the SAME interrupt must land forward instead --
         new survives, renamed to canonical, non-rolling compose for the new image."""
         orch = self._swap(tmp_path)
-        orch._quit_nginx = MagicMock(side_effect=[KeyboardInterrupt(), None])
+        orch._retire_old_nginx = MagicMock(side_effect=[KeyboardInterrupt(), None])
         with pytest.raises(KeyboardInterrupt):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         renames = [c.args for c in orch._raw_docker.call_args_list if c.args[0] == "rename"]
@@ -2814,11 +3268,14 @@ class TestRollingSwap:
         assert ("rm", "newN") in argv
         assert ("stop", "oldN") not in argv
 
-    def test_abort_without_a_previous_image_leaves_the_worker_pin_alone(self, tmp_path):
+    def test_abort_without_a_previous_image_still_records_the_revert(self, tmp_path):
+        """No prior deployment to fall back to, but the abort must still tell the record the
+        forward pin no longer applies -- otherwise a park surviving this (schema moved) would
+        leave `in_progress` still naming NEW while nothing is actually running it."""
         orch = self._swap(tmp_path, frappe_ok=False)
         with pytest.raises(DeployError):
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, None, None, {})
-        assert [c.args for c in orch._pin_workers.call_args_list] == [(NEW_TAG, NEW_NGINX_TAG)]
+        assert [c.args for c in orch._pin_workers.call_args_list] == [(NEW_TAG, NEW_NGINX_TAG), (None, None)]
 
     def test_scale_translates_a_failed_compose_into_a_deploy_error(self, tmp_path):
         """A non-zero ``compose`` exit raises DockerException from inside the wrapper -- the
@@ -3250,7 +3707,7 @@ class TestHealthAndRunningProbes:
         """B39: `_ensure_nginx` used to (re)start nginx with zero output; a successful
         restart must now be said with an effect line."""
         orch = make_orch(tmp_path)
-        assert orch._ensure_nginx() is True
+        assert orch._ensure_nginx() == (True, None)
         orch.output.effect.assert_called_once_with("Started nginx")
 
     def test_ensure_nginx_warns_and_reports_failure_when_the_restart_itself_fails(self, tmp_path):
@@ -3258,7 +3715,10 @@ class TestHealthAndRunningProbes:
         nginx dead and nothing serving the site."""
         orch = make_orch(tmp_path)
         orch.docker.compose.up.side_effect = docker_error("compose unreachable")
-        assert orch._ensure_nginx() is False
+        started, error = orch._ensure_nginx()
+        assert started is False
+        assert error is not None
+        assert "compose unreachable" in error
         orch.output.effect.assert_not_called()
         assert any("Could not start nginx" in str(c.args) for c in orch.output.warning.call_args_list)
 

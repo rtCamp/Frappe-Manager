@@ -147,8 +147,8 @@ class TelemetryWorld:
     def enable(self, **kwargs):
         return enable(self._ctx(), benchname=BENCH, provider=TelemetryProviderEnum.newrelic, **kwargs)
 
-    def disable(self):
-        return disable(self._ctx(), benchname=BENCH, provider=TelemetryProviderEnum.newrelic)
+    def disable(self, **kwargs):
+        return disable(self._ctx(), benchname=BENCH, provider=TelemetryProviderEnum.newrelic, **kwargs)
 
     def status(self) -> "_CardSpy":
         """Runs `status()` with `railcard.Card` swapped for `_CardSpy` and returns the one card
@@ -332,3 +332,52 @@ class TestStatus:
         card = world.status()
 
         assert card.facts["agent config"] == "not seeded"
+
+
+class TestEnableJson:
+    def test_license_key_is_reported_as_recorded_never_by_value(self, world):
+        """The ingest key must never leave the process by value -- only whether one is recorded."""
+        world.enable(license_key="SECRET-INGEST-KEY", json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload["license_key"] == "recorded"
+        assert "SECRET-INGEST-KEY" not in str(payload)
+
+    def test_app_name_is_read_off_newrelic_ini_not_guessed_from_the_bench_name(self, world):
+        """`_write_newrelic_config` leaves an operator-owned file alone, so this must read the
+        real app_name back rather than assume fm's own naming convention still holds."""
+        world.store(enabled=True, license_key="stored-key")
+        world.seed_agent_config()
+
+        world.enable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload["app_name"] == "hand tuned"
+
+    def test_already_enabled_answers_instead_of_empty_stdout(self, world):
+        """Empty stdout on a --json run cannot be told apart from a command that printed nothing,
+        so the already-reached goal state must answer too."""
+        world.store(enabled=True, license_key="stored-key")
+
+        world.enable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload == {"bench": BENCH, "enabled": True, "license_key": "recorded"}
+
+
+class TestDisableJson:
+    def test_already_disabled_answers_instead_of_empty_stdout(self, world):
+        """A never-configured bench is this command's own goal state already reached; it must
+        still print a document on a --json run."""
+        world.disable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload == {"bench": BENCH, "enabled": False, "license_key": "absent"}
+
+    def test_disabling_reports_the_flag_flipped_key_untouched(self, world):
+        world.store(enabled=True, license_key="stored-key")
+
+        world.disable(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload == {"bench": BENCH, "enabled": False, "license_key": "recorded"}

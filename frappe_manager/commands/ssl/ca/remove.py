@@ -5,6 +5,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.ssl.ca.helpers import ca_paths
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
@@ -31,6 +32,8 @@ def ca_remove(
         bool,
         typer.Option("--delete-ca", help="Also delete the CA key and certificate from disk."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Remove fmx's dev CA from every trust store on this host that has it.
@@ -40,6 +43,9 @@ def ca_remove(
     The CA key and certificate stay on disk unless --delete-ca is passed, which is what lets `fmx ssl ca install` put the same CA back. Deleting them means the next dev certificate is signed by a NEW CA that every client must be told to trust again.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     paths = ca_paths()
     manager = TrustStoreManager(output)
 
@@ -53,12 +59,31 @@ def ca_remove(
             suffix = "  (needs sudo)" if entry.privileged else ""
             output.print(f"{entry.store:<28} {entry.location}{suffix}", emoji_code="", prefix="  ")
 
+    # Same filter the prose loop below applies: only paths that exist are "would delete".
+    delete_ca_paths = [path for path in (paths.cert, paths.key, paths.sentinel) if path.exists()] if delete_ca else []
     if delete_ca:
-        for path in (paths.cert, paths.key, paths.sentinel):
-            if path.exists():
-                output.print(f"delete      {path}", emoji_code="", prefix="  ")
+        for path in delete_ca_paths:
+            output.print(f"delete      {path}", emoji_code="", prefix="  ")
 
     if dry_run:
+        if output.wants_structured_data:
+            output.print_data(
+                {
+                    "kind": "plan",
+                    # Same key names as `ssl ca status`'s `trusted_stores`, so the two agree.
+                    "trusted_stores": [
+                        {
+                            "store": entry.store,
+                            "location": entry.location,
+                            "fingerprint": entry.fingerprint or None,
+                            "privileged": entry.privileged,
+                        }
+                        for entry in entries
+                    ],
+                    "delete_ca": delete_ca,
+                    "paths": [str(path) for path in delete_ca_paths],
+                }
+            )
         output.print("Nothing was changed.", emoji_code="")
         return
 

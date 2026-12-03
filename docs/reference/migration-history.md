@@ -73,6 +73,7 @@ Schema ledger:
 
 Service rename, applied to every bench:
 
+- before any bench comes down, FM checks that the frappe and nginx images this version retags benches onto can actually be pulled, honouring `FM_DOCKER_IMAGE_TAG` when it is set so the check and the retag name the same reference; if they cannot, the migration stops with every bench still running instead of leaving the whole host down with nothing serving
 - every bench is taken down for the network swap, its compose files rewritten to the renamed external networks, and `db_host: global-db` becomes `mariadb` in every site config (external database endpoints are never touched)
 - benches that were running are started again
 

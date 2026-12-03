@@ -13,13 +13,17 @@ side effect.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shlex
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from subprocess import run
 
 from frappe_manager import BENCH_PYTHON, COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
+from frappe_manager.docker.compose_file import yaml as _compose_yaml
 from frappe_manager.logger import get_logger
 from frappe_manager.site_manager.bench_config import (
     FMBenchEnvType,
@@ -27,6 +31,7 @@ from frappe_manager.site_manager.bench_config import (
     read_sites_on_disk,
     resolve_primary_site,
 )
+from frappe_manager.utils.helpers import represent_null_empty
 from frappe_manager.utils.process_lock import acquire, bench_lock_path
 from frappe_manager.utils.site import host_bench_dir
 
@@ -54,9 +59,9 @@ class BenchLeftovers:
     :func:`check_leftovers`."""
 
     parked: bool = False
-    jobs_paused: bool = False
+    jobs_paused_untracked: bool = False
     maintenance_on: bool = False
-    # Frappe's `pause_scheduler` config key -- distinct from `jobs_paused` (RQ's own
+    # Frappe's `pause_scheduler` config key -- distinct from `jobs_paused_untracked` (RQ's own
     # `rq:suspended` redis key). A killed restart/update/apps-add/stop can leave this at 1 with
     # nothing holding the bench's lock to show for it: `maintenance_mode` alone already stops the
     # scheduler, so an operator checking only the maintenance page would see it clear and assume
@@ -75,7 +80,7 @@ class BenchLeftovers:
 
     @property
     def any(self) -> bool:
-        return self.jobs_paused or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
+        return self.jobs_paused_untracked or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
 
 
 def _bench_name(bench) -> str:
@@ -197,6 +202,47 @@ def _compose_projects(bench) -> list[tuple[str, object, object]]:
     return projects
 
 
+# A rolling swap's surviving container was created from the ROLLING render -- `container_name`
+# stripped off the scaled service so `compose up --scale` would accept it (`remove_container_name`,
+# bench_docker.py's `render_image_compose`) -- while the canonical file that follows restores it.
+# `container_name` is itself part of what `config-hash` is computed over, so that survivor's label
+# never matches the canonical hash again, on every later check, forever: not drift, just the
+# wrong reference hash. `_rolling_config_hash` renders the OTHER shape compose would have hashed,
+# into a throwaway file (the real compose file and ``cfm.yml`` are never written to), so a
+# survivor matching it is recognized as current rather than flagged.
+def _rolling_config_hash(cfm, docker_client) -> dict[str, str]:
+    """``{service: hash}`` docker compose would assign if every service's ``container_name``
+    were stripped first. Empty on any failure or when nothing had a ``container_name`` to
+    strip -- same never-raises contract as ``config_hash``.
+    """
+    try:
+        scratch = copy.deepcopy(cfm.yml)
+        services_map = scratch.get("services") or {}
+        stripped = False
+        for service in services_map.values():
+            if isinstance(service, dict) and service.pop("container_name", None) is not None:
+                stripped = True
+        if not stripped:
+            return {}
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            scratch_path = Path(tmp_dir) / cfm.compose_path.name
+            with scratch_path.open("w") as f:
+                _compose_yaml.dump(scratch, f, transform=represent_null_empty)
+            real_path = cfm.compose_path.as_posix()
+            cmd = [scratch_path.as_posix() if part == real_path else part for part in docker_client.docker_compose_cmd]
+            result = run([*cmd, "config", "--hash", "*"], capture_output=True, check=False)  # noqa: S603
+    except Exception:
+        return {}
+    if result.returncode != 0:
+        return {}
+    hashes: dict[str, str] = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        name, _, value = line.strip().partition(" ")
+        if name and value:
+            hashes[name] = value
+    return hashes
+
+
 def _drifted_in_project(cfm, docker_client) -> list[str]:
     if not cfm.exists():
         return []
@@ -207,13 +253,17 @@ def _drifted_in_project(cfm, docker_client) -> list[str]:
     if not desired:
         return []
     labels = docker_client.container_labels(list(container_names.values()))
-    drifted = []
+    mismatched = []
     for service, container in container_names.items():
         want = desired.get(service)
         have = (labels.get(container) or {}).get("com.docker.compose.config-hash")
-        if want and have and want != have:
-            drifted.append(service)
-    return drifted
+        if want and have and have != want:
+            mismatched.append((service, have))
+    if not mismatched:
+        return []
+    # Rendered only on a mismatch: it costs a second `compose config`, and a healthy bench never needs it.
+    rolling_desired = _rolling_config_hash(cfm, docker_client.compose)
+    return [service for service, have in mismatched if rolling_desired.get(service) != have]
 
 
 def _drifted_services_by_project(bench) -> dict[str, list[str]]:
@@ -378,7 +428,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     mismatched = _drifted_services_by_project(bench)
 
-    jobs_paused = False
+    jobs_paused_untracked = False
     maintenance_on = False
     scheduler_paused = False
     python_split = None
@@ -387,7 +437,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         try:
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
                 if not recorded_pause:
-                    jobs_paused = _jobs_suspended(bench)
+                    jobs_paused_untracked = _jobs_suspended(bench)
                 common_config = _common_site_config(bench)
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
@@ -401,7 +451,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     return BenchLeftovers(
         parked=parked,
-        jobs_paused=jobs_paused,
+        jobs_paused_untracked=jobs_paused_untracked,
         maintenance_on=maintenance_on,
         scheduler_paused=scheduler_paused,
         mismatched=mismatched,
@@ -430,7 +480,7 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
     already says so, elsewhere.
     """
     bench_name = _bench_name(bench)
-    if leftovers.jobs_paused:
+    if leftovers.jobs_paused_untracked:
         output.warning(
             f"Background jobs on {bench_name} are paused, and no fmx command is running on it.\n"
             "  Nothing is being processed: emails, scheduled jobs, backups.\n"

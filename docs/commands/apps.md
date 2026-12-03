@@ -98,6 +98,16 @@ $ fmx apps list BENCH [OPTIONS]
 
 #### List a bench's apps
 
+Every app the bench carries, the ref each is on, and which are installed into its sites.
+
 ```bash
 fmx apps list mybench
+```
+
+#### Check an image bench, as data
+
+installed comes back null, not [], on an image-runtime bench: there is no mounted sites/apps.txt to read, so fmx says it does not know rather than guessing empty.
+
+```bash
+fmx apps list mybench --json
 ```

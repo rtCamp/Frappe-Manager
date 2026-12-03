@@ -17,6 +17,7 @@ The provisioning step is the exact same shared path used by ``fm create``
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -453,6 +454,52 @@ class BakeManager:
                 shutil.copy2(src, dest)
             self.output.info(f"Included {src_str} -> frappe-bench/{dest_rel}")
 
+    def _apply_group_share(self, frappe_bench_dir: Path) -> None:
+        """Make the staged tree group-writable (``g=u``) so a container running under a host
+        uid with no account in the image can write through its supplementary gid-1000 group
+        instead of ``update_uid_gid``'s per-file chown walk.
+
+        Run on the STAGING copy, before ``_buildx``, so the modes ride inside the single
+        ``COPY --chown=frappe:frappe`` layer in runtime.Dockerfile. A ``RUN chmod`` done inside
+        the image instead would copy up the whole baked tree into its own layer on overlayfs
+        (measured: 4.65GB for one layer) -- the same cost this is meant to remove.
+
+        The bench ROOT itself is chmod'd too, not just its contents, for every build that reads
+        the staged tree directly (`[build].source = "workspace"` reuses it on disk, and it is
+        what a manual inspection of the context would see). The image's own
+        `/workspace/frappe-bench` is set separately in runtime.Dockerfile instead: COPY creates
+        that destination directory fresh rather than carrying the staging root's own mode onto
+        it (measured), unlike everything copied INTO it, which does keep the mode set here.
+
+        ``.ssh`` is pruned outright, directories and contents: OpenSSH refuses a
+        group-accessible private key outright, and ``[build].include`` is how deploy keys land
+        in the tree. A FILE outside ``.ssh`` that already carries zero group bits (an included
+        deploy key or ``.pem`` dropped elsewhere) is left alone for the same reason: there is
+        nothing to widen yet, only a new permission to invent. A directory is always widened
+        regardless, since its mode guards traversal rather than secret content.
+        """
+        self._share_one(frappe_bench_dir)
+        for root, dirs, files in os.walk(frappe_bench_dir):
+            if ".ssh" in dirs:
+                dirs.remove(".ssh")
+            for name in dirs + files:
+                self._share_one(Path(root) / name)
+
+    @staticmethod
+    def _share_one(path: Path) -> None:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(mode):
+            return
+        current = stat.S_IMODE(mode)
+        if not stat.S_ISDIR(mode) and not current & stat.S_IRWXG:
+            return
+        shared = (current & ~stat.S_IRWXG) | ((current & stat.S_IRWXU) >> 3)
+        if shared != current:
+            path.chmod(shared)
+
     @staticmethod
     def parse_manifest_architectures(manifest_json: str) -> set[str] | None:
         """Architectures offered by a ``docker manifest inspect`` output.
@@ -522,6 +569,9 @@ class BakeManager:
         tag = tag or self.resolve_tag()
         # Before the app image is built, because it is stamped INTO that image.
         nginx_tag = nginx_tag or self.default_nginx_image(tag)
+        # Exposed so a caller (fmx bake --json) reports the companion bake actually chose, instead
+        # of re-deriving it from the app tag -- which would silently diverge from --nginx-image.
+        self.nginx_tag = nginx_tag
         dockerfile = self._runtime_dockerfile()
 
         self.output.info(f"Baking image {tag}")
@@ -595,6 +645,9 @@ class BakeManager:
                 self.output.change_head("Applying extra includes")
                 self._apply_includes(frappe_bench_dir, includes)
 
+            self.output.change_head("Sharing staged tree by group")
+            self._apply_group_share(frappe_bench_dir)
+
             self.output.change_head(f"Building runtime image {tag}")
             py_version = read_bench_python_version(frappe_bench_dir)
             node_version = read_bench_node_version(frappe_bench_dir)
@@ -618,6 +671,11 @@ class BakeManager:
                 # operator chose, so nothing in the reference identifies it as fm's -- which is why
                 # `fm self uninstall` kept every baked image while claiming to remove what fm built.
                 BAKED_LABEL: "true",
+                # WHICH bench built it, on the same terms as ownership above. `fm.baked` says the
+                # image is fm's; without this nothing says whose, so deleting a bench could not
+                # offer its images without guessing from the reference. A standalone bake belongs
+                # to no bench and carries no name here.
+                "fm.bench": getattr(getattr(self, "bench_config", None), "name", None),
             }
             extra = ["--build-arg", f"BASE_IMAGE={base_image}"]
             for _k, _v in labels.items():
@@ -635,7 +693,10 @@ class BakeManager:
 
             self._build_nginx_image(frappe_bench_dir, nginx_tag, platform=platform)
 
-            if self._should_push(push):
+            # Exposed alongside nginx_tag: fmx bake --json reports whether THIS run reached the
+            # registry rather than re-deriving it from [build].push.
+            self.pushed = self._should_push(push)
+            if self.pushed:
                 self._push_images([tag, nginx_tag])
             else:
                 # The next host's `fm switch` depends on this, and the silence after "Built
@@ -755,12 +816,20 @@ class BakeManager:
                 shutil.copy2(src, staging / fname)
 
             self.output.change_head(f"Building app-nginx image {nginx_tag}")
+            companion_labels = ["--label", f"{BAKED_LABEL}=true"]
+            # The owner goes on the companion as well as the app image. Reading it off the app
+            # image's `fm.nginx.image` is the normal route, but that route disappears the moment
+            # someone removes the app image by hand, and an unattributable companion is exactly
+            # what nothing can reclaim.
+            bench_name = getattr(getattr(self, "bench_config", None), "name", None)
+            if bench_name:
+                companion_labels += ["--label", f"fm.bench={bench_name}"]
             self._buildx(
                 dockerfile=nginx_dockerfile,
                 tag=nginx_tag,
                 context=staging,
                 platform=platform,
-                extra=["--target", "app-assets", "--label", f"{BAKED_LABEL}=true"],
+                extra=["--target", "app-assets", *companion_labels],
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)

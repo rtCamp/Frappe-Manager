@@ -3,8 +3,9 @@ every bench-mutating command's lock, and read again by `fm info`/`fm list`.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from frappe_manager.site_manager.modules.leftovers import (
     BenchLeftovers,
@@ -18,12 +19,15 @@ from frappe_manager.utils.process_lock import acquire, bench_lock_path
 BENCH = "mybench"
 
 
-def _compose(*, exists=True, container_names=None, hashes=None, labels=None):
+def _compose(*, exists=True, container_names=None, hashes=None, labels=None, yml=None, compose_path=None):
     cfm = MagicMock()
     cfm.exists.return_value = exists
     cfm.get_container_names.return_value = {} if container_names is None else container_names
+    cfm.yml = {"services": {}} if yml is None else yml
+    cfm.compose_path = compose_path if compose_path is not None else Path("/tmp/fmx-leftovers-test/docker-compose.yml")
     docker_client = MagicMock()
     docker_client.compose.config_hash.return_value = {} if hashes is None else hashes
+    docker_client.compose.docker_compose_cmd = ["docker", "compose", "-f", cfm.compose_path.as_posix()]
     docker_client.container_labels.return_value = {} if labels is None else labels
     return cfm, docker_client
 
@@ -53,19 +57,19 @@ def _sites_dir(tmp_path):
 def test_jobs_suspended_true_when_the_exec_script_exits_zero(tmp_path):
     bench = _bench(tmp_path)
     bench.docker_client.compose.exec.return_value = None
-    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused is True
+    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused_untracked is True
 
 
 def test_jobs_suspended_false_when_the_exec_script_exits_nonzero(tmp_path):
     bench = _bench(tmp_path)
     bench.docker_client.compose.exec.side_effect = RuntimeError("exit 1")
-    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused is False
+    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused_untracked is False
 
 
 def test_jobs_suspended_false_with_no_docker_client(tmp_path):
     bench = _bench(tmp_path)
     bench.docker_client = None
-    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused is False
+    assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused_untracked is False
 
 
 def test_a_recorded_pause_is_not_reported_as_a_leftover(tmp_path):
@@ -75,7 +79,7 @@ def test_a_recorded_pause_is_not_reported_as_a_leftover(tmp_path):
     bench.bench_config.jobs = SimpleNamespace(paused_at="2026-12-01T10:00:00+00:00")
     bench.docker_client.compose.exec.return_value = None
     leftovers = check_leftovers(bench, lock_held_by_caller=True)
-    assert leftovers.jobs_paused is False
+    assert leftovers.jobs_paused_untracked is False
     assert leftovers.any is False
 
 
@@ -188,6 +192,45 @@ def test_mismatched_containers_spans_workers_and_admin_tools_too(tmp_path):
     assert mismatched_containers(bench) == ["long-worker"]
 
 
+def test_mismatched_containers_ignores_a_rolling_swap_survivor(tmp_path):
+    """A post-rolling-swap survivor was stamped with the ROLLING render's hash (no
+    `container_name`); it must not drift-warn forever just because the canonical re-render that
+    follows restores `container_name` and so hashes differently."""
+    compose_path = tmp_path / "docker-compose.yml"
+    compose = _compose(
+        container_names={"frappe": "mybench-frappe"},
+        hashes={"frappe": "canonical-hash"},
+        labels={"mybench-frappe": {"com.docker.compose.config-hash": "rolling-hash"}},
+        yml={"services": {"frappe": {"container_name": "mybench-frappe", "image": "x"}}},
+        compose_path=compose_path,
+    )
+    bench = _bench(tmp_path, compose=compose)
+    with patch(
+        "frappe_manager.site_manager.modules.leftovers.run",
+        return_value=SimpleNamespace(stdout=b"frappe rolling-hash\n", returncode=0),
+    ):
+        assert mismatched_containers(bench) == []
+
+
+def test_mismatched_containers_still_reports_a_real_image_change_despite_the_rolling_fallback(tmp_path):
+    """The rolling-render fallback only forgives the `container_name` difference -- a label that
+    matches NEITHER the canonical nor the rolling hash (a real image/env change) still drifts."""
+    compose_path = tmp_path / "docker-compose.yml"
+    compose = _compose(
+        container_names={"frappe": "mybench-frappe"},
+        hashes={"frappe": "canonical-hash"},
+        labels={"mybench-frappe": {"com.docker.compose.config-hash": "stale-hash"}},
+        yml={"services": {"frappe": {"container_name": "mybench-frappe", "image": "x"}}},
+        compose_path=compose_path,
+    )
+    bench = _bench(tmp_path, compose=compose)
+    with patch(
+        "frappe_manager.site_manager.modules.leftovers.run",
+        return_value=SimpleNamespace(stdout=b"frappe rolling-hash\n", returncode=0),
+    ):
+        assert mismatched_containers(bench) == ["frappe"]
+
+
 def test_mismatch_label_names_workers_only_when_only_workers_drifted():
     assert mismatch_label({"workers": ["long-worker"]}) == " (worker image)"
     assert mismatch_label({"bench": ["nginx"]}) == " (image)"
@@ -212,7 +255,7 @@ def test_parked_bench_skips_jobs_maintenance_and_scheduler_checks_but_not_contai
     leftovers = check_leftovers(bench, lock_held_by_caller=True)
 
     assert leftovers.parked is True
-    assert leftovers.jobs_paused is False
+    assert leftovers.jobs_paused_untracked is False
     assert leftovers.maintenance_on is False
     assert leftovers.scheduler_paused is False
     assert leftovers.mismatched_services == ["frappe"]
@@ -230,7 +273,7 @@ def test_lock_held_by_caller_skips_the_probe_even_while_another_handle_is_open(t
     try:
         bench = _bench(tmp_path)
         bench.docker_client.compose.exec.return_value = None
-        assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused is True
+        assert check_leftovers(bench, lock_held_by_caller=True).jobs_paused_untracked is True
     finally:
         handle.close()
 
@@ -238,7 +281,7 @@ def test_lock_held_by_caller_skips_the_probe_even_while_another_handle_is_open(t
 def test_a_quick_reader_sees_jobs_paused_when_the_lock_is_free(tmp_path):
     bench = _bench(tmp_path)
     bench.docker_client.compose.exec.return_value = None
-    assert check_leftovers(bench, lock_held_by_caller=False).jobs_paused is True
+    assert check_leftovers(bench, lock_held_by_caller=False).jobs_paused_untracked is True
 
 
 def test_a_quick_reader_is_suppressed_while_another_command_holds_the_lock(tmp_path):
@@ -248,7 +291,7 @@ def test_a_quick_reader_is_suppressed_while_another_command_holds_the_lock(tmp_p
         bench = _bench(tmp_path)
         bench.docker_client.compose.exec.return_value = None
         leftovers = check_leftovers(bench, lock_held_by_caller=False)
-        assert leftovers.jobs_paused is False
+        assert leftovers.jobs_paused_untracked is False
         assert leftovers.maintenance_on is False
     finally:
         handle.close()
@@ -263,7 +306,7 @@ def test_a_detection_error_never_raises_out_of_check_leftovers(tmp_path):
     bench.compose_file_manager.exists.side_effect = Exception("boom")
     leftovers = check_leftovers(bench, lock_held_by_caller=True)
     assert leftovers == BenchLeftovers(
-        parked=False, jobs_paused=False, maintenance_on=False, scheduler_paused=False, mismatched={}
+        parked=False, jobs_paused_untracked=False, maintenance_on=False, scheduler_paused=False, mismatched={}
     )
 
 
@@ -295,7 +338,7 @@ def test_check_and_warn_computes_then_prints_in_one_call(tmp_path):
 
     leftovers = check_and_warn(bench, output, lock_held_by_caller=True)
 
-    assert leftovers.jobs_paused is True
+    assert leftovers.jobs_paused_untracked is True
     output.warning.assert_called_once()
 
 
@@ -304,7 +347,7 @@ def test_check_and_warn_computes_then_prints_in_one_call(tmp_path):
 
 def test_warn_names_the_resume_command_for_paused_jobs(tmp_path):
     output = MagicMock()
-    warn_leftovers = BenchLeftovers(jobs_paused=True)
+    warn_leftovers = BenchLeftovers(jobs_paused_untracked=True)
     from frappe_manager.site_manager.modules.leftovers import warn
 
     warn(_bench(tmp_path), output, warn_leftovers)

@@ -16,6 +16,8 @@ The engine half is mocked: `Bench.site_schemas`, `Bench.remove_site` and
 docker. `_Schema` stands in for `SiteSchema` so a failure here is always about the CLI.
 """
 
+import json
+
 from dataclasses import dataclass
 from importlib import import_module
 from unittest.mock import MagicMock, patch
@@ -52,6 +54,7 @@ class _Schema:
     schema: str | None = None
     external_host: str | None = None
     engine: DatabaseEngine = DatabaseEngine.mariadb
+    absent: bool = False
 
     @property
     def droppable(self) -> bool:
@@ -240,6 +243,24 @@ def test_dry_run_prints_the_plan_and_deletes_nothing(one_site):
     assert run.index("prompt") == -1
     assert run.index("delete_bench") == -1
     assert run.result.exit_code == 0
+
+
+def _json_result(output_text: str) -> dict:
+    """The one JSON document on stdout, after whatever prose the command also printed."""
+    start = output_text.index("{")
+    return json.JSONDecoder().raw_decode(output_text[start:])[0]["result"]
+
+
+def test_dry_run_json_reports_a_droppable_schema_as_droppable(one_site):
+    """`--dry-run --json` must carry the same `_database_rows` fact `--dry-run` alone shows in
+    prose: a droppable schema names its engine, which only a droppable row carries."""
+    schemas = [_Schema(SITE_A, "fm_shop_schema")]
+    run = _run([BENCH, "--dry-run", "--json"], root=one_site, sites=[SITE_A], schemas=schemas)
+
+    assert run.result.exit_code == 0, run.result.output
+    payload = _json_result(run.result.output)
+    (row,) = payload["database"]
+    assert row == {"site": SITE_A, "schema": "fm_shop_schema", "engine": "mariadb"}
 
 
 def test_a_bench_with_no_sites_left_deletes_without_all_sites(one_site):
@@ -531,3 +552,109 @@ def test_the_help_says_what_all_sites_is_for():
     said = _said(runner.invoke(_app(), ["--help"]))
     assert "--all-sites" in said
     assert "more than one site" in said
+
+
+# ------------------------------------------------------- the images a bake left behind
+
+
+def _deployed(root, bench: str, *, current: str, nginx: str | None = None, apps_from: str | None = None):
+    """A bench on disk whose deploy record names an image, which is what `_baked_images` reads."""
+    (root / bench).mkdir(parents=True, exist_ok=True)
+    body = f'name = "{bench}"\ndeveloper_mode = false\nadmin_tools = false\nenvironment = "prod"\n'
+    if apps_from:
+        body += f'apps_from = "{apps_from}"\n'
+    body += f'\n[deployments.current]\napp_image = "{current}"\n'
+    if nginx:
+        body += f'nginx_image = "{nginx}"\n'
+    body += f'\n[sites."{SITE_A}"]\n'
+    (root / bench / "bench_config.toml").write_text(body)
+
+
+def _images_for(root, bench_name: str, labelled: dict[str, str | None]) -> list[str]:
+    """`_baked_images` against benches on disk, with the daemon's label answers supplied.
+
+    `labelled` is {app image: its fm.nginx.image, or None}, which is what the daemon carries for
+    an image fm baked from this bench.
+    """
+
+    def _images(label=None):
+        if label != f"fm.bench={bench_name}":
+            return []
+        return [
+            {"Repository": image.rsplit(":", 1)[0], "Tag": image.rsplit(":", 1)[1]} for image in labelled
+        ]
+
+    bench = MagicMock(name="Bench")
+    bench.name = bench_name
+    bench.docker_client.images.side_effect = _images
+    bench.docker_client.image_labels.side_effect = lambda image: (
+        {"fm.nginx.image": labelled[image]} if labelled.get(image) else {}
+    )
+    with patch.object(delete_cmd, "CLI_BENCHES_DIRECTORY", root):
+        return delete_cmd._baked_images(bench)
+
+
+def test_an_image_another_bench_runs_is_never_removed(tmp_path):
+    """`fmx switch` can point a second bench at the image this one baked, so the bake label is
+    ownership of the BUILD, not permission to destroy: removing it takes a running bench's code."""
+    root = tmp_path / "sites"
+    _deployed(root, BENCH, current="local/shared:1")
+    _deployed(root, "neighbour", current="local/shared:1")
+
+    images = _images_for(root, BENCH, {"local/shared:1": "local/shop-nginx:1"})
+
+    assert images == ["local/shop-nginx:1"]
+
+
+def test_an_image_another_bench_was_seeded_from_is_never_removed(tmp_path):
+    """`apps_from` is in `prune_releases`'s protected set for the same reason: a bench built from
+    an image still needs it even though no deployment points at it."""
+    root = tmp_path / "sites"
+    _deployed(root, BENCH, current="local/seed:1")
+    _deployed(root, "neighbour", current="local/other:1", apps_from="local/seed:1")
+
+    assert _images_for(root, BENCH, {"local/seed:1": None}) == []
+
+
+def test_a_neighbour_whose_config_cannot_be_read_stops_every_removal(tmp_path):
+    """The direction that matters: an unreadable neighbour must not SHRINK the in-use set, because
+    the image it would have claimed is exactly the one that then gets destroyed."""
+    root = tmp_path / "sites"
+    _deployed(root, BENCH, current="local/shop:1")
+    (root / "broken").mkdir(parents=True)
+    (root / "broken" / "bench_config.toml").write_text("name = [this is not toml\n")
+
+    assert _images_for(root, BENCH, {"local/shop:1": None}) == []
+
+
+def test_the_companion_comes_from_the_label_not_from_the_name(tmp_path):
+    """A name rebuilt from another image's name is a guess; the pair is recorded on the artifact,
+    so a companion the operator named with --nginx-image is still found."""
+    root = tmp_path / "sites"
+    _deployed(root, BENCH, current="local/shop:2")
+
+    images = _images_for(root, BENCH, {"local/shop:2": "registry.example.com/custom-web:7"})
+
+    assert images == ["local/shop:2", "registry.example.com/custom-web:7"]
+
+
+def test_a_bench_that_baked_nothing_asks_the_daemon_once_and_stops(tmp_path):
+    """No labelled image means nothing to pair or protect, and no reason to inspect anything."""
+    root = tmp_path / "sites"
+    _deployed(root, BENCH, current="local/shop:1")
+    bench = MagicMock(name="Bench")
+    bench.name = BENCH
+    bench.docker_client.images.return_value = []
+
+    with patch.object(delete_cmd, "CLI_BENCHES_DIRECTORY", root):
+        assert delete_cmd._baked_images(bench) == []
+
+    bench.docker_client.image_labels.assert_not_called()
+
+
+def test_without_the_flag_nothing_asks_the_daemon_for_images(one_site):
+    """A plain delete must not grow a reason to resolve images it will never touch."""
+    with patch.object(delete_cmd, "_baked_images") as baked:
+        _run([BENCH, "--yes", "--no-delete-fm-managed-db"], root=one_site, sites=[SITE_A])
+
+    baked.assert_not_called()

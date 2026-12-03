@@ -2132,6 +2132,23 @@ def test_disable_reloads_once_for_all_domains(out, tmp_path):
     assert "Maintenance disabled for: mybench, alias.example.com" in joined(out.print)
 
 
+def test_disable_json_result_names_the_domains_put_back(out, tmp_path):
+    """The next command needs to know WHICH domains came back -- an alias included -- not just
+    that the run exited 0."""
+    services, dropins, _ = _maint_services(tmp_path)
+    benches = tmp_path / "benches"
+    _write_bench_config(benches, "mybench", '[sites."mybench"]\nalias_domains = ["alias.example.com"]\n')
+    for domain in ("mybench", "alias.example.com"):
+        dropins.set(
+            domain, "maintenance", _vhost_conf("mybench", "a" * 32, "/html", 503, 300, [], [], secure_cookie=False)
+        )
+    r = _run_maintenance_disable(services, benches, json_result=True)
+    assert r.exit is None
+    payload = out.print_data.call_args.args[0]
+    assert payload["domains"] == ["mybench", "alias.example.com"]
+    assert payload["disabled_at"] is not None
+
+
 # --- enable ------------------------------------------------------------------- #
 def test_enable_writes_the_page_and_fragment_for_every_domain_then_reloads(out, tmp_path):
     services, dropins, html = _maint_services(tmp_path)
@@ -2250,6 +2267,34 @@ def test_the_maintenance_fragment_sorts_before_https_redirect():
     maintenance_name = dropins.fragment_path("example.com", "maintenance").name
     https_redirect_name = dropins.fragment_path("example.com", "https-redirect").name
     assert maintenance_name < https_redirect_name
+
+
+def test_enable_json_result_carries_the_bypass_url_a_human_would_also_be_given(out, tmp_path):
+    """The next command needs the bypass URL verbatim: it must be the SAME string enable prints
+    for a human to copy, not one recomputed separately that could drift (scheme/host/token)."""
+    services, dropins, _ = _maint_services(tmp_path)
+    benches = tmp_path / "benches"
+    _write_bench_config(benches, "mybench")
+    r = _run_maintenance_enable(services, benches, json_result=True)
+    assert r.exit is None
+    payload = out.print_data.call_args.args[0]
+    assert payload["domains"] == ["mybench"]
+    human_line = next(t for t in texts(out.print) if "Bypass" in t)
+    assert human_line.endswith(payload["bypass_url"])
+    token = _extract_token(dropins.fragment_path("mybench", "maintenance").read_text())
+    assert payload["bypass_url"] == f"http://mybench/fm-bypass/{token}"
+
+
+def test_enable_json_result_reflects_the_allowed_ips(out, tmp_path):
+    """--allow-ip is the one input the next command needs echoed back, to know who already gets
+    through without the bypass cookie."""
+    services, _, _ = _maint_services(tmp_path)
+    benches = tmp_path / "benches"
+    _write_bench_config(benches, "mybench")
+    r = _run_maintenance_enable(services, benches, allow_ip=["203.0.113.7", "198.51.100.1"], json_result=True)
+    assert r.exit is None
+    payload = out.print_data.call_args.args[0]
+    assert payload["allowed_ips"] == ["203.0.113.7", "198.51.100.1"]
 
 
 # --- page resolution ---------------------------------------------------------- #

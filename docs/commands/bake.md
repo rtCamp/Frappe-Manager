@@ -32,6 +32,8 @@ $ fmx bake BENCH [OPTIONS]
 * `-t, --github-token TEXT`: Standalone bake only: GitHub token for private app repos (or use GITHUB_TOKEN env var).
 * `--source TEXT`: Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).
 * `--include TEXT`: Host path to copy into the image, as 'src' or 'src:dest' with dest relative to the bench root (default: the src basename). Overwrites whatever the app source put there. Repeatable.
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 

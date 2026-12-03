@@ -6,6 +6,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager import CLI_BENCHES_DIRECTORY
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
 from frappe_manager.migration_manager.migration_guard import migration_guard
@@ -99,6 +100,8 @@ def migrate_services(
             show_default=True,
         ),
     ] = True,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Bring fmx's global services & configuration up to the current version.
@@ -111,11 +114,16 @@ def migrate_services(
     """
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     current_version = Version(get_current_fm_version())
     global_services_version = fm_config_manager.get_system_migration_version()
 
     if not rerun and not global_services_version < current_version:
+        if output.wants_structured_data:
+            output.print_data({"kind": "plan", "status": "up_to_date", "from_version": str(global_services_version), "migrations": []})
         output.print(f"✓ Global services & configuration already at v{global_services_version}")
         raise typer.Exit(0)
 

@@ -1070,11 +1070,13 @@ class TestSwitchTargetImageResolution:
             "nginx_image": None,
             "rolling": None,
             "migrate_override": None,
+            "maintenance_override": None,
             "restore_db_dumps": {},
             "prune_keep": None,
             # False because no --yes was passed: a restore that would overwrite fm's own mariadb
             # has to be confirmed, not just requested.
             "restore_confirmed": False,
+            "drain": True,
         }
 
     def test_rolling_and_keep_are_forwarded_to_the_orchestrator(self, ship):
@@ -1084,6 +1086,20 @@ class TestSwitchTargetImageResolution:
 
         assert ship.orchestrator.deploy.call_args.kwargs["rolling"] is False
         assert ship.orchestrator.deploy.call_args.kwargs["prune_keep"] == 3
+
+    def test_no_drain_is_forwarded_to_the_orchestrator(self, ship):
+        ship.config.deployments = _deploy_state()
+
+        ship.switch(image="local/mybench:t9", drain=False)
+
+        assert ship.orchestrator.deploy.call_args.kwargs["drain"] is False
+
+    def test_maintenance_override_is_forwarded_to_the_orchestrator(self, ship):
+        ship.config.deployments = _deploy_state()
+
+        ship.switch(image="local/mybench:t9", maintenance="never")
+
+        assert ship.orchestrator.deploy.call_args.kwargs["maintenance_override"] == "never"
 
     def test_a_resolution_failure_is_surfaced_verbatim(self, ship):
         ship.config.deployments = _deploy_state()
@@ -1313,6 +1329,24 @@ class TestParkedBench:
         ship.switch(image="local/mybench:t9")
 
         assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t9",)
+
+    def test_finishing_with_restore_db_uses_the_parks_own_backup_dir_not_deployments_current(self, ship):
+        """s3: `current.backups` is still the PREVIOUS successful deploy's dumps -- the parked
+        switch never reached `_record`. Falling back to it silently restores an older deploy's
+        database instead of the parked switch's own pre-migrate snapshot."""
+        ship.config.deployments = _deploy_state(
+            backups={BENCH: "/old/db-mybench.sql"},
+            in_progress=_in_progress(app_image="local/mybench:t9", backup_dir="/park/deploy-x"),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/park/deploy-x/db-mybench.sql")}
+
+        ship.switch(image="local/mybench:t9", restore_db=True)
+
+        ship.orchestrator.backups_from.assert_called_once_with("/park/deploy-x")
+        assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
+            BENCH: Path("/park/deploy-x/db-mybench.sql")
+        }
 
     def test_previous_without_restore_db_refuses_naming_the_fix(self, ship):
         ship.config.deployments = _deploy_state(in_progress=_in_progress())
@@ -1800,6 +1834,20 @@ class TestDryRun:
         world.run(python_version="3.12", drain=False, dry_run=True)
 
         assert "  workers: interrupt in-flight jobs (SIGUSR1, force-stop after 15s)" in world.prints
+
+    def test_json_dry_run_carries_the_old_and_new_value(self, world):
+        """`--dry-run --json` must carry the same before/after `_update_settings_report` already
+        builds for `--json` after a real apply -- the setting, its old value and its new value."""
+        world.output.wants_structured_data = True
+        # `plan_update` snapshots via `model_copy(deep=True)`; the bare MagicMock does not, so the
+        # snapshot it reports FROM is pinned here to the same value the live config starts at.
+        world.bench.bench_config.model_copy.return_value.environment_type = FMBenchEnvType.dev
+        world.run(environment=FMBenchEnvType.prod, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        (row,) = [s for s in payload["settings"] if s["setting"] == "environment"]
+        assert row["before"] == "dev"
+        assert row["after"] == "prod"
 
 
 class TestStandaloneVenvRebuild:

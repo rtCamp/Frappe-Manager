@@ -126,6 +126,7 @@ from frappe_manager import (
     CLI_DEFAULT_DELIMETER,
     CLI_FM_CONFIG_PATH,
     CLI_SERVICES_DIRECTORY,
+    FM_IMAGE_PREFIX,
     MARIADB_IMAGE,
 )
 from frappe_manager.docker import DockerClient, DockerException
@@ -1082,6 +1083,7 @@ class MigrationV100(MigrationBase):
         # `image`/`backups` before it turns those flat keys into `Deployment` records.
         self._reshape_deploy_state_to_deployments(bench)
         self._rewrite_switch_migrate(bench)
+        self._rewrite_switch_maintenance(bench)
         # Last of the config rewrites: it resolves through `resolve_primary_site`, so the sites
         # table it reads has to be written already.
         self._backfill_default_site(bench)
@@ -1790,6 +1792,42 @@ class MigrationV100(MigrationBase):
         switch["migrate"] = True
         toml_document.save(config_path, doc)
         self.output.info(f'Rewrote \\[switch].migrate from "auto" to true for {bench.name}')
+
+    def _rewrite_switch_maintenance(self, bench: MigrationBench):
+        """Translate the retired `[switch].maintenance_mode`/`maintenance_mode_phases` (never
+        released -- added and removed within this cycle, absent from 0.19.0/0.20.0) into the
+        single `maintenance` key, then drop both.
+
+        `maintenance_mode = false` or an empty `maintenance_mode_phases` meant "no page", which
+        is exactly `maintenance = "never"`; translated only when `maintenance` is not already
+        set, since an explicit new-style key always wins over a stale old-style one. Every other
+        combination (the all-default case included) needs no key at all: the model's own default
+        is already `"drain"`. Both old keys are then removed regardless of whether anything was
+        translated, since they carry no meaning any more and a dev-build bench must not keep
+        tripping the unrecognised-key warning once it reaches the current version.
+        """
+        config_path = bench.path / "bench_config.toml"
+        if not config_path.exists():
+            return
+
+        doc = tomlkit.parse(config_path.read_text())
+        switch = doc.get("switch")
+        if not isinstance(switch, MutableMapping):
+            return
+        if "maintenance_mode" not in switch and "maintenance_mode_phases" not in switch:
+            return
+
+        if "maintenance" not in switch:
+            mode_val = switch.get("maintenance_mode", True)
+            phases_val = switch.get("maintenance_mode_phases", ["migrate"])
+            if not mode_val or list(phases_val) == []:
+                switch["maintenance"] = "never"
+
+        switch.pop("maintenance_mode", None)
+        switch.pop("maintenance_mode_phases", None)
+
+        toml_document.save(config_path, doc)
+        self.output.info(f"Translated \\[switch] maintenance_mode/maintenance_mode_phases for {bench.name}")
 
     def _rename_deploy_tag_keys(self, bench: MigrationBench):
         """Rename tag-era ``[deploy_state]`` keys to the image spelling the loader reads.
@@ -2870,6 +2908,41 @@ class MigrationV100(MigrationBase):
         # the bench gate, and stamps its version through the executor as usual.
         self._rewrite_bench_files(bench)
 
+    def _check_bench_tier_images_pullable(self) -> None:
+        """Abort the migration, with every bench still up, if the bench-tier images this
+        migration's retag is about to name are not pullable right now.
+
+        Same tag `retag_fm_images` writes (`_get_image_tag_for_migration`, override-aware), so
+        this check and the retag can never disagree about which reference is being promised.
+        One manifest fetch per image -- no pull, nothing touched -- while every bench is still
+        running.
+        """
+        tag = self._get_image_tag_for_migration()
+        for component in ("frappe", "nginx"):
+            image = f"{FM_IMAGE_PREFIX}-{component}:{tag}"
+            try:
+                run_command_with_exit_code(
+                    ["docker", "manifest", "inspect", image], stream=False, expected_failure=True
+                )
+            except DockerException as e:
+                error = (
+                    "\n".join(e.output.stderr).strip()
+                    or "\n".join(e.output.stdout).strip()
+                    or f"docker exited {e.output.exit_code}"
+                )
+                self.output.display_error(
+                    f"⛔ The fmx {self.version} images are not available ({image}: {error}). "
+                    "Nothing was changed; every bench is still running",
+                    emoji_code="",
+                )
+                self.output.print(
+                    "  Try again once they are published, or check your network/registry access",
+                    emoji_code="",
+                )
+                raise MigrationExceptionInBench(
+                    f"fmx {self.version} images are not available: {image}: {error}"
+                ) from e
+
     def _service_rename_services(self):
         compose_file_manager = self.services_manager.compose_file_manager
         if not compose_file_manager.exists():
@@ -2901,6 +2974,13 @@ class MigrationV100(MigrationBase):
         # Same window, same reason: the running proxy's address is only readable while the old
         # network still exists, and it is what every bench's `extra_hosts` already names.
         self._old_proxy_ip = self._daemon_proxy_ip()
+
+        # Preflight: the images `_rewrite_bench_files` is about to retag every bench onto, and
+        # the per-bench `compose up` that follows runs with `pull="never"` -- checked HERE,
+        # before anything comes down, because `pull_bench_images`'s own check (`_start_bench`)
+        # only covers benches that were already running, only warns on failure, and runs AFTER
+        # the services tier (and every bench) is already down.
+        self._check_bench_tier_images_pullable()
 
         # 1. Every bench's containers must be REMOVED: removed containers are what free
         #    the old networks, and the bench composes are about to reference new ones.

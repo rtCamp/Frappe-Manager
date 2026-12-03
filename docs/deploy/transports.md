@@ -58,6 +58,8 @@ The presence check is what makes this work: the images are already on the target
 
 Either way you're moving a **pair** of images. Every bake builds the app image and its paired `-nginx` assets image, named by default (same tag, `-nginx` appended to the repo) or explicitly via `--nginx-image`, and bake stamps the pairing as an `fm.nginx.image` label on the app image. Both are what `fmx switch` fetches, deploys and prunes together. That's why the `docker save` above names two images.
 
+**A companion push failure leaves the pair half-published.** `fmx bake --push` pushes the app image first, then the companion; if the companion push fails, the registry holds the app image but not its companion, even though both still exist on the build daemon. `fmx switch` catches a half-published (or otherwise half-failed) pair at fetch time: the app image's `fm.nginx.image` label names a companion it then cannot find or pull, so it refuses before touching the running bench. Push the companion by hand, or re-run `fmx bake --push` to retry both.
+
 ## Platforms (CPU architectures)
 
 Images are architecture-specific, and a bake has to target the architecture the image will *run* on, not necessarily the one it builds on. fmx resolves the bake target as:

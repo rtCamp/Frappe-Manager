@@ -4,15 +4,16 @@ Implements the decomposed image deploy (recreate-swap) that ``fmx restart
 --migrate`` cannot express in image mode:
 
     fetch -> pre-flight -> render image compose(new image) -> resolve migrate
-    -> maintenance(if migrate) -> drain(old) -> backup (at
-    the quiesced point) -> migrate(one-shot, new image) -> swap (rolling when
-    the overlap is safe, else recreate) -> finalize(resume + site DB ops +
-    maintenance off) -> record deployments
+    -> maintenance ('drain': before the drain gate; 'migrate': after it,
+    before backup, while the site still served the drain; 'never': no page
+    at all) -> drain(old) -> backup (at the quiesced point) -> migrate
+    (one-shot, new image) -> swap (rolling when the overlap is safe, else
+    recreate) -> finalize(resume + site DB ops + maintenance off) -> record
+    deployments
 
-Rolling scale-2 is the default web swap whenever the overlap is
-safe (no migrate, additive-asserted, or a maintenance window covering the
-migrate); recreate-swap remains for migrate deploys that disable the
-maintenance window. Supervisor stays.
+Rolling scale-2 is the default web swap whenever a schema step runs: `drain`
+and `migrate` both cover it under the maintenance page, `never` is the
+operator's own additive assertion. Supervisor stays.
 """
 
 import contextlib
@@ -25,9 +26,9 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
-from frappe_manager import COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR
+from frappe_manager import COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
 from frappe_manager.exceptions import FrappeManagerException, NonInteractiveError
 from frappe_manager.logger import get_logger
@@ -59,7 +60,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
     container_transit_path,
     redis_server_identity,
 )
-from frappe_manager.utils.docker import run_command_with_exit_code
+from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
 from frappe_manager.utils.site import host_bench_dir
 
@@ -82,6 +83,27 @@ FMX_PYTHON = "/opt/uv-tools/fmx/bin/python"
 # miss past it means the proxy genuinely never saw the change, not that it was merely slow.
 PROXY_CONFIRM_DEADLINE = 15.0
 PROXY_POLL_INTERVAL = 0.2
+# How long to wait for the front proxy to drop the OLD nginx replica's IP before giving up and
+# warning instead of aborting the swap. Measured under continuous load (148,033 requests, 0
+# failures): once `_retire_old_nginx` has actually stopped the container, a request still routed
+# to its now-closed port is refused immediately, and jwilder/nginx-proxy's own default
+# `proxy_next_upstream error timeout` retries that refusal against the live replica inline -- so
+# unlike the ADD side (a slow proxy there risks a client reaching a replica that is not ready
+# yet), a slow DROP only ever reaches a replica that is already dead, which fails safe. A loaded
+# host was seen parking the switch on the strict 15s `PROXY_CONFIRM_DEADLINE` twice with the
+# proxy still naming a replica that had quit; 60s gives docker-gen's debounce real room to catch
+# up before the swap just proceeds -- the removal/settle steps below never depended on this wait
+# finishing anyway.
+PROXY_DROP_DEADLINE = 60.0
+# `docker stop -t` grace for the OLD nginx replica: its entrypoint traps SIGTERM into its own
+# graceful `nginx -s quit; wait` (Docker/nginx/entrypoint.sh), so `docker stop` alone performs
+# the graceful shutdown AND bounds it; past this many seconds still up, docker escalates to
+# SIGKILL. The shared front proxy's own keepalive connections to this replica are the usual
+# reason it does not exit well before then. MUST NOT be preceded by a separate exec'd quit: a
+# replica that exits on its own, rather than via `docker stop`, reads to Docker as a crash, and
+# the restart policy immediately revives it -- measured serving again for this whole grace a
+# second time before `docker stop` (which never triggers the restart policy) finally landed.
+NGINX_QUIT_GRACE = 8.0
 # Where jwilder/nginx-proxy (container `fm_nginx-proxy`) writes its rendered vhost config --
 # the only ground truth for which container IPs it is actually routing to right now.
 PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
@@ -91,8 +113,9 @@ PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
 # maintenance_mode by default (`allow_reads_during_maintenance` default True), so without the
 # companion key below a health poll would see 200s through an active maintenance window.
 ALLOW_READS_DURING_MAINTENANCE_KEY = "allow_reads_during_maintenance"
-# Frappe's own maintenance page body (frappe/utils/response.py handle_session_stopped); the
-# ground truth that maintenance_mode actually reached the running worker, not just the file.
+# Frappe's own maintenance page body (frappe/utils/response.py handle_session_stopped); kept as
+# an EXTRA signal alongside the 503 status, not the requirement -- a translated site (`_()`
+# renders this in the active language) still answers 503 and must not fail the poll over wording.
 MAINTENANCE_PAGE_MARKER = "The system is being updated"
 # 15 * 2s = 30s, matching the bounded poll the operator decided on for the maintenance toggle.
 MAINTENANCE_POLL_RETRIES = 15
@@ -196,33 +219,21 @@ def _exec_error_text(exc: Exception) -> str:
     return text or str(exc)
 
 
-def rolling_eligible(
-    migrate: bool,
-    maintenance_mode: bool,
-    maintenance_mode_phases: list[str],
-    override: bool | None = None,
-) -> bool:
+def rolling_eligible(maintenance: str, override: bool | None = None) -> bool:
     """Decide whether a deploy may use the rolling web swap.
 
-    ``override`` is the CLI ``--rolling/--no-rolling`` flag (None = auto). In
-    auto mode a deploy is rolling-eligible whenever the replica overlap cannot
-    break old code that shares the DB:
-
-    * no migrate at all, or
-    * the operator asserted a backward-compatible (additive) migration by
-      clearing ``maintenance_mode_phases``, or
-    * the migrate runs under an active maintenance window -- both replicas
-      serve the maintenance 503 (``maintenance_mode`` lives in the shared
-      ``common_site_config.json``), so old code never executes real requests
-      against the migrated schema.
-
-    Only a migrate deploy with the maintenance window disabled must recreate.
+    ``override`` is the CLI ``--rolling/--no-rolling`` flag (None = auto). Auto mode is now
+    ALWAYS rolling-eligible: every ``[switch].maintenance`` value keeps a schema step's replica
+    overlap DB-compatible. ``drain`` and ``migrate`` both run the migrate and the swap under an
+    active maintenance window (both replicas serve the 503, so old code never executes a real
+    request against the migrated schema); ``never`` is the operator's own assertion that the
+    migration is additive, which is exactly what makes the overlap safe with no window at all.
+    The one case this used to force a recreate-swap for -- a migrate with the window disabled
+    while asserting nothing -- cannot be expressed by any of the three values any more, so
+    there is nothing left for auto mode to refuse. Only ``--no-rolling`` can still force one.
     """
-    if override is not None:
-        return override
-    if migrate is False or maintenance_mode_phases == []:
-        return True
-    return maintenance_mode
+    assert maintenance in ("drain", "migrate", "never"), maintenance
+    return override if override is not None else True
 
 
 def _apply_worker_pin(workers, ctx) -> list[str]:
@@ -246,38 +257,34 @@ def _apply_worker_pin(workers, ctx) -> list[str]:
     return list(svcs)
 
 
-def pin_workers_to_image(workers, deploy_image: str, deploy_nginx_image: str) -> list[str]:
-    """Pin the workers compose to ``deploy_image`` + its companion ``deploy_nginx_image`` with
-    image-mode data binds.
-
-    Thin delegator over the compose_shape projection -- the same specs the
-    workers' own generate_compose uses, with ``deploy_image``/``deploy_nginx_image`` as the
-    candidate pair. No-op when the bench has no workers compose. Idempotent; user extras
-    (override.yml / non-managed mounts) pass through untouched. Returns the pinned service
-    names, empty when the no-op branches are taken.
-    """
-    from frappe_manager.site_manager.modules.compose_shape import RenderContext
-
-    return _apply_worker_pin(workers, RenderContext(deploy_image=deploy_image, deploy_nginx_image=deploy_nginx_image))
-
-
 def pin_workers_to_current_deployment(workers) -> list[str]:
-    """Pin the workers compose to the bench's RECORDED deployment (``deployments.current``),
-    regardless of whatever image the compose file on disk currently names.
+    """Pin the workers compose to what the bench's RECORD says they should run right now --
+    the single writer of the workers compose's ``image:`` (and nginx companion/data binds).
+    Derivation lives in ``compose_shape.record_pin``, shared with ``generate_compose``
+    (`fm add site`, `fm ssl add`/`remove`, `fm update`'s full recreate): both must resolve the
+    same image pair or a park open during one of those could disagree with this one.
 
-    Every bring-up path that runs ``compose up`` against an EXISTING workers compose -- `fm
-    start`, worker autostart, adding a site to a live bench, `fm update`'s lighter recreate
-    arm -- must call this FIRST. ``compose up`` recreates a
-    drifted container onto whatever the FILE says, not onto the recorded deployment, so a
-    stale pin (a rolling swap that failed mid-flight, an `fm ssl add` that pinned without
-    bringing up) silently moves the workers onto the wrong image the next time any of those
-    run. No candidate image is passed: the default ``RenderContext`` is the same fallback
-    ``worker_service_specs`` already uses for deploy/switch/rollback, so a bring-up's
-    re-affirmation and a deploy's own re-pin share one code path.
+    Called two ways, same derivation either way so the file can never disagree with the
+    record: a switch/rollback/abort records the image it wants (``DeployOrchestrator._pin_workers``
+    writes ``in_progress.worker_image`` first) and then calls this with no argument; every
+    bring-up path that runs ``compose up`` against an EXISTING workers compose -- `fm start`,
+    worker autostart, adding a site to a live bench, `fm update`'s lighter recreate arm --
+    calls this directly to re-affirm against whatever the record currently says, including a
+    park still in progress. ``compose up`` recreates a drifted container onto whatever the
+    FILE says, not onto the record, so a stale pin (a rolling swap that failed mid-flight, an
+    `fm ssl add` that pinned without bringing up) would otherwise silently move the workers
+    onto the wrong image the next time any of those run. No-op when the bench has no workers
+    compose -- checked BEFORE touching ``workers.bench``, so a double standing in for a
+    bench-less workers object still no-ops the same way ``_apply_worker_pin`` would. Idempotent;
+    user extras (override.yml / non-managed mounts) pass through untouched. Returns the pinned
+    service names, empty when the no-op branches are taken.
     """
-    from frappe_manager.site_manager.modules.compose_shape import RenderContext
+    from frappe_manager.site_manager.modules.compose_shape import RenderContext, record_pin
 
-    return _apply_worker_pin(workers, RenderContext())
+    if not workers.compose_path.exists():
+        return []
+    image, nginx_image = record_pin(workers.bench.bench_config)
+    return _apply_worker_pin(workers, RenderContext(deploy_image=image, deploy_nginx_image=nginx_image))
 
 
 def _parse_app_names(lines) -> set[str]:
@@ -380,6 +387,11 @@ class DeployOrchestrator:
         # instance's lifetime (an operator's own pre-existing maintenance_mode) must leave the key
         # alone entirely, never remove or restore something this run never touched.
         self._allow_reads_touched = False
+        # Set by `_deploy_impl` itself (not by `set_maintenance_mode`'s own body) right before the
+        # call that raises the page for THIS run: `_unwind_maintenance` reads this to decide
+        # whether an abort has anything of ITS OWN to clear, as opposed to a park's own earlier
+        # `maintenance_recorded`. Reset at the top of every `_deploy_impl` call.
+        self._maintenance_touched_this_run = False
 
 
     def _require_image_mode(self) -> None:
@@ -410,6 +422,25 @@ class DeployOrchestrator:
             return any(s.get("Name") == target and s.get("State") == "running" for s in statuses)
         except Exception:
             return False
+
+    def _rolling_render_stuck(self) -> bool:
+        """Whether the main compose is still in the SCALED, ``container_name``-less shape a
+        rolling swap's render leaves on the web services while it runs -- the canonical render
+        restores it once the swap finishes, so finding it here means an EARLIER swap was killed
+        mid-flight.
+
+        Re-entering ``_rolling_swap`` on top of that cannot tell its own new replica apart from
+        the one the killed attempt already brought up (both already exist, so nothing reads as
+        "new") and aborts into a dead end that leaves the same stuck shape behind. The
+        recreate-swap has no such problem -- the canonical render it already always does reduces
+        straight to one correctly-named container per service -- so callers route to it instead
+        of retrying rolling. Thin wrapper over the shared check
+        (``compose_shape.rolling_render_stuck``) so this and `bench_orchestrator`'s own shape
+        heal cannot drift on what "stuck" means.
+        """
+        from frappe_manager.site_manager.modules.compose_shape import rolling_render_stuck
+
+        return rolling_render_stuck(self.compose)
 
     def _exec_frappe(self, command: str, user: str = "frappe"):
         return self.docker.compose.exec(
@@ -643,12 +674,14 @@ class DeployOrchestrator:
         return "\n".join(body_lines), code
 
     def _wait_for_maintenance_state(self, enabled: bool) -> bool:
-        """Poll until the site's own answer matches `enabled`: Frappe's maintenance page body
-        (``MAINTENANCE_PAGE_MARKER``) when turning on, a plain 200/404 when turning off."""
+        """Poll until the site's own answer matches `enabled`: a direct 503 (Frappe's own page is
+        the only thing that can answer this probe with one) when turning on -- the English
+        ``MAINTENANCE_PAGE_MARKER`` is an extra signal, not required, since a translated site never
+        shows it -- and a plain 200/404 when turning off."""
         for i in range(MAINTENANCE_POLL_RETRIES):
             try:
                 body, code = self._curl_maintenance_probe()
-                if enabled and MAINTENANCE_PAGE_MARKER in body:
+                if enabled and (code == "503" or MAINTENANCE_PAGE_MARKER in body):
                     return True
                 if not enabled and code in ("200", "404"):
                     return True
@@ -763,23 +796,24 @@ class DeployOrchestrator:
         code = getattr(self, "_last_health_answer", None)
         return f"HTTP {code}" if code else "no answer"
 
-    def _ensure_nginx(self) -> bool:
+    def _ensure_nginx(self) -> tuple[bool, str | None]:
         """(Re)start nginx once frappe is up. nginx aborts with ``[emerg] host
         not found in upstream "frappe:80"`` if it wins the startup race, so this
         re-runs ``up`` for nginx after the frappe upstream resolves.
 
-        Returns whether it started: swallowing this entirely used to let a recreate-swap
-        print "New containers are healthy" with nginx dead and nothing serving the site.
+        Returns (started, error text): swallowing this entirely used to let a recreate-swap
+        print "New containers are healthy" with nginx dead and nothing serving the site. The
+        error text lets the deploy's own finalize name the cause instead of just this warning.
         """
         try:
             self.docker.compose.up(services=["nginx"], detach=True, pull="never", stream=False)
         except Exception as e:
             self.output.warning(f"Could not start nginx for {self.config.name}: {e}; the site is not being served")
             time.sleep(3)
-            return False
+            return False, str(e)
         self.output.effect("Started nginx")
         time.sleep(3)
-        return True
+        return True, None
 
 
     def _raw_compose(self, *args: str):
@@ -888,28 +922,26 @@ class DeployOrchestrator:
                 "replaced container. Restart the bench if requests hang."
             )
 
-    # SIGQUIT is `nginx -s quit`'s graceful-shutdown signal: stop accepting new connections,
-    # finish in-flight ones, then exit. Found via /proc rather than `nginx -s quit` itself for
-    # the same reason `_NGINX_HUP` is: app-nginx's non-root supervisord setup never gets a
-    # `/run/nginx.pid` to point `-s` at.
-    _NGINX_QUIT = (
-        'for p in /proc/[0-9]*; do '
-        '[ "$(cat "$p/comm" 2>/dev/null)" = "nginx" ] || continue; '
-        'pp=$(awk "/^PPid:/{print \\$2}" "$p/status" 2>/dev/null); '
-        '[ "$(cat "/proc/$pp/comm" 2>/dev/null)" = "nginx" ] && continue; '
-        'kill -QUIT "${p#/proc/}" && exit 0; done; '
-        'nginx -s quit'
-    )
-
-    def _quit_nginx(self, container_id: str) -> None:
-        """Graceful shutdown of the OLD replica while it is STILL on the front proxy's
-        network: the listener closes immediately, so a connection the proxy still routes here
-        during docker-gen's debounce is REFUSED (and retried against the surviving replica),
-        not left hanging in connect() the way `docker network disconnect` leaves it."""
+    def _nginx_still_running(self, container_id: str) -> bool:
+        """Whether ``container_id`` is still up. An inspect failure (already removed, or never
+        existed) reads as NOT running."""
         try:
-            self._raw_docker("exec", container_id, "sh", "-c", self._NGINX_QUIT)
+            out = self._raw_docker("inspect", "--format", "{{.State.Running}}", container_id)
+            return any(ln.strip() == "true" for ln in out.stdout)
+        except Exception:
+            return False
+
+    def _retire_old_nginx(self, container_id: str) -> None:
+        """`docker stop -t NGINX_QUIT_GRACE`: the replica's own entrypoint traps SIGTERM into a
+        graceful `nginx -s quit; wait`, so this one command both performs the graceful shutdown
+        and bounds it with a SIGKILL. It MUST NOT be preceded by a separate exec'd quit: that
+        exits the container on its own, which the restart policy reads as a crash and instantly
+        revives (`die` then `start`), serving again for this whole grace a second time before
+        `docker stop` -- never a restart trigger -- actually lands."""
+        try:
+            self._raw_docker("stop", "-t", str(int(NGINX_QUIT_GRACE)), container_id)
         except Exception as e:
-            self.logger.debug(f"could not quit nginx in {container_id}: {e}")
+            self.logger.debug(f"could not stop {container_id}: {e}")
 
     def _container_ip(self, container_id: str, network: str = DEFAULT_NETWORK_NAME) -> str | None:
         """``container_id``'s address on ``network``, or None once it is no longer attached."""
@@ -958,8 +990,8 @@ class DeployOrchestrator:
         replica is confirmed present, to prove it is actually reachable THROUGH the proxy
         rather than merely named by it; and right after the old replica is confirmed absent
         but before it is torn down, so a worker still on stale config meets a fast refusal
-        (the old replica is merely quit, still attached) and marks it down itself -- instead of
-        later routing a live request to a container that is simply gone."""
+        (the old replica has already been `docker stop`ped) and marks it down itself -- instead
+        of later routing a live request to a container that is simply gone."""
         for _ in range(max(cycle, 1)):
             try:
                 self._raw_docker(
@@ -1074,8 +1106,11 @@ class DeployOrchestrator:
             if nid:
                 self._stop_rm(nid, drain=0)
         self._restore_compose(snaps)
-        if old_image and old_nginx_image:
-            self._pin_workers(old_image, old_nginx_image)
+        # Unconditional, including when old_image is None (no prior deployment to revert to):
+        # `_pin_workers` records the revert (or its absence) onto `in_progress.worker_image`
+        # either way, so a bring-up re-pin afterwards cannot still think this attempt's NEW
+        # image is what the workers should run.
+        self._pin_workers(old_image, old_nginx_image)
 
     def _finish_rolling_after_old_retired(
         self,
@@ -1086,8 +1121,8 @@ class DeployOrchestrator:
         new_image: str,
         new_nginx_image: str,
     ) -> None:
-        """OLD was already told to stop serving when the swap broke (the proxy never confirmed
-        it left, or a Ctrl-C landed once retirement began): it cannot resume, so unwind FORWARD
+        """OLD was already told to stop serving when the swap broke on something after that (a
+        Ctrl-C, a docker failure retiring or removing a replica): it cannot resume, so unwind FORWARD
         instead of back onto it. Finish retiring whatever OLD replicas are still around and land
         on the NEW ones. Every call below already swallows its own failures, so this never
         raises; the caller re-raises the ORIGINAL failure once this returns.
@@ -1099,7 +1134,7 @@ class DeployOrchestrator:
         image while ``in_progress`` names the target, which ``_record`` would overwrite.
         """
         for cid in old_ids["nginx"]:
-            self._quit_nginx(cid)
+            self._retire_old_nginx(cid)
         self._settle_proxy_upstream(cycle=len(old_ids["nginx"]) + 1)
         for cid in old_ids["nginx"]:
             self._rm(cid)
@@ -1198,9 +1233,9 @@ class DeployOrchestrator:
             self._abort_rolling(web, old_ids, old_image, old_nginx_image, snaps)
             raise
 
-        # `old_retiring` flips once OLD is told to stop serving (first `_quit_nginx` below): past
-        # that point it cannot resume, so a later failure or Ctrl-C must finish FORWARD onto the
-        # new replicas (`_finish_rolling_after_old_retired`) instead of trying to restore OLD.
+        # `old_retiring` flips once OLD is told to stop serving (first `_retire_old_nginx` below):
+        # past that point it cannot resume, so a later failure or Ctrl-C must finish FORWARD onto
+        # the new replicas (`_finish_rolling_after_old_retired`) instead of trying to restore OLD.
         old_retiring = False
         try:
             # Wait for the front proxy (jwilder/nginx-proxy, container `fm_nginx-proxy`) to actually
@@ -1225,26 +1260,44 @@ class DeployOrchestrator:
             # below, the same failure would not be.
             self._settle_proxy_upstream(cycle=len(old_ids["nginx"]) + 1)
 
-            # Retire OLD nginx replicas while STILL attached to the front proxy's network. A quit
-            # signal -- not `docker network disconnect`, which was tried here before and is WRONG --
-            # closes the listener immediately: a connection still routed to this IP during
-            # docker-gen's debounce gets REFUSED, which nginx's `proxy_next_upstream error` retries
-            # against the surviving replica. `network disconnect` instead yanks the IP off the
-            # bridge with no RST, so that same connection just times out in connect() -- nginx can
-            # retry a refusal, not a hang. Removal waits for the proxy's OWN rendered config to drop
-            # the IP (its `die` event), so nothing is torn down while the proxy might still name it.
+            # Retire OLD nginx replicas while STILL attached to the front proxy's network:
+            # `docker stop` SIGTERMs the entrypoint's own `nginx -s quit; wait` trap, so the
+            # listener closes immediately -- not `docker network disconnect`, which was tried
+            # here before and is WRONG: a connection still routed to this IP during docker-gen's
+            # debounce gets REFUSED (retried by nginx's `proxy_next_upstream error` against the
+            # surviving replica), where `network disconnect` instead yanks the IP off the bridge
+            # with no RST, so that same connection just times out in connect(). `_retire_old_nginx`
+            # is exactly that `docker stop`, bounded by `NGINX_QUIT_GRACE` before Docker SIGKILLs
+            # it -- it must NOT also exec a quit first: a replica that exits on its own instead of
+            # via `docker stop` reads to Docker as a crash and the restart policy immediately
+            # revives it. It MUST actually be stopped once that returns: `_nginx_still_running` is
+            # checked here and still hard-fails the swap if it is not -- a replica that may still
+            # be serving is not something any wait below gets to paper over. Only once it is
+            # confirmed stopped does a request still routed to its stale IP hit a closed port,
+            # the same refusal nginx already retries against the survivor -- `_wait_for_proxy_ip`
+            # below (`PROXY_DROP_DEADLINE`) is then one more confirmation to log, not a gate: a
+            # miss only means the proxy itself has not noticed yet, so it warns and the swap
+            # still proceeds into settle/`_rm`, measured clean at 148,033 requests under load.
             self.output.change_head("Rolling: retiring old nginx replica(s)")
             old_retiring = True
             for cid in old_ids["nginx"]:
                 old_nginx_ip = self._container_ip(cid)
-                self._quit_nginx(cid)
+                self._retire_old_nginx(cid)
                 self._require_proxy_confirmed(
-                    not old_nginx_ip or self._wait_for_proxy_ip(old_nginx_ip, present=False),
-                    f"front proxy still lists old nginx replica {cid[:12]} ({old_nginx_ip}) "
-                    f"{PROXY_CONFIRM_DEADLINE}s after it quit",
+                    not self._nginx_still_running(cid),
+                    f"old nginx replica {cid[:12]} ({old_nginx_ip}) is still running after being "
+                    "stopped; refusing to continue while it may still be serving",
                 )
+                if old_nginx_ip and not self._wait_for_proxy_ip(
+                    old_nginx_ip, present=False, deadline=PROXY_DROP_DEADLINE
+                ):
+                    self.output.warning(
+                        f"The front proxy still lists the old nginx replica {old_nginx_ip} "
+                        f"{PROXY_DROP_DEADLINE:.0f}s after it stopped; it retries requests to the "
+                        "new one, continuing"
+                    )
             # Same gap, other direction: the file dropping old's IP proves docker-gen wrote THAT
-            # file, not that every worker reloaded onto it. Old is merely quit here, still attached
+            # file, not that every worker reloaded onto it. Old is merely stopped here, not yet
             # -- a worker still serving stale config gets a fast refusal routing to it and marks it
             # down itself (jwilder's default `fail_timeout`), closing the race in every worker that
             # handles one of these before `_rm` turns that same refusal into a silent hang.
@@ -1330,8 +1383,15 @@ class DeployOrchestrator:
             return None
         return cfm, workers.docker_client, svcs
 
-    def _pin_workers(self, deploy_image: str, deploy_nginx_image: str) -> list[str]:
-        return pin_workers_to_image(self.bench.workers, deploy_image, deploy_nginx_image)
+    def _pin_workers(self, deploy_image: str | None, deploy_nginx_image: str | None) -> list[str]:
+        # Outside a park (no `in_progress` open) `_set_worker_pin_target` below no-ops, so
+        # whatever is passed here is ignored in favour of `deployments.current` -- safe only
+        # because every caller without an open park already passes CURRENT's own pin
+        # (`rolling_restart` resolves its image straight off `_current_deployed_image()`); a
+        # future caller passing something else while no park is open would be silently
+        # overridden, not honoured.
+        self._set_worker_pin_target(deploy_image, deploy_nginx_image)
+        return pin_workers_to_current_deployment(self.bench.workers)
 
     def _up_workers(self) -> None:
         info = self._worker_services()
@@ -1601,8 +1661,18 @@ class DeployOrchestrator:
                 continue
         return None
 
-    def drain_workers(self) -> bool:
+    def drain_workers(
+        self,
+        *,
+        escape: str = "re-run with --no-drain to proceed and interrupt whatever the workers are doing.",
+    ) -> bool:
         """Suspend RQ workers and wait for in-flight jobs.
+
+        Args:
+            escape: how THIS caller's operator gets past an unreachable queue, named in the
+                `DrainQueueUnreachable` message below. Every caller of this gate now exposes
+                `--no-drain`, including `fmx switch`, which names it alongside its own permanent
+                escape (`[workers].drain = false`) since that key also disables the drain entirely.
 
         Returns True when it is safe to restart (fully drained, drain disabled,
         or frappe not running); False when the drain ran and timed out with
@@ -1648,8 +1718,7 @@ class DeployOrchestrator:
                 raise DrainQueueUnreachable(
                     f"Cannot drain RQ workers: the queue at {self._queue_endpoint()} did not answer "
                     f"({cause}). No drain timeout can fix an endpoint fmx cannot reach, so nothing "
-                    f"was changed. Bring that redis up, or re-run with --no-drain to proceed and "
-                    f"interrupt whatever the workers are doing."
+                    f"was changed. Bring that redis up, or {escape}"
                 ) from e
             # Exit 3 is the wait above giving up: the drain ran, workers are still
             # busy, and callers treat it as the gate closing. Any other status
@@ -1682,7 +1751,13 @@ class DeployOrchestrator:
         )["redis_queue"]
 
     def resume_workers(self) -> None:
+        """Every switch unwind/finish/dismiss path shares this one choke point, so gating it
+        here is enough: `[jobs].paused_at` is `fmx jobs pause`'s own hold, independent of
+        whatever this switch suspended RQ for, and must survive every switch outcome untouched
+        -- lifting it here would silently undo an operator's explicit pause with no trace."""
         if not self.workers_config.drain:
+            return
+        if self.config.jobs is not None and self.config.jobs.paused_at:
             return
         py = "from fmx.rq_controller import control_rq_workers, ActionEnum; control_rq_workers(ActionEnum.resume)"
         try:
@@ -1720,7 +1795,8 @@ class DeployOrchestrator:
             return True
 
     def _unwind_maintenance(self) -> None:
-        """Drop the maintenance 503 and un-suspend RQ after an aborted deploy.
+        """Drop the maintenance 503 after an aborted deploy and resume RQ (`resume_workers` gates
+        that on its own [jobs] record).
 
         Shared by both abort windows -- pre-swap and the swap itself -- because
         the damage is identical either side of the swap: an abort that leaves
@@ -1732,8 +1808,18 @@ class DeployOrchestrator:
         nothing on screen to say why. `resume_workers` is already a no-op when
         draining is disabled and swallows its own failures, so it is safe on
         every abort path.
+
+        Calling `set_maintenance_mode(0)` when THIS run never turned it on (no migrate this
+        attempt, and no park with its own ``maintenance_recorded`` being finished) would still
+        force maintenance_mode/pause_scheduler to 0 and reload the web process -- clobbering an
+        operator's own flag and bouncing dev's werkzeug for an abort that never raised the page.
+        So this only calls it when THIS instance actually enabled it
+        (``_maintenance_touched_this_run``) or the park being finished already recorded it.
         """
-        if self._frappe_running():
+        ip = self._in_progress()
+        if (
+            self._maintenance_touched_this_run or (ip is not None and ip.maintenance_recorded)
+        ) and self._frappe_running():
             try:
                 self.set_maintenance_mode(0)
             except Exception as e:
@@ -1747,6 +1833,19 @@ class DeployOrchestrator:
                     f"'bench --site {self.site} set-config -g maintenance_mode 0'"
                 )
         self.resume_workers()
+
+    def _refresh_apps_txt(self, image: str) -> None:
+        """Copy `sites/apps.txt` out of `image` onto the host, the same way `fmx create`
+        seeds it (bench_orchestrator.py). Migrate and `_install_new_apps` both read the HOST
+        file, bind-mounted into every container; a switch never refreshed it, so a bake that
+        added an app left the old list in place forever -- `bench migrate`/`install-app` both
+        refuse with "not in apps.txt" no matter how many times the switch retries.
+        """
+        apps_txt = host_bench_dir(self.bench_path) / "sites" / "apps.txt"
+        try:
+            host_run_cp(image, f"{CONTAINER_SITES_DIR}/apps.txt", str(apps_txt), self.docker)
+        except Exception as e:
+            self.output.warning(f"Could not refresh sites/apps.txt from {image} (continuing): {e}")
 
     def _site_installed_apps(self, site: str) -> set[str]:
         """App names installed on ``site``, parsed from ``bench list-apps``.
@@ -2116,6 +2215,23 @@ class DeployOrchestrator:
     def _save_in_progress(self) -> None:
         self.config.export_to_toml(self._config_path())
 
+    def _set_worker_pin_target(self, image: str | None, nginx_image: str | None) -> None:
+        """Record `in_progress.worker_image`/`worker_nginx_image` -- what the workers compose
+        should be pinned to right now -- BEFORE `pin_workers_to_current_deployment` derives and
+        writes it, so a kill between the two leaves the record already naming what the file
+        either already shows or will show on the very next re-pin (bring-up or retry). `image`
+        may be None (a revert with no prior deployment to fall back to); `worker_pin_set` is what
+        tells that apart from "never recorded" (see `InProgressDeploy.pinned_image`). No-op
+        outside a park: a deploy with no `in_progress` open pins straight off `deployments.current`
+        once this run's own `_record` lands, with nothing in between to race.
+        """
+        ip = self._in_progress()
+        if ip is not None:
+            ip.worker_image = image
+            ip.worker_nginx_image = nginx_image
+            ip.worker_pin_set = True
+            self._save_in_progress()
+
     def _begin_in_progress(self, new_image: str, nginx_image: str | None, old_image: str | None) -> None:
         """Write `[deployments.in_progress]` the moment this switch could leave the bench parked:
         right after the compose re-pin, before maintenance/drain/backup/migrate run. A kill from
@@ -2136,6 +2252,13 @@ class DeployOrchestrator:
             carried.nginx_image = nginx_image
             carried.started_at = datetime.now(UTC).isoformat()
             carried.phase = "prepare"
+            # A fresh attempt re-pins forward immediately after this (the very next step in
+            # `_deploy_impl`); resetting here closes the narrow window between the two where a
+            # concurrent reader would otherwise see `pinned_image` still naming wherever the
+            # PRIOR attempt's abort/rollback left it rather than this run's own target.
+            carried.worker_image = None
+            carried.worker_nginx_image = None
+            carried.worker_pin_set = False
             deployments.in_progress = carried
         else:
             deployments.in_progress = InProgressDeploy(
@@ -2199,7 +2322,13 @@ class DeployOrchestrator:
             return f"{', '.join(names)} {'was' if len(names) == 1 else 'were'}"
 
         if ip.all_sites:
-            first = f"The switch to {ip.app_image} stopped during the migration."
+            mark = ip.sites.get("*")
+            if mark is not None and mark.status == "done":
+                first = f"The switch to {ip.app_image} stopped after the migration finished."
+            elif mark is not None and mark.status == "started":
+                first = f"The switch to {ip.app_image} stopped during the migration."
+            else:
+                first = f"The switch to {ip.app_image} stopped before the migration."
         else:
             done = sorted(s for s, m in ip.sites.items() if m.status == "done")
             partial = sorted(s for s, m in ip.sites.items() if m.status == "started")
@@ -2227,9 +2356,70 @@ class DeployOrchestrator:
             lines.append(f"  Backups from before the migration: {ip.backup_dir}/")
         return "\n".join(lines), self.unfinished_switch_suggestions()
 
+    def _switch_failure_details(self, new_image: str, old_image: str | None) -> dict:
+        """Structured facts for a failed ``fmx switch --json``: ``DEPLOY_OUTCOME``, whether the
+        bench is PARKED, how far it got, and which image the web containers actually run NOW --
+        not ``current``, which keeps naming the pre-switch image until a park is finished (see
+        ``_begin_in_progress``). A parked failure's own next-step commands already ride the
+        envelope through ``_unfinished_switch_error``'s ``suggestions``, so none are repeated here.
+        """
+        outcome = self._deploy_outcome or "aborted"
+        ip = self._in_progress()
+        parked = self._schema_moved()
+        # Not the same fact as `parked`, in either direction: a park under `[switch].maintenance =
+        # never` raises no page at all, and every unparked exit has already run `_unwind_maintenance`
+        # inside `_deploy_impl` by the time this is built, so whatever it raised is down again.
+        maintenance = parked and (self._maintenance_touched_this_run or (ip is not None and ip.maintenance_recorded))
+        details: dict = {"outcome": outcome, "parked": parked, "maintenance": maintenance}
+        if ip is not None:
+            details["stage"] = ip.phase
+        if parked:
+            # The swap step (phase swap/health/finalize) already re-pinned the web containers to
+            # `new_image`; prepare/migrate never reached it, so the old containers are still live.
+            details["image"] = new_image if ip.phase in ("swap", "health", "finalize") else old_image
+            if ip.all_sites:
+                # B97: a custom [switch].migrate_command runs once for the whole bench, leaving no per-site record.
+                details["sites_migrated"] = "unknown: custom migrate_command has no per-site record (B97)"
+            else:
+                details["sites_migrated"] = {
+                    "done": sorted(s for s, m in ip.sites.items() if m.status == "done"),
+                    "in_progress": sorted(s for s, m in ip.sites.items() if m.status == "started"),
+                }
+        else:
+            # Not parked: `_record`/`rollback` (or neither, for an early abort) already committed
+            # whatever image is really live, so `current` is ground truth here.
+            details["image"] = self._current_deployed_image() or old_image
+        return details
+
     def _unfinished_switch_error(self, cause: BaseException | str | None = None) -> DeployError:
         text, suggestions = self._unfinished_switch_message(cause)
         return DeployError(text, suggestions=suggestions)
+
+    def _halted_no_park_message(self, headline: str, old_image: str | None, maintenance: bool) -> tuple[str, list[str]]:
+        """(message body, suggestions) for a HALTED report with no park (schema never moved):
+        the health-gate and background-tier-swap halts when rollback is unavailable/disabled.
+
+        Only claims "in maintenance mode" when THIS run actually raised it (``maintenance``,
+        the same flag that gated `set_maintenance_mode(1)` earlier in the pipeline) -- a
+        ``--no-migrate`` run never raised it, so the site is merely unreachable, not 503ing its
+        maintenance page -- and names ``fmx jobs resume`` whenever RQ is still suspended, since
+        nothing on this path resumes it (resuming into an unhealthy, unrecorded-rollback image
+        is worse than a paused queue).
+        """
+        reason = (
+            "rollback is disabled for this bench (\\[switch].rollback_image = false)"
+            if old_image
+            else "there is no previous image to roll back to"
+        )
+        mode = " in maintenance mode" if maintenance else ""
+        lines = [f"{headline} and is halted{mode}: {reason}."]
+        if self.rq_already_suspended():
+            lines.append(f"  Background jobs are paused. Resume them once fixed: fmx jobs resume {self.config.name}")
+        suggestions = [
+            f"Check the new containers: 'fmx logs {self.config.name}'",
+            *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
+        ]
+        return "\n".join(lines), suggestions
 
     def _report_parked(self) -> None:
         """Print the parked report directly, for the interrupt path: nothing is raised there, so
@@ -2321,15 +2511,43 @@ class DeployOrchestrator:
             f"drained. That is what an interrupted removal leaves behind; finish it with: {repairs}",
         )
 
+
+    def _raise_maintenance_window(self) -> None:
+        """Turn Frappe's `maintenance_mode` on for THIS run and record that it did.
+
+        Shared by both placements the `drain`/`migrate` maintenance values use in
+        `_deploy_impl` -- before the drain gate for `drain`, after it for `migrate` -- so the
+        two call sites cannot drift on what "raising the page" actually does.
+        """
+        self.output.change_head("Enabling maintenance mode")
+        self._maintenance_touched_this_run = True
+        self.set_maintenance_mode(1)
+        self.output.print("Enabled maintenance mode")
+
+    def _report_maintenance_window(self, switch_maintenance: str, overridden: bool) -> None:
+        """Print the one line "The maintenance window gets one name and three settings" promises
+        before the pipeline's own steps start: silent for the default (`drain`, no `--maintenance`
+        flag this run), otherwise names the effective value and where it came from. `never` also
+        names what fmx cannot verify, since picking it is the operator's own assertion that the
+        migration is additive.
+        """
+        if switch_maintenance == "drain" and not overridden:
+            return
+        source = "this run only" if overridden else "from \\[switch].maintenance"
+        suffix = "; fmx cannot check that this migration only adds things" if switch_maintenance == "never" else ""
+        self.output.print(f"  Maintenance window: {switch_maintenance} ({source}){suffix}", emoji_code="")
+
     def deploy(
         self,
         new_image: str,
         nginx_image: str | None = None,
         rolling: bool | None = None,
         migrate_override: bool | None = None,
+        maintenance_override: Literal["drain", "migrate", "never"] | None = None,
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
+        drain: bool = True,
     ) -> None:
         """Run the image deploy to ``new_image``, firing the terminal ``after_switch`` hook.
 
@@ -2340,12 +2558,18 @@ class DeployOrchestrator:
         imported at the quiesced point before the swap -- code and data go back together, for every
         site the rollback covers. A restore is a schema-grade step: it gates maintenance/rolling
         exactly like a migrate, and each one is confirmed before it runs unless ``restore_confirmed``
-        (``--yes``).
+        (``--yes``). ``drain`` is the ``--drain/--no-drain`` override of ``[workers].drain`` for
+        THIS run only (see ``_deploy_impl``'s drain-gate comment for what ``--no-drain`` does).
+        ``maintenance_override`` overrides ``[switch].maintenance`` for THIS run only
+        (``--maintenance drain|migrate|never``); ``None`` leaves the bench's own config in effect.
 
         Thin wrapper over ``_deploy_impl``: it captures the pre-deploy image and, whatever happens,
         fires ``after_switch`` exactly once with the classified ``DEPLOY_OUTCOME`` -- succeeded |
         rolled_back | halted | aborted. ``_deploy_impl`` sets the outcome at each terminal decision;
-        anything it raises without classifying is ``aborted`` (failed before any change).
+        anything it raises without classifying is ``aborted`` (failed before any change). On any
+        failure the propagating exception also gets a ``.details`` dict (see
+        ``_switch_failure_details``), which ``main.py``'s generic handler renders into a failed
+        ``--json`` run's envelope -- the one place a program can read outcome/parked/image/stage.
 
         ``nginx_image`` is the operator's explicit ``--nginx-image``, if any -- the first source in
         "Where the nginx reference comes from" (notes/image-pairing-design.md). Omitted, the
@@ -2361,17 +2585,28 @@ class DeployOrchestrator:
                 nginx_image=nginx_image,
                 rolling=rolling,
                 migrate_override=migrate_override,
+                maintenance_override=maintenance_override,
                 restore_db_dumps=restore_db_dumps,
                 prune_keep=prune_keep,
                 restore_confirmed=restore_confirmed,
+                drain=drain,
             )
             if self._deploy_outcome is None:
                 self._deploy_outcome = "succeeded"
         # BaseException: a Ctrl-C (KeyboardInterrupt) is not caught by `except Exception` and
         # must still classify as aborted and propagate, not be swallowed into a reported success.
-        except BaseException:
+        except BaseException as exc:
             if self._deploy_outcome is None:
                 self._deploy_outcome = "aborted"
+            # Attribute assignment, not a constructor kwarg: the exception already exists by the
+            # time outcome/park are classified, and `main.py`'s handler reads `.details` off
+            # whatever it catches regardless of type -- a bare KeyboardInterrupt gets one too,
+            # harmlessly (exit 130 never renders it).
+            with contextlib.suppress(Exception):
+                exc.details = {
+                    **(getattr(exc, "details", None) or {}),
+                    **self._switch_failure_details(new_image, old_image),
+                }
             raise
         finally:
             # Any exit where no schema moved has nothing left for a person to decide about:
@@ -2391,9 +2626,11 @@ class DeployOrchestrator:
         nginx_image: str | None = None,
         rolling: bool | None = None,
         migrate_override: bool | None = None,
+        maintenance_override: Literal["drain", "migrate", "never"] | None = None,
         restore_db_dumps: dict[str, Path] | None = None,
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
+        drain: bool = True,
     ) -> None:
         """Run the switch pipeline; ``deploy`` wraps this to fire the terminal after_switch hook.
 
@@ -2401,6 +2638,7 @@ class DeployOrchestrator:
         (rolled_back, halted); a clean return is ``succeeded`` and any unclassified raise is
         ``aborted``. ``old_image`` is the pre-deploy image, captured by ``deploy`` before ``_record``.
         """
+        self._maintenance_touched_this_run = False
         self._require_image_mode()
         self._check_sites_before_deploy()
 
@@ -2478,22 +2716,34 @@ class DeployOrchestrator:
         # A DB restore changes schema/data under running code the same way a
         # migrate does: same maintenance window, same rolling-eligibility rules.
         schema_step = migrate or bool(restore_db_dumps)
-        # An EMPTY ``maintenance_mode_phases`` is the operator asserting the migration is
-        # backward-compatible, i.e. "no page" -- the same assertion that makes this deploy
-        # rolling-eligible below. Honour it here or the 503 goes up anyway.
-        maintenance = (
-            schema_step and self.switch_config.maintenance_mode and bool(self.switch_config.maintenance_mode_phases)
-        )
+        # The per-run --maintenance flag overrides [switch].maintenance for THIS run only, the
+        # same pattern as --migrate/--no-migrate and --drain/--no-drain.
+        switch_maintenance = self.switch_config.maintenance if maintenance_override is None else maintenance_override
+        # "never" is the operator asserting the migration is additive, i.e. "no page" -- the same
+        # assertion that makes this deploy rolling-eligible below. Honour it here or the 503 goes
+        # up anyway. The page matters only when there IS a schema step (migrate or --restore-db).
+        maintenance = schema_step and switch_maintenance != "never"
+        if schema_step:
+            self._report_maintenance_window(switch_maintenance, overridden=maintenance_override is not None)
+        # Finishing a park with --no-migrate (or maintenance turned off) makes `maintenance`
+        # False for THIS run, but the ORIGINAL park may have put the page up; clearing must
+        # still happen at the end, or the park's 503 is orphaned with no record left to explain
+        # it (`pre_ip` carries the SAME object `_begin_in_progress` mutates, so a fresh switch's
+        # own `set_maintenance_mode(1)` -- which sets this too -- is already covered by `maintenance`).
+        park_maintenance = pre_ip is not None and pre_ip.maintenance_recorded
 
-        do_rolling = (
-            rolling_eligible(
-                schema_step,
-                self.switch_config.maintenance_mode,
-                self.switch_config.maintenance_mode_phases,
-                rolling,
+        do_rolling = rolling_eligible(switch_maintenance, rolling) and self._frappe_running()
+        if do_rolling and self._rolling_render_stuck():
+            # An earlier rolling swap was killed mid-flight and left frappe/nginx scaled with no
+            # `container_name` -- `_rolling_swap` cannot resume cleanly onto that (see
+            # `_rolling_render_stuck`), but the recreate-swap's own canonical render reduces it
+            # back to one container per service as a side effect, so this run heals the bench
+            # instead of re-entering the same dead end.
+            do_rolling = False
+            self.output.warning(
+                "An earlier rolling switch was interrupted; finishing this one with a normal swap "
+                "instead (brief downtime)",
             )
-            and self._frappe_running()
-        )
         if (rolling or do_rolling) and not self._frappe_running():
             self.output.warning(
                 "Rolling swap requested but no running web to swap alongside; using recreate-swap.",
@@ -2510,26 +2760,52 @@ class DeployOrchestrator:
             if pinned:
                 self.output.print(f"Pinned workers ({', '.join(pinned)}) to {new_image}")
 
-            if maintenance and self._frappe_running():
-                self.output.change_head("Enabling maintenance mode")
-                self.set_maintenance_mode(1)
-                self.output.print("Enabled maintenance mode")
+            # 'drain' raises the page now, before the drain gate below; 'migrate' raises it AFTER
+            # that gate instead, while the site still serves the drain -- see "The maintenance
+            # window gets one name and three settings" (xdoc, What we will do). 'never' never
+            # reaches here: `maintenance` is already False for it.
+            if maintenance and self._frappe_running() and switch_maintenance != "migrate":
+                self._raise_maintenance_window()
 
             # Drain workers (old container); a gate like `fm restart`: proceeding past a
             # timed-out drain would take the backup while a still-busy worker keeps writing, so
             # the dump would not match step 7's quiesced state. Nothing irreversible has happened
             # yet, so abort. The resume is NOT done here -- the pre-swap abort handler resumes on
             # every abort path, so doing it here too would cost a second container exec.
-            if not self.drain_workers():
+            #
+            # --no-drain suspends immediately instead of waiting (the same suspend `fmx jobs pause
+            # --no-drain` uses) and interrupts whatever is running. A migrating switch interrupts
+            # NOW, before `_migrate` runs below, so nothing keeps writing against a schema that is
+            # about to change; a non-migrating switch leaves the interrupt to the swap, which
+            # already replaces the worker containers.
+            if not drain and self.workers_config.drain and self._frappe_running():
+                self.output.warning(
+                    "Switching WITHOUT draining: running jobs are interrupted "
+                    + (
+                        f"before migration starts (SIGUSR1, force-stop after {self.workers_config.kill_timeout}s)"
+                        if migrate
+                        else "when the containers are replaced in the swap"
+                    )
+                )
+                self.suspend_workers_now()
+                if migrate:
+                    self.bench.restart_workers_containers_services(recreate=False, force=False)
+            elif not self.drain_workers(
+                escape="re-run with --no-drain, or set \\[workers].drain = false, to proceed and "
+                "interrupt whatever the workers are doing."
+            ):
                 busy = f"Drain timed out after {self.workers_config.drain_timeout}s: workers still busy."
                 # A carried park stays parked: the handler below resumes nothing, so say only what failed.
                 raise DeployError(
                     busy
                     if self._schema_moved()
                     else f"{busy} Deploy aborted before backup/migrate/swap; workers resumed, the old stack keeps "
-                    "serving. Raise \\[workers].drain_timeout, or set \\[workers].drain = false to deploy without "
-                    "waiting (in-flight jobs die when the worker containers are replaced)."
+                    "serving. Raise \\[workers].drain_timeout, re-run with --no-drain to interrupt them, or set "
+                    "\\[workers].drain = false to deploy without waiting (in-flight jobs die when interrupted)."
                 )
+
+            if maintenance and self._frappe_running() and switch_maintenance == "migrate":
+                self._raise_maintenance_window()
 
             # Backup at the quiesced point: requests are already 503'd (when migrating) and
             # drained workers have finished writing, so the dump is the exact pre-migrate state --
@@ -2590,6 +2866,7 @@ class DeployOrchestrator:
                 self._mark_site(site, "done", new_image)
 
             if migrate:
+                self._refresh_apps_txt(new_image)
                 self._enter_migrate_phase()
                 self._run_host_hook(self._switch_hook("before_migrate", host=True), "host_before_migrate", new_image)
                 self._run_container_hook(self._switch_hook("before_migrate"), "before_migrate", new_image)
@@ -2666,7 +2943,13 @@ class DeployOrchestrator:
             # BaseException, not Exception: KeyboardInterrupt derives from BaseException, so a
             # Ctrl-C after the compose has been re-pinned must unwind exactly like any other
             # failure here, not skip straight past this handler to deploy()'s bare `finally`.
+            # The web tier is back on OLD; the workers compose was already reverted to the SAME
+            # bytes by `_restore_compose` above (both are snapshotted together), but the record
+            # still names NEW from the forward pin a few steps back -- record the revert too, or
+            # a bring-up re-pin while parked (schema moved, below) would read `in_progress` and
+            # push the workers BACK onto NEW.
             self._restore_compose(snaps)
+            self._pin_workers(old_image, old_nginx_image)
             if self._schema_moved():
                 # Parking: leave the page up and the workers suspended (Parking, notes/
                 # restarting-and-deploying-a-bench) -- report that instead of today's message,
@@ -2722,20 +3005,8 @@ class DeployOrchestrator:
                 raise DeployError(f"{exc}; rolled back to {old_image}.") from exc
             self._deploy_outcome = "halted"
             self._record(new_image, "halted", nginx_image=new_nginx_image)
-            if old_image:
-                why = (
-                    f"rollback is disabled for this bench (\\[switch].rollback_image = false); "
-                    f"{old_image} is still recorded as previous"
-                )
-            else:
-                why = "there is no previous image to roll back to"
-            raise DeployError(
-                f"{exc} and is halted in maintenance mode: {why}.",
-                suggestions=[
-                    f"Check the new containers: 'fmx logs {self.config.name}'",
-                    *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
-                ],
-            ) from exc
+            text, suggestions = self._halted_no_park_message(str(exc), old_image, maintenance)
+            raise DeployError(text, suggestions=suggestions) from exc
         except BaseException as exc:
             # Same BaseException reasoning as the pre-swap handler above: a Ctrl-C mid-swap must
             # still drop the page and resume workers -- unless a schema moved, which parks instead.
@@ -2809,27 +3080,21 @@ class DeployOrchestrator:
             # so a state that disagrees with reality misdirects whoever picks up the incident.
             self._deploy_outcome = "halted"
             self._record(new_image, "halted", nginx_image=new_nginx_image)
-            if old_image:
-                reason = f"rollback is disabled for this bench (\\[switch].rollback_image = false); {old_image} is still recorded as previous"
-            else:
-                reason = "there is no previous image to roll back to"
-            raise DeployError(
-                f"Deploy of {new_image} failed health check (last answer: {last_answer}) and is halted "
-                f"in maintenance mode: {reason}.",
-                suggestions=[
-                    f"Check the new containers: 'fmx logs {self.config.name}'",
-                    *([f"Roll back by hand: 'fmx switch {self.config.name} {old_image}'"] if old_image else []),
-                ],
+            text, suggestions = self._halted_no_park_message(
+                f"Deploy of {new_image} failed its health check", old_image, maintenance
             )
+            raise DeployError(text, suggestions=suggestions)
         nginx_started = True
+        nginx_error: str | None = None
         if not do_rolling:
-            nginx_started = self._ensure_nginx()
+            nginx_started, nginx_error = self._ensure_nginx()
         if nginx_started:
             self.output.info("New containers are healthy")
 
         self._set_phase("finalize")
         self.output.change_head("Finalizing (install new apps, clear cache, resume workers, maintenance off)")
         try:
+            self._refresh_apps_txt(new_image)
             self._install_new_apps()
             self._apply_config_merges()
             for site in self.sites:
@@ -2870,7 +3135,7 @@ class DeployOrchestrator:
                 hook_failed.append("host_after_restart")
                 hook_error = e
         if hook_failed:
-            if maintenance:
+            if maintenance or park_maintenance:
                 try:
                     self.set_maintenance_mode(0)
                 except Exception as e:
@@ -2887,10 +3152,20 @@ class DeployOrchestrator:
             self._deploy_outcome = "succeeded"
             raise hook_error
 
-        if maintenance:
+        if maintenance or park_maintenance:
             self.set_maintenance_mode(0)
 
         self._record(new_image, migrate_status, nginx_image=new_nginx_image, backups=db_dumps)
+        if not nginx_started:
+            # The image IS live and recorded (same reasoning as the hook-failure branch above) --
+            # only nginx is down, which "Deployed" would misreport as served.
+            self._deploy_outcome = "succeeded"
+            raise DeployError(
+                f"Could not start nginx for {self.config.name}: {nginx_error}; the site is not being served.\n"
+                f"  The new image is running; start nginx with: fmx start {self.config.name} (if that "
+                f"reports a container name conflict, something is squatting on "
+                f"fm__{self.config.name}__nginx -- remove it first: docker rm -f fm__{self.config.name}__nginx)"
+            )
         self.output.effect(f"Deployed {new_image}", emoji_code=":rocket:")
 
         # Opt-in housekeeping: prune old releases only when the caller asked
@@ -2932,6 +3207,13 @@ class DeployOrchestrator:
                 "or switch was left mid-flight. --rolling would silently revert it to the recorded "
                 "image; finish the switch with 'fmx switch', or replace the containers outright "
                 "with 'fmx restart --recreate'."
+            )
+        if self._rolling_render_stuck():
+            raise DeployError(
+                f"An earlier rolling restart of {self.bench.name} was interrupted, and its web containers "
+                "are still in the middle of the swap\n"
+                f"  Fix it:  fmx start {self.bench.name}\n"
+                f"  Then:    fmx restart {self.bench.name} --rolling"
             )
 
         nginx_image = self._resolve_nginx_image(image, self._current_deployed_nginx_image())
@@ -3044,6 +3326,7 @@ class DeployOrchestrator:
 
         self.docker_ops.render_image_compose(previous_image, nginx_image)
         self._pin_workers(previous_image, nginx_image)
+        self._refresh_apps_txt(previous_image)
 
         for site, dump in (restore_db_dumps or {}).items():
             # Declining the DB import is a decision about someone else's database, not a reason

@@ -53,6 +53,18 @@ class MigrationBase(ABC):
         return parsed.is_devrelease or parsed.is_prerelease
 
     def _get_image_tag_for_migration(self) -> str:
+        import os
+
+        # Checked BEFORE the dev/stable split, not folded into it: `effective_image_tag` is
+        # ALREADY the override when one is set (`get_docker_image_tag`), but a stable build threw
+        # that away and used `self.version.version_string()` unconditionally, so an operator
+        # mirroring images under a custom tag got the retag writing the stock `vX.Y.Z` tag while
+        # `fmx start`'s own preflight (and everything else `fm_image()` touches) checked the
+        # override -- the two halves of one escape hatch disagreeing.
+        if os.getenv("FM_DOCKER_IMAGE_TAG"):
+            tag = self.effective_image_tag
+            self.logger.info(f"FM_DOCKER_IMAGE_TAG override: using image tag {tag}")
+            return tag
         if self.is_dev_environment:
             tag = self.effective_image_tag
             self.logger.info(f"Dev environment detected: using image tag {tag}")

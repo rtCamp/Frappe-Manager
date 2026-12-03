@@ -39,6 +39,7 @@ nav = [
   ]},
   { "Deployment" = [
     "deploy/index.md",
+    { "The bake and deploy cycle" = "deploy/cycle.md" },
     { "Rollback"                = "deploy/rollback.md" },
     { "Transports and platforms" = "deploy/transports.md" },
   ]},

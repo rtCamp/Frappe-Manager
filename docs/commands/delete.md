@@ -24,6 +24,7 @@ $ fmx delete BENCH(/SITE) [OPTIONS]
 * `-y, --yes`: Delete without the removal confirmation, including the typed-name confirmation a multi-site bench asks for. The database question is asked anyway, and --all-sites is still required.  [default: false]
 * `--delete-fm-managed-db/--no-delete-fm-managed-db`: Drop the schema and user from the database server fmx manages, or keep them. A schema on a server fmx does not own is never dropped, with or without this flag. fmx asks when neither is passed.
 * `--delete-backups`: Also delete the removed site's recorded database dumps. Off by default: a dump is the last copy of something, and once its history row is gone fmx can no longer offer to prune it, so the paths are printed instead.  [default: false]
+* `--delete-baked-images`: Also remove the app images this bench was built onto with 'fmx bake', and their paired nginx images. Off by default, and it decides what happens rather than confirming it, so --yes never answers it: an image is a build artifact that outlives the bench, and another bench switched onto the same one keeps it. A baked image is several gigabytes, and once the bench is gone no fmx command can find it again.  [default: false]
 * `--dry-run`: Print the deletion plan and exit without deleting anything; never prompts.  [default: false]
 * `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
 * `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
