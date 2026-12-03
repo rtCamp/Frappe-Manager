@@ -65,7 +65,9 @@ fi
 
 # A run outside a lane is how 1 December's false failures happened: the wrong fmx copy, a
 # shared bench name, four uncapped builds at once. $E2E_ALLOW_NO_LANE opts a solo box out.
-if [[ -z "${LANE:-}" && -z "${E2E_ALLOW_NO_LANE:-}" ]]; then
+# Holding the host exclusively (`lane.sh exclusive`, how group M must run) is stronger than a
+# lane, not weaker: nothing else is running at all.
+if [[ -z "${LANE:-}" && -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/fm-lanes}/exclusive" ]]; then
     echo "no lane: run  eval \"\$(scripts/e2e/lane.sh claim 'matrix')\"  first," >&2
     echo "or set E2E_ALLOW_NO_LANE=1 if this box is yours alone." >&2
     exit 2

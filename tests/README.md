@@ -401,7 +401,7 @@ Tests run automatically on:
 GitHub Actions workflows:
 - `.github/workflows/pytest.yml`: unit test suite, the coverage gate (`--cov-fail-under=44`), and `scripts/docslint.py`
 - `.github/workflows/e2e-site.yaml`: E2E site lifecycle smoke test (`scripts/e2e/e2e_test.sh`)
-- `.github/workflows/e2e-migration.yml`: three migration jobs against `scripts/e2e/migration_test.sh` (`oldToNew`, `semiNewToNew`, and `rollbackDrill`); the `e2e-rollback-drill` job forces the migration chain to fail at its end via an injected failing migration, then proves rollback rewound the ledger, kept the site serving, and left a state clean enough that the same migration succeeds on retry
+- `.github/workflows/e2e-migration.yml`: migration testing, group **M** of the e2e matrix (`scripts/e2e/matrix/`, run as `just e2e-migrate` or `scripts/e2e/matrix/run.sh M`). Installs an older fmx release, migrates it to the one under test, and includes a rollback drill: a migration injected to fail at the end of the chain, proving rollback rewound the ledger, kept the site serving, and left a state clean enough that the same migration succeeds on retry
 
 ## Additional Resources
 

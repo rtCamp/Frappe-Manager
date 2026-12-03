@@ -12,7 +12,6 @@ This directory contains helper scripts for installing and maintaining Frappe Man
 | `mutation_test.py` | Mutation testing: does a bug in covered code get CAUGHT. Run via `just mutate` |
 | `deadcode.py` | Dead-code radar: vulture over the Python packages plus a never-called-function scan over the container shell scripts. Run via `just deadcode` |
 | `gen_config_example.py` | Generate the annotated example config files from the pydantic models. Run via `just config-example` |
-| `migrate-test.sh` | SSH-driven end-to-end migration harness against a real remote bench (init/setup/test/full/status/diff/perms/logs/versions/switch/cleanup). Run via `just migrate-init`, `just migrate-test`, `just migrate-full`, etc. |
 | `justfile.depends` + `depends-common.sh` | Dependabot PR triage: list open PRs with CI/mergeable/review status, approve-and-merge, or ask `@dependabot recreate`. Run via `just depends`, `just depends-merge`, `just depends-recreate` |
 | [`e2e/`](#e2e-harness-scriptse2e) | CI-only end-to-end harness: site lifecycle smoke test plus migration and rollback-drill scenarios |
 
@@ -310,4 +309,4 @@ Not run via `just`: CI invokes these scripts directly, with `working-directory: 
 | `helpers.sh` | Colored logging (`info_red`/`info_green`/...) and OS/prerequisite checks; sourced by both entry scripts |
 | `fmx.sh` | Site lifecycle actions (`CreateSite`, `StopSite`, `StartSite`, `TestSiteReachability`, `GetInfoSite`, `DeleteSite`, `ListSites`, `RemoveDanglingDockerStuff`, ...) built on the real `fmx` CLI |
 | `e2e_test.sh` | Full site lifecycle smoke test (create/list/stop/start/reach/info/delete for a prod and a dev site). Run by `.github/workflows/e2e-site.yaml` via `./e2e_test.sh` |
-| `migration_test.sh` | Three migration scenarios (`oldToNew`, `semiNewToNew`, `rollbackDrill`), run by `.github/workflows/e2e-migration.yml` via `./migration_test.sh <scenario>`. `rollbackDrill` installs the previous release, injects a migration that fails at the end of the chain, then asserts the ledger version rewound, the site kept serving, and the same migration succeeds once the injected failure is removed |
+| `matrix/` | Migration testing is group **M** of the e2e matrix: `scripts/e2e/matrix/run.sh M` (or `just e2e-migrate`). Installs the previous release, migrates it to the one under test, and includes a rollback drill: a migration injected to fail at the end of the chain, proving rollback rewound the ledger, kept the site serving, and the same migration succeeds once the injected failure is removed |

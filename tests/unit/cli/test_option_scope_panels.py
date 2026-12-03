@@ -189,6 +189,11 @@ def test_the_other_address_commands_are_still_small_enough_for_one_list():
         "reset": group.commands["reset"],
         "shell": group.commands["shell"],
     }
+    # `migrate` is the one exception, and not because it is shorter: its options choose what a RUN
+    # does -- which backups to skip, what a failure does, whether workers are drained -- and none of
+    # them lands a value on either half of BENCH/SITE, which is the only question these panels
+    # answer. Splitting it would need a different axis, so the ceiling records the count instead.
+    ceilings = {"migrate": 10}
     for name, command in others.items():
         count = len([p for p in command.params if getattr(p, "param_type_name", "") == "option" and p.name != "help"])
-        assert count <= 8, f"{name} now has {count} options and may deserve scope panels"
+        assert count <= ceilings.get(name, 8), f"{name} now has {count} options and may deserve scope panels"

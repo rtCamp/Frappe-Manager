@@ -1,0 +1,474 @@
+#!/usr/bin/env bash
+# Group M -- upgrading an install that already exists.
+#
+# Every case REPLACES ~/frappe and restarts the shared services, so the group takes the whole
+# host instead of a lane:
+#   scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M
+#
+# The install to migrate FROM is built once by the old fmx and kept under $M_STATE as ~/frappe
+# PLUS every fm docker volume. The volumes are not an optimisation: a bench's database lives in
+# one, so restoring the directory alone would migrate an 0.18 config over an already-upgraded
+# datadir and the case would be measuring a host that never existed.
+
+# The last published release: what an operator actually upgrades from. M5 overrides this with
+# 0.19.0, the oldest version fmx will migrate at all.
+M_OLD_SPEC="${M_OLD_SPEC:-frappe-manager==0.20.0}"
+# 0.19.0 and 0.20.0 both pin >=3.13,<3.14; an older release needs an older interpreter here.
+M_OLD_PYTHON="${M_OLD_PYTHON:-3.13}"
+# The day after $M_OLD_SPEC was published. An old release's transitive dependencies are not
+# pinned, so resolving them today installs wheels that removed the API it calls: 0.18.0 picks
+# up a pyOpenSSL without X509Req and cannot be imported at all. Move this with M_OLD_SPEC.
+M_OLD_AS_OF="${M_OLD_AS_OF:-2026-10-27}"
+M_STATE="${M_STATE:-$HOME/fm-migsnap}"
+
+# Skip rather than fail: a plain `./run.sh` inside a lane must not report six red cases for a
+# group that is simply not allowed to run there.
+_m_allowed() {
+    if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
+        log "FM_E2E_DESTRUCTIVE is not 1; the M group replaces ~/frappe, skipping"
+        return 1
+    fi
+    if [[ -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/fm-lanes}/exclusive" ]]; then
+        log "the host is not held; run: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M"
+        return 1
+    fi
+    # `lane.sh exclusive` waits for lanes to go IDLE; it does not end their leases. That is
+    # enough for every other group, which only adds benches of its own, and not enough here:
+    # this one deletes ~/frappe, and with it the benches a leaseholder is still working on.
+    local lease
+    for lease in "${LANE_ROOT:-$HOME/fm-lanes}"/*.lease; do
+        [[ -e "$lease" ]] || continue
+        log "lane $(basename "$lease" .lease) is leased and this group would delete its benches, skipping"
+        return 1
+    done
+    local stale
+    stale="$(_m_migrations_dir)/migrate_zz_rollback_drill.py"
+    if [[ -f "$stale" ]]; then
+        log "  $(c_dim "removing an injected migration a killed run left behind")"
+        rm -f "$stale"
+    fi
+    return 0
+}
+
+_m_py() { "$(dirname "$FM_BIN")/python" "$@"; }
+
+_m_migrations_dir() {
+    _m_py -c 'import frappe_manager.migration_manager.migrations as m; print(m.__path__[0])' 2>/dev/null
+}
+
+_m_uv() {
+    local uv
+    uv="$(command -v uv || true)"
+    [[ -n "$uv" ]] || uv="$HOME/.local/bin/uv"
+    [[ -x "$uv" ]] || { fail "no uv on this host, so the old fmx cannot be built"; return 1; }
+    printf '%s' "$uv"
+}
+
+# The binary to migrate FROM, built into a venv of its own. Releases before 1.0.0 ship only the
+# `fm` entry point, later ones only `fmx`, so the name is discovered rather than assumed.
+_m_old_bin() {
+    local uv dir key bin
+    uv="$(_m_uv)" || return 1
+    key="$(printf '%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" | tr -c 'A-Za-z0-9._-' '_')"
+    dir="$M_STATE/old-$key"
+    for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
+        if [[ -x "$bin" ]]; then
+            printf '%s' "$bin"
+            return 0
+        fi
+    done
+    log "  $(c_dim "building the fmx to migrate from: $M_OLD_SPEC")"
+    mkdir -p "$M_STATE"
+    rm -rf "$dir"
+    if ! "$uv" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
+        fail "uv venv --python $M_OLD_PYTHON failed"
+        return 1
+    fi
+    if ! "$uv" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
+        "$M_OLD_SPEC" >>"$CURRENT_LOG" 2>&1; then
+        fail "installing $M_OLD_SPEC as of $M_OLD_AS_OF failed"
+        return 1
+    fi
+    for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
+        if [[ -x "$bin" ]]; then
+            printf '%s' "$bin"
+            return 0
+        fi
+    done
+    fail "$M_OLD_SPEC installed neither an fm nor an fmx entry point"
+    return 1
+}
+
+_m_old_run() {
+    local old="$1" flags=()
+    shift
+    "$old" --help 2>&1 | grep -q -- '--non-interactive' && flags+=(--non-interactive)
+    log "  $(c_dim "\$ $(basename "$old") $*")"
+    "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
+}
+
+_m_volumes() { docker volume ls -q | grep -E '^fm' || true; }
+
+_m_containers_gone() {
+    docker ps -aq --filter 'name=^fm' | xargs -r docker rm -f >/dev/null 2>&1
+    return 0
+}
+
+# Networks as well as volumes: an 0.18 install asks the daemon for its own subnet, and a
+# network a later fmx left behind holds that pool, so `fm create` dies on "Pool overlaps with
+# other one on this address space" before it reaches anything this group is measuring.
+_m_wipe_docker() {
+    _m_containers_gone
+    docker network ls -q --filter 'name=^fm' | xargs -r docker network rm >/dev/null 2>&1
+    while read -r v; do
+        [[ -n "$v" ]] || continue
+        docker volume rm -f "$v" >/dev/null 2>&1
+    done < <(_m_volumes)
+    return 0
+}
+# tar runs inside a container because the bench tree holds root-owned files the host user can
+# neither read nor restore with their ownership intact, and the matrix has no sudo. Compressed
+# because an uncompressed bench tree is ~7 GB a case, and the matrix stops the whole run when
+# the host drops under its disk floor.
+_m_snapshot() {
+    local dir="$1" v
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    if ! docker run --rm -v "$HOME/frappe:/d:ro" -v "$dir:/snap" busybox:latest \
+        tar -czf /snap/home.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
+        fail "could not snapshot ~/frappe"
+        return 1
+    fi
+    while read -r v; do
+        [[ -n "$v" ]] || continue
+        if ! docker run --rm -v "$v:/d:ro" -v "$dir:/snap" busybox:latest \
+            tar -czf "/snap/vol-$v.tgz" -C /d . >>"$CURRENT_LOG" 2>&1; then
+            fail "could not snapshot volume $v"
+            return 1
+        fi
+    done < <(_m_volumes)
+}
+
+_m_restore() {
+    local dir="$1" tarball v
+    _m_wipe_docker
+    rm -rf "$HOME/frappe"
+    mkdir -p "$HOME/frappe"
+    if ! docker run --rm -v "$HOME/frappe:/d" -v "$dir:/snap:ro" busybox:latest \
+        tar -xzf /snap/home.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
+        fail "could not restore ~/frappe from $dir"
+        return 1
+    fi
+    for tarball in "$dir"/vol-*.tgz; do
+        [[ -e "$tarball" ]] || continue
+        v="$(basename "$tarball" .tgz)"
+        v="${v#vol-}"
+        docker volume create "$v" >/dev/null
+        if ! docker run --rm -v "$v:/d" -v "$dir:/snap:ro" busybox:latest \
+            tar -xzf "/snap/$(basename "$tarball")" -C /d >>"$CURRENT_LOG" 2>&1; then
+            fail "could not restore volume $v"
+            return 1
+        fi
+    done
+    _m_pull_restored_images
+}
+
+# A snapshot restores ~/frappe and the volumes, never the images its compose files name. A host
+# that has had `docker image prune` run on it since then starts a bench that cannot find them,
+# and the old fmx reports it as its own failure, in the SETUP of a case that is about something
+# else entirely.
+_m_pull_restored_images() {
+    local image
+    while read -r image; do
+        [[ -n "$image" ]] || continue
+        docker image inspect "$image" >/dev/null 2>&1 && continue
+        docker pull --quiet "$image" >>"$CURRENT_LOG" 2>&1 ||
+            log "  $(c_dim "could not pull $image; a start may fail")"
+    done < <(grep -rhoE "^[[:space:]]+image:[[:space:]]*['\"]?[^'\"[:space:]]+" "$HOME/frappe" --include='docker-compose*.yml' 2>/dev/null |
+        sed -E "s/^[[:space:]]*image:[[:space:]]*['\"]?//" | sort -u)
+}
+
+# Prints the bench name of an install sitting at $M_OLD_SPEC, restored from the snapshot when
+# there is one. $M_FRESH=1 rebuilds it from the old fmx instead.
+_m_source() {
+    local env_name="$1" bench key snap old
+    bench="${LANE_PREFIX:-}mig${env_name}.localhost"
+    key="$(printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$env_name" | tr -c 'A-Za-z0-9._-' '_')"
+    snap="$M_STATE/snap-$key"
+    cleanup_bench "$bench"
+
+    if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
+        _m_restore "$snap" || return 1
+        if [[ -d "$HOME/frappe/sites/$bench" ]]; then
+            printf '%s' "$bench"
+            return 0
+        fi
+        log "  $(c_dim "the snapshot holds no $bench; rebuilding it")"
+    fi
+
+    old="$(_m_old_bin)" || return 1
+    _m_wipe_docker
+    rm -rf "$HOME/frappe"
+    if [[ "$env_name" == dev ]]; then
+        _m_old_run "$old" create "$bench" --environment dev
+    else
+        _m_old_run "$old" create "$bench"
+    fi || {
+        fail "the old fmx could not create $bench"
+        return 1
+    }
+    _m_containers_gone
+    _m_snapshot "$snap" || return 1
+    printf '%s' "$bench"
+}
+
+# The services-tier ledger. Current spelling first, then the two a pre-1.0.0 release writes --
+# 0.20.0 keeps a bare top-level `version`. Only lines BEFORE the first table count: `[schema]`
+# also holds a `version`, rewritten on every read by the new CLI, and falling back to that one
+# reports a migration that never happened.
+_m_ledger() {
+    local cfg="$HOME/frappe/fm_config.toml" v
+    v="$(awk -F'"' '/^migrated_to/ {print $2; exit}' "$cfg" 2>/dev/null)"
+    [[ -n "$v" ]] || v="$(awk -F'"' '/^system_migrated_to/ {print $2; exit}' "$cfg" 2>/dev/null)"
+    [[ -n "$v" ]] || v="$(awk -F'"' '/^\[/ {exit} /^version/ {print $2; exit}' "$cfg" 2>/dev/null)"
+    printf '%s' "$v"
+}
+
+# A full upgrade is exactly these two commands in this order: fmx migrate refuses to pull the
+# services tier in implicitly.
+_m_migrate_tiers() {
+    fmx services migrate --yes --on-failure rollback
+    expect_rc 0 "fmx services migrate"
+    fmx migrate all --yes --on-failure rollback
+    expect_rc 0 "fmx migrate all"
+}
+
+# A real migration class dropped into the package fmx is running from: discovery picks it up
+# like any shipped one, and its VERSION decides where in the chain it fails. No fmx code knows
+# the file exists.
+#   _m_inject_failure            at the current version, so every real migration has already
+#                                run and the rollback is the deepest one
+#   _m_inject_failure 0.20.1     between the last release and 1.0.0, so nothing has been
+#                                mutated yet and the rollback has nothing to undo
+_m_inject_failure() {
+    local at="${1:-}" dir file
+    dir="$(_m_migrations_dir)"
+    [[ -d "$dir" ]] || { fail "cannot locate the migrations package of $FM_BIN"; return 1; }
+    file="$dir/migrate_zz_rollback_drill.py"
+    cat >"$file" <<PYEOF
+"""E2E rollback drill: an always-failing migration injected by the matrix M group."""
+
+from packaging.version import Version as PV
+
+from frappe_manager.migration_manager.migration_base import MigrationBase
+from frappe_manager.migration_manager.version import Version
+from frappe_manager.utils.helpers import get_current_fm_version
+
+_AT = "${at}"
+
+
+class MigrationRollbackDrill(MigrationBase):
+    version = Version(_AT) if _AT else Version(PV(get_current_fm_version()).base_version)
+
+    def up(self):
+        raise RuntimeError("e2e rollback drill: injected failure")
+
+    def down(self):
+        self.output.print("e2e rollback drill: nothing to undo for the injected failure")
+PYEOF
+    printf '%s' "$file"
+}
+
+# Named volumes only. Bind-mount sources carry the bench name and the host's home, which differ
+# by design; a named volume the bench's own compose fails to declare is the drift that stops its
+# workers from starting at all.
+_m_shape() {
+    _m_py - "$1" "$2" <<'PYEOF'
+import sys
+
+from ruamel.yaml import YAML
+
+path, bench = sys.argv[1], sys.argv[2]
+with open(path) as handle:
+    doc = YAML().load(handle) or {}
+services = doc.get("services") or {}
+aliases = {bench, bench.replace(".", ""), bench.replace(".", "_"), bench.replace(".", "-")}
+
+
+def norm(value):
+    for alias in sorted(aliases, key=len, reverse=True):
+        value = value.replace(alias, "<bench>")
+    return value
+
+
+print("volumes", " ".join(sorted(norm(v) for v in (doc.get("volumes") or {}))))
+for name in sorted(services):
+    named = [
+        norm(str(mount).split(":", 1)[0])
+        for mount in (services[name].get("volumes") or [])
+        if not str(mount).startswith(("/", ".", "~", "$"))
+    ]
+    print(f"service {name}", " ".join(sorted(named)))
+PYEOF
+}
+
+describe M1 "an install on the last release upgrades: fmx migrate refuses until the services tier is done, and the bench serves afterwards"
+case_M1() {
+    _m_allowed || return 0
+    local bench before
+    bench="$(_m_source prod)" || return 1
+
+    before="$(_m_ledger)"
+    [[ -n "$before" ]] || fail "the restored install carries no services-tier ledger version"
+
+    fmx migrate all --yes
+    expect_rc 1 "fmx migrate before the services tier"
+    expect_out "services migrate"
+    [[ "$(_m_ledger)" == "$before" ]] || fail "a refused bench migration moved the services ledger"
+
+    _m_migrate_tiers
+    [[ "$(_m_ledger)" != "$before" ]] || fail "the services ledger is still v$before after migrating"
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start after migrating"
+    expect_http_until "$bench" 200
+}
+
+describe M2 "a dev bench upgrades and serves"
+case_M2() {
+    _m_allowed || return 0
+    local bench
+    bench="$(_m_source dev)" || return 1
+
+    _m_migrate_tiers
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start after migrating a dev bench"
+    expect_http_until "$bench" 200
+}
+
+describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry (KNOWN DEFECT: fails today)"
+# Measured on 2 December: the services tier upgrades the MariaDB datadir in place, which is
+# one-way, so rollback restores a 10.6 compose onto an 11.8 datadir and the stack cannot boot.
+# "Rollback complete" is printed over a host with no database, and the retry then dies with
+# "Failed to get list of all databases" -- the bench can never be migrated again. This case
+# pins that promise and is RED until the rollback restores its own dump.
+case_M3() {
+    _m_allowed || return 0
+    local bench injected old
+    bench="$(_m_source prod)" || return 1
+    old="$(_m_old_bin)" || return 1
+
+    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    expect_http_until "$bench" 200
+
+    injected="$(_m_inject_failure)" || return 1
+    fmx services migrate --yes --on-failure rollback
+    [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
+    # The rewind is asserted through what the operator sees, not by parsing a key: the ledger's
+    # spelling MOVES across this very version boundary (0.20 writes a top-level `version`, and the
+    # new CLI rewrites that file into `[schema]` on any read), so a parsed key cannot say whether
+    # a rollback rewound anything. A host whose services tier is still behind refuses here.
+    fmx migrate all --yes
+    expect_rc 1 "fmx migrate after a rolled-back services migration"
+    expect_out "services migrate"
+    # curl, not an fmx command: the bench is legitimately behind the new CLI here, and serving
+    # over HTTP is exactly what a rolled-back host must still do. The deadline is generous
+    # because this fixture runs Frappe's dev server rather than gunicorn, and on a loaded box
+    # that takes minutes to listen: the claim is that a rollback leaves a SERVING host, not that
+    # a dev server boots fast.
+    expect_http_until "$bench" 200 / 240
+
+    rm -f "$injected"
+    _m_migrate_tiers
+    fmx start "$bench"
+    expect_rc 0 "fmx start after the retried migration"
+    expect_http_until "$bench" 200 / 240
+}
+
+describe M4 "a migrated bench declares every named volume a bench created today declares"
+case_M4() {
+    _m_allowed || return 0
+    local bench fresh migrated_shape fresh_shape
+    bench="$(_m_source prod)" || return 1
+    _m_migrate_tiers
+
+    fresh="${LANE_PREFIX:-}migfresh.localhost"
+    cleanup_bench "$fresh"
+    fmx create "$fresh"
+    expect_rc 0 "fmx create on the migrated host"
+
+    migrated_shape="$(_m_shape "$HOME/frappe/sites/$bench/docker-compose.yml" "$bench")"
+    fresh_shape="$(_m_shape "$HOME/frappe/sites/$fresh/docker-compose.yml" "$fresh")"
+    if [[ "$migrated_shape" != "$fresh_shape" ]]; then
+        fail "the migrated bench's compose differs from one created today (< today, > migrated):
+$(diff <(printf '%s\n' "$fresh_shape") <(printf '%s\n' "$migrated_shape") | sed 's/^/    /')"
+    fi
+}
+
+describe M5 "the oldest supported install upgrades, serves, and leaves behind no key fmx warns about"
+case_M5() {
+    _m_allowed || return 0
+    # Not 0.19.0's own release date: it depends on typer-examples, first published months
+    # later, so resolving as of that day has no solution at all.
+    local M_OLD_SPEC="frappe-manager==0.19.0" M_OLD_AS_OF="2026-10-27"
+    local bench
+    bench="$(_m_source prod)" || return 1
+    _m_migrate_tiers
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start after migrating the oldest supported install"
+    expect_http_until "$bench" 200
+
+    # A key the migration leaves behind that the model does not know is not inert: once the
+    # bench reads as current, every later command prints an unrecognised-key warning for it.
+    fmx info "$bench"
+    expect_rc 0 "fmx info after migrating"
+    expect_not_out "check for a typo"
+}
+
+describe M6 "migrating a second time is clean and the bench still serves"
+case_M6() {
+    _m_allowed || return 0
+    local bench
+    bench="$(_m_source prod)" || return 1
+    _m_migrate_tiers
+
+    fmx migrate all --yes --rerun
+    expect_rc 0 "fmx migrate all --rerun on an up-to-date bench"
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start after the second migration"
+    expect_http_until "$bench" 200
+}
+
+
+describe M7 "a migration that fails BEFORE the engine upgrade rolls back clean, and the retry succeeds"
+# M3's twin, and the reason both exist: this one fails while nothing has been mutated yet, so a
+# red M7 means rollback itself is broken, while a red M3 alone means only the datadir upgrade is
+# one-way.
+case_M7() {
+    _m_allowed || return 0
+    local bench injected old
+    bench="$(_m_source prod)" || return 1
+    old="$(_m_old_bin)" || return 1
+
+    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    expect_http_until "$bench" 200
+
+    injected="$(_m_inject_failure 0.20.1)" || return 1
+    fmx services migrate --yes --on-failure rollback
+    [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
+    # Same reasoning as M3: the rewind is read from the refusal, not from a key whose spelling
+    # changes across this boundary.
+    fmx migrate all --yes
+    expect_rc 1 "fmx migrate after a rolled-back services migration"
+    expect_out "services migrate"
+    expect_http_until "$bench" 200
+
+    rm -f "$injected"
+    _m_migrate_tiers
+    fmx start "$bench"
+    expect_rc 0 "fmx start after the retried migration"
+    expect_http_until "$bench" 200
+}

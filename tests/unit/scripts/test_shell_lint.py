@@ -28,7 +28,6 @@ SCRIPTS = Path("scripts")
 # covered automatically.
 LEGACY_FINDINGS = {
     Path("scripts/install.sh"): 5,
-    Path("scripts/migrate-test.sh"): 3,
 }
 
 

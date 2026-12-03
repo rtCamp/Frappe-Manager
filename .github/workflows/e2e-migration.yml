@@ -15,21 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # v0.18.0 is MINIMUM_SUPPORTED_VERSION: fm refuses to migrate from anything older, so an
-  # older baseline here would only prove the refusal message renders.
-  e2e-migration-from-0_18_0-to-latest:
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: true
-      matrix:
-        python-ver: ["3.11", "3.12"]
-        os: [ubuntu-latest]
-        # os: [self-hosted-arm64, ubuntu-latest]
+  # Group M cases replace ~/frappe and restart the shared services, so this is one job, not
+  # one per case: run.sh runs its selected cases in a single sequential process regardless of
+  # job boundaries, and splitting the ids across runners would only pay for a second checkout,
+  # uv sync and old-fmx build without shortening that sequence.
+  migrate-and-roll-back:
+    name: upgrade from an old fmx, and roll back cleanly
+    runs-on: ubuntu-latest
+    env:
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      # The matrix refuses to start below its floor, and that floor is sized for a throwaway
+      # host that also keeps baked fixture images. A runner starts with ~21 GB free and this
+      # group pulls two fm image sets into it; 25 would abort before the first case.
+      E2E_MIN_FREE_GB: "10"
 
     steps:
       - uses: actions/checkout@v7
 
+      # Keyed on pyproject.toml because that is what the working tree's image pins hang off;
+      # the matrix pulls the OLD fmx's stock images too, which this does not distinguish, so a
+      # miss here still costs a pull, it just does not cost a cache write.
       - name: Cache Docker images
         id: cache-docker-images
         uses: actions/cache@v6
@@ -47,25 +52,31 @@ jobs:
             docker load < /tmp/docker-images/images.tar
           fi
 
-      - uses: actions/setup-python@v7
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build the working tree's fmx
+        run: uv sync --frozen
+
+      - name: Run migration matrix (group M)
+        timeout-minutes: 120
+        env:
+          FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+          FM_E2E_DESTRUCTIVE: "1"
+          # A GitHub runner is nobody else's host, and there is no lane daemon on it to claim
+          # a slot from.
+          E2E_ALLOW_NO_LANE: "1"
+        run: scripts/e2e/matrix/run.sh M
+
+      - name: Upload e2e logs
+        if: failure()
+        uses: actions/upload-artifact@v7
         with:
-          python-version: ${{ matrix.python-ver }}
-
-      - name: install frappe from v0.18.0
-        run: |
-          cd /tmp
-          python -m pip install -U git+https://github.com/rtCamp/Frappe-Manager.git@v0.18.0
-
-      # This installs frappe-manager@v0.18.0 above, which predates the `fmx` entry point,
-      # so every invocation against this install must keep saying `fm`.
-      - name: fm version
-        run: fm --version
-
-      - name: e2e run
-        timeout-minutes: 20
-        working-directory: scripts/e2e
-        run: |
-          ./migration_test.sh oldToNew
+          name: e2e-migration-logs
+          path: ${{ env.E2E_RUN_DIR }}/logs
+          retention-days: 2
 
       - name: Save Docker images
         if: always() && steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -75,139 +86,6 @@ jobs:
             docker save $(docker images -q) > /tmp/docker-images/images.tar
           fi
 
-
       - name: cleanup
         if: always()
-        run: |
-          python -m pip uninstall -y frappe-manager
-          sudo rm -rf ~/frappe
-
-  e2e-migration-from-before_latest-to-latest:
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: true
-      matrix:
-        python-ver: ["3.11", "3.12"]
-        os: [ubuntu-latest]
-        # os: [self-hosted-arm64, ubuntu-latest]
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Cache Docker images
-        id: cache-docker-images
-        uses: actions/cache@v6
-        with:
-          path: /tmp/docker-images
-          key: docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-
-      - name: Load cached Docker images
-        if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          mkdir -p /tmp/docker-images
-          if [ -f /tmp/docker-images/images.tar ]; then
-            docker load < /tmp/docker-images/images.tar
-          fi
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-ver }}
-
-      - name: install jq
-        run: |
-          sudo apt update -y
-          sudo apt install -y jq curl
-
-      - name: install frappe previous the latest release
-        run: |
-          python -m pip install -U git+https://github.com/rtCamp/Frappe-Manager.git@$(curl --silent https://api.github.com/repos/rtCamp/Frappe-Manager/tags | jq -r '.[0].name')
-
-      - name: fm previous version before migration
-        id: fm_version_check
-        run: |
-          FM_VERSION=$(fm --version | cut -d' ' -f2)
-          echo "FM_VERSION=$FM_VERSION" >> $GITHUB_ENV
-          fm --version
-
-      - name: "[Fix] install specific typer version for 0.16.0"
-        if: env.FM_VERSION == '0.16.0'
-        run: python -m pip install typer==0.15.4
-
-      - name: e2e run
-        timeout-minutes: 30
-        working-directory: scripts/e2e
-        run: |
-          ./migration_test.sh semiNewToNew
-
-      - name: cleanup
-        if: always()
-        run: |
-          python -m pip uninstall -y frappe-manager
-          sudo rm -rf ~/frappe
-
-  e2e-rollback-drill:
-    # The failure path, exercised for real: a bench on the previous release, the migration
-    # chain made to fail at its end by an injected failing migration (dropped into the
-    # installed package by scripts/e2e/fmx.sh -- no fm code knows about it), then proof that
-    # rollback rewound the ledger, kept the site serving, and left a state clean enough
-    # that the same migration succeeds on retry.
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: true
-      matrix:
-        # Stays on 3.13, unlike the unit matrix: this job installs fm v0.18.0 (the minimum
-        # supported version) to migrate FROM, and that release's requires-python excludes 3.14.
-        python-ver: ["3.13"]
-        os: [ubuntu-latest]
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Cache Docker images
-        id: cache-docker-images
-        uses: actions/cache@v6
-        with:
-          path: /tmp/docker-images
-          key: docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-
-      - name: Load cached Docker images
-        if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          mkdir -p /tmp/docker-images
-          if [ -f /tmp/docker-images/images.tar ]; then
-            docker load < /tmp/docker-images/images.tar
-          fi
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-ver }}
-
-      - name: install jq
-        run: |
-          sudo apt update -y
-          sudo apt install -y jq curl
-
-      - name: install frappe previous the latest release
-        run: |
-          python -m pip install -U git+https://github.com/rtCamp/Frappe-Manager.git@$(curl --silent https://api.github.com/repos/rtCamp/Frappe-Manager/tags | jq -r '.[0].name')
-
-      - name: fm previous version before drill
-        run: fm --version
-
-      - name: e2e run
-        timeout-minutes: 30
-        working-directory: scripts/e2e
-        run: |
-          ./migration_test.sh rollbackDrill
-
-      - name: cleanup
-        if: always()
-        run: |
-          python -m pip uninstall -y frappe-manager
-          sudo rm -rf ~/frappe
+        run: sudo rm -rf ~/frappe

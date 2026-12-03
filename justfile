@@ -158,8 +158,9 @@ deadcode:
 # Target host for the sync. NEVER defaulted here: a real host baked into a
 # committed file is infrastructure leakage. Set it in the environment -- the
 # gitignored .env (loaded by direnv) is its home, and .env.example is its
-# template. Each remote-using tool owns its own prefix (FM_MIGRATION_*, FM_SYNC_*,
-# FM_HERO_*) so one variable never means two things:
+# template. Each remote-using tool owns its own prefix (FM_SYNC_*, FM_HERO_*)
+# so one variable never means two things; the throwaway test hosts have their
+# own list, FM_TEST_HOSTS:
 #   echo 'export FM_SYNC_SSH=user@host' >> .env && direnv allow
 # or per-invocation: FM_SYNC_SSH=user@host just sync
 
@@ -427,53 +428,12 @@ docs-build: css docs-gen
     mike deploy dev --title "$version" -F zensical.toml
 
 # ── Migration Testing ──────────────────────────────────────────────────────────
-# All defaults are in scripts/migrate-test.sh. Override via env vars:
-#   FM_MIGRATION_BENCH=mybench just migrate-init
-#   FM_MIGRATION_REPO=git+https://...@my-branch just migrate-test
-
-_check-server:
-    #!/usr/bin/env bash
-    if [[ -z "${FM_MIGRATION_SSH:-}" ]]; then
-        echo "  ✗ FM_MIGRATION_SSH is not set"
-        exit 1
-    fi
-    if ! ssh -o ConnectTimeout=5 -o BatchMode=yes "$FM_MIGRATION_SSH" "echo ok" 2>/dev/null; then
-        echo "  ✗ Server unreachable: $FM_MIGRATION_SSH"
-        exit 1
-    fi
-
-migrate-init: _check-server
-    bash scripts/migrate-test.sh init
-
-migrate-setup VERSION: _check-server
-    bash scripts/migrate-test.sh setup {{VERSION}}
-
-migrate-test: _check-server
-    bash scripts/migrate-test.sh test
-
-migrate-full: _check-server
-    bash scripts/migrate-test.sh full
-
-migrate-status: _check-server
-    bash scripts/migrate-test.sh status
-
-migrate-diff: _check-server
-    bash scripts/migrate-test.sh diff
-
-migrate-perms: _check-server
-    bash scripts/migrate-test.sh perms
-
-migrate-logs: _check-server
-    bash scripts/migrate-test.sh logs
-
-migrate-versions: _check-server
-    bash scripts/migrate-test.sh versions
-
-migrate-switch VERSION: _check-server
-    bash scripts/migrate-test.sh switch {{VERSION}}
-
-migrate-cleanup: _check-server
-    bash scripts/migrate-test.sh cleanup
+# Migration testing is group M of the e2e matrix. It REPLACES ~/frappe and restarts the
+# shared services, so it holds the whole host rather than taking a lane.
+#   just e2e-migrate            every M case
+#   just e2e-migrate 'M1 M3'    those cases
+e2e-migrate cases="M":
+    scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 scripts/e2e/matrix/run.sh {{cases}}
 
 # ── Dependabot PR Management (delegates to Justfile_depends) ──────────────────
 depends REPO="auto":
