@@ -32,12 +32,6 @@ For immutable releases and rolling swaps, see [Deployment](../deploy/index.md) i
 
     Mailpit for mail and Adminer for the database, plus the `fmx auth` basic auth prompt that can front either the tools or the whole site.
 
--   :lucide-cpu:{ .lg .middle } &nbsp; **[fmx: in-container services](fmx.md)**
-
-    ---
-
-    Control the supervisor-managed processes inside a bench: restart safely, drain jobs, debug stuck services.
-
 </div>
 
 ## Domains, security and data
@@ -49,6 +43,12 @@ For immutable releases and rolling swaps, see [Deployment](../deploy/index.md) i
     ---
 
     How routing works, serving a bench on multiple domains, and tunneling a local bench to the internet.
+
+-   :lucide-settings-2:{ .lg .middle } &nbsp; **[Customizing the bench's nginx](nginx-customization.md)**
+
+    ---
+
+    Add your own nginx directives, server blocks, or take over a domain completely, without fmx's own render overwriting what you wrote.
 
 -   :lucide-shield-check:{ .lg .middle } &nbsp; **[HTTPS certificates](ssl.md)**
 
@@ -85,3 +85,5 @@ A few tasks are documented where the thing they change lives:
 | Switch a bench between `dev` and `prod` | [Environments](../concepts/environments.md) |
 | Raise the file upload limit | [`upload_limit` reference](../reference/configuration.md#upload-limit) |
 | Run fmx on Windows | [Installation](../getting-started/installation.md#windows) |
+| Run bench commands, or get a shell in a bench | [`fmx shell` command](../commands/shell.md) |
+| Restart or drain a single process without touching the whole bench | [Inside the bench container](../reference/bench-container.md) |

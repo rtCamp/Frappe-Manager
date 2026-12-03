@@ -10,6 +10,11 @@ fmx create mybench
 
 The bench name is also its domain. A bare name has no dot in it, so fmx appends `.localhost` and this bench answers on `mybench.localhost`. Creating a bench also starts it; fmx prints the URL, the login credentials and the installed apps when it finishes.
 
+With no `--environment`, this builds a **dev** bench: auto-reloading, and its containers are not set to restart on their own. A prod bench needs `fmx create mybench --environment prod`; see [Environments](../concepts/environments.md) and the reboot note under [daily commands](#the-commands-you-will-use-daily) below.
+
+!!! note "The first create takes a few minutes"
+    The first `fmx create` on a machine also pulls the shared images, several gigabytes of them, and starts the shared MariaDB server and nginx proxy every bench uses. That cost is paid once; later creates reuse it and finish in moments.
+
 !!! tip "Need ERPNext?"
     `--apps` is repeatable, and each app can be pinned to a branch, tag, or commit:
 
@@ -19,6 +24,18 @@ The bench name is also its domain. A bare name has no dot in it, so fmx appends 
 
 !!! note "Names with a dot in them"
     `fmx create mybench.test` is used verbatim rather than getting `.localhost` appended, and nothing resolves it for you. Add a `hosts` file entry pointing the name at `127.0.0.1`, or use a real domain with [HTTPS](../guides/ssl.md).
+
+## If creation fails
+
+fmx leaves the half-built bench and its containers in place so you can inspect what went wrong; the error names the log file. What happens next depends on how you ran it:
+
+- Run interactively, fmx asks whether to remove the bench and its containers.
+- Run non-interactively (`-n`, no TTY, a CI runner), fmx declines on your behalf and prints the path and the command to remove it yourself: `fmx delete mybench --yes`.
+- Add `--remove-on-failure` to skip the question and always clean up. The command still exits non-zero either way: cleaning up is not the same as succeeding.
+
+```bash
+fmx create mybench --apps erpnext --remove-on-failure
+```
 
 ## Open the site
 
@@ -42,7 +59,11 @@ fmx info mybench     # this bench's URL, credentials, apps and service state
 fmx stop mybench     # free the resources; fmx start mybench brings it back
 fmx logs mybench -f  # follow the web server log
 fmx shell mybench    # a shell inside the bench container
+fmx delete mybench   # remove it entirely: containers, workspace and (optionally) its database
 ```
+
+!!! warning "A dev bench does not come back on its own after a reboot"
+    A dev bench's containers have restart policy `no`, so a host reboot or a Docker restart leaves them stopped rather than crashed. Run `fmx start mybench` to bring it back. A prod bench (`--environment prod`) restarts on its own.
 
 ## Next
 

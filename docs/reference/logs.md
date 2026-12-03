@@ -11,9 +11,18 @@ Three kinds of log: what the `fmx` CLI itself did, what a bench's Frappe process
 | **Bench nginx** | `~/frappe/sites/<bench>/configs/nginx/logs/` (`access.log`, `error.log`) |
 | **Global MariaDB** | `~/frappe/services/mariadb/logs/` |
 | **Global nginx proxy** | `~/frappe/services/nginx-proxy/logs/` |
-| **Any container** | `fmx logs <bench> --service <service>` |
+| **Global Postgres** | none, see below |
+| **Any bench container** | `fmx logs <bench> --service <service>` |
 
 Redis is per bench, not a global service, so it has no directory under `~/frappe/services/`. Its output is container output only: `fmx logs <bench> --service redis-cache`.
+
+Postgres has no log bind at all: the compose file mounts only its data directory, so everything it writes goes to the container's stdout and nowhere else. `fmx logs` is bench-scoped and the shared services have no equivalent command of their own, so the only route to any of the three global services' output is `docker logs` directly:
+
+```bash
+docker logs fm_postgres
+docker logs fm_mariadb
+docker logs fm_nginx-proxy
+```
 
 ---
 
@@ -109,9 +118,13 @@ With `--service`, the logs come from docker and that container has to be running
 
 ## Container log caps {#container-log-caps}
 
-Docker's `json-file` driver never rotates on its own, so without a cap a container's stdout grows on disk for as long as the container lives, in a place `fmx prune` cannot reach: it rotates the bench and nginx log files below, not what docker itself stores. Every service fmx writes into a compose file, the bench's web tier and workers, admin tools, and the shared MariaDB and proxy, keeps three 10 MB log files by default.
+Docker's `json-file` driver never rotates on its own, so without a cap a container's stdout grows on disk for as long as the container lives, in a place `fmx prune` cannot reach: it rotates the bench and nginx log files below, not what docker itself stores.
 
-Move the default, or give one service its own ceiling, in `fm_config.toml`: [`logs.container_max_size` / `container_max_files`](configuration.md#logs-container-caps) apply to every service, [`logs.containers.<service>`](configuration.md#logs-containers) overrides one. A compose file fmx already wrote is read, never re-rendered, so a cap you edited by hand stays put; `fmx migrate` and `fmx services migrate` add the default cap to a pre-1.0.0 compose file that declared none, leaving a service that already has a logging block alone.
+Every service fmx writes into a compose file (the bench's web tier and workers, admin tools, and the shared MariaDB and proxy) keeps three 10 MB log files by default.
+
+Move the default, or give one service its own ceiling, in `fm_config.toml`: [`logs.container_max_size` / `container_max_files`](configuration.md#logs-container-caps) apply to every service, [`logs.containers.<service>`](configuration.md#logs-containers) overrides one.
+
+A compose file fmx already wrote is read, never re-rendered, so a cap you edited by hand stays put. `fmx migrate` and `fmx services migrate` add the default cap to a pre-1.0.0 compose file that declared none, leaving a service that already has a logging block alone.
 
 ```bash
 # What docker is actually capping, per service
@@ -153,7 +166,9 @@ Bench nginx writes a structured JSON access log, in the same format as the globa
 
 `client` is the visitor's address, not the proxy's: a `real-ip.conf` overlay tells bench nginx to trust `X-Real-IP` from the FM frontend network. It is re-materialised on every `fmx start`.
 
-`scheme` is the VISITOR's scheme, not the connection the logging nginx received. Behind a TLS-terminating front every hop inside fmx is plain HTTP, so recording the connection would log `http` for every request on a fully HTTPS site. Both layers read it from `$fm_client_scheme`, which is the forwarded value when the request came through a trusted proxy (`fmx services trusted-proxies`) and the real connection otherwise, so a forged header from an untrusted address cannot change what is logged.
+`scheme` is the VISITOR's scheme, not the connection the logging nginx received. Behind a TLS-terminating front every hop inside fmx is plain HTTP, so recording the connection would log `http` for every request on a fully HTTPS site.
+
+Both layers read it from `$fm_client_scheme`, which is the forwarded value when the request came through a trusted proxy (`fmx services trusted-proxies`) and the real connection otherwise. A forged header from an untrusted address cannot change what is logged.
 
 An existing install keeps the format its proxy was created with until `fmx services migrate` brings it up to the one your fmx version ships, because a container reads its environment once, at creation. Bench nginx has the format baked into its image, so that half follows the bench image.
 
@@ -174,7 +189,9 @@ jq -r 'select(.status >= 500) | .path' \
 
 ## Flags before the subcommand
 
-Seven options sit on `fmx` itself rather than on a command, so they all go before it. `fmx --help` lists the same set.
+`--verbose` and `--log-level` control what a run prints while it works, which is what makes them debugging tools. The other global options live on [Commands → Global options](../commands/index.md#global-options), `fmx --help` among them.
+
+The live event stream behind `--events json` is taught in [Driving fmx from a script → Watching a run](scripting.md#watching-a-run-events-json).
 
 ### `--verbose` / `-v`
 
@@ -197,48 +214,6 @@ Accepts `debug`, `info`, `warning` and `error`; anything else exits 1 with the v
 
 !!! note "The log file is separate"
     Neither flag changes what reaches `~/frappe/logs/fm.log`, which always records at `logs.file_level`, and neither puts log records on your screen. Results, tables and prompts are unaffected by both.
-
-### `--no-color`
-
-```bash
-fmx --no-color list
-```
-
-Renders without colour. Setting `NO_COLOR` in the environment does the same.
-
-### `--progress auto|plain|none`
-
-```bash
-fmx --progress plain create mybench    # one line per step, nothing redrawn
-fmx --progress none create mybench     # no progress output at all
-```
-
-`auto` (the default) animates when you are at a terminal and no CI is detected. `--non-interactive` and `--events json` both imply `plain`, so a CI log never gets an animation it cannot render.
-
-### `--non-interactive` / `-n`
-
-Fails instead of prompting, naming the flag that would have supplied the answer. Use it in CI.
-
-```bash
-fmx -n create mybench --apps erpnext --environment prod
-```
-
-### `--events json`
-
-```bash
-fmx --events json restart mybench.localhost > run.jsonl
-```
-
-Streams what fmx does as it happens: one JSON line per event, ending in a terminal exit event. It implies `--non-interactive`. This is a different question from a command's own `--json` (`fmx list --json`), which is that command's result rather than a live stream of everything fmx did; see [the event vocabulary](../commands/index.md#the-event-vocabulary) for the full schema.
-
-### `--version` / `-V`
-
-Prints the version and nothing else:
-
-```console
-$ fmx --version
-1.0.0
-```
 
 ---
 
@@ -264,6 +239,8 @@ Frappe does not rotate its own logs, and FM does not rotate them on a schedule. 
 
 `copytruncate` matters here: the processes hold their log files open and will not reopen them, so renaming out from under them would silently stop the logging.
 
-**`fmx prune` (everywhere else, or until you set that up).** [`fmx prune BENCH --only logs`](../commands/prune.md) rotates the bench's frappe and nginx logs on demand: files over `rotate_logs_over` (10 MB by default) are gzipped to `<name>.log.<timestamp>.gz` and truncated in place, keeping `keep_log_archives` archives per file. [`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do; the two coexist safely.
+**`fmx prune` (everywhere else, or until you set that up).** [`fmx prune BENCH --only logs`](../commands/prune.md) rotates the bench's frappe and nginx logs on demand: files over `rotate_logs_over` (10 MB by default) are gzipped to `<name>.log.<timestamp>.gz` and truncated in place, keeping `keep_log_archives` archives per file.
+
+[`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do: the two coexist safely.
 
 **See also:** [Configuration reference](configuration.md), [Architecture reference](architecture.md)

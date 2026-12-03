@@ -46,7 +46,7 @@ fmx installs no renewal timer, so add the renewal once per server:
 0 3 * * * fmx ssl renew all
 ```
 
-The [HTTPS certificates](ssl.md) covers the rest, including the DNS-01 (Cloudflare) challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
+The [DNS-01 and wildcard certificates](ssl-dns.md) guide covers the Cloudflare challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
 
 ## 5. Verify
 
@@ -73,11 +73,37 @@ fmx ssl add clienttwo.example.com/clienttwo.example.com
 ## Staying safe
 
 - **Backups**: fmx does not back up site data; `bench backup` does, and the artefacts live inside the bench you are backing up. See [Backup and restore](backup-restore.md), then get the files off the server.
+- **Disk**: nothing in fmx cleans up on its own, so a server that runs for months accumulates migration sessions, deploy dumps and service logs. `fmx services info` shows a disk row naming what is reclaimable; `fmx prune BENCH` and `fmx services prune` are the commands that reclaim it, both plan first and ask before deleting anything.
+- **HSTS**: off by default. fmx sends no Strict-Transport-Security header until you set one per bench in `bench_config.toml`: see [SSL certificates](../reference/configuration.md#ssl-certificates).
 - **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx) (`fmx self upgrade` then `fmx migrate all`).
 - **Behind a CDN or load balancer**: trusting the front is one host-level setting, not a per-certificate flag. See [Running fmx behind something else](#running-fmx-behind-something-else) below.
-- **Monitoring**: report the web process to New Relic APM; see [Monitoring](../concepts/environments.md#monitoring-new-relic).
+- **Monitoring**: report the web process to New Relic APM; see [Monitoring with New Relic](telemetry.md).
 - **Web concurrency**: Gunicorn worker and thread counts have sensible RAM/CPU-based defaults; see [Web serving and concurrency](../concepts/web-serving.md).
 - **Background jobs**: queue and worker tuning; see [Background jobs and workers](../concepts/background-jobs.md).
+
+## When the shared tier stops
+
+Every bench reaches the outside world through the shared `nginx-proxy`, and most keep their data in the shared `mariadb` (or `postgres`): one host, one point of failure for either. Stopping one of them does not stop a bench's containers:
+
+```bash
+fmx services stop mariadb   # bench containers stay up, but unreachable and without a database
+fmx services stop all       # every bench on the host loses its route in and its database at once
+```
+
+Check what is actually running before you debug a bench that answers nothing:
+
+```bash
+fmx services info
+```
+
+The `services` row shows each shared service's live state (running or stopped), and the proxy's address is pinned, so a restart or a brief outage never strands a bench pointed at a stale address.
+
+Bring a stopped service back the same way:
+
+```bash
+fmx services start mariadb
+fmx services start all
+```
 
 ## Running fmx behind something else
 
@@ -100,9 +126,9 @@ fmx services ports --http 8080 --https 8443 --bind 127.0.0.1
 fmx services trusted-proxies set --local
 ```
 
-`--local` is not a shorthand for `--trust 127.0.0.1`, and that address will not work: fmx's proxy runs in a container, and docker rewrites the source of any connection originating on this machine to the bridge's gateway. A front on the same host therefore never reaches fmx as loopback, whatever address it dialled. `--local` resolves the address fmx actually sees; `--trust` refuses a loopback range rather than writing a set that silently matches nothing.
+`fmx services ports` also works before any stack exists: run it on a fresh host whose 80/443 are already taken, and it records the setting without creating anything. On a live host it recreates the proxy instead, briefly interrupting every bench, and asks first unless you pass `--yes`.
 
-While a trusted set is configured, fmx's redirects carry no port. The front owns the public one and fmx cannot discover it, so a browser sent to HTTPS keeps the port it was already using, which is the front's. With nothing trusted fmx is the public endpoint and its own published port is what the redirect names.
+`--local` is the flag for a front on this same machine; `--trust 127.0.0.1` will not work, because fmx's proxy runs in a container and never sees the front's connection as loopback.
 
 For an edge that owns its own IP ranges instead of running on this machine, fmx keeps listening on 80/443 and the trusted set names the edge:
 
@@ -110,32 +136,12 @@ For an edge that owns its own IP ranges instead of running on this machine, fmx 
 fmx services trusted-proxies set --cdn cloudflare
 ```
 
-Both forms also pick a header: `--client-ip-header` names the one fmx reads the real client IP from. Left alone it defaults to `CF-Connecting-IP` for `--cdn cloudflare` and `X-Forwarded-For` everywhere else, including `--local` and `--trust`. Pass it explicitly only when your front writes a different header; anything that isn't a valid header name is refused before fmx writes anything.
-
-### What the trusted set drives
-
-One command, three consequences, because they answer the same question: did this request arrive through the front?
-
-- The client IP fmx, frappe's rate limiting and `fmx auth enable --allow-ip` see.
-- The scheme fmx's own HTTP to HTTPS redirect believes. A peer outside the trusted set is judged on its actual connection, so a forged `X-Forwarded-Proto` from an untrusted address changes nothing, and the redirect loop a Flexible-style edge (always plain HTTP to the origin) would otherwise cause never happens.
-- Whether gunicorn trusts the forwarded scheme at all, which is what the post-login redirect, the session cookie's Secure flag, and the endpoints OAuth advertises depend on.
-
-`fmx services trusted-proxies clear` turns off all three at once. Run it whenever the front is removed: leaving a stale trusted set behind means anyone who can now reach fmx directly can claim to be any client, over any scheme, and fmx believes them.
-
-The first two take effect immediately. The third does not: gunicorn reads its trust from a wrapper script re-executed only by `fmx restart <bench>`, which is why both `set` and `clear` end by naming the benches to restart. Until you run it a bench keeps the trust it had, and after a `clear` that means it is still believing a forwarded scheme nothing is vouching for.
-
-### What fmx cannot do for you
-
-Trusting the front makes fmx's own redirect unforgeable, but the proxy still relays whatever `X-Forwarded-Proto` a request carries on to gunicorn, for every request, not only the ones that came through the front. fmx cannot rewrite that header itself: overriding it in one nginx location replaces the base image's whole header set there instead of adding to it, and re-declaring that set by hand is a fork that drifts on every image update. So a request that reaches fmx directly, bypassing the front, still carries whatever scheme it claims, and gunicorn believes it.
-
-Closing that gap is the operator's job: make fmx unreachable except through the front. `--bind 127.0.0.1` on `fmx services ports` is fmx's own lever on a single-machine deployment like the example above, and a network firewall rule does the same for a front on another host. Neither is optional once a trusted set is configured: without one of them, the forged-header exposure this section opened with is still live.
-
-Be precise about what `--bind` buys, because it is not everything. It takes fmx off every interface but loopback, so nothing off this machine can reach it at all. It cannot tell the front apart from anything else running on the same host, since docker presents both as the bridge gateway (see `--local` above). A local process can therefore still reach fmx and claim a scheme. That is the residual, and the answer to it is to not run untrusted code next to your origin, not a setting.
+`fmx services trusted-proxies status` prints the trusted set actually in force, so you can check it without re-reading the command that set it. See [fmx services](../commands/services.md) for `--client-ip-header` and every other flag.
 
 !!! warning "Moving off port 80 breaks Let's Encrypt HTTP-01"
     The CA connects to port 80 at the domain's public name to validate it, and nothing on this host can change that. `fmx ssl add --challenge http01` is refused once `fmx services ports` has moved off 80, naming the alternatives: `--challenge dns01`, `--dev`, or `--custom`.
 
-A fronted bench still needs its own certificate for its self-calls: see [Behind an external TLS terminator](ssl.md#behind-proxy) in the HTTPS guide.
+A fronted bench still needs its own certificate for its self-calls, and trusting the front has a residual gap of its own against a forged header: see [Behind an external TLS terminator](ssl-topology.md#behind-proxy) and [HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for both.
 
 ## Prefer immutable releases?
 

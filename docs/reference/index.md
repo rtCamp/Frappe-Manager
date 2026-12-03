@@ -46,6 +46,18 @@ Lookup, not learning. These pages are written to be searched and deep-linked rat
 
     The runtime topology: which containers exist in each tier, the shared networks and volumes, the on-disk layout of a bench, and which process serves what inside the bench container.
 
+-   :lucide-cpu:{ .lg .middle } **[Inside the bench container](bench-container.md)**
+
+    ---
+
+    The second program also called `fmx`: the service manager that runs inside a bench container. Restart one process, drain jobs before a migration, or debug a stuck service without touching the rest of the bench.
+
+-   :material-console-line:{ .lg .middle } **[Driving fmx from a script](scripting.md)**
+
+    ---
+
+    The machine-readable surface: `--help --json` to discover commands, a command's own `--json` for its result, `--events json` to watch a run live, addresses, exit codes, and what still isn't scriptable.
+
 </div>
 
 Command flags are documented per command under [Commands](../commands/index.md).

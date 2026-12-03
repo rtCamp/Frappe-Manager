@@ -11,7 +11,9 @@ Changes take effect on next `fmx start` or service restart.
     These files are managed by fmx. Manual edits may be overwritten or cause validation errors. Use `fmx update` commands whenever possible.
 
 !!! tip "Annotated examples, generated from the schema"
-    Every key with its description and default, in one file per scope: [`bench_config.example.toml`](bench_config.example.toml) and [`fm_config.example.toml`](fm_config.example.toml). Both are generated from the models by `just config-example` and a test fails if they fall behind, so they cannot describe a key fmx no longer reads. Every line is commented out: they are references, not starting files, since fmx writes both files itself.
+    Every key with its description and default, in one file per scope: [`bench_config.example.toml`](bench_config.example.toml) and [`fm_config.example.toml`](fm_config.example.toml). Both are generated from the models by `just config-example` and a test fails if they fall behind, so they cannot describe a key fmx no longer reads.
+
+    Every line is commented out: they are references, not starting files, since fmx writes both files itself.
 
     Comments you add to a real config file are preserved when fmx saves it, so notes about why a value was chosen survive `fmx update` and `fmx migrate`.
 
@@ -153,7 +155,11 @@ file_level = "DEBUG"
 **Type:** `string`, `integer`  
 **File key:** `[logs]` → `container_max_size` / `container_max_files`
 
-Caps container log files on disk, applied to every service fmx writes into a compose file: `frappe`, workers, mariadb, redis, the proxy, all of it. Docker's default `json-file` driver never rotates on its own, so without a cap a long-running container's output grows on disk for the life of the container. `container_max_size` is docker's own size syntax (`10m`, `512k`, `1g`) for one log file before docker rotates it; `container_max_files` is how many rotated files docker keeps per container. Worst case on disk for one service is `container_max_size` x `container_max_files`; a bench runs about ten services.
+Caps container log files on disk, applied to every service fmx writes into a compose file: `frappe`, workers, mariadb, redis, the proxy, all of it.
+
+Docker's default `json-file` driver never rotates on its own, so without a cap a long-running container's output grows on disk for the life of the container.
+
+`container_max_size` is docker's own size syntax (`10m`, `512k`, `1g`) for one log file before docker rotates it; `container_max_files` is how many rotated files docker keeps per container. Worst case on disk for one service is `container_max_size` x `container_max_files`; a bench runs about ten services.
 
 ```toml
 [logs]
@@ -173,7 +179,9 @@ A compose file fmx already wrote is read as-is and never re-rendered, so a loggi
 **Type:** `table of tables`  
 **File key:** `[logs.containers.<service>]`
 
-Overrides `container_max_size` and/or `container_max_files` for one compose service, keyed by its service name, for example `[logs.containers.frappe]` or `[logs.containers."long-worker"]`. Each of `max_size` and `max_files` inherits independently from the `[logs]` defaults above: set only `max_size` to raise a chatty service's file size while leaving its file count at the global default, or only `max_files` the other way round.
+Overrides `container_max_size` and/or `container_max_files` for one compose service, keyed by its service name, for example `[logs.containers.frappe]` or `[logs.containers."long-worker"]`.
+
+Each of `max_size` and `max_files` inherits independently from the `[logs]` defaults above: set only `max_size` to raise a chatty service's file size while leaving its file count at the global default, or only `max_files` the other way round.
 
 ```toml
 [logs.containers.frappe]
@@ -211,7 +219,7 @@ api_token = "token-for-the-client-account"
 
 **Set via:** `fmx ssl dns-config cloudflare --api-token TOKEN` writes the `cloudflare` label; `fmx ssl dns-config cloudflare --name client-zones --api-token TOKEN` writes any other.
 
-**See also:** [DNS providers](#dns-providers), [SSL guide: DNS-01 setup](../guides/ssl.md#dns-01-cloudflare-api-token), [fmx ssl dns-config cloudflare](../commands/ssl.md#fmx-ssl-dns-config-cloudflare)
+**See also:** [DNS providers](#dns-providers), [SSL guide: DNS-01 setup](../guides/ssl-dns.md#dns-01-cloudflare-api-token), [fmx ssl dns-config cloudflare](../commands/ssl.md#fmx-ssl-dns-config-cloudflare)
 
 ---
 
@@ -246,7 +254,9 @@ Static addressing for fmx's two shared Docker networks, picked once on the first
 - `proxy_ip`: fixed IP of `nginx-proxy` on that network
 - `backend_subnet_cidr`: CIDR of the backend network, `fm-backend-network` (e.g. `10.2.0.0/16`), which carries bench-to-database traffic
 
-Both subnets are chosen the same way: fmx checks what Docker already has in use on the host and picks a free `/16` out of `10.0.0.0/8`, preferring `10.1.0.0/16` for the frontend. Once a value is recorded here it is never reassigned, because the networks already exist at those addresses and every container is attached to them. Set one by hand only if fmx's chosen subnet collides with something on your LAN.
+Both subnets are chosen the same way: fmx checks what Docker already has in use on the host and picks a free `/16` out of `10.0.0.0/8`, preferring `10.1.0.0/16` for the frontend.
+
+Once a value is recorded here it is never reassigned, because the networks already exist at those addresses and every container is attached to them. Set one by hand only if fmx's chosen subnet collides with something on your LAN.
 
 ---
 
@@ -268,7 +278,9 @@ https_port = 8443
 bind       = "127.0.0.1"
 ```
 
-**Written by:** `fmx services ports --http <port> --https <port> [--bind <addr>] [--yes]`. On a host with no services stack yet it only writes the setting and creates nothing; on a live host it patches the running compose file's publish mapping and recreates the proxy container instead, a brief outage for every bench on the host, so it asks before doing so (`--yes` skips the prompt). Not meant to be hand-edited on a live host: changing a published port here has no effect until the proxy container is recreated, which only `fmx services ports` does.
+**Written by:** `fmx services ports --http <port> --https <port> [--bind <addr>] [--yes]`. On a host with no services stack yet it only writes the setting and creates nothing; on a live host it patches the running compose file's publish mapping and recreates the proxy container instead, a brief outage for every bench on the host, so it asks before doing so (`--yes` skips the prompt).
+
+Not meant to be hand-edited on a live host: changing a published port here has no effect until the proxy container is recreated, which only `fmx services ports` does.
 
 **See also:** [fmx services command reference](../commands/services.md)
 
@@ -341,7 +353,11 @@ developer_mode = true
 ```
 
 !!! warning "Refused on image runtime"
-    `developer_mode = true` cannot be combined with `runtime = "image"`. DocType authoring writes app *source* files, and standard doctypes only sync files into the database, never back, so those writes would land in the container's ephemeral layer and be lost on the next deploy. `fmx create` rejects both the flag and a config overlay that sets it. Runtime is fixed at create time, so an image bench cannot gain developer mode: create a mount bench instead, seeding it from the same release with `fmx create NAME --apps-from REPO:TAG` if you want the same code.
+    `developer_mode = true` cannot be combined with `runtime = "image"`.
+
+    DocType authoring writes app *source* files, and standard doctypes only sync files into the database, never back, so those writes would land in the container's ephemeral layer and be lost on the next deploy.
+
+    `fmx create` rejects both the flag and a config overlay that sets it. Runtime is fixed at create time, so an image bench cannot gain developer mode: create a mount bench instead, seeding it from the same release with `fmx create NAME --apps-from REPO:TAG` if you want the same code.
 
 **Change via:** `fmx update BENCH --developer-mode enable|disable` (needs an editable workspace: mount runtime)
 
@@ -392,7 +408,11 @@ environment = "prod"
 | Logs | `web.dev.log` (single file) | `web.log` + `web.error.log` (split) |
 
 !!! warning "Switching recreates only the frappe container"
-    `fmx update -e` recreates the frappe web container alone: workers, nginx, Redis and MariaDB keep running. `developer_mode` is left exactly as it is, so the default in the table above applies at create time only; change it afterwards with `--developer-mode`. `admin_tools` is unrelated to environment entirely now; see [`admin_tools`](#admin-tools) and `fmx tools enable|disable`.
+    `fmx update -e` recreates the frappe web container alone: workers, nginx, Redis and MariaDB keep running.
+
+    `developer_mode` is left exactly as it is, so the default in the table above applies at create time only; change it afterwards with `--developer-mode`.
+
+    `admin_tools` is unrelated to environment entirely now; see [`admin_tools`](#admin-tools) and `fmx tools enable|disable`.
 
 **Change via:** `fmx update BENCH --environment dev|prod`
 
@@ -422,7 +442,9 @@ upload_limit = "500M"
 ```
 
 !!! warning "`max_file_size` is fmx's, inside a file that is otherwise yours"
-    `site_config.json` is Frappe's file and holds keys fmx never touches, but `max_file_size` is not one of them: every `fmx start` puts it back to match `upload_limit`, so an edit made there is reverted the next time the bench starts. fmx says so when it happens. Change the limit with `fmx update BENCH --upload-limit`, which writes all four layers at once.
+    `site_config.json` is Frappe's file and holds keys fmx never touches, but `max_file_size` is not one of them: every `fmx start` puts it back to match `upload_limit`, so an edit made there is reverted the next time the bench starts.
+
+    fmx says so when it happens. Change the limit with `fmx update BENCH --upload-limit`, which writes all four layers at once.
 
     It is written for every site, not only the one named after the bench. Writing just that one left sites added later on Frappe's own default while both nginx layers advertised the bench's limit, so an upload under the bench limit but over Frappe's was accepted by nginx and then refused by the app.
 
@@ -431,7 +453,9 @@ upload_limit = "500M"
 **Change via:** `fmx update BENCH --upload-limit 500M`
 
 !!! info "There is no compose variable for this"
-    The bench's nginx service used to also carry a `CLIENT_MAX_BODY_SIZE` environment variable, described as the value the proxy reads. It was read by nothing: the pinned `jwilder/nginx-proxy` template contains no `client_max_body_size`, and neither does any fmx template. Because `fmx update --upload-limit` does not re-render compose, that copy also went stale the moment the limit changed. It is no longer written, and it is removed from a bench's compose file the next time anything regenerates it.
+    The bench's nginx service used to also carry a `CLIENT_MAX_BODY_SIZE` environment variable, described as the value the proxy reads. It was read by nothing: the pinned `jwilder/nginx-proxy` template contains no `client_max_body_size`, and neither does any fmx template.
+
+    Because `fmx update --upload-limit` does not re-render compose, that copy also went stale the moment the limit changed. It is no longer written, and it is removed from a bench's compose file the next time anything regenerates it.
 
 !!! tip
     Avoid editing proxy or nginx files by hand; `fmx update` writes every layer consistently and reloads nginx for you. Frappe's own **System Settings, Max Attachment Size** can still impose a lower limit from inside the application.
@@ -503,11 +527,11 @@ alias_domains = ["www.mybench.com", "alt.mybench.com"]
 ```
 
 !!! warning "Per site, not per bench"
-    This key belongs to a site's table. A bench serving several sites has to say which one an
-    alias reaches, because a hostname routes to exactly one schema. Written at the TOP LEVEL of
-    `bench_config.toml` it does nothing: the alias simply does not exist, though fmx now warns
-    about the unrecognised key rather than loading it in silence. `fmx migrate` moves a top-level
-    list from an older bench under its primary site.
+    This key belongs to a site's table. A bench serving several sites has to say which one an alias reaches, because a hostname routes to exactly one schema.
+
+    Written at the TOP LEVEL of `bench_config.toml` it does nothing: the alias simply does not exist, though fmx now warns about the unrecognised key rather than loading it in silence.
+
+    `fmx migrate` moves a top-level list from an older bench under its primary site.
 
 **Change via:** `fmx domain add BENCH www.example.com,alt.example.com` / `fmx domain remove BENCH/www.example.com`
 
@@ -528,7 +552,9 @@ Maximum upload size for just THIS site's hostnames, overriding the bench default
 upload_limit = "200M"
 ```
 
-Written to the same three places as the bench-level key, scoped to the one site: that site's `max_file_size` in `site_config.json`, the proxy's per-domain `vhost.d/<domain>` fragment for each of its domains (including its [`alias_domains`](#alias-domains)), and the bench's own nginx conf. A bench-level `fmx update BENCH --upload-limit` leaves a site that set its own alone; `fmx info BENCH` marks which sites carry an override of their own versus inheriting the bench default.
+Written to the same three places as the bench-level key, scoped to the one site: that site's `max_file_size` in `site_config.json`, the proxy's per-domain `vhost.d/<domain>` fragment for each of its domains (including its [`alias_domains`](#alias-domains)), and the bench's own nginx conf.
+
+A bench-level `fmx update BENCH --upload-limit` leaves a site that set its own alone; `fmx info BENCH` marks which sites carry an override of their own versus inheriting the bench default.
 
 **Change via:** `fmx update BENCH/SITE --upload-limit 200M`
 
@@ -589,7 +615,9 @@ db_name = "fm_mybench_localhost_9f4c1a77d0e35b62"
 
 **Type:** `string | null`, create-time input only, never written to `bench_config.toml`
 
-GitHub Personal Access Token for cloning a private app repository. This is a command-line input, not a config key: fmx reads it for the `fmx create` run that needs it and never persists it, the same way it refuses to persist `db_admin_password` and `db_password`. A token copied into the file would outlive the command that needed it and sit readable by anything that can read the bench's config, with no way for fmx to notice it had been revoked.
+GitHub Personal Access Token for cloning a private app repository. This is a command-line input, not a config key: fmx reads it for the `fmx create` run that needs it and never persists it, the same way it refuses to persist `db_admin_password` and `db_password`.
+
+A token copied into the file would outlive the command that needed it and sit readable by anything that can read the bench's config, with no way for fmx to notice it had been revoked.
 
 Supply it per run, or export it so every run in the shell picks it up without retyping it:
 
@@ -643,7 +671,9 @@ node_version = "20"
 **Default:** both surfaces open, admin tools included  
 **File key:** `[auth]`
 
-HTTP basic auth for the bench's two nginx surfaces: `web` (frappe and socketio, every path bar the admin tools) and `tools` (`/adminer/` and `/mailpit/`). The two surfaces have separate credentials: `tools_user`/`tools_password` guard the admin tools, falling back to `user`/`password` when unset, which is what every bench does until you set tools credentials explicitly. The bench nginx enforces both surfaces.
+HTTP basic auth for the bench's two nginx surfaces: `web` (frappe and socketio, every path bar the admin tools) and `tools` (`/adminer/` and `/mailpit/`).
+
+The two surfaces have separate credentials: `tools_user`/`tools_password` guard the admin tools, falling back to `user`/`password` when unset, which is what every bench does until you set tools credentials explicitly. The bench nginx enforces both surfaces.
 
 This table is what every site of the bench follows. A single site can override the web half with a `[sites."<name>".auth]` table of its own, described below.
 
@@ -660,10 +690,16 @@ This table is what every site of the bench follows. A single site can override t
 
 #### Separate credentials for the admin tools {#auth-tools-credentials}
 
-`tools_user` and `tools_password` exist so the admin tools can carry their own login, distinct from the one that guards frappe and socketio. Neither is required: leave them unset and the tools surface uses `user`/`password`, which is what every bench did before these two fields existed. Set only `tools_password` to keep the same username on both surfaces with a different password, or set both for a fully separate tools login.
+`tools_user` and `tools_password` exist so the admin tools can carry their own login, distinct from the one that guards frappe and socketio. Neither is required: leave them unset and the tools surface uses `user`/`password`, which is what every bench did before these two fields existed.
+
+Set only `tools_password` to keep the same username on both surfaces with a different password, or set both for a fully separate tools login.
 
 !!! info "Why `tools` no longer defaults true"
-    Protection is something `fmx auth` records, never something a model default claimed for you. The old `true` meant every bench's config stated its admin tools were guarded whether or not anyone had asked, which then needed something to mint a password later just to keep that claim true. Nothing mints one while rendering nginx config any more: `fmx auth enable BENCH --tools` is the only thing that creates a tools password now, in its own run, and `fmx tools enable` warns when it has routed a surface that call has not protected.
+    Protection is something `fmx auth` records, never something a model default claimed for you.
+
+    The old `true` meant every bench's config stated its admin tools were guarded whether or not anyone had asked, which then needed something to mint a password later just to keep that claim true.
+
+    Nothing mints one while rendering nginx config any more: `fmx auth enable BENCH --tools` is the only thing that creates a tools password now, in its own run, and `fmx tools enable` warns when it has routed a surface that call has not protected.
 
 ```toml
 [auth]
@@ -683,7 +719,11 @@ tools_password = "tools-secret"
 
 #### Per-site auth {#site-auth}
 
-`[sites."<name>".auth]` gives one site its own prompt and its own credentials, and leaves the bench's other sites serving exactly as before. It carries the same keys as `[auth]` except `tools`, `tools_user` and `tools_password`, which are bench-wide: there is one Adminer and one Mailpit per bench and both answer on every hostname it serves, so protecting them for one site would leave the same tools reachable unprotected on its neighbours. A site with no `auth` table of its own follows the bench's.
+`[sites."<name>".auth]` gives one site its own prompt and its own credentials, and leaves the bench's other sites serving exactly as before.
+
+It carries the same keys as `[auth]` except `tools`, `tools_user` and `tools_password`, which are bench-wide: there is one Adminer and one Mailpit per bench and both answer on every hostname it serves, so protecting them for one site would leave the same tools reachable unprotected on its neighbours.
+
+A site with no `auth` table of its own follows the bench's.
 
 ```toml
 [auth]
@@ -700,7 +740,11 @@ password = "site-secret"
 
 On disk each site's directives land in `configs/nginx/conf/custom/<site>/auth.conf`, which the bench nginx includes from that site's server block only. Basic auth is a server-context directive, so this is what makes a per-site prompt possible at all.
 
-A bench whose nginx conf predates per-site server blocks cannot serve this: the conf is rendered once at the nginx container's first boot, so it reflects whatever image created the bench. `fmx auth enable BENCH/SITE` is refused there rather than recording an override nginx would never read, and a `[sites."<name>".auth]` table already on disk is reported as not enforced while the whole bench follows `[auth]`. Update the bench's nginx image, then `fmx restart BENCH --nginx --recreate`.
+A bench whose nginx conf predates per-site server blocks cannot serve this: the conf is rendered once at the nginx container's first boot, so it reflects whatever image created the bench.
+
+`fmx auth enable BENCH/SITE` is refused there rather than recording an override nginx would never read, and a `[sites."<name>".auth]` table already on disk is reported as not enforced while the whole bench follows `[auth]`.
+
+Update the bench's nginx image, then `fmx restart BENCH --nginx --recreate`.
 
 #### Per-site admin tools {#site-admin-tools}
 
@@ -762,15 +806,25 @@ ssl_type = "custom"
 - `acme_client`: always `"acme.sh"`, Let's Encrypt entries only
 - `dns_provider`: label of the [`[ssl.dns_providers]`](#dns-providers) entry that authenticates this domain's DNS-01 challenge, written by `fmx ssl add --dns-provider`. Absent means the label `cloudflare`. A label that exists at neither scope is an error, not a fallback
 - `delegation_cname`: delegated zone for `_acme-challenge`, written by `fmx ssl add --cname`
-- `hsts`: the `Strict-Transport-Security` header value the global proxy sends for every domain the bench serves, or `"off"` (the default), which sends no such header at all. Any other value is sent verbatim on every HTTPS response for the domain, error responses included. fmx applies it where TLS actually terminates: a marked `# fm:hsts` block in the proxy's `vhost.d/<domain>` file, which also strips the header the bench's own nginx image hardcodes, so `"off"` genuinely means absent. The block is written on `fmx start`, at bench creation and on site add, so an existing bench picks up a change on its next start, with no image rebuild. There is no flag for it; set it here. Only the primary domain's certificate is consulted
+- `hsts`: the `Strict-Transport-Security` header value the global proxy sends for every domain the bench serves, or `"off"` (the default), which sends no such header at all. Any other value is sent verbatim on every HTTPS response for the domain, error responses included.
+
+  fmx applies it where TLS actually terminates: a marked `# fm:hsts` block in the proxy's `vhost.d/<domain>` file, which also strips the header the bench's own nginx image hardcodes, so `"off"` genuinely means absent.
+
+  The block is written on `fmx start`, at bench creation and on site add, so an existing bench picks up a change on its next start, with no image rebuild. There is no flag for it; set it here. Only the primary domain's certificate is consulted.
 - `enabled`: `true` by default. `false` leaves the entry in the file but makes issuance and renewal a no-op for that domain. No flag writes it
 
 !!! note "Browsers may still hold a pin from before `hsts` worked"
-    Until v1.0.0 every bench sent `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` on HTTPS responses regardless of this setting, because the bench nginx image hardcoded it and nothing stripped it at the proxy. A browser that visited an fmx-served site over HTTPS in that era cached a two-year HTTPS-only pin for the domain and its subdomains. The fix stops new pins; it cannot retract one already issued: those visitors keep being forced to HTTPS until the pin expires or is cleared per browser (`chrome://net-internals/#hsts` in Chrome and Edge, "Forget About This Site" in Firefox).
+    Until v1.0.0 every bench sent `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` on HTTPS responses regardless of this setting, because the bench nginx image hardcoded it and nothing stripped it at the proxy. A browser that visited an fmx-served site over HTTPS in that era cached a two-year HTTPS-only pin for the domain and its subdomains.
 
-A `custom` entry records only the domain, the type and the shared flags above: the imported bytes live under `~/frappe/services/nginx-proxy/ssl/custom/<domain>/`, and fmx keeps no record of the original `--cert`/`--key`/`--ca` paths. `fmx ssl renew` never renews one, because fmx does not rotate a certificate it did not issue; re-run `fmx ssl add BENCH/DOMAIN --custom` with the replacement files instead. The [HTTPS certificates](../guides/ssl.md#custom-certificates) covers the import and its validation.
+    The fix stops new pins; it cannot retract one already issued: those visitors keep being forced to HTTPS until the pin expires or is cleared per browser (`chrome://net-internals/#hsts` in Chrome and Edge, "Forget About This Site" in Firefox).
 
-That is the whole entry, and an unrecognised key in one is an error. A certificate never holds a credential: DNS-01 credentials are resolved from [`[ssl.dns_providers]`](#dns-providers) at issuance and again at every renewal. Earlier releases copied the global token onto every certificate, which put a secret in this world readable file and kept it working after `fmx ssl dns-config cloudflare --remove` had reported success; the 1.0.0 migration moves any such copy into `[ssl.dns_providers]` and deletes it from the certificate.
+A `custom` entry records only the domain, the type and the shared flags above: the imported bytes live under `~/frappe/services/nginx-proxy/ssl/custom/<domain>/`, and fmx keeps no record of the original `--cert`/`--key`/`--ca` paths.
+
+`fmx ssl renew` never renews one, because fmx does not rotate a certificate it did not issue; re-run `fmx ssl add BENCH/DOMAIN --custom` with the replacement files instead. The [HTTPS certificates](../guides/ssl-custom.md#custom-certificates) covers the import and its validation.
+
+That is the whole entry, and an unrecognised key in one is an error. A certificate never holds a credential: DNS-01 credentials are resolved from [`[ssl.dns_providers]`](#dns-providers) at issuance and again at every renewal.
+
+Earlier releases copied the global token onto every certificate, which put a secret in this world readable file and kept it working after `fmx ssl dns-config cloudflare --remove` had reported success; the 1.0.0 migration moves any such copy into `[ssl.dns_providers]` and deletes it from the certificate.
 
 **Managed by:** `fmx ssl add`, `fmx ssl remove`, `fmx ssl renew`, `fmx ssl list`
 
@@ -897,7 +951,7 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 | `migrate_timeout` | `300` | seconds the one-shot migrate may run before it is killed, applied per site (`0` disables the budget) |
 | `migrate_command` | (none) | custom migrate command override; run once exactly as written, since it replaces the site selector too |
 | `startup_timeout` | `300` | seconds a newly started frappe container may take to answer before the deploy's health gate calls it failed; a boot budget, not a per-request timeout |
-| `maintenance` | `"drain"` | `"drain"` / `"migrate"` / `"never"`: the maintenance window for schema-changing steps (migrate or `--restore-db`). See [The maintenance window](../deploy/index.md#the-maintenance-window) below; `fmx switch --maintenance VALUE` overrides it for one run |
+| `maintenance` | `"drain"` | `"drain"` / `"migrate"` / `"never"`: the maintenance window for schema-changing steps (migrate or `--restore-db`). See [The maintenance window](../deploy/pipeline.md#the-maintenance-window) below; `fmx switch --maintenance VALUE` overrides it for one run |
 | `backup_db` | `true` | `true` / `false` / `"auto"` (dump only when a schema step runs); one dump per site, since each site has its own schema. If a dump fails for a site a migrating switch is about to touch, the switch stops before migrating or swapping, regardless of `rollback_db`, and the old image keeps serving; `backup_db = false` is the only way to migrate without a dump |
 | `rollback_image` | `true` | on a failed health gate: re-pin the previous image, but only if this deploy never migrated a schema. Once a schema has moved, the bench parks instead (see [`[deployments.in_progress]`](#deployments)) rather than rolling back (code only, never touches the DB) |
 | `rollback_db` | `false` | on failure, also restore every touched site's DB dump (requires `backup_db`). The image only rolls back once every touched site's dump has been restored; if any restore is declined or fails, the bench parks instead |
@@ -905,28 +959,59 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 | `keep_releases` | `7` | retention used by `fmx prune` |
 | `common_site_config` | (none) | keys merged into `common_site_config.json` during finalize |
 | `site_config` | (none) | keys merged into every site's `site_config.json` during finalize |
-| `hooks` | (none) | switch hooks, one table per phase: `before_migrate`, `after_migrate`, `before_restart`, `after_restart`, and the terminal `after_switch`. Each runs in the container, and each has a `host.*` variant that runs on the host; see [Switch hooks](../deploy/index.md#switch-hooks) |
+| `hooks` | (none) | switch hooks, one table per phase: `before_migrate`, `after_migrate`, `before_restart`, `after_restart`, and the terminal `after_switch`. Each runs in the container, and each has a `host.*` variant that runs on the host; see [Switch hooks](../deploy/hooks.md) |
 
 !!! info "Why `migrate` has no detect-it-for-me mode"
-    The key is `true` or `false`. fmx cannot work out for you whether a given deploy needs a schema step: a DocType field change ships with no patch and no app version bump, so probing the new image for pending patches and app-version drift reports "clean" while `bench migrate` would still run `sync_schema` and alter the table. A mode that can silently skip a schema change it could not see is worse than no mode, so it was removed rather than patched.
+    The key is `true` or `false`.
+
+    fmx cannot work out for you whether a given deploy needs a schema step: a DocType field change ships with no patch and no app version bump, so probing the new image for pending patches and app-version drift reports "clean" while `bench migrate` would still run `sync_schema` and alter the table.
+
+    A mode that can silently skip a schema change it could not see is worse than no mode, so it was removed rather than patched.
 
     A bench file that still carries the removed `"auto"` value for this key fails validation. Set it to `true` or `false`.
 
 !!! info "The maintenance page is instant and verified"
-    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache, then polls the site until it answers 503 (the maintenance response, regardless of the page's language or wording) or, once cleared, a normal response, before the step returns; a site that never confirms aborts the switch before anything schema-level runs. On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down. A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
+    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache.
+
+    Then polls the site until it answers 503 (the maintenance response, regardless of the page's language or wording) or, once cleared, a normal response, before the step returns.
+
+    A site that never confirms aborts the switch before anything schema-level runs.
+
+    On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down.
+
+    A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
 
 !!! warning "A backward migrate warns before it runs"
-    `fmx switch` keys a "backward" migrate off the deploy record, not off `--previous` itself: whenever the target image is the one [`[deployments].previous`](#deployments) already points to and `[deployments].current.migrate_status` is `migrated`, that image's older code would sync the schema from ITS OWN definitions on migrate, reverting type/index changes and deleting doctypes it does not know, whether reached via `--previous --migrate` or an explicit older image with `--migrate`. fmx warns and asks before running it; `--allow-backward-migrate` answers that question up front for an unattended run, `--yes` does not (it only ever answers `--restore-db`), and a run with no terminal to ask on refuses, naming `--allow-backward-migrate`.
+    `fmx switch` keys a "backward" migrate off the deploy record, not off `--previous` itself.
+
+    Whenever the target image is the one [`[deployments].previous`](#deployments) already points to and `[deployments].current.migrate_status` is `migrated`, that image's older code would sync the schema from ITS OWN definitions on migrate, reverting type/index changes and deleting doctypes it does not know, whether reached via `--previous --migrate` or an explicit older image with `--migrate`.
+
+    fmx warns and asks before running it; `--allow-backward-migrate` answers that question up front for an unattended run, `--yes` does not (it only ever answers `--restore-db`), and a run with no terminal to ask on refuses, naming `--allow-backward-migrate`.
 
 !!! info "There is no `[registry]` table"
-    Registry authentication is docker's. Run `docker login` once on each machine that pushes or pulls, or add a login step in CI: `~/.docker/config.json` stores credentials per registry and supports credential helpers (osxkeychain, `pass`, `ecr-login`) that fmx cannot reach. The registry host is already part of the [`image`](#images) ref. The table existed until 1.0.0 and did nothing but run `docker login` for you; a bench that still carries it loads fine, and the 1.0.0 migration strips it.
+    Registry authentication is docker's. Run `docker login` once on each machine that pushes or pulls, or add a login step in CI: `~/.docker/config.json` stores credentials per registry and supports credential helpers (osxkeychain, `pass`, `ecr-login`) that fmx cannot reach.
+
+    The registry host is already part of the [`image`](#images) ref.
+
+    The table existed until 1.0.0 and did nothing but run `docker login` for you; a bench that still carries it loads fine, and the 1.0.0 migration strips it.
+
+!!! info "There is no `[switch].search_replace` either"
+    It never did anything: the switch pipeline runs no search-and-replace step. The model still accepts it (`extra="allow"`), so a bench that carries it loads fine and the key is named on load as unrecognised; the 1.0.0 migration strips it from the file.
 
 !!! warning "An unknown key is reported, not obeyed"
-    `[switch]`, `[build]`, `[workers]`, `[telemetry]`, `[database]`, `[redis]` and the nested provider tables accept keys they do not define and keep them in the file, then name them on load: `Bench '<name>': bench_config.toml has unrecognised key(s) <keys>; check for a typo, since fmx will not use them.` A misspelled key is therefore never silently dropped, but it is also never interpreted, so the setting you meant to change stays at its default until you fix the spelling. A bench that is behind on migrations is warned about nothing, because `fmx migrate` is about to relocate or strip those keys itself.
+    `[switch]`, `[build]`, `[workers]`, `[telemetry]`, `[database]`, `[redis]` and the nested provider tables accept keys they do not define and keep them in the file, then name them on load: `Bench '<name>': bench_config.toml has unrecognised key(s) <keys>; check for a typo, since fmx will not use them.`
+
+    A misspelled key is therefore never silently dropped, but it is also never interpreted, so the setting you meant to change stays at its default until you fix the spelling.
+
+    A bench that is behind on migrations is warned about nothing, because `fmx migrate` is about to relocate or strip those keys itself.
 
     This is deliberate, and it is a safety property rather than laxity. Rejecting an unrecognised key would mean a bench fmx refuses to load, and `fmx list`, `fmx bake` and `fmx switch` skip the migration gate: one file carrying a key from a newer fmx, or a table a migration has not reached yet, would take `fmx list` down for every bench on the host.
 
-    `[ssl]` carries one deliberately narrow exception. Keys fmx itself used to write into a `[[ssl.certificates]]` entry (`api_token`, `api_key`, `email`, `preferred_challenge`, `status`, `cert_path`, `key_path`, `issued_date`, `last_renewal_attempt`, `toml_exclude`) are dropped on read instead of rejected, and the 1.0.0 migration removes them from the file. They are ignored, never interpreted, so a retired key cannot change what fmx does. Rejecting them would mean a bench fmx cannot load until it is migrated, and `fmx list`, `fmx bake` and `fmx switch` skip the migration gate: one un-migrated file would take `fmx list` down for every bench on the host.
+    `[ssl]` carries one deliberately narrow exception. Keys fmx itself used to write into a `[[ssl.certificates]]` entry (`api_token`, `api_key`, `email`, `preferred_challenge`, `status`, `cert_path`, `key_path`, `issued_date`, `last_renewal_attempt`, `toml_exclude`) are dropped on read instead of rejected, and the 1.0.0 migration removes them from the file.
+
+    They are ignored, never interpreted, so a retired key cannot change what fmx does.
+
+    Rejecting them would mean a bench fmx cannot load until it is migrated, and `fmx list`, `fmx bake` and `fmx switch` skip the migration gate: one un-migrated file would take `fmx list` down for every bench on the host.
 
 ---
 
@@ -989,7 +1074,11 @@ ca = "/etc/ssl/certs/db-ca.pem"
 ```
 
 !!! info "Postgres"
-    `type = "postgres"` works on fmx's own server (no `host`) and on one you run (`host` set). fmx's Postgres container runs only while some site uses it, and its major version is pinned: Postgres has no automatic datadir upgrade, so fmx will never move you across a major by changing an image tag. Frappe's framework supports Postgres and ERPNext's support is newer than fmx's confidence in it, so verify your own apps rather than assuming parity with MariaDB.
+    `type = "postgres"` works on fmx's own server (no `host`) and on one you run (`host` set).
+
+    fmx's Postgres container runs only while some site uses it, and its major version is pinned: Postgres has no automatic datadir upgrade, so fmx will never move you across a major by changing an image tag.
+
+    Frappe's framework supports Postgres and ERPNext's support is newer than fmx's confidence in it, so verify your own apps rather than assuming parity with MariaDB.
 
 Passwords never live here: the site's database password goes into `site_config.json`.
 
@@ -1029,13 +1118,25 @@ An absent `[redis]` table means both sides are fmx's. A table naming neither sid
 !!! danger "Cache and queue need different logical databases"
     Loading the config fails when they share one. A restore calls `frappe.cache.delete_keys("")`, a mass delete, so a shared index would wipe the queue along with the cache.
 
-**Set via:** `fmx create BENCH --redis-cache URL --redis-queue URL` at create time; `fmx update BENCH --redis-cache URL` and/or `--redis-queue URL` afterwards, with `--no-redis-cache`, `--no-redis-queue` and `--no-redis` to bring a side (or both) back to fmx's own per-bench redis containers. Either side can be moved on its own, and `--no-redis-cache`/`--no-redis-queue` bring one side back while leaving the other alone; `--no-redis` brings both back. Realtime rides the cache endpoint (`redis_socketio` is set from `redis_cache`), so moving the cache out moves realtime with it.
+**Set via:** `fmx create BENCH --redis-cache URL --redis-queue URL` at create time; `fmx update BENCH --redis-cache URL` and/or `--redis-queue URL` afterwards, with `--no-redis-cache`, `--no-redis-queue` and `--no-redis` to bring a side (or both) back to fmx's own per-bench redis containers.
 
-**Queued jobs are the one thing that cannot be regenerated, so the queue side is gated.** Before moving the queue, fmx counts what is still pending on the server being left; if anything is, it pauses the producers (Frappe's `maintenance_mode`, which also makes the scheduler inactive, plus the nginx 503) and waits for the workers to clear the backlog, so there is nothing to migrate. That wait is deliberately unbounded, since its scale is the queue rather than a job: it reports the remaining count each poll, and Ctrl-C aborts it, resuming producers and changing nothing. `--abandon-queued` is the way to skip the wait: it switches anyway and those jobs are never run. An empty queue needs no window and switches straight through.
+Either side can be moved on its own, and `--no-redis-cache`/`--no-redis-queue` bring one side back while leaving the other alone; `--no-redis` brings both back. Realtime rides the cache endpoint (`redis_socketio` is set from `redis_cache`), so moving the cache out moves realtime with it.
 
-The cache and realtime are deliberately NOT gated: the cache holds derived data (doctype meta, table columns) that is regenerated on the first miss and *wants* to be cold after a cutover, and realtime is pub/sub with nothing at rest. fmx never copies redis data in either direction, because a copy would carry the old server's worker-registry keys (workers that no longer exist, jobs recorded as started by them), and the transports that could do it (`SYNC`, `MIGRATE`, `DEBUG`) are exactly what managed providers block. Recent job history in `rq:failed`/`rq:finished` (what the RQ Job doctype reads) does not survive a queue cutover either.
+**Queued jobs are the one thing that cannot be regenerated, so the queue side is gated.** Before moving the queue, fmx counts what is still pending on the server being left; if anything is, it pauses the producers (Frappe's `maintenance_mode`, which also makes the scheduler inactive, plus the nginx 503) and waits for the workers to clear the backlog, so there is nothing to migrate.
 
-Changing the endpoints re-renders the compose file and recreates the whole bench, because the two per-bench redis containers appear or disappear with this table and every process holds its connection from start-up. Queued jobs and cached sessions do **not** move with the endpoint: anything still in the old queue is left there, and sessions are invalidated by the cache change. Workers drain first, so in-flight jobs finish before the switch (see [`[workers]`](#workers)).
+That wait is deliberately unbounded, since its scale is the queue rather than a job: it reports the remaining count each poll, and Ctrl-C aborts it, resuming producers and changing nothing.
+
+`--abandon-queued` is the way to skip the wait: it switches anyway and those jobs are never run. An empty queue needs no window and switches straight through.
+
+The cache and realtime are deliberately NOT gated: the cache holds derived data (doctype meta, table columns) that is regenerated on the first miss and *wants* to be cold after a cutover, and realtime is pub/sub with nothing at rest.
+
+fmx never copies redis data in either direction, because a copy would carry the old server's worker-registry keys (workers that no longer exist, jobs recorded as started by them), and the transports that could do it (`SYNC`, `MIGRATE`, `DEBUG`) are exactly what managed providers block.
+
+Recent job history in `rq:failed`/`rq:finished` (what the RQ Job doctype reads) does not survive a queue cutover either.
+
+Changing the endpoints re-renders the compose file and recreates the whole bench, because the two per-bench redis containers appear or disappear with this table and every process holds its connection from start-up.
+
+Queued jobs and cached sessions do **not** move with the endpoint: anything still in the old queue is left there, and sessions are invalidated by the cache change. Workers drain first, so in-flight jobs finish before the switch (see [`[workers]`](#workers)).
 
 ---
 
@@ -1071,7 +1172,11 @@ Frappe is installed first whether or not it appears here.
 
 **File key:** `[deployments]`, `[deployments.current]`, `[deployments.previous]`, `[deployments.in_progress]` + `[[deployments.history]]`
 
-Image deploy state, managed by `fmx switch`; do not edit. `[deployments]` holds `last_at` (the timestamp of the last successful deploy) plus one `Deployment` record shape reused three times: `current`, `previous` and every `history` row carry the same fields, so a bench that deployed one image twice is not ambiguous the way matching by image string used to be. `deployed_at` is the record's identity; there is no separate id field. A fourth, different record, `[deployments.in_progress]`, appears only while a switch is parked: see [below](#deployments-in-progress).
+Image deploy state, managed by `fmx switch`; do not edit.
+
+`[deployments]` holds `last_at` (the timestamp of the last successful deploy) plus one `Deployment` record shape reused three times: `current`, `previous` and every `history` row carry the same fields, so a bench that deployed one image twice is not ambiguous the way matching by image string used to be.
+
+`deployed_at` is the record's identity; there is no separate id field. A fourth, different record, `[deployments.in_progress]`, appears only while a switch is parked: see [below](#deployments-in-progress).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -1110,19 +1215,9 @@ backups = { "mybench.localhost" = "/home/user/frappe/sites/mybench/..." }  # pre
 
 #### A parked switch: `[deployments.in_progress]` {#deployments-in-progress}
 
-Once any site's migration has started, a switch that then fails or is interrupted does not unwind: it parks the bench instead. The maintenance page stays on, job processing stays suspended (jobs wait in redis), and `[deployments.in_progress]` records the target image, the image the switch started from, the phase it stopped in, each site's migration status, and the backup directory. `fmx info` shows `· parked` plus an "unfinished switch" section, and `fmx list` shows parked benches too.
+Once any site's migration has started, a switch that then fails or is interrupted parks the bench instead of unwinding, holding the maintenance page and the job suspension until you resolve it. See [Deployment pipeline](../deploy/pipeline.md) for what parking means, the three ways out, and the leftovers check a parked bench skips.
 
-Exception: if `[switch].rollback_db` restored every touched site's dump, the switch unwinds and rolls back as if the schema had never moved, and `[deployments.in_progress]` is never left behind.
-
-There are three ways out of a parked bench:
-
-- `fmx switch BENCH IMAGE`, with the same image, re-runs the stopped switch; add `--restore-db` to import the park's own pre-migrate dumps first. Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever was recorded as there before the original switch: a pre-existing operator `maintenance_mode`/`pause_scheduler` is left on.
-- `fmx switch BENCH --previous --restore-db` returns to the image the switch started from and restores that switch's dumps.
-- `fmx switch BENCH --dismiss` clears the record, turns off the maintenance page it raised, and resumes the jobs it suspended; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start BENCH` first.
-
-While parked, a switch to a *different* image refuses, and `--previous` without `--restore-db` refuses too. `fmx start`/`fmx restart` warn once and proceed; a restart leaves a parked bench's job suspension in place.
-
-A parked bench skips the lighter **leftovers** check every other bench-changing command runs (paused jobs, a stray `maintenance_mode` flag, a stray scheduler pause, drifted containers, and web/worker processes running different Pythons, reported in `fmx info` and on `fmx list` but never repaired) and shows this parked warning instead, since paused jobs, maintenance and the scheduler pause are deliberate here. See [Key properties](../deploy/index.md#the-switch-pipeline).
+The fields fmx records while parked:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -1134,7 +1229,7 @@ A parked bench skips the lighter **leftovers** check every other bench-changing 
 | `sites` | optional | per-site migrate progress, keyed by site name; a site absent here was never started |
 | `all_sites` | `false` | a custom `[switch].migrate_command` ran once for every site, so one sentinel entry stands in for all of them |
 | `backup_dir` | optional | pre-migrate DB dump directory for this switch, once dumps exist |
-| `worker_image` | optional | what the workers compose is pinned to right now, once the workers diverge from `app_image` -- a rollback or abort pins them back while the record still names the target |
+| `worker_image` | optional | what the workers compose is pinned to right now, once the workers diverge from `app_image`: a rollback or abort pins them back while the record still names the target |
 | `worker_nginx_image` | optional | its nginx companion, paired with `worker_image` |
 | `worker_pin_set` | `false` | whether the two above were ever recorded; false means "not yet diverged", so both fall back to `app_image`/`nginx_image` rather than reading an unset `worker_image` as "no image" |
 | `maintenance_recorded` | `false` | whether the switch has already recorded what it found before turning maintenance on; a retry reuses that record instead of reading fmx's own earlier writes as yours |
@@ -1215,20 +1310,28 @@ enabled = true
 license_key = "eu01xx..."
 ```
 
-`[telemetry]` declares `newrelic` and is the umbrella for future backends, so an unrecognised sub-table under it is accepted, retained and reported as an unknown key, not rejected. The table was named `[monitoring]` in the unreleased 0.20/0.21 development line and, before that, two flat top-level keys (`newrelic_enabled`, `newrelic_license_key`); the 1.0.0 migration moves either shape into `[telemetry.newrelic]` and deletes the old keys.
+`[telemetry]` declares `newrelic` and is the umbrella for future backends, so an unrecognised sub-table under it is accepted, retained and reported as an unknown key, not rejected.
 
-With both keys set, fmx seeds `workspace/frappe-bench/config/newrelic.ini` (app name `Frappe - <bench>`, SQL recorded obfuscated, `Authorization` and `Cookie` request headers excluded) and adds `NEWRELIC_ENABLED` and `NEWRELIC_LICENSE_KEY` to the `frappe` service's compose environment. The wrapper installs the `newrelic` package into the bench venv on first start when it is missing, exports the key as the agent's own `NEW_RELIC_LICENSE_KEY`, then execs Gunicorn under `newrelic-admin`. If the env vars are set but `newrelic.ini` is gone, the web process refuses to start; re-seed it with `fmx telemetry enable BENCH newrelic --force-config`.
+The table was named `[monitoring]` in the unreleased 0.20/0.21 development line and, before that, two flat top-level keys (`newrelic_enabled`, `newrelic_license_key`); the 1.0.0 migration moves either shape into `[telemetry.newrelic]` and deletes the old keys.
+
+With both keys set, fmx seeds `workspace/frappe-bench/config/newrelic.ini` (app name `Frappe - <bench>`, SQL recorded obfuscated, `Authorization` and `Cookie` request headers excluded) and adds `NEWRELIC_ENABLED` and `NEWRELIC_LICENSE_KEY` to the `frappe` service's compose environment.
+
+The wrapper installs the `newrelic` package into the bench venv on first start when it is missing, exports the key as the agent's own `NEW_RELIC_LICENSE_KEY`, then execs Gunicorn under `newrelic-admin`.
+
+If the env vars are set but `newrelic.ini` is gone, the web process refuses to start; re-seed it with `fmx telemetry enable BENCH newrelic --force-config`.
 
 The ini deliberately carries no `license_key`: the credential lives only in the container environment, so rotating it is one command and no stale copy on disk can outrank the new value. The file is seeded once and then belongs to you, which is why a disable/enable cycle preserves local tuning and only `--force-config` restores the generated version.
 
 When `enabled` is `false`, `NEWRELIC_ENABLED` is written as an explicit `false` and the license key is removed from the compose file. The explicit value matters: compose environments are merged on every regeneration, so an omitted key would be a retained key, and the disable would not survive the container recreate.
 
 !!! warning "Enabling without a license key is refused"
-    `fmx telemetry enable` fails with a parameter error when no key is passed and none is already stored, and `fmx create` refuses a `--config` whose `[telemetry.newrelic]` enables monitoring without a `license_key`. There is no half-enabled state: the compose env vars and `newrelic.ini` are written only when `enabled` and `license_key` are both set, and the wrapper falls back to plain Gunicorn otherwise. `fmx telemetry status` reports such a bench as not reporting.
+    `fmx telemetry enable` fails with a parameter error when no key is passed and none is already stored, and `fmx create` refuses a `--config` whose `[telemetry.newrelic]` enables monitoring without a `license_key`.
+
+    There is no half-enabled state: the compose env vars and `newrelic.ini` are written only when `enabled` and `license_key` are both set, and the wrapper falls back to plain Gunicorn otherwise. `fmx telemetry status` reports such a bench as not reporting.
 
 **Set via:** `fmx telemetry enable BENCH newrelic --license-key KEY` / `fmx telemetry disable BENCH newrelic`, which recreate the frappe container to apply the change. At create time the table can be supplied through `fmx create --config`; there are no monitoring flags on `fmx create`.
 
-**See also:** [Monitoring (New Relic)](../concepts/environments.md#monitoring-new-relic)
+**See also:** [Monitoring with New Relic](../guides/telemetry.md)
 
 ---
 
@@ -1276,6 +1379,37 @@ fmx ssl add mybench/example.com
 
 ---
 
+### `DOCKER_HOST` {#env-docker-host}
+
+**Default:** unset (local daemon)  
+**Type:** URL (`unix://`, `tcp://`, `ssh://`)
+
+fmx shells out to the `docker` CLI for every container and compose operation, so it inherits whichever daemon `DOCKER_HOST` already points `docker` at. That has three concrete effects:
+
+- **Build and switch target the same daemon.** Pointed at a remote host, `fmx bake` builds and loads the image there directly, and a same-host `fmx switch` finds it with no registry involved; see [Image transport](../deploy/transports.md) for what happens when the image is not already on the target daemon.
+- **Forwarded into provisioning.** `fmx create` and `fmx bake` pass `DOCKER_HOST` into the containers that install apps, so a provisioning step that itself calls `docker` reaches the same daemon the outer command does.
+- **Agent forwarding refused.** `fmx shell --ssh-agent` refuses when `DOCKER_HOST` starts with `ssh://` or `tcp://`: a forwarded agent socket is a bind mount, and a bind mount resolves on the daemon's own host, never on yours.
+
+---
+
+### CI detection {#env-ci-detection}
+
+fmx treats any of these as a CI runner, one exception aside: an explicit falsey value (`CI=false`, `0`, or empty) does not count, since some tooling sets `CI=false` to say exactly that.
+
+| Variable |
+|---|
+| `CI` |
+| `CONTINUOUS_INTEGRATION` |
+| `GITHUB_ACTIONS` |
+| `GITLAB_CI` |
+| `BUILDKITE` |
+| `TEAMCITY_VERSION` |
+| `JENKINS_URL` |
+
+Detecting one flips fmx to `--non-interactive` and plain `--progress` automatically, without either flag typed: a step that needs an answer refuses instead of waiting on a terminal that is never going to write one. See [Driving fmx from a script → Running without a human](scripting.md#running-without-a-human) for what that refusal looks like.
+
+---
+
 ### Other recognized variables {#env-other}
 
 | Variable | Effect |
@@ -1283,9 +1417,15 @@ fmx ssl add mybench/example.com
 | `FM_THEME` | Output color theme override (`default`, `mono`, `high-contrast`); wins over `[output] theme` |
 | `FM_STYLE` | Output layout override (`rail`, `box`, `flat`, `ascii`); wins over `[output] style` |
 | `NO_COLOR` | Disables colored output entirely |
-| `GITHUB_TOKEN` | GitHub token for private app repos (`fmx create` / `fmx bake`) |
+| `GITHUB_TOKEN`, `GIT_TOKEN` | GitHub token for private app repos (`fmx create` / `fmx bake`); either name works, and whichever is set is forwarded into the containers that provision apps |
 | `NGROK_AUTHTOKEN` | ngrok auth token for `fmx ngrok` |
 | `FM_DOCKER_IMAGE_TAG` | Override the fmx stack image tag (testing only) |
+| `DOCKER_DEFAULT_PLATFORM` | Forwarded during `fmx bake`, same as `GIT_TOKEN` above; also set for the duration of a cross-arch bake to steer the provisioning containers, which take no `--platform` of their own, then restored to whatever it was before |
+| `UV_LINK_MODE` | Forwarded into the provisioning containers unchanged, same as `GIT_TOKEN` above |
+| `SSH_AUTH_SOCK` | Host ssh-agent socket; required for `fmx shell --ssh-agent` on Linux (macOS reaches the host agent through the container runtime instead, and never reads this variable) |
+| `DOCKER_CONFIG` | Registry config directory `docker login` wrote to (default `~/.docker`); read to check whether a push or pull target is already authenticated |
+| `TMPDIR` | Where `fmx bake` stages its multi-GB build context; unset, bake uses `~/frappe/cache/bake` instead of the system default, since `/tmp` is often a small RAM-backed tmpfs |
+| `UV_TOOL_DIR` | Where `fmx self upgrade` looks to recognize a `uv tool install`; only matters with a nonstandard uv tool directory |
 
 ---
 
@@ -1312,4 +1452,6 @@ Only the paths that hold configuration or credentials. The [Architecture referen
     └── workspace/frappe-bench/sites/        ← common_site_config.json and per-site site_config.json
 ```
 
-Inside `configs/nginx/conf/`, fmx owns three files and rewrites them on every `fmx start`: `custom/real-ip.conf` from the frontend network subnet, plus the basic-auth server and map confs it derives from [`[auth]`](#auth). Editing those is pointless. Other files you drop into `custom/` are left alone, `custom/upload-limit.conf` among them, which is why `upload_limit` changes go through `fmx update` rather than the file.
+Inside `configs/nginx/conf/`, fmx owns three files and rewrites them on every `fmx start`: `custom/real-ip.conf` from the frontend network subnet, plus the basic-auth server and map confs it derives from [`[auth]`](#auth). Editing those is pointless.
+
+Other files you drop into `custom/` are left alone, `custom/upload-limit.conf` among them, which is why `upload_limit` changes go through `fmx update` rather than the file.

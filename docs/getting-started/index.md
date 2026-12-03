@@ -20,14 +20,7 @@ Two steps from nothing to a running Frappe bench on your machine.
 
 ## What you need
 
-| Requirement | Detail |
-|---|---|
-| Docker | Engine 20.10+ with the Compose v2 plugin, daemon running |
-| Python | 3.13 or 3.14, to run the `fmx` tool itself |
-| Git | fmx checks every app repo and ref on the host before it builds |
-| Ports | 80 and 443 free for the shared nginx proxy |
-
-Details and the commands to check each one: [Before you install](installation.md#before-you-install).
+Docker, Python 3.13 or 3.14, Git, and ports 80 and 443 free. Full checklist and the commands to check each one: [Before you install](installation.md#before-you-install).
 
 ## After your first bench
 

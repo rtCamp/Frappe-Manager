@@ -34,7 +34,11 @@ A bench that is behind the CLI is refused, not silently used. Two gates enforce 
 - **The top-level callback**, before any subcommand runs. If the global services & configuration or the bench named on the command line are behind, it warns and asks: **Update now** (runs the migration inline, unattended, with `--on-failure=rollback`) or **Update later**. Choosing later exits with status 1, so the command never runs.
 - **The command's own check** (`check_bench_migration_required`), carried by every command that reads or mutates a live bench. It does not prompt: it prints `Run: fmx migrate <bench>` and exits 1. This catches the cases where the callback could not resolve the bench name out of `sys.argv`.
 
-Commands that skip the callback gate entirely: `list`, `compose`, `self update-images`, `migrate`, `services migrate`, `bake`, `switch`, `prune`, `services prune`, and `services ports`. The two prune commands are on that list deliberately: a full disk is exactly the situation where a migration cannot run, and pruning only reads the tree and deletes files the migrations do not manage. `services ports` is there for a different reason: it decides what creating the services will do, on a host that may have none yet, so gating it on a migration it cannot reach would be a dead end.
+Commands that skip the callback gate entirely: `list`, `compose`, `self update-images`, `migrate`, `services migrate`, `bake`, `switch`, `prune`, `services prune`, and `services ports`.
+
+The two prune commands are on that list deliberately: a full disk is exactly the situation where a migration cannot run, and pruning only reads the tree and deletes files the migrations do not manage.
+
+`services ports` is there for a different reason: it decides what creating the services will do, on a host that may have none yet, so gating it on a migration it cannot reach would be a dead end.
 
 The bench half of the callback gate is additionally skipped for `stop`, `delete`, and `maintenance`. Of those, only `stop` and `delete` carry no in-command check either, so those two are the ones you can always run against a bench you cannot migrate. `maintenance` still refuses, just without the offer to migrate inline.
 
@@ -66,7 +70,9 @@ last_migration_date = "2026-04-12T14:30:45.123456"
 
 ### Unknown versions refuse {#unknown-version}
 
-A missing `[schema]` or an unparseable `version` reads as *unknown* (`0.0.0`). Observation commands still work on such a bench, but **migrating it is refused**, naming the file: fmx will not guess what a system is migrated to, because guessing wrong means re-running every migration against a state that may already be current. If you know the real version (say, a bench restored from a partial backup), write it back by hand and re-run:
+A missing `[schema]` or an unparseable `version` reads as *unknown* (`0.0.0`). Observation commands still work on such a bench, but **migrating it is refused**, naming the file: fmx will not guess what a system is migrated to, because guessing wrong means re-running every migration against a state that may already be current.
+
+If you know the real version (say, a bench restored from a partial backup), write it back by hand and re-run:
 
 ```toml
 [schema]
@@ -92,7 +98,9 @@ Migration path: v0.18.0 → v0.19.0 → v1.0.0
 fmx services migrate
 ```
 
-Migrates the shared services and FM's own config. No bench version is touched, though a host-wide cutover (like the v1.0.0 rename) may rewrite bench files and briefly take every bench down, because the shared services are every bench's database and only route in. When already current it says so and exits 0.
+Migrates the shared services and FM's own config. No bench version is touched, though a host-wide cutover (like the v1.0.0 rename) may rewrite bench files and briefly take every bench down, because the shared services are every bench's database and only route in.
+
+Every running bench on the host is drained first (in-flight RQ jobs waited for, same as `fmx restart`) and gets fmx's own maintenance page while the run is in progress, same as a bench migration above; `--no-drain` and `--no-maintenance` opt out of each. When already current it says so and exits 0.
 
 `--dry-run` prints that same plan (or the "already at vX" line above when there is nothing to do) and exits 0 without migrating or prompting, including under `--non-interactive`, which the real run refuses without `--yes`.
 
@@ -120,19 +128,27 @@ Do you want to proceed?
   no - Abort and revert to previous fmx version
 ```
 
-Answering `no` prints the `uv tool install frappe-manager==<previous>` command to get back to the CLI you came from. `--yes` answers yes for you; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target. Every flag: [`fmx migrate`](../commands/migrate.md), [`fmx services migrate`](../commands/services.md#fmx-services-migrate).
+Answering `no` prints the `uv tool install frappe-manager==<previous>` command to get back to the CLI you came from.
+
+`--yes` answers yes for you; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target. Every flag: [`fmx migrate`](../commands/migrate.md), [`fmx services migrate`](../commands/services.md#fmx-services-migrate).
 
 !!! tip "Check for a pending migration without running one"
-    `fmx migrate BENCH --dry-run` (or `fmx migrate all --dry-run`) prints the same plan shown above and exits 0 without prompting or migrating anything, non-interactively included. When nothing is pending it prints nothing and still exits 0, so a script should treat empty output as "not migrated" rather than trust the exit code alone. `fmx services migrate --dry-run` is the same probe for the services tier, except it always prints one line either way (`already at vX`, or the plan).
+    `fmx migrate BENCH --dry-run` (or `fmx migrate all --dry-run`) prints the same plan shown above and exits 0 without prompting or migrating anything, non-interactively included.
 
-!!! info "Running benches are recreated"
-    The bench does not need to be stopped first. If it is running, FM warns that its containers will be restarted (recreated) during migration. Stop it with `fmx stop mybench` beforehand only if you want to pick the downtime window yourself.
+    When nothing is pending it prints nothing and still exits 0, so a script should treat empty output as "not migrated" rather than trust the exit code alone. `fmx services migrate --dry-run` is the same probe for the services tier, except it always prints one line either way (`already at vX`, or the plan).
+
+!!! info "Running benches are drained, paged, then recreated"
+    The bench does not need to be stopped first. A running target bench is drained first (in-flight RQ jobs waited for, same as `fmx restart`, aborting if they outlast `[workers].drain_timeout`) and gets fmx's own maintenance page for the run; the page drops once the bench answers again, or stays up with a notice if the run stops with the bench down.
+
+    `--no-drain` and `--no-maintenance` opt out of each. Stop it with `fmx stop mybench` beforehand only if you want to pick the downtime window yourself.
 
 ---
 
 ## Backups
 
-Every migration backs up what it is about to touch, per bench and per version, before that version's steps run. Backups are never deleted as a side effect: a successful run prints a hint when old sessions exceed the configured keep, and trimming is an explicit command (`fmx prune BENCH`, `fmx services prune`; retention in the [`[prune]` config table](configuration.md#fm-prune)). The layout on disk, restoring by hand, and the troubleshooting recipes live in [Backup and restore](../guides/backup-restore.md#before-a-migration); version-specific extra artifacts are listed in the [Migration history](migration-history.md#version-backups).
+Every migration backs up what it is about to touch, per bench and per version, before that version's steps run. Backups are never deleted as a side effect: a successful run prints a hint when old sessions exceed the configured keep, and trimming is an explicit command (`fmx prune BENCH`, `fmx services prune`; retention in the [`[prune]` config table](configuration.md#fm-prune)).
+
+The layout on disk, restoring by hand, and the troubleshooting recipes live in [Backup and restore](../guides/backup-restore.md#before-a-migration); version-specific extra artifacts are listed in the [Migration history](migration-history.md#version-backups).
 
 ### Skipping backups {#skip-backups}
 
@@ -144,7 +160,9 @@ fmx migrate all --skip-config-backup   # the reverse
 fmx migrate all --skip-backup          # skip both kinds
 ```
 
-`fmx services migrate` takes the same three flags. There, `--skip-db-backup` covers both the pre-upgrade datadir copy/archive and the whole-engine dump v1.0.0 takes before an engine upgrade, where one or the other is the only route back from a one-way move: reach for it only when taking either is genuinely impossible, and prefer it over `--skip-backup`, which also throws away the near-free config backups the rollback restores.
+`fmx services migrate` takes the same three flags. There, `--skip-db-backup` covers both the pre-upgrade datadir copy/archive and the whole-engine dump v1.0.0 takes before an engine upgrade, where one or the other is the only route back from a one-way move.
+
+Reach for it only when taking either is genuinely impossible, and prefer it over `--skip-backup`, which also throws away the near-free config backups the rollback restores.
 
 !!! danger "No backups means no rollback"
     Rollback restores files from the backup directory. Without it, a failed migration leaves the bench where it stopped. Use these only when you have external backups, when backup creation itself is what is failing (disk space, permissions), or on disposable benches.

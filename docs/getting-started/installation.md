@@ -52,7 +52,9 @@
     Not recommended for a system install. This uses whichever interpreter owns that `pip`, so it only gets you current fmx if that interpreter is 3.13 or 3.14.
 
 !!! warning "Keep the `--python` pin"
-    Installing on an older interpreter does not fail. Every installer here resolves the newest fmx release whose `requires-python` that interpreter satisfies, so a 3.12 environment silently gets you **fmx 0.18.0** instead of an error, and that build then crashes on import against current dependencies. Pin the interpreter and you get the current release or a clear resolution error.
+    Installing on an older interpreter does not fail. Every installer here resolves the newest fmx release whose `requires-python` that interpreter satisfies, so a 3.12 environment silently gets you **fmx 0.18.0** instead of an error, and that build then crashes on import against current dependencies.
+
+    Pin the interpreter and you get the current release or a clear resolution error.
 
 ## Install the development version
 
@@ -88,7 +90,7 @@
 
 ## The `fmx` and `fm` names
 
-From v0.20.0 the CLI installs under two names, `fmx` and `fm`, which run the same program; nothing extra to add, nothing to choose between at install time. These docs write `fmx` throughout, and that is the name to put in new scripts and cron jobs. `fm` still works, including in 1.0.0, but it prints a one-line deprecation warning on stderr every time you run it, and it will be withdrawn in a later release: macOS 27 ships Apple's own `/usr/bin/fm`, which clashes with it, so the name has to go. Nothing of yours breaks today, and moving your scripts to `fmx` now means that release changes nothing for you.
+From v0.20.0 the CLI installs under two names, `fmx` and `fm`, which run the same program. These docs write `fmx` throughout; `fm` still works, including in 1.0.0, but prints a one-line deprecation warning on stderr every run and will be withdrawn in a later release. See the [changelog](../changelog.md) for why. Switch scripts and cron jobs to `fmx` now and nothing breaks later.
 
 ## Verify
 
@@ -97,6 +99,14 @@ fmx --version
 ```
 
 If the command is not found, the tool's bin directory is not on your `PATH`. Run `uv tool update-shell` or `pipx ensurepath`, then open a new shell.
+
+## Shell completion
+
+```bash
+fmx --install-completion
+```
+
+Installs a completion script for your shell; open a new shell afterward for it to take effect. `fmx --show-completion` prints that script instead, if you would rather add it yourself. Once installed, completion covers every subcommand and flag, and completes bench names from the benches already on disk.
 
 ## Windows
 
@@ -112,7 +122,9 @@ Windows 11 resolves `*.localhost` on its own. Windows 10 may need an entry in `C
 
 ## What gets installed where
 
-Everything lives under `~/frappe/`. Set `FRAPPE_MANAGER_HOME` to move that workspace.
+Nothing exists until you run your first fmx command: that command creates `~/frappe/` and pulls several gigabytes of Docker images before it does anything else. Set `FRAPPE_MANAGER_HOME` to put the workspace somewhere other than `~/frappe/`.
+
+If the pull fails partway, fmx removes the half-made `~/frappe/` it just created rather than leave it looking like a finished install; fix the cause the error names and run the same command again.
 
 | Directory | What lives there |
 |---|---|
@@ -122,6 +134,8 @@ Everything lives under `~/frappe/`. Set `FRAPPE_MANAGER_HOME` to move that works
 | `~/frappe/backups/` | Pre-migration backups |
 | `~/frappe/archived/` | Benches a failed `fmx migrate` rolled back and set aside (its `archive` failure action) |
 | `~/frappe/fm_config.toml` | Global fmx config; see [Configuration](../reference/configuration.md) |
+
+To remove fmx and everything it created, including benches, shared services and its dev CA, see [`fmx self uninstall`](../faq.md#how-do-i-remove-fmx-completely-from-a-host).
 
 ## Upgrading fmx
 

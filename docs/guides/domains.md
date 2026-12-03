@@ -31,8 +31,13 @@ fmx domain list mybench
 
 - Aliases are registered with the proxy and land on the same site.
 - `fmx domain list mybench` prints every site's primary domain and its aliases, one per line.
-- fmx checks that no other bench on the machine already claims the domain. `--allow-domain-conflicts` skips that check; not recommended.
-- Certificates are per-domain, so an alias needs its own: see [HTTPS certificates](ssl.md).
+- A wildcard alias (`*.example.com`) is accepted. Pair it with a wildcard certificate: see [Wildcard certificates](ssl-dns.md#4-wildcard-certificates).
+- `fmx domain add` and `fmx domain remove` both refuse on a stopped bench; run `fmx start BENCH` first.
+- The two commands take opposite halves of an address on purpose. `fmx domain add BENCH/SITE DOMAIN...` takes the site the aliases are joining, because the domain does not exist yet to be named on its own; an alias belongs to one site, so `all` is refused. `fmx domain remove BENCH/DOMAIN` takes the domain itself and looks up which site serves it.
+- fmx checks that no other bench on the machine already claims the domain. `--allow-domain-conflicts` skips that check for one command; turning off [`[validation].enforce_domain_uniqueness`](../reference/configuration.md#validation-enforce-domain-uniqueness) in `fm_config.toml` skips it host-wide without needing the flag.
+- An accepted conflict is not cosmetic: both benches answer for the hostname, and the proxy alternates between them, so which site a visitor reaches is not predictable.
+- Certificates are per-domain, so an alias needs its own: see [HTTPS certificates](ssl.md). `fmx domain remove` refuses to drop an alias that still holds a Let's Encrypt or custom certificate (both cost real work to re-create) until you run `fmx ssl remove BENCH/DOMAIN` first; a dev certificate is removed along with the alias automatically.
+- Removing an alias also drops its proxy settings for upload limit, HSTS and redirect, so a hostname reused by a different bench later starts clean.
 - Aliases are stored as [`alias_domains`](../reference/configuration.md#alias-domains) in `bench_config.toml`.
 
 ## Making a domain resolve
@@ -54,4 +59,8 @@ fmx ngrok mybench                                        # later runs reuse it
 
 The token can also come from `NGROK_AUTHTOKEN` or fmx's config, and `fmx ngrok` asks whether to save a new one when neither `--save-token` nor `--no-save-token` is passed.
 
-The tunnel lives only while the command runs, and without a paid ngrok plan the URL changes on every run. Anything registered with a third party, a Google OAuth redirect URI, a webhook endpoint, has to be updated each time. Treat it as a development convenience, not a deployment mechanism: to serve a bench publicly, use a server with real DNS and the [Hosting guide](hosting.md) or the [Deployment guide](../deploy/index.md).
+The tunnel lives only while the command runs, and without a paid ngrok plan the URL changes on every run.
+
+Anything registered with a third party, a Google OAuth redirect URI, a webhook endpoint, has to be updated each time.
+
+Treat it as a development convenience, not a deployment mechanism: to serve a bench publicly, use a server with real DNS and the [Hosting guide](hosting.md) or the [Deployment guide](../deploy/index.md).

@@ -1,6 +1,16 @@
 # How fmx works
 
-A **bench** is one Frappe site with everything it needs, running as its own set of containers: the web process, an nginx in front of it, background workers, a scheduler, socketio, and a cache and a queue Redis.
+A **bench** is a set of containers, not a single website: the web process, an nginx in front of it, background workers, a scheduler, socketio, and a cache and a queue Redis. It holds one or more Frappe sites; see [Bench, site, domain](#bench-site-domain) below for how they fit together.
+
+## Bench, site, domain
+
+A bench holds one or more Frappe sites, each with its own database, its own domain, and optionally its own login, upload limit, and admin-tools routing. `fmx create mybench` makes a bench with one site, named after the bench itself (`mybench.localhost`). `fmx create mybench/shop.example.com` adds a second site to that same bench, sharing its containers and workers but keeping its own schema.
+
+A domain is a hostname a site answers to. A site's own name is its canonical domain; `fmx domain add` attaches extra hostnames, alias domains, that reach the same site. Auth, upload limit and admin-tools routing follow the bench by default, and the `BENCH/SITE` form of a command sets one just for that site.
+
+Most commands take a bare bench name and need to know which site that means: the primary site. fmx reads Frappe's own `default_site` first, falls back to a site named after the bench, and finally to the bench's only site if it has just one. A bench with several sites and none matching any of those has no primary, and such a command needs the site named explicitly.
+
+`all` is a reserved address, not a flag. As the site half of an address, `mybench/all` means every site the bench serves; `fmx apps add` and `fmx tools enable` take it that way. As a whole address on its own, `all` means every bench fmx manages, which is what `fmx migrate all` acts on.
 
 Two independent axes describe every bench.
 
@@ -43,7 +53,11 @@ One machine runs many benches. They share:
 
 `fmx services` manages all three. Everything else belongs to a single bench.
 
-A bench can skip the shared database at create time by pointing at an external server; after that, only the CA is editable, with `fmx update --db-ca`. Redis is more flexible: either side, cache or queue, can move to an external server at create time or later, and back again. `fmx update --redis-cache` and `--redis-queue` point a side out; `--no-redis-cache`, `--no-redis-queue`, or `--no-redis` bring it back to fmx's own container.
+Two Docker networks underlie all of this, shared across every bench rather than private to one: `fm-frontend-network`, the only route into any bench's nginx, and `fm-backend-network`, which reaches the database servers. See [Architecture: Docker networks](../reference/architecture.md#networks).
+
+A bench can skip the shared database at create time by pointing at an external server; after that, only the CA is editable, with `fmx update --db-ca`.
+
+Redis is more flexible: either side, cache or queue, can move to an external server at create time or later, and back again. See [External redis](../guides/external-database.md#external-redis) for the commands.
 
 ## How a bench actually runs
 
@@ -59,7 +73,13 @@ A bench can skip the shared database at create time by pointing at an external s
 
     ---
 
-    RQ queues, the worker containers, the scheduler, safe restarts and draining.
+    RQ queues, the worker containers, the scheduler, and what happens to queued jobs when a bench stops.
+
+-   :lucide-pause:{ .lg .middle } &nbsp; **[Draining and pausing jobs](draining-and-pausing-jobs.md)**
+
+    ---
+
+    How fmx stops job processing without losing a job: the drain budget, what aborts, and `fmx jobs pause`.
 
 -   :lucide-network:{ .lg .middle } &nbsp; **[Architecture](../reference/architecture.md)**
 

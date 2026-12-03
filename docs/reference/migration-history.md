@@ -23,7 +23,9 @@ Three versions have shipped a migration so far. On an upgrade that spans more th
 This is the slow step in any upgrade that crosses it: the per-bench half rebuilds the Python virtualenv with `uv`, reinstalls apps, and rebuilds assets.
 
 !!! warning "v0.19.0 left TLS configuration where nothing reads it"
-    v0.19.0 writes `ssl_certificates` and `dns_providers` at the **top level** of `bench_config.toml`, and no release has ever read them there: the loader only looks under `[ssl]`. A bench that stopped at v0.19.0 loads with zero certificates, and the next time fmx saves the file those orphaned keys are dropped outright, taking the TLS configuration with them. v1.0.0 relocates both into `[ssl].certificates` and `[ssl].dns_providers`, so migrate before you go hunting for a certificate `fmx ssl list` says is not there.
+    v0.19.0 writes `ssl_certificates` and `dns_providers` at the **top level** of `bench_config.toml`, and no release has ever read them there: the loader only looks under `[ssl]`. A bench that stopped at v0.19.0 loads with zero certificates, and the next time fmx saves the file those orphaned keys are dropped outright, taking the TLS configuration with them.
+
+    v1.0.0 relocates both into `[ssl].certificates` and `[ssl].dns_providers`. Migrate before you go hunting for a certificate `fmx ssl list` says is not there.
 
 ### v0.20.0
 
@@ -40,6 +42,7 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
     - compose service `global-db` becomes `mariadb`, `global-nginx-proxy` becomes `nginx-proxy` (containers `fm_mariadb`, `fm_nginx-proxy`)
     - the shared networks become `fm-frontend-network` / `fm-backend-network`, with their subnets carried over unchanged
     - on macOS, the data volume is copied to `fm-mariadb-data`; the old volume is kept in place as the rollback path and reported for manual removal
+- the `postgres` service is added to the services compose file, switched off, so an existing host gains it the first time a bench asks for `--db-type postgres` against fm's own server
 
 **Per bench**
 

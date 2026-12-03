@@ -24,39 +24,27 @@ The topology below is identical in both runtimes; only where the app code comes 
 ### Service architecture diagram
 
 ```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#fff3e0','primaryTextColor':'#333','primaryBorderColor':'#f57c00','lineColor':'#666','secondaryColor':'#e3f2fd','tertiaryColor':'#ffebee','fontSize':'16px'}}}%%
+%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 50}, "themeVariables": {"fontSize": "15px"}}}%%
 flowchart TB
-    Edge([🌍 Client, or a CDN in front])
-    Edge -->|Port 80/443| Proxy
-
-    subgraph global[" 🌐 GLOBAL SERVICES "]
-        Proxy[nginx-proxy<br/>jwilder/nginx-proxy<br/>publishes 80 + 443<br/>routes by VIRTUAL_HOST] -..-o DB[(mariadb<br/>MariaDB<br/>one database per bench)]
+    Edge([client, or a CDN in front]) -->|80/443| Proxy
+    subgraph global["shared services"]
+        direction TB
+        Proxy["nginx-proxy<br/>routes by VIRTUAL_HOST"]
+        DB[("mariadb<br/>one database per bench")]
     end
-
-    Proxy -->|frontend network<br/>sets X-Real-IP| BN
-
-    subgraph bench[" 📦 BENCH SERVICES (per bench) "]
-        BN[nginx<br/>expose 80, never published<br/>static files + real-ip]
-        BN -->|dynamic requests| BF
-        BN -->|/socket.io| BS[socketio<br/>real-time events]
-        BF[frappe<br/>━━━━━━━━━━━━━━━━<br/>dev: bench serve + bench watch<br/>prod: gunicorn, gthread workers]
-        BF -->|cache| RC[redis-cache]
-        BF -->|enqueue jobs| RQ[redis-queue]
+    Proxy -->|"frontend network<br/>sets X-Real-IP"| BN
+    subgraph bench["one bench"]
+        direction TB
+        BN["nginx<br/>static files, real-ip"] -->|dynamic requests| BF["frappe<br/>dev: bench serve + watch<br/>prod: gunicorn"]
+        BN -->|/socket.io| BS[socketio]
+        BF -->|cache| RC[(redis-cache)]
+        BF -->|enqueue| RQ[(redis-queue)]
         SCH[schedule] -->|enqueue due jobs| RQ
-        RQ -->|pull| W1[short-worker<br/>short, default]
-        RQ -->|pull| W2[long-worker<br/>long, default, short]
+        RQ --> W1[short-worker]
+        RQ --> W2[long-worker]
     end
-
     BF -.->|SQL| DB
     SCH -.->|SQL| DB
-
-    classDef globalStyle fill:#e3f2fd,stroke:#1976d2,stroke-width:2px,color:#000
-    classDef benchStyle fill:#fff3e0,stroke:#f57c00,stroke-width:2px,color:#000
-    classDef dbStyle fill:#ffebee,stroke:#c62828,stroke-width:2px,color:#000
-
-    class global globalStyle
-    class bench benchStyle
-    class DB dbStyle
 ```
 
 Only the `frappe` container differs between environments:
@@ -82,16 +70,22 @@ client (or CDN edge)
 3. **The web process** is gunicorn in prod and `bench serve` in dev, both on port 80 inside the container.
 
 !!! warning "The `/assets` fallthrough is a dev-only safety net"
-    `/assets` is `try_files $uri @webserver`, so a bundle nginx cannot find is retried against the web process. That recovers the file only in `dev`: frappe wraps its app in `application_with_statics()` inside `serve()`, whereas prod runs `gunicorn frappe.app:application`, the bare module-level app with no static middleware. In prod the miss is a hard 404, and where nginx was looking depends on the runtime:
+    `/assets` is `try_files $uri @webserver`, so a bundle nginx cannot find is retried against the web process. That recovers the file only in `dev`: frappe wraps its app in `application_with_statics()` inside `serve()`, whereas prod runs `gunicorn frappe.app:application`, the bare module-level app with no static middleware.
+
+    In prod the miss is a hard 404, and where nginx was looking depends on the runtime:
 
     - **`mount`:** the stock `-nginx` image plus the single `./workspace:/workspace` bind, so nginx reads `/workspace/frappe-bench/sites/assets` live off the host. A missing bundle means the bench has not built it; rebuild it in the bench.
-    - **`image`:** the baked `<repo>-nginx:<tag>` image (`Docker/nginx/Dockerfile`, the `app-assets` stage) carries its own copy of the built bundles at that same path; the image-mode bind only covers the whole `sites/` directory, whose own `sites/assets` is a symlink to `/workspace/frappe-bench/assets` (where the app image keeps the real files), so nothing on the host masks what was baked. A missing bundle needs a rebake.
+    - **`image`:** the baked `<repo>-nginx:<tag>` image (`Docker/nginx/Dockerfile`, the `app-assets` stage) carries its own copy of the built bundles at that same path; the image-mode bind only covers the whole `sites/` directory, whose own `sites/assets` is a symlink to `/workspace/frappe-bench/assets` (where the app image keeps the real files), so nothing on the host masks what was baked.
+
+      A missing bundle needs a rebake.
 
 ### The frontend network is the only way in {#frontend-network}
 
 Bench nginx declares `expose: 80`, never `ports:`. Nothing about a bench is reachable from the host or the LAN; the only route in is the shared `fm-frontend-network` that the global proxy also sits on.
 
-Both shared networks get a `/16` in `10.0.0.0/8`, chosen the same way: fmx reuses the subnet of a same-named network that is already running (from a previous install, say), and otherwise picks the first free `10.x.0.0/16`, preferring `10.1.0.0/16` for the frontend and a different free range for the backend once the frontend's is taken. Each choice is made once and persisted in `fm_config.toml`: the frontend as [`network.subnet_cidr`](configuration.md#network) and the proxy's static address as `network.proxy_ip`, the backend as `network.backend_subnet_cidr`. Both are written into the services compose file.
+Both shared networks get a `/16` in `10.0.0.0/8`, chosen the same way: fmx reuses the subnet of a same-named network that is already running (from a previous install, say), and otherwise picks the first free `10.x.0.0/16`, preferring `10.1.0.0/16` for the frontend and a different free range for the backend once the frontend's is taken.
+
+Each choice is made once and persisted in `fm_config.toml`: the frontend as [`network.subnet_cidr`](configuration.md#network) and the proxy's static address as `network.proxy_ip`, the backend as `network.backend_subnet_cidr`. Both are written into the services compose file.
 
 !!! note "Containers resolve their own domain to the proxy"
     `frappe`, `socketio` and `schedule` get `extra_hosts` entries mapping the bench's domains to the proxy's frontend-network IP. An outbound HTTP call from inside the bench to its own site therefore travels the full chain rather than short-circuiting, so it sees the same nginx rules and the same TLS as an external visitor.
@@ -102,10 +96,16 @@ Because every request reaches bench nginx from the proxy's own frontend-network 
 
 fmx fixes this in two halves:
 
-- **Bench nginx** gets an fmx-generated `configs/nginx/conf/custom/real-ip.conf` containing `set_real_ip_from <frontend subnet>;` and `real_ip_header X-Real-IP;`. The frontend network being the only route in is what makes trusting that whole subnet safe. The file is regenerated whenever the compose file is regenerated and on every `fmx start`, so a bench never boots without it once the subnet is known.
+- **Bench nginx** gets an fmx-generated `configs/nginx/conf/custom/real-ip.conf` containing `set_real_ip_from <frontend subnet>;` and `real_ip_header X-Real-IP;`. The frontend network being the only route in is what makes trusting that whole subnet safe.
+
+  The file is regenerated whenever the compose file is regenerated and on every `fmx start`, so a bench never boots without it once the subnet is known.
 - **The global proxy** needs the same treatment only when something else sits in front of it. `fmx services trusted-proxies set --cdn cloudflare` (or `--trust <CIDR>`, repeatable) writes the trusted ranges and the header to read into the proxy's `conf.d`. Without it, a CDN's edge address is what the proxy calls the client, and that is what it forwards on.
 
-The same trusted set now decides two more things, not only the logged address: the scheme fmx's HTTP-to-HTTPS redirect believes a visitor arrived on, and whether gunicorn trusts a forwarded scheme at all (`TRUST_DOWNSTREAM_PROXY`). A `geo`/`map` pair in the proxy's `conf.d` resolves `$fm_client_scheme` per request from the connecting peer, using the forwarded value for a peer in the trusted set and the scheme of the connection fmx actually received for everyone else, so a forged header from an untrusted address changes nothing. See [Web serving: HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for the full chain and its one residual gap.
+The same trusted set now decides two more things, not only the logged address: the scheme fmx's HTTP-to-HTTPS redirect believes a visitor arrived on, and whether gunicorn trusts a forwarded scheme at all (`TRUST_DOWNSTREAM_PROXY`).
+
+A `geo`/`map` pair in the proxy's `conf.d` resolves `$fm_client_scheme` per request from the connecting peer, using the forwarded value for a peer in the trusted set and the scheme of the connection fmx actually received for everyone else, so a forged header from an untrusted address changes nothing.
+
+See [Web serving: HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for the full chain and its one residual gap.
 
 ```bash
 # Trust Cloudflare's published ranges, reading the client from CF-Connecting-IP
@@ -119,7 +119,9 @@ fmx services trusted-proxies status
 ```
 
 !!! warning "Trust only what you actually sit behind"
-    Whatever the proxy trusts fully controls the client IP that fmx, your logs and frappe go on to see, and now the scheme its redirect and gunicorn believe too. Each `set` replaces the whole trusted set, so pass every range you sit behind in one call; `fmx services trusted-proxies clear` returns to trusting nothing, which behind a front that still forwards plain HTTP means an immediate redirect loop.
+    Whatever the proxy trusts fully controls the client IP that fmx, your logs and frappe go on to see, and now the scheme its redirect and gunicorn believe too.
+
+    Each `set` replaces the whole trusted set, so pass every range you sit behind in one call; `fmx services trusted-proxies clear` returns to trusting nothing, which behind a front that still forwards plain HTTP means an immediate redirect loop.
 
 ### Why a TLS-terminating CDN does not loop {#https-method}
 
@@ -155,65 +157,72 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 │
 ├── 📁 archived/                         # (4)
 │
-├── 📁 services/                         # (5)
+├── 📁 locks/                            # (5)
+│
+├── 📁 cache/                            # (6)
+│   └── bake/
+│
+├── 📁 services/                         # (7)
 │   ├── docker-compose.yml
-│   ├── secrets/                         # (6)
+│   ├── secrets/                         # (8)
 │   ├── mariadb/
 │   │   ├── conf/
-│   │   └── data/                        # (7)
+│   │   └── data/                        # (9)
+│   ├── postgres/
+│   │   └── data/                        # (10)
 │   └── nginx-proxy/
 │       ├── ssl/
 │       │   ├── acmesh/
-│       │   │   ├── .acme.sh/            # (8)
+│       │   │   ├── .acme.sh/            # (11)
 │       │   │   └── example.com/
 │       │   │       ├── fullchain.pem
 │       │   │       └── key.pem
 │       │   └── custom/
 │       │       └── byo.example.com/     # key.pem, fullchain.pem, ca.pem
-│       ├── certs/                       # (9)
+│       ├── certs/                       # (12)
 │       │   ├── example.com.crt → /usr/share/nginx/ssl/acmesh/example.com/fullchain.pem
 │       │   └── example.com.key → /usr/share/nginx/ssl/acmesh/example.com/key.pem
-│       ├── vhostd/                      # (10)
+│       ├── vhostd/                      # (13)
 │       │   └── example.com
-│       └── confd/                       # (11)
+│       └── confd/                       # (14)
 │
-└── 📁 sites/                            # (12)
+└── 📁 sites/                            # (15)
     ├── mybench.localhost/
-    │   ├── 📄 bench_config.toml         # (13)
-    │   ├── docker-compose.yml           # (14)
+    │   ├── 📄 bench_config.toml         # (16)
+    │   ├── docker-compose.yml           # (17)
     │   ├── docker-compose.workers.yml
     │   ├── docker-compose.admin-tools.yml
     │   ├── backups/
-    │   │   └── migrations/              # (15)
-    │   ├── configs/                     # (16)
+    │   │   └── migrations/              # (18)
+    │   ├── configs/                     # (19)
     │   │   ├── adminer/
     │   │   └── nginx/
     │   │       ├── conf/
-    │   │       │   ├── conf.d/default.conf     # (17)
-    │   │       │   ├── custom/real-ip.conf     # (18)
-    │   │       │   └── http_auth/              # (19)
-    │   │       └── logs/                # (20)
+    │   │       │   ├── conf.d/default.conf     # (20)
+    │   │       │   ├── custom/real-ip.conf     # (21)
+    │   │       │   └── http_auth/              # (22)
+    │   │       └── logs/                # (23)
     │   └── workspace/
-    │       └── frappe-bench/            # (21)
-    │           ├── apps/                # (22)
+    │       └── frappe-bench/            # (24)
+    │           ├── apps/                # (25)
     │           │   ├── frappe/
     │           │   ├── erpnext/
     │           │   └── custom_app/
-    │           ├── sites/               # (23)
+    │           ├── sites/               # (26)
     │           │   ├── apps.txt
     │           │   ├── assets → /workspace/frappe-bench/assets
     │           │   ├── common_site_config.json
     │           │   ├── currentsite.txt
     │           │   └── mybench.localhost/
     │           │       └── site_config.json
-    │           ├── logs/                # (24)
+    │           ├── logs/                # (27)
     │           │   ├── web.log
     │           │   ├── web.error.log
     │           │   ├── web.dev.log
     │           │   ├── worker.log
     │           │   └── schedule.log
-    │           ├── config/              # (25)
-    │           └── env/                 # (26)
+    │           ├── config/              # (28)
+    │           └── env/                 # (29)
     │
     └── prod.example.com/
         └── ... (same structure)
@@ -225,28 +234,34 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 2. **CLI operation log**: everything every `fmx` command did. Rotates at 10 MiB, keeping `fm.log.1.gz` to `fm.log.3.gz`.
 3. **Migration backups**: one directory per migration session, named `%d-%b-%y--%H-%M-%S`, with a per-bench subdirectory inside.
 4. **Archived benches**: benches moved aside by `fmx migrate --on-failure=archive`.
-5. **Global services**: the `mariadb` and `nginx-proxy` stack.
-6. **Database secrets**: `db_password.txt` and `db_root_password.txt`, mounted into `mariadb` as Docker secrets.
-7. **MariaDB data**: Linux only. macOS uses the named volume `fm-mariadb-data` to avoid bind-mount slowness.
-8. **acme.sh installation**: the certificate automation tool and its state.
-9. **Certificate symlinks**: what `nginx-proxy` actually reads. Each link's target is a container path (the proxy mounts `ssl/` at `/usr/share/nginx/ssl`), pointing at the real files in `ssl/acmesh/<domain>/`, `ssl/dev/<domain>/` or `ssl/custom/<domain>/`.
-10. **Per-domain vhost snippets**: the HTTP-to-HTTPS redirects written by `fmx ssl add`.
-11. **Global nginx `conf.d`**: fmx's own snippets (the `fmx services trusted-proxies` config, `fm_headers.conf`, and `fm-forwarded-trust.conf`, always present, defining `$fm_client_scheme` and `$fm_https_suffix`, regenerated by fmx) plus custom server blocks for non-fmx Docker projects.
-12. **All benches**: one subdirectory per bench.
-13. **Bench configuration**: environment, runtime, SSL, upload limit, restart policy, auth, worker care.
-14. **Compose files**: the layered core, workers and admin-tools stacks.
-15. **Bench migration backups**: `bench_config.toml`, compose files and a gzipped DB dump per migration session.
-16. **fmx-managed container config**: bind-mounted into the bench's nginx and adminer containers.
-17. **Bench nginx server block**: rendered from the site map; do not hand-edit, `fmx` regenerates it.
-18. **Real client IP restoration**: generated by fmx, refreshed on every `fmx start`.
-19. **Basic auth**: the htpasswd file backing `fmx auth`.
-20. **Bench nginx logs**: the structured JSON access log and the error log.
-21. **Frappe workspace**: the standard bench directory layout.
-22. **Installed apps**: frappe, erpnext and your own. Live-mounted in `mount` runtime, baked into the image in `image` runtime.
-23. **Site files and assets**: frappe site configuration and data; `assets` is a real built directory in `mount` runtime, a symlink to the image's own `/workspace/frappe-bench/assets` in `image` runtime.
-24. **Application logs**: web, worker and scheduler output. See [Logs and debugging](logs.md).
-25. **Process config**: the split `*.fm.supervisor.conf` files fmx generates, plus the `fm-web-server.sh` gunicorn wrapper.
-26. **Python virtualenv**: this bench's packages.
+5. **Host and bench locks**: the flock files behind [Process locks](locks.md), `migration.lock` and one `bench-<name>.lock` per bench.
+6. **Bake's build context**: where `fmx bake` stages the multi-GB provisioned tree, unless [`TMPDIR`](configuration.md#env-other) is set, since `/tmp` is often a small RAM-backed tmpfs.
+7. **Global services**: the `mariadb`, `postgres` and `nginx-proxy` stack.
+8. **Database secrets**: `db_password.txt` and `db_root_password.txt` for MariaDB, `postgres_root_password.txt` for Postgres, mounted into their containers as Docker secrets.
+9. **MariaDB data**: Linux only. macOS uses the named volume `fm-mariadb-data` to avoid bind-mount slowness.
+10. **Postgres data**: bind-mounted on every platform; see [`postgres`](#postgres) below.
+11. **acme.sh installation**: the certificate automation tool and its state.
+12. **Certificate symlinks**: what `nginx-proxy` actually reads. Each link's target is a container path (the proxy mounts `ssl/` at `/usr/share/nginx/ssl`), pointing at the real files in `ssl/acmesh/<domain>/`, `ssl/dev/<domain>/` or `ssl/custom/<domain>/`.
+13. **Per-domain vhost snippets**: the HTTP-to-HTTPS redirects written by `fmx ssl add`.
+14. **Global nginx `conf.d`**: fmx's own snippets (the `fmx services trusted-proxies` config, `fm_headers.conf`, and `fm-forwarded-trust.conf`, always present, defining `$fm_client_scheme` and `$fm_https_suffix`, regenerated by fmx) plus custom server blocks for non-fmx Docker projects.
+15. **All benches**: one subdirectory per bench.
+16. **Bench configuration**: environment, runtime, SSL, upload limit, restart policy, auth, worker care.
+17. **Compose files**: the layered core, workers and admin-tools stacks.
+18. **Bench migration backups**: `bench_config.toml`, compose files and a gzipped DB dump per migration session.
+19. **fmx-managed container config**: bind-mounted into the bench's nginx and adminer containers.
+20. **Bench nginx server block**: rendered from the site map; do not hand-edit, `fmx` regenerates it.
+21. **Real client IP restoration**: generated by fmx, refreshed on every `fmx start`.
+22. **Basic auth**: the htpasswd file backing `fmx auth`.
+23. **Bench nginx logs**: the structured JSON access log and the error log.
+24. **Frappe workspace**: the standard bench directory layout.
+25. **Installed apps**: frappe, erpnext and your own. Live-mounted in `mount` runtime, baked into the image in `image` runtime.
+26. **Site files and assets**: frappe site configuration and data; `assets` is a real built directory in `mount` runtime, a symlink to the image's own `/workspace/frappe-bench/assets` in `image` runtime.
+27. **Application logs**: web, worker and scheduler output. See [Logs and debugging](logs.md).
+28. **Process config**: the split `*.fm.supervisor.conf` files fmx generates, plus the `fm-web-server.sh` gunicorn wrapper.
+29. **Python virtualenv**: this bench's packages.
+
+!!! info "One cache file lives outside this tree"
+    `~/.cache/fm/recent_sites.json` tracks recently used benches for shell completion and prompts. It ignores `FRAPPE_MANAGER_HOME`: it is always under the real home directory, never under a relocated fmx root.
 
 !!! warning "Do not edit workspace files directly"
     Files under `workspace/frappe-bench/` belong to frappe and bench. Use `fmx shell` and `bench` commands instead.
@@ -257,7 +272,9 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 
 Shared by every bench on the host. `nginx-proxy` starts once, at install, and stays up. `mariadb` and `postgres` only start once some bench on the host actually uses that engine, and fmx removes the container again if nothing does, so a host with no Postgres site never runs one.
 
-`mariadb`, `postgres` and `nginx-proxy` are all pinned by digest, not just a tag: the exact bytes a host runs are decided by the fmx release it installed, not by whatever a floating tag happens to resolve to on the day something pulls it. A `docker pull` here is a no-op until an fmx upgrade re-renders the compose file onto a new pin; `fmx self update-images --check` reports when a pin has moved in the registry, without pulling it.
+`mariadb`, `postgres` and `nginx-proxy` are all pinned by digest, not just a tag: the exact bytes a host runs are decided by the fmx release it installed, not by whatever a floating tag happens to resolve to on the day something pulls it.
+
+A `docker pull` here is a no-op until an fmx upgrade re-renders the compose file onto a new pin; `fmx self update-images --check` reports when a pin has moved in the registry, without pulling it.
 
 ### `mariadb` {#mariadb}
 
@@ -306,7 +323,9 @@ Container names are prefixed `fm__<benchname>__`, with dots in the bench name re
 
 **Core stack** (`docker-compose.yml`): `frappe`, `nginx`, `socketio`, `schedule`, `redis-cache`, `redis-queue`. The frappe and nginx images are fmx's own; Redis is `redis:8-alpine`, pinned by digest the same way as the global services above.
 
-**Workers** (`docker-compose.workers.yml`): one container per RQ queue, generated from the supervisor configs in the bench's `config/` directory rather than hard-coded. `short-worker` consumes `short,default` and `long-worker` consumes `long,default,short`, so a `default` job is picked up by whichever is free. Extra queues come from the `workers` key of `common_site_config.json`, each getting its own container. Each container runs `background_workers` RQ processes (default 1, also from `common_site_config.json`); see [Background jobs and workers](../concepts/background-jobs.md).
+**Workers** (`docker-compose.workers.yml`): one container per RQ queue, generated from the supervisor configs in the bench's `config/` directory rather than hard-coded. `short-worker` consumes `short,default` and `long-worker` consumes `long,default,short`, so a `default` job is picked up by whichever is free.
+
+Extra queues come from the `workers` key of `common_site_config.json`, each getting its own container. Each container runs `background_workers` RQ processes (default 1, also from `common_site_config.json`); see [Background jobs and workers](../concepts/background-jobs.md).
 
 **Admin tools** (`docker-compose.admin-tools.yml`, only when [`admin_tools`](configuration.md#admin-tools) is true, off by default on every environment): mailpit at `/mailpit/` catching all outgoing mail, adminer at `/adminer/` for the database. Toggle with `fmx tools enable|disable <bench>`; see the [Admin Tools guide](../guides/admin-tools.md).
 
@@ -326,22 +345,28 @@ fmx compose mybench ps
 | Network | Scope | Carries |
 |---------|-------|---------|
 | `fm-frontend-network` | shared, external to the bench compose | `nginx`, `frappe`, `socketio`, `schedule` and the workers of **every** bench, plus `nginx-proxy`. The only route into a bench. |
-| `fm-backend-network` | shared, external to the bench compose | `frappe`, `schedule`, the workers and `adminer` of every bench, plus `mariadb`. |
+| `fm-backend-network` | shared, external to the bench compose | `frappe`, `schedule`, the workers and `adminer` of every bench, plus `mariadb` and `postgres`. |
 | `fm__<bench>__site-network` | one per bench | Every container of that bench, including Redis and mailpit, which are on nothing else. |
 
 !!! warning "The shared networks are shared, not isolated"
-    Both global networks span every bench on the host, so containers from different benches can reach each other on them. Only the per-bench `site-network` is private, which is why bench nginx upstreams resolve the network-scoped aliases `frappe-site` and `socketio-site`: the bare name `frappe` also resolves on the shared frontend network, where Docker DNS would round-robin across every bench's frappe container.
+    Both global networks span every bench on the host, so containers from different benches can reach each other on them. Only the per-bench `site-network` is private, which is why bench nginx upstreams resolve the network-scoped aliases `frappe-site` and `socketio-site`.
+
+    The bare name `frappe` also resolves on the shared frontend network, where Docker DNS would round-robin across every bench's frappe container.
 
 ---
 
 ## Docker volumes {#volumes}
 
 - `fm-mariadb-data`: MariaDB data on macOS. Linux bind-mounts `services/mariadb/data/` instead.
-- `fm__<bench>__fm-sockets`: the supervisorctl unix socket, shared by every process container in the bench. This is what lets [`fmx`](../guides/fmx.md) drive supervisor from any of them.
+- `fm__<bench>__fm-sockets`: the supervisorctl unix socket, shared by every process container in the bench. This is what lets [`fmx`](bench-container.md) drive supervisor from any of them.
 - `fm__<bench>__redis-cache-data`, `fm__<bench>__redis-queue-data`: Redis persistence.
 - `fm__<bench>__mailpit-data`: the mailpit message database.
 
-How the workspace reaches the containers is the other thing the runtime decides. A `mount` bench binds the whole directory as `./workspace:/workspace` into `frappe`, `nginx`, `socketio`, `schedule` and every worker: one filesystem, so a code change is visible to all of them at once, and in `dev` `bench watch` rebuilds assets without a restart. An `image` bench carries the code and built assets in its image instead, binding in only the whole `sites/` directory, `logs` and `config`, so nothing on the host can mask what was baked; `sites/assets` there is a symlink into the image's own asset directory, kept so the bench looks the same with or without the bind. Either way it is a bind mount, not a Docker volume.
+How the workspace reaches the containers is the other thing the runtime decides. A `mount` bench binds the whole directory as `./workspace:/workspace` into `frappe`, `nginx`, `socketio`, `schedule` and every worker: one filesystem, so a code change is visible to all of them at once, and in `dev` `bench watch` rebuilds assets without a restart.
+
+An `image` bench carries the code and built assets in its image instead, binding in only the whole `sites/` directory, `logs` and `config`, so nothing on the host can mask what was baked; `sites/assets` there is a symlink into the image's own asset directory, kept so the bench looks the same with or without the bind.
+
+Either way it is a bind mount, not a Docker volume.
 
 ---
 
@@ -362,7 +387,11 @@ fmx compose mybench logs -f frappe
 
 fmx's stack images are tagged with the fmx version that pulled them: `ghcr.io/rtcamp/frappe-manager-<service>:v<fmx-version>`, for example `ghcr.io/rtcamp/frappe-manager-frappe:v0.19.0` and `ghcr.io/rtcamp/frappe-manager-nginx:v0.19.0`. A `.dev` version yields a `.dev` tag.
 
-An `image`-runtime bench replaces both fmx stack images with its own bake. `fmx bake` builds a pair: the app image, used for `frappe`, socketio, schedule and the workers, and a companion `<repo>-nginx:<tag>` from the `app-assets` stage, carrying the built frontend bundles for `nginx`. The app tag is always named on the command line (`--app-image`); the companion defaults to the same tag with `-nginx` on the repository, or `--nginx-image` names it explicitly. Either way the pairing is recorded, not derived again later: bake stamps an `fm.nginx.image` label on the app image naming its companion, and the two are deployed and pruned together. The repository comes from [`image`](configuration.md#images) in `bench_config.toml` and the tag from [`[deployments]`](configuration.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
+An `image`-runtime bench replaces both fmx stack images with its own bake. `fmx bake` builds a pair: the app image, used for `frappe`, socketio, schedule and the workers, and a companion `<repo>-nginx:<tag>` from the `app-assets` stage, carrying the built frontend bundles for `nginx`.
+
+The app tag is always named on the command line (`--app-image`); the companion defaults to the same tag with `-nginx` on the repository, or `--nginx-image` names it explicitly. Either way the pairing is recorded, not derived again later: bake stamps an `fm.nginx.image` label on the app image naming its companion, and the two are deployed and pruned together.
+
+The repository comes from [`image`](configuration.md#images) in `bench_config.toml` and the tag from [`[deployments]`](configuration.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
 
 `fmx self update-images` pulls the current set.
 
@@ -411,7 +440,9 @@ supervisord
         --graceful-timeout 30 frappe.app:application --preload
 ```
 
-`<N>` defaults to `min(cpu_count, RAM_MB / 256)` and `<T>` to `max(2, min(cpu_count, 4))`; both, plus `max_requests`, are overridable in `common_site_config.json`. See [Web serving and concurrency](../concepts/web-serving.md#gunicorn-workers-and-threads). When New Relic is enabled the wrapper runs gunicorn under `newrelic-admin` with a `post_fork` hook, because `--preload` forks after the agent loads.
+`<N>` defaults to `min(cpu_count, RAM_MB / 256)` and `<T>` to `max(2, min(cpu_count, 4))`; both, plus `max_requests`, are overridable in `common_site_config.json`. See [Web serving and concurrency](../concepts/web-serving.md#gunicorn-workers-and-threads).
+
+When New Relic is enabled the wrapper runs gunicorn under `newrelic-admin` with a `post_fork` hook, because `--preload` forks after the agent loads.
 
 **Worker containers:** `bench worker --queue <queues>`, at `numprocs = background_workers`.
 

@@ -30,12 +30,16 @@ fmx create prodbench --runtime image --app-image repo:tag   # or create a bench 
 
 In that second form, `--app-image` names the release the bench is *born* on, not a permanent pin: fmx persists only the repository half, in the bench's top-level `image` key, while the full reference lives in `[deployments].current.app_image`, rewritten by `fmx switch` on every deploy.
 
-A bake produces two images: the app image holds the code, the venv and the built assets at its own bench root, and the paired `<repo>-nginx` image holds those assets again for the bench's nginx to serve. The bench itself keeps only mutable data host-side: the whole site directory (`apps.txt`, refreshed from the target image on every switch rather than independently kept; `common_site_config.json`, every site, and an `assets` symlink into the image's own asset directory), logs and config. The database is never in an image; it stays on whichever server the bench uses, `mariadb` or an external one.
+A bake produces two images: the app image holds the code, the venv and the built assets at its own bench root, and the paired `<repo>-nginx` image holds those assets again for the bench's nginx to serve.
+
+The rule is simple: state on the host survives a deploy, state in the image or container layer does not. In practice the bench keeps only mutable data host-side: the whole site directory (`apps.txt`, refreshed from the target image on every switch rather than independently kept; `common_site_config.json`, every site, and an `assets` symlink into the image's own asset directory), logs and config.
+
+The database is never in an image; it stays on whichever server the bench uses, `mariadb` or an external one.
 
 There is nothing to edit on an image bench, and that is the point:
 
 - deploys are atomic and repeatable, and rollback is one command away; see [Deployment](../deploy/index.md) and [Rolling back](../deploy/rollback.md)
-- `fmx update` accepts settings only: environment, upload limit, restart policy, redis endpoints (`--redis-cache`/`--redis-queue`, and `--no-redis-cache`/`--no-redis-queue` to move a side back), external-database CA. APM is `fmx telemetry enable` now, not an update flag. `--python`, `--node` and `--developer-mode enable` are refused, since those are baked in
+- `fmx update` accepts settings only, not code or toolchain: environment, upload limit, restart policy, redis endpoints, external-database CA. `--python`, `--node` and `--developer-mode enable` are refused, since those are baked in; see the [`fmx update` reference](../commands/update.md) for the full list
 - alias domains (`fmx domain add`/`fmx domain remove`), admin tools (`fmx tools enable`/`fmx tools disable`) and app code (`fmx apps add`) are separate commands now; the last of those still needs an editable workspace, so it is refused on an image bench the same way
 
 The full pipeline, baking, minimal-downtime rolling swaps, rollbacks with DB restore, release pruning, is covered in the [Deployment guide](../deploy/index.md).
@@ -51,17 +55,11 @@ The backing key ([`runtime`](../reference/configuration.md#runtime)) is document
 
 ## Three image flags, three jobs
 
-`--app-image`, `--apps-from` and `--base-image` all name image references, which is exactly why they get mixed up. Each belongs to a different command and does a different job:
+`--app-image`, `--apps-from` and `--base-image` all name image references, which is exactly why they get mixed up.
 
-| Flag | Command | Does |
-|---|---|---|
-| `--app-image` | `fmx create` | Names the image the bench's containers actually run. Mount runtime: the base frappe image sitting under your editable workspace, static once set. Image runtime: the app image itself, the release the bench starts on; `fmx switch` moves it to later images from there. |
-| `--apps-from` | `fmx create`, mount runtime only | Fills a fresh workspace once, at create, from the apps already built inside a baked image. `--apps`, `--python` and `--node` then override whatever that image carried. Not an image the bench runs afterwards; kept only as provenance in [`apps_from`](../reference/configuration.md#images). |
-| `--base-image` | `fmx bake` | Names the image the runtime Dockerfile builds FROM. Defaults to `[build].base_image`, else fmx's published frappe image for this fmx version. |
+`--app-image` on `fmx create` is the image a bench's containers actually run, and `fmx switch` moves it forward on later deploys. `--apps-from` on `fmx create` only fills a fresh workspace once, from a baked image's apps, and is never read again. `--base-image` on `fmx bake` is what the runtime Dockerfile builds FROM.
 
-`fmx bake` has its own `--app-image`/`--nginx-image` pair too, but there the names mean the opposite thing: the image and its nginx companion that the bake *produces*, not something it starts from. The `--base-image` it builds from is a separate flag again.
-
-`--app-image` and `--apps-from` are not alternatives on `fmx create`, and one bench can carry both: `fmx create b --app-image ghcr.io/acme/frappe:v16 --apps-from ghcr.io/acme/app:v42` boots its containers on the v16 frappe image and fills its workspace from the v42 app image. The app image is read at every start; the apps-from image is read once, at create.
+See the [`fmx create`](../commands/create.md) and [`fmx bake`](../commands/bake.md) references for exactly which flags each command takes.
 
 ## Runtime and environment combine freely
 

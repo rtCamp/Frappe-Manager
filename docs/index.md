@@ -57,12 +57,7 @@ It replaces the stack most Frappe developers end up hand-rolling: a bench direct
 
 ## Requirements
 
-| Requirement | Detail |
-|---|---|
-| Docker | Engine 20.10+ with the Compose v2 plugin, daemon running |
-| Python | 3.13 or 3.14, to run the `fmx` tool itself |
-| Platform | Linux, macOS, or Windows via WSL 2 |
-| Disk | About 4 GB for the first bench, less for each one after |
+Docker, Python 3.13 or 3.14, Git, and ports 80 and 443 free. Full checklist: [Before you install](getting-started/installation.md#before-you-install).
 
 fmx talks to the Docker daemon on every command. If Docker is not running, it exits before it does anything.
 
@@ -86,15 +81,7 @@ Other installers and how to upgrade: [Installation](getting-started/installation
 fmx create mybench
 ```
 
-A bare name becomes a `.localhost` domain, so this bench answers on `http://mybench.localhost`. Creating a bench also starts it: fmx prints the URL and the Administrator login when it finishes. The password is a random string fmx mints for this site and writes into its `site_config.json`; read it back any time with `fmx info mybench`, or set your own up front with `--admin-pass`.
-
-To include ERPNext, name the apps you want:
-
-```bash
-fmx create mybench --apps erpnext
-```
-
-Walk through the rest of the first session in [Your first bench](getting-started/quick-start.md).
+Answers on `http://mybench.localhost`. Walk through the rest, including ERPNext and the admin login, in [Your first bench](getting-started/quick-start.md).
 
 ## Where to go next
 

@@ -31,7 +31,7 @@ RELATED_GUIDES: dict[str, list[tuple[str, str]]] = {
     "ssl": [("HTTPS certificates", "../guides/ssl.md")],
     "ngrok": [("Domains and remote access", "../guides/domains.md")],
     "create": [("Runtimes: mount vs image", "../concepts/runtimes.md")],
-    "restart": [("fmx: in-container services", "../guides/fmx.md")],
+    "restart": [("Inside the bench container", "../reference/bench-container.md")],
     "update": [
         ("App management", "../guides/app-management.md"),
         ("Python and Node versions", "../guides/python-node-versions.md"),

@@ -1,6 +1,8 @@
 # Process locks
 
-fmx processes on one host coordinate through lock files under `~/frappe/locks/`, so two of them can no longer corrupt a host or a bench by running blind to each other. The mechanism is the operating system's `flock`: a hold vanishes the instant its process exits or dies, however it dies, so there are no stale locks to clean up, ever; and acquisition never waits, so the losing side is refused instantly with a sentence naming what is running.
+fmx processes on one host coordinate through lock files under `~/frappe/locks/`, so two of them can no longer corrupt a host or a bench by running blind to each other.
+
+The mechanism is the operating system's `flock`: a hold vanishes the instant its process exits or dies, however it dies, so there are no stale locks to clean up, ever. Acquisition never waits, so the losing side is refused instantly with a sentence naming what is running.
 
 Day to day you will not notice any of this. Locks only speak up when two operations genuinely collide, and then one of them gets a message instead of both getting a corrupted state.
 
@@ -29,7 +31,7 @@ One file per bench, so bench A's operations never affect bench B:
 | Who | Hold | Meaning |
 |---|---|---|
 | `fmx bake BENCH` | shared | "long read in progress; don't mutate this bench under me" |
-| `switch`, `restart`, `delete`, `reset`, `update`, `create`, `prune`, `start`, `stop`, `apps add`, `telemetry enable`/`disable`, `ssl add`/`remove` | exclusive | "mutating this bench; everyone out" |
+| `switch`, `restart`, `delete`, `reset`, `update`, `create`, `prune`, `start`, `stop`, `apps add`, `jobs pause`/`jobs resume`, `telemetry enable`/`disable`, `ssl add`/`remove` | exclusive | "mutating this bench; everyone out" |
 | `logs`, `info`, `shell`, other quick reads | none | fencing them would be noise |
 
 So a `delete` cannot remove a workspace mid-`bake`, two `switch`es cannot race the `[deployments]` rollback ledger, and a second mutator is refused naming the first:

@@ -68,4 +68,4 @@ fmx restart mybench --rolling
 
 ## See also
 
-- [fmx: in-container services](../guides/fmx.md)
+- [Inside the bench container](../reference/bench-container.md)

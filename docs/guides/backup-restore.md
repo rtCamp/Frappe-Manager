@@ -35,6 +35,8 @@ host:      ~/frappe/sites/mybench/workspace/frappe-bench/sites/mybench.localhost
 
 Copying a file into that host directory makes it appear inside the container at the same path, which is how you bring a dump in from somewhere else.
 
+Restoring a dump from elsewhere has one extra step: the site's `encryption_key` has to come with it, or every secret Frappe encrypted under the old key (API keys, OAuth tokens) becomes unreadable under the new one. A fresh site mints its own key, so copy the value out of the dump's own `site_config_backup.json` into the new site's `site_config.json` before anything reads an encrypted field.
+
 Frappe names each artefact `<YYYYMMDD_HHMMSS>-<site slug>-<kind>`, where the slug is the site name with dots replaced by underscores:
 
 | File | Contents |
@@ -68,10 +70,31 @@ bench --site mybench.localhost restore \
   --with-private-files sites/mybench.localhost/private/backups/20260824_143000-mybench_localhost-private-files.tar
 ```
 
-`--with-public-files` and `--with-private-files` are `bench restore` flags, and both take the path to a tar file. At the `MySQL root password:` prompt, the user is `root` and the password is in `~/frappe/services/secrets/db_root_password.txt` on the host, which is where fmx keeps the `mariadb` root credential. For a scripted restore, pass `--db-root-username` and `--db-root-password` on the command line instead of waiting for the prompt.
+`--with-public-files` and `--with-private-files` are `bench restore` flags, and both take the path to a tar file.
+
+At the `MySQL root password:` prompt, the user is `root` and the password is in `~/frappe/services/secrets/db_root_password.txt` on the host, which is where fmx keeps the `mariadb` root credential.
+
+For a scripted restore, pass `--db-root-username` and `--db-root-password` on the command line instead of waiting for the prompt.
+
+A Postgres site asks for its own root login instead: the user is `postgres`, and the password is in `~/frappe/services/secrets/postgres_root_password.txt`, where fmx keeps its Postgres root credential.
 
 !!! danger "An external database has no root credential to hand it"
-    On a bench with a `[database]` entry the schema lives on a server fmx does not own. `bench restore` will still try to drop the schema and the login and recreate them, and fmx holds no administrative credential for that server: `--db-admin-user` is create-time only and is never written to disk. Restoring there is between you and your database provider. See [External database](external-database.md).
+    On a bench with a `[database]` entry the schema lives on a server fmx does not own.
+
+    `bench restore` will still try to drop the schema and the login and recreate them, and fmx holds no administrative credential for that server: `--db-admin-user` is create-time only and is never written to disk.
+
+    Restoring there is between you and your database provider. See [External database](external-database.md).
+
+## Moving a bench to another host
+
+No single command does this: it is a backup, a copy, and a restore, same as moving any Frappe site.
+
+1. On the old host, take a full dump: `bench backup --with-files` (see above), then copy the backup directory to the new host with `scp`, `rsync` or your backup agent.
+2. On the new host, create a bench with the same name and apps: `fmx list` or `fmx info` on the old host names them. Match the environment too (`-e prod` for a production bench).
+3. Copy the dump's `site_config_backup.json` encryption_key into the new site's `site_config.json` (see above), then `bench restore` the dump (see above).
+4. Point DNS at the new host and issue fresh certificates with `fmx ssl add`: a certificate's private key never leaves the host it was issued on, so none carries over. See [Domains](domains.md) and [HTTPS certificates](ssl.md).
+
+Moving only the database server, with the bench staying where it is, is the narrower job in [Moving an existing bench](external-database.md#moving-an-existing-bench).
 
 ## fmx's own backups
 
@@ -85,13 +108,27 @@ These exist so fmx can undo fmx. Neither of them contains your uploaded files, s
 ~/frappe/sites/<benchname>/backups/migrations/<DD-Mon-YY--HH-MM-SS>/<fmx version>/
 ```
 
-with `bench_config.toml`, `docker-compose.yml`, `common_site_config.json`, `site_config.json` and a gzipped `db-<benchname>-<date>.sql.gz`. The global services' `docker-compose.yml` is copied to `~/frappe/backups/migrations/<timestamp>/<fmx version>/`. Individual migration versions back up extra files they rewrite; those are listed in the [Migration history](../reference/migration-history.md#version-backups). Timestamps within one run that would collide get microseconds appended.
+with `bench_config.toml`, `docker-compose.yml`, `common_site_config.json`, `site_config.json` and a gzipped `db-<benchname>-<date>.sql.gz`.
 
-When a bench fails to migrate, fmx restores **the copied configuration files only**. The SQL dump is never imported automatically; it is there for you to restore by hand with `bench restore` if a migration damaged data. `--on-failure` picks the policy: `prompt` (default) asks, `archive` sets the failed benches aside and keeps the rest migrated, `rollback` reverts every bench. A single-bench run always rolls back.
+The global services' `docker-compose.yml` is copied to `~/frappe/backups/migrations/<timestamp>/<fmx version>/`.
 
-The host-services tier, `fmx services migrate`, has its own `--on-failure` with a different default and a different third choice: `rollback` (the default) reverts, `halt` leaves the failed cutover exactly as it stopped and prints the backup location instead of touching anything further, `prompt` asks. There is no `archive` choice here: one run covers every shared service at once, so there is nothing partial to set aside.
+Individual migration versions back up extra files they rewrite; those are listed in the [Migration history](../reference/migration-history.md#version-backups).
 
-**Retention is yours to trigger.** fmx never deletes a backup as a side effect of anything: after a *successful* migration it prints how many old sessions the touched locations carry beyond the configured keep (`[prune].keep_backup_sessions`, 3 by default) and stops there. Trimming is a command: [`fmx prune BENCH`](../reference/configuration.md#bench-prune) for a bench's sessions, `fmx services prune` for the host tier, both plan-first: the full plan prints, then one confirmation covers it (default: no, `--yes` skips it), and `--dry-run` stops after the plan without ever prompting. Both report exactly what left the disk. Failed or rolled-back migration runs never even hint, because those backups are the rollback.
+Timestamps within one run that would collide get microseconds appended.
+
+When a bench fails to migrate, fmx restores **the copied configuration files only**.
+
+The SQL dump is never imported automatically; it is there for you to restore by hand with `bench restore` if a migration damaged data.
+
+`--on-failure` picks what happens to a bench that fails: `prompt` (default) asks, `archive` sets it aside and keeps migrating the rest, `rollback` reverts every bench; a single-bench run always rolls back. See [fmx migrate](../commands/migrate.md) for the full policy.
+
+`fmx services migrate` has its own `--on-failure`, defaulting to `rollback` with `halt` in place of `archive`: see [fmx services migrate](../commands/services.md#fmx-services-migrate).
+
+**Retention is yours to trigger.** fmx never deletes a backup as a side effect of anything: after a *successful* migration it prints how many old sessions the touched locations carry beyond the configured keep (`[prune].keep_backup_sessions`, 3 by default) and stops there.
+
+Trimming is a command: [`fmx prune BENCH`](../reference/configuration.md#bench-prune) for a bench's sessions, `fmx services prune` for the host tier, both plan-first: the full plan prints, then one confirmation covers it (default: no, `--yes` skips it), and `--dry-run` stops after the plan without ever prompting.
+
+Both report exactly what left the disk. Failed or rolled-back migration runs never even hint, because those backups are the rollback.
 
 Skipping the backup is possible and rarely wise:
 
@@ -153,9 +190,23 @@ An image bench dumps its database before every deploy that can change the schema
 ~/frappe/sites/<benchname>/backups/deploy-<YYYYMMDDHHMMSS>/
 ```
 
-A web container that is down no longer skips the dump: fmx runs it in a throwaway container instead, so a non-migrating switch on a stopped bench still takes one. A switch that migrates refuses on a stopped bench before anything else happens, naming `fmx start`, because the migration needs the bench's own redis, which a stopped bench does not run. The dump is still skipped, with a warning rather than a failure, when the schema name cannot be resolved, or the export itself fails (bad credentials, an unreachable server). When this switch will run `bench migrate` and any site ends up without a dump, the switch refuses before `bench migrate` ever runs: the maintenance it raised drops, the jobs it suspended resume, nothing is migrated or swapped, and the old image keeps serving. That refusal applies whenever a dump was requested (`backup_db` not `false`), whether or not `rollback_db` is set; `[switch] backup_db = false` is the only way to migrate without one.
+A web container that is down no longer skips the dump: fmx runs it in a throwaway container instead, so a non-migrating switch on a stopped bench still takes one.
 
-That dump is what `fmx switch <benchname> --previous --restore-db` imports to undo a migration, either from the deploy record you are reverting past, or, if the switch is still parked (see [Deployment](../deploy/index.md)), from that parked switch's own backup directory. Setting `[switch] rollback_db = true` makes fmx restore every touched site's dump the moment a migrate or a post-swap health check fails; the image only rolls back once every touched site is back on its old dump. If even one restore is declined or fails, the bench parks instead, maintenance stays up and job processing stays suspended, rather than being left half rolled back. It is off by default, because `bench migrate` is resumable and an import is not. `fmx prune` deletes the dumps of releases it retires.
+A switch that migrates refuses on a stopped bench before anything else happens, naming `fmx start`, because the migration needs the bench's own redis, which a stopped bench does not run.
+
+The dump is still skipped, with a warning rather than a failure, when the schema name cannot be resolved, or the export itself fails (bad credentials, an unreachable server).
+
+When this switch will run `bench migrate` and any site ends up without a dump, the switch refuses before `bench migrate` ever runs: the maintenance it raised drops, the jobs it suspended resume, nothing is migrated or swapped, and the old image keeps serving.
+
+That refusal applies whenever a dump was requested (`backup_db` not `false`), whether or not `rollback_db` is set; `[switch] backup_db = false` is the only way to migrate without one.
+
+That dump is what `fmx switch <benchname> --previous --restore-db` imports to undo a migration, either from the deploy record you are reverting past, or, if the switch is still parked (see [Deployment](../deploy/index.md)), from that parked switch's own backup directory.
+
+Setting `[switch] rollback_db = true` makes fmx restore every touched site's dump the moment a migrate or a post-swap health check fails; the image only rolls back once every touched site is back on its old dump.
+
+If even one restore is declined or fails, the bench parks instead, maintenance stays up and job processing stays suspended, rather than being left half rolled back.
+
+It is off by default, because `bench migrate` is resumable and an import is not. `fmx prune` deletes the dumps of releases it retires.
 
 !!! warning "An import over an external schema asks first"
     `--restore-db` imports **over** the live schema, and a Frappe dump starts by dropping every table it is about to write. When the schema is on a server fmx does not own, fmx demands a typed confirmation naming the host, the schema and its current table count, and refuses outright in non-interactive mode.
@@ -171,7 +222,7 @@ fmx reset mybench    # drop the site database and reinstall every app
 ---
 
 !!! info "See also"
-    - [Deployment](../deploy/index.md#releases-history-and-pruning): release history, the per-release dump, and what `fmx prune` keeps
+    - [Releases, history and pruning](../deploy/releases.md): release history, the per-release dump, and what `fmx prune` keeps
     - [Migrations reference](../reference/migrations.md): how fmx migrations work and how rollbacks are triggered
     - [fmx migrate command](../commands/migrate.md): all bench-tier migration flags
     - [fmx services migrate command](../commands/services.md#fmx-services-migrate): the host-services tier's own flags and `--on-failure` choices

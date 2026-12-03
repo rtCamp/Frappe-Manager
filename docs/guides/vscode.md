@@ -28,7 +28,7 @@ fmx always installs its own set: debugpy, command-variable, Python, Ruff, ESLint
 fmx code mybench -e ms-toolsai.jupyter -e vscodevim.vim
 ```
 
-The list and the connecting user are stored as a `devcontainer.metadata` label on the frappe service. Changing either rewrites the label and brings the service back up so VS Code picks it up; running `fmx code` again with the same values touches nothing.
+The list and the connecting user are stored as a `devcontainer.metadata` label on the frappe service. Changing either, including the first `fmx code` run for a bench, rewrites the label and recreates the running frappe container so VS Code picks it up: a visible interruption on a loaded bench, not a read-only peek. Running `fmx code` again with the same values touches nothing.
 
 ## Connecting without the `code` CLI
 
@@ -53,6 +53,8 @@ Without `code` on `PATH`, fmx prepares the bench and prints how to finish the co
 !!! warning "Image-mode benches"
     An `image` bench has no live-mounted workspace, so edits made through `fmx code` live only in that container and are lost on the next `fmx switch`. `fmx code` warns when you do it. Use it to reproduce and observe; ship real changes through the [deployment pipeline](../deploy/index.md).
 
+    `--debugger` is no exception: its `.vscode` files and the `ruff` install it adds to the virtualenv land inside that same container and are lost at the next switch too.
+
 ## How the debugger works
 
 `--debugger` needs a workspace `--work-dir`; point it elsewhere and fmx warns and skips the setup. When it does run, it writes `launch.json`, `tasks.json` and `settings.json` into `<work-dir>/.vscode` (backing up any existing file to a timestamped copy first) and installs `ruff` into the bench virtualenv.
@@ -75,4 +77,4 @@ When you end the debug session the supervised web server stays stopped. Bring it
 fmx shell mybench -c "fmx start frappe"
 ```
 
-`fmx` talks to supervisord inside the container over a Unix socket, so this cycles one process rather than the whole bench. See the [fmx guide](fmx.md) for the rest of what it can do.
+`fmx` talks to supervisord inside the container over a Unix socket, so this cycles one process rather than the whole bench. See [Inside the bench container](../reference/bench-container.md) for the rest of what it can do.

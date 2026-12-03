@@ -10,20 +10,38 @@ fmx tools disable mybench   # turn them off
 - Mailpit: `http://mybench.localhost/mailpit/`
 - Adminer: `http://mybench.localhost/adminer/`
 
+`fmx tools enable mybench --json` reports those same URLs as data, so there is no need to curl the bench to confirm they came up.
+
 ## Neither is password-protected by default
 
-`fmx tools enable` only routes the paths; protecting them is a separate call, `fmx auth enable mybench --tools`, and `fmx tools enable` warns when you skip it. Adminer is the sharper edge of the two: it answers unauthenticated, and on a bench reachable from outside the machine that is a real database console with no lock on the door. `fmx info mybench` prints the credentials once a password exists.
+`fmx tools enable` only routes the paths; protecting them is a separate call, `fmx auth enable mybench --tools`, and `fmx tools enable` warns when you skip it.
+
+Adminer is the sharper edge of the two: it answers unauthenticated, and on a bench reachable from outside the machine that is a real database console with no lock on the door.
+
+`fmx info mybench` prints the credentials once a password exists.
 
 Adminer opens on one-click login cards rather than a blank login form: one per site database, plus the bench's Redis cache and Redis queue. The cards are read from the mounted `sites` directory on every request, so a password change, a restore, a rotation, is picked up without regenerating anything.
 
 !!! warning "The one-click card does not apply a pinned CA"
-    A site whose external database has a CA pinned with `--db-ca` (see [External database](external-database.md#tls)) gets a card whose subtitle ends in `· TLS not applied by Adminer`. The CA lives under the bench's `config/tls/<site>/` directory, outside the one directory the Adminer container mounts, and this plugin has no `connectSsl()` override to apply it even where it could reach the file. Clicking the card still connects: without the CA, that means unencrypted and unverified against a server where TLS is optional, and refused outright against one that enforces it. fmx's own tooling is unaffected, since `bench`, dumps, restores and Frappe's own driver all run inside the bench container, where the CA is mounted.
+    A site whose external database has a CA pinned with `--db-ca` (see [External database](external-database.md#tls)) gets a card whose subtitle ends in `· TLS not applied by Adminer`.
+
+    The CA lives under the bench's `config/tls/<site>/` directory, outside the one directory the Adminer container mounts, and this plugin has no `connectSsl()` override to apply it even where it could reach the file.
+
+    Clicking the card still connects: without the CA, that means unencrypted and unverified against a server where TLS is optional, and refused outright against one that enforces it.
+
+    fmx's own tooling is unaffected, since `bench`, dumps, restores and Frappe's own driver all run inside the bench container, where the CA is mounted.
 
 !!! note "A `db_socket` site with no `db_host` gets no card"
-    `db_socket` silently overrides `db_host` and `db_port` for Frappe, and the Adminer container can never reach a unix socket that belongs to a different container. Without `db_host` set too, the fallback the other cards use would point this one at the bench's shared `mariadb`, a different, real, writable database, and a button aimed at the wrong one is worse than no button. Set `db_host` alongside `db_socket` to name a TCP endpoint Adminer can actually dial, and the card comes back.
+    `db_socket` silently overrides `db_host` and `db_port` for Frappe, and the Adminer container can never reach a unix socket that belongs to a different container.
+
+    Without `db_host` set too, the fallback the other cards use would point this one at the bench's shared `mariadb`, a different, real, writable database, and a button aimed at the wrong one is worse than no button.
+
+    Set `db_host` alongside `db_socket` to name a TCP endpoint Adminer can actually dial, and the card comes back.
 
 !!! warning "Off by default on every environment"
-    `fmx create --environment dev` does not turn the tools on. Adminer is a full database console routed on the bench's own hostname, and a dev bench is not always a laptop, so turning it on automatically would publish that console to anyone who reached the host, unauthenticated, since nothing mints a password on your behalf either. `fmx tools enable BENCH` is the one way in; protecting it afterward is `fmx auth enable BENCH --tools`. `fmx update --environment` never toggles them either way.
+    `fmx create --environment dev` does not turn the tools on. Adminer is a full database console routed on the bench's own hostname, and a dev bench is not always a laptop, so turning it on automatically would publish that console to anyone who reached the host, unauthenticated, since nothing mints a password on your behalf either.
+
+    `fmx tools enable BENCH` is the one way in; protecting it afterward is `fmx auth enable BENCH --tools`. `fmx update --environment` never toggles them either way.
 
 ## Serving them from some hostnames only
 
@@ -51,13 +69,25 @@ The address says the scope, and the mechanism follows from it:
 The bench form is a floor: `fmx tools enable mybench/b.example.com` is refused while the bench's tools are off, since routing a hostname at a stopped container is a 502 rather than an enable.
 
 !!! note "Needs a bench whose nginx conf has one server block per site"
-    The conf is rendered once, at the nginx container's first boot, so it reflects whatever image created the bench. On a bench whose conf predates per-site server blocks, `fmx tools enable`/`fmx tools disable BENCH/SITE` is refused rather than recorded and ignored: nginx would include none of it. Update the bench's nginx image, then `fmx restart BENCH --nginx --recreate`. The bench-wide form works on every bench.
+    The conf is rendered once, at the nginx container's first boot, so it reflects whatever image created the bench.
+
+    On a bench whose conf predates per-site server blocks, `fmx tools enable`/`fmx tools disable BENCH/SITE` is refused rather than recorded and ignored: nginx would include none of it.
+
+    Update the bench's nginx image, then `fmx restart BENCH --nginx --recreate`. The bench-wide form works on every bench.
 
 ### Why this and not a per-site password
 
 There is exactly one Adminer and one Mailpit per bench, and every hostname routes to the same pair. A per-site password would be a bypass: an attacker who found the weaker hostname would reach the identical tool, with the identical reach into the databases. Two doors, one room.
 
 Removing the route is a real reduction instead. A hostname with no `location ^~ /adminer/` has no way in at all, and what stays reachable is still behind the bench's one password. That is also why `fmx auth` refuses a site part for `--tools`.
+
+## Checking what's on
+
+```bash
+fmx tools status mybench
+```
+
+Reports whether the containers are configured (the compose file exists) and enabled, plus a routed or not-routed row for every site the bench serves. `--json --fields sites` reads back just those per-site rows, the same fact `fmx tools enable`/`fmx tools disable BENCH/SITE` writes.
 
 ## Mailpit as the site's mail server
 
@@ -108,6 +138,8 @@ fmx auth disable mybench --web
 fmx auth status mybench
 ```
 
+`fmx auth status --json` reports `web_enforced` separately from the recorded `web`: a bench can record web protection that nginx cannot actually serve, for example behind a conf that predates per-site server blocks, and `web_enforced` catches that gap. The non-JSON card prints a hint to fix it when the two disagree.
+
 Credentials and allow lists are kept when a surface goes off, so re-enabling asks for nothing.
 
 ### One site at a time
@@ -126,15 +158,25 @@ A site with no auth of its own follows the bench's, so `fmx auth enable mybench 
 
 `--tools` takes no site part. There is one Adminer and one Mailpit per bench and both answer on every hostname it serves, so protecting them for one site would leave the same tools reachable unprotected on its neighbours, one of two doors into the same room. fmx refuses rather than applying it bench-wide behind your back.
 
+Per-site auth also needs two things in place already: a recorded entry for that site under `[sites]` in `bench_config.toml`, and an nginx conf with one server block per site. `fmx auth enable BENCH/SITE` refuses a site missing either.
+
+With no recorded site there is nowhere for its own auth to live; with an older conf, nginx never reads a per-site override even once recorded. `fmx migrate` re-renders the conf, or `fmx restart BENCH --nginx --recreate`; the bench-wide `fmx auth enable BENCH` works on both today.
+
 ### Credentials
 
-One username and password serve both surfaces of the bench, and a site with its own auth has its own pair. `--user` sets the name (default `admin`), and a random password is minted the first time a surface goes on. To set your own without leaving it in the shell history, read it from stdin:
+One shared username and password protect both surfaces by default, and a site with its own auth has its own pair. Leave `--user` and `--password` off the first `fmx auth enable` for a scope and fmx mints both: a random 12-character username, not `admin`, and a random password. To set your own without leaving it in the shell history, read the password from stdin:
 
 ```bash
 fmx auth enable mybench --user alice --password -
 ```
 
-`--rotate` replaces the password with a fresh random one, which invalidates any browser session that cached the old one.
+`--rotate` replaces the password with a fresh random one, which invalidates any browser session that cached the old one; it cannot be combined with `--password` on the same call.
+
+`--tools` can carry a credential pair of its own instead of sharing the bench's: pass `--tools --user ... --password ...` without `--web` and fmx writes a tools-only pair, falling back to the shared one until you set it. Protecting one surface this way never re-credentials the other, so handing Adminer access to a DBA does not also hand them the site's password.
+
+```bash
+fmx auth enable mybench --tools --user dba --password -
+```
 
 ### TLS
 

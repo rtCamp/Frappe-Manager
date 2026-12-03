@@ -43,7 +43,9 @@ Two properties decide whether a version-derived reconcile is survivable:
 | artifact | fmx-generated, disposable, regenerated from scratch | durable state you may have edited |
 | effect | immediate, or on a reload the same command performs | deferred to a later recreate or restart |
 
-`fm_headers.conf` is rewritten whenever fmx ships different content for it, which is version-derived, and that is fine: it is a file fmx wholly owns and the worst case is one stale header until the next reload. The same treatment applied to a compose file would not be fine, because a compose file carries the host's subnets, ports and secret paths and its environment is read once, at container creation.
+`fm_headers.conf` is rewritten whenever fmx ships different content for it, which is version-derived, and that is fine: it is a file fmx wholly owns and the worst case is one stale header until the next reload.
+
+The same treatment applied to a compose file would not be fine. A compose file carries the host's subnets, ports and secret paths, and its environment is read once, at container creation.
 
 ## What fmx owns outright
 
@@ -57,6 +59,8 @@ fmx regenerates these without asking. Editing them is pointless, and nothing you
 | `sites/<bench>/configs/nginx/conf/custom/*.conf` | every `fmx start` | the live frontend subnet, bench config |
 | `sites/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
 | `sites/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, the host's trusted-proxy set |
+
+`fmx code --debugger` is close to this category but not quite in it: it overwrites `sites/<bench>/workspace/frappe-bench/.vscode/{tasks,launch,settings}.json` with fmx's debug template, but backs up a differing existing file with a timestamp first, so your own copy survives renamed rather than lost. An image-runtime bench gets this only inside the container, nothing on the host.
 
 ## What fmx shares with you
 
@@ -78,6 +82,16 @@ fmx writes these too, but the write should always be either the command's stated
 - `services/docker-compose.yml`, including published ports, the proxy's environment and which database services are switched off
 - `sites/<bench>/bench_config.toml`
 - each site's `site_config.json`, with one standing exception: `max_file_size` is fmx's, reasserted from `upload_limit` on every `fmx start`. fmx says so when it overwrites a value you set. See [`upload_limit`](configuration.md#upload-limit)
+
+## Writes outside `~/frappe`
+
+One command reaches past fmx's own directory tree entirely: `fmx ssl ca install` adds fmx's dev CA to the host OS trust store, best-effort and reversed by `fmx ssl ca remove`.
+
+- **macOS**: the login keychain, `~/Library/Keychains/login.keychain-db`.
+- **Linux**: `/usr/local/share/ca-certificates/fm-dev-ca.crt` (Debian/Ubuntu) or `/etc/pki/ca-trust/source/anchors/fm-dev-ca.crt` (RHEL/Fedora), both via `sudo`.
+- **Every NSS database found**: Firefox and Chrome keep their own certificate stores separate from the OS, and fmx writes to each profile's database too.
+
+A locked keychain or a non-interactive run with no `sudo` skips the write rather than failing the certificate issue, and prints the manual command to finish it by hand. This is the single most invasive write fmx performs on a host; everything else in this page stays under `~/frappe` or inside a container.
 
 ## Reading the effect of a change
 
