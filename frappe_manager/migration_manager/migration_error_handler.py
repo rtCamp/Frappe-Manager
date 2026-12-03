@@ -296,3 +296,10 @@ class MigrationErrorHandler:
         """
         if self.executor.global_services_need_migration:
             self.executor.fm_config_manager.set_system_migration_version(self.executor.current_version)
+
+        # Runs here, not inside orchestrator.execute_migrations(): this method is reached
+        # ONLY on total success, which is the one time a migration's post-success cleanup
+        # (e.g. compressing a bulky pre-upgrade backup) is safe -- nothing after this point
+        # still needs the rollback ladder it would otherwise feed.
+        for migration in self.executor.migrations:
+            migration.on_migration_success()

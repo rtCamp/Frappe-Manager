@@ -125,6 +125,7 @@ from ruamel.yaml import YAML
 from frappe_manager import (
     CLI_BENCHES_DIRECTORY,
     CLI_DEFAULT_DELIMETER,
+    CLI_DIR,
     CLI_FM_CONFIG_PATH,
     CLI_SERVICES_DIRECTORY,
     FM_IMAGE_PREFIX,
@@ -132,12 +133,13 @@ from frappe_manager import (
 )
 from frappe_manager.docker import DockerClient, DockerException
 from frappe_manager.exceptions import FrappeManagerException
-from frappe_manager.migration_manager.migration_base import MigrationBase
+from frappe_manager.migration_manager.migration_base import MigrationBase, step
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 from frappe_manager.migration_manager.migration_helpers import MigrationBench
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.context_managers import spinner
+from frappe_manager.output_manager.plan import Fact, Hint, Size
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.site_manager.bench_config import (
@@ -2256,6 +2258,14 @@ class MigrationV100(MigrationBase):
         self._rename_global_schema_table()
         self._upgrade_global_db_engine()
 
+    @step(
+        area="ssl",
+        order=1,
+        does="move the global Cloudflare credential into the labelled DNS provider table",
+        changes="fmx's own config file",
+        irreversible=False,
+        undo="restore the backed-up config file",
+    )
     def _relocate_global_dns_credentials(self):
         """Move the global [cloudflare] table in fm_config.toml into [ssl.dns_providers.cloudflare].
 
@@ -2897,6 +2907,18 @@ class MigrationV100(MigrationBase):
         record_path.write_text(json.dumps(snapshot, indent=1, sort_keys=True))
         return snapshot
 
+    @step(
+        area="database",
+        order=1,
+        does="back up the shared database, then move its engine to the pinned tag",
+        cost="one-way",
+        changes="the shared database engine",
+        irreversible=True,
+        keeps="a backup of the data directory",
+        undo="restore that backup and check the database answers",
+        stops_benches=True,
+        facts="_engine_plan_facts",
+    )
     def _upgrade_global_db_engine(self):
         """Move global-db onto the engine tag frappe tests against.
 
@@ -2995,6 +3017,180 @@ class MigrationV100(MigrationBase):
             "MariaDB version warning when creating or restoring a site, because v15 is tested on 10.6 and warns from "
             "10.9 up. Nothing else changes for them, and a v15 bench that needs an older engine can be pointed at its "
             "own database server instead of the shared one.",
+        )
+
+    def _engine_plan_facts(self) -> list[Fact] | None:
+        """Read-only twin of `_upgrade_global_db_engine`'s own "would I run" check: the same
+        two early returns (no global-db, already upgraded) decide whether the database block
+        appears at all, and the same disk-tier gate decides which tier a real run would pick --
+        called against CLI_DIR itself rather than a fresh backup session directory, since
+        CLI_DIR already exists (its `mkdir(exist_ok=True)` is a no-op) and the gate's reflink
+        probe writes one file and deletes it in a `finally`, so a dry run leaves nothing behind.
+        """
+        if getattr(self, "services_manager", None) is None:
+            self.init()
+
+        engine = self._global_db_engine()
+        if engine is None:
+            return None
+
+        target_image = upstream_images()["mariadb"]
+        if self._engine_already_upgraded(engine, target_image):
+            return None
+
+        facts = [Fact("engine", f"{engine['image']} -> {target_image}")]
+
+        datadir = self._global_db_datadir(engine)
+        volume = self._global_db_volume(engine) if datadir is None else None
+        if datadir is None and volume is None:
+            return facts
+
+        try:
+            decision = (
+                self._choose_disk_tier(datadir, CLI_DIR)
+                if datadir is not None
+                else self._choose_volume_disk_tier(volume, CLI_DIR)
+            )
+        except Exception as e:
+            # Broad on purpose: a dry run must never raise (it prints the plan and exits 0),
+            # so ANY measurement failure here -- not only the gate's own "no safe tier" -- is
+            # reported as a fact instead of propagating.
+            facts.append(
+                Fact(
+                    "backup",
+                    "could not be measured",
+                    hints=[Hint(achieves="a safe pre-upgrade backup", cost=str(e), action=None)],
+                )
+            )
+            return facts
+
+        facts.append(Fact("backup", Size(decision["total_bytes"], estimated=False)))
+
+        if datadir is not None:
+            name = "mariadb-datadir" if decision["tier"] == "copy" else "mariadb-datadir.tar.gz"
+            location = str(self.backup_manager.backup_dir / name)
+        elif decision["tier"] == "copy":
+            location = f"docker volume {volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
+        else:
+            location = str(self.backup_manager.backup_dir / "mariadb-volume.tar.gz")
+        facts.append(Fact("location", location))
+
+        hints: list[Hint] = []
+        if decision["tier"] == "copy":
+            restore_cost = "near-instant (reflink copy)" if decision.get("reflink") else "a fast copy, not an extraction"
+        else:
+            restore_cost = "minutes of archive extraction"
+            if datadir is not None:
+                copy_floor = (
+                    DISK_SAFETY_FLOOR_BYTES
+                    if decision["reflink"]
+                    else decision["total_bytes"] + DISK_SAFETY_FLOOR_BYTES
+                )
+                hints = [
+                    Hint(
+                        achieves="an instant restore instead of an extraction",
+                        cost=format_size(max(0, copy_floor - decision["free_bytes"])),
+                        action=None,
+                    )
+                ]
+            else:
+                hints = [
+                    Hint(
+                        achieves="an instant restore instead of an extraction",
+                        cost="more free space inside Docker's own disk",
+                        action=None,
+                    )
+                ]
+
+        facts.append(
+            Fact(
+                "if it fails",
+                f"restore that backup and check the database answers ({restore_cost})",
+                hints=tuple(hints),
+            )
+        )
+        return facts
+
+    def on_migration_success(self) -> None:
+        """Tier one's copy is kept UNCOMPRESSED only for as long as a rollback might need it --
+        the run itself, where its speed over the archive tier is the entire reason it exists.
+        Once every bench and the services tier have succeeded there is no more rollback to be
+        fast for, so this trades it for the archive the compressed tier would have written
+        directly: ~35:1 measured, the gap between a 70 GB datadir kept per upgrade and ~2 GB.
+        """
+        state = getattr(self, "_engine_rollback_state", None)
+        if state is None:
+            return
+        if state.datadir_backup is not None and state.datadir_backup.get("tier") == "copy":
+            self._compress_datadir_backup(state.datadir_backup["path"])
+        if state.volume_backup is not None and state.volume_backup.get("tier") == "copy":
+            self._compress_volume_backup(state.volume_backup["volume"])
+
+    def _compress_datadir_backup(self, src: Path) -> None:
+        if not src.is_dir():
+            return
+        archive = src.with_name(f"{src.name}.tar.gz")
+        try:
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(src, arcname=src.name)
+            if not archive.exists() or archive.stat().st_size == 0:
+                raise FrappeManagerException("the archive is missing or empty")
+        except Exception as e:
+            # A compression failure is a warning, never a failed migration: the migration
+            # already succeeded, and the uncompressed copy left behind is still a valid
+            # backup -- worse disk usage, not a worse outcome. The archive, if any, is
+            # removed rather than kept half-written, so a later run never mistakes it whole.
+            self.output.warning(
+                f"Could not compress the pre-upgrade datadir backup at {src} ({e}); the "
+                "uncompressed copy is left in place."
+            )
+            archive.unlink(missing_ok=True)
+            return
+        shutil.rmtree(src)
+        self.output.effect(
+            f"Compressed the pre-upgrade datadir backup to {archive} "
+            f"({format_size(archive.stat().st_size)}) and removed {src}"
+        )
+
+    def _compress_volume_backup(self, volume: str) -> None:
+        session_dir = self.backup_manager.backup_dir
+        session_dir.mkdir(parents=True, exist_ok=True)
+        archive = session_dir / "mariadb-volume.tar.gz"
+        try:
+            output = run_command_with_exit_code(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-v",
+                    f"{volume}:/data:ro",
+                    "-v",
+                    f"{session_dir}:/backup",
+                    "alpine:3",
+                    "tar",
+                    "-czf",
+                    f"/backup/{archive.name}",
+                    "-C",
+                    "/data",
+                    ".",
+                ],
+                stream=False,
+            )
+            if output.exit_code != 0 or not archive.exists() or archive.stat().st_size == 0:
+                raise FrappeManagerException(f"tar exited {output.exit_code}")
+        except Exception as e:
+            self.output.warning(
+                f"Could not compress the pre-upgrade volume backup {volume} ({e}); the "
+                "uncompressed volume is left in place."
+            )
+            archive.unlink(missing_ok=True)
+            return
+        # The volume cannot be un-removed; the archive's own existence/size check above is
+        # what stands between this and losing both copies, so it runs ONLY after that check.
+        run_command_with_exit_code(["docker", "volume", "rm", volume], stream=False, expected_failure=True)
+        self.output.effect(
+            f"Compressed the pre-upgrade volume backup to {archive} "
+            f"({format_size(archive.stat().st_size)}) and removed volume {volume}"
         )
 
     def _dump_whole_engine(self, database_manager: MariaDBManager) -> Path:

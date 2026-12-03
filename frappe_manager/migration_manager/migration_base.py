@@ -1,6 +1,7 @@
 import re
 from abc import ABC
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_DIR, COMMON_SITE_CONFIG_FILE
@@ -28,6 +29,89 @@ from frappe_manager.utils.helpers import capture_and_format_exception
 from frappe_manager.utils.prune import format_size
 from frappe_manager.utils.site import host_bench_dir
 
+# `untouched` in a migration plan is checked against this closed set. Adding an area here
+# that no step ever declares is a true, checkable "nothing here changed" -- the alternative,
+# a step asserting it left an area alone, is unverifiable boilerplate (see StepDeclaration).
+PLAN_AREAS: tuple[str, ...] = ("database", "compose", "ssl", "proxy", "benches")
+
+
+@dataclass(frozen=True)
+class StepDeclaration:
+    """`order` is DISPLAY ONLY: the migration still calls its steps in its own hand-ordered,
+    load-bearing sequence, and nothing here may be read to decide when or whether a step runs.
+
+    `facts` names a zero-argument instance method, resolved by NAME rather than bound at
+    decoration time because the method it points at is defined later in the same class body.
+    It returns the step's own plan rows, or None when the step's own check (never this
+    declaration) says it will not run this time. A step with no `facts` companion is assumed
+    to always run and contributes one row built from `does`/`changes`/`cost` alone.
+    """
+
+    area: str
+    order: int
+    does: str
+    cost: str | None = None
+    changes: str | None = None
+    irreversible: bool = False
+    keeps: str | None = None
+    undo: str | None = None
+    stops_benches: bool = False
+    facts: str | None = None
+
+
+def step(
+    *,
+    area: str,
+    order: int,
+    does: str,
+    cost: str | None = None,
+    changes: str | None = None,
+    irreversible: bool = False,
+    keeps: str | None = None,
+    undo: str | None = None,
+    stops_benches: bool = False,
+    facts: str | None = None,
+):
+    """A step declares what it WOULD do, for the plan an operator reads before confirming --
+    never when or whether it runs. Lives as a decorator so the declaration sits in the same
+    diff as the behaviour it describes; the migration's own hand-ordered call sequence is what
+    actually decides execution.
+    """
+    declaration = StepDeclaration(
+        area=area,
+        order=order,
+        does=does,
+        cost=cost,
+        changes=changes,
+        irreversible=irreversible,
+        keeps=keeps,
+        undo=undo,
+        stops_benches=stops_benches,
+        facts=facts,
+    )
+
+    def decorator(fn):
+        fn._step_declaration = declaration
+        return fn
+
+    return decorator
+
+
+def declared_steps(migration: "MigrationBase") -> list[tuple[StepDeclaration, Callable | None]]:
+    """Every `@step`-declared method on `migration`'s class, in `order`, paired with its facts
+    companion bound to THIS instance. Read off `type(migration)`: the decorator stamps the
+    plain function at class-body time, before any instance exists to stamp instead.
+    """
+    found = []
+    for name in dir(type(migration)):
+        declaration = getattr(getattr(type(migration), name, None), "_step_declaration", None)
+        if declaration is None:
+            continue
+        facts_fn = getattr(migration, declaration.facts) if declaration.facts else None
+        found.append((declaration, facts_fn))
+    return sorted(found, key=lambda pair: pair[0].order)
+
+
 FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?")
 
 
@@ -35,6 +119,11 @@ class MigrationBase(ABC):
     version: Version = Version("0.0.0")
     benches_dir: Path = CLI_DIR / "sites"
     skip: bool = False
+    # Set True only by a migration whose every step carries a `@step` declaration. It is what
+    # lets the plan print an `untouched` section: the complement is checkable only when the
+    # declarations are complete, and claiming an area is untouched because nobody declared it
+    # would be a promise made out of an omission.
+    declares_every_step: bool = False
     migration_executor = None
 
     def __init__(self, output_handler: OutputHandler | None = None):
@@ -116,6 +205,12 @@ class MigrationBase(ABC):
         self.output.print(f"✓ Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
 
     def init(self):
+        if getattr(self, "services_manager", None) is not None:
+            # A plan's facts companion may have already called this (to read the services
+            # compose, or the backup location it will use) before `up()` ever does. Rebuilding
+            # the managers here would hand `backup_manager` a SECOND session timestamp, so a
+            # path already shown in the plan would stop matching where the real backup lands.
+            return
         # The kind-scoped backup policy is wired into the two chokepoints ONCE, here:
         # every file backup flows through BackupManager.backup (gated at construction),
         # every per-site dump through bench_db_backup (gated at its top). Individual
@@ -174,6 +269,14 @@ class MigrationBase(ABC):
         self.undo_services_migrate()
 
         self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
+
+    def on_migration_success(self) -> None:
+        """Called once per selected migration, only after the WHOLE run (every bench and the
+        services tier) has succeeded -- for post-success housekeeping that only makes sense
+        once nothing will roll back. An override must swallow its own errors: the migration
+        already worked, so nothing here may turn that success into a failure.
+        """
+        return
 
     def services_basic_backup(self):
         if not self.services_manager.compose_file_manager.exists():

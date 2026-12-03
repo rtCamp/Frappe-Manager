@@ -4,6 +4,7 @@ from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.logger import get_logger
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
+from frappe_manager.migration_manager.migration_base import PLAN_AREAS, StepDeclaration, declared_steps
 from frappe_manager.migration_manager.migration_constants import MIGRATION_DOCS_URL, MINIMUM_SUPPORTED_VERSION
 from frappe_manager.migration_manager.migration_discovery import MigrationDiscovery
 from frappe_manager.migration_manager.migration_error_handler import MigrationErrorHandler
@@ -16,8 +17,17 @@ from frappe_manager.migration_manager.migration_validator import BenchFilter, Mi
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.output_manager.context_managers import temporary_stop
-from frappe_manager.output_manager.plan import Plan
+from frappe_manager.output_manager.plan import Fact, Plan, Section
 from frappe_manager.utils.helpers import get_current_fm_version
+
+# What each `--on-failure` choice does, named in the plan's "if it fails" section so the
+# operator reads the consequence of the CURRENT run's setting, not a generic list of modes.
+_ON_FAILURE_OUTCOMES = {
+    "prompt": "ask what to do with a failed bench",
+    "rollback": "revert everything that ran",
+    "archive": "set failed benches aside and keep the rest migrated",
+    "halt": "leave everything exactly as it stopped and report",
+}
 
 
 class MigrationExecutor:
@@ -191,8 +201,76 @@ class MigrationExecutor:
             warning.fact("restart", f"{', '.join(running)} [fm.muted]· containers recreated[/fm.muted]")
             warning.fact("", f"[fm.muted]to avoid it: fmx stop {running[0]}, then migrate[/fm.muted]")
 
+        self._add_step_declarations(plan, running)
+
         plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
         return plan
+
+    def _add_step_declarations(self, plan: Plan, running: list[str]) -> None:
+        """One pass over every selected migration's `@step` declarations, building the
+        sections the engine step's own facts (`database`) and every other declared step share:
+        `will change`, one block per area, `downtime`, `if it fails`, and `untouched` -- the
+        complement of `PLAN_AREAS` against the areas actually declared THIS run, so a step
+        whose own check says it will not run (no `facts` row) never counts as declaring one.
+        """
+        contributions: list[tuple[StepDeclaration, list]] = []
+        for migration in self.migrations:
+            for declaration, facts_fn in declared_steps(migration):
+                if facts_fn is None:
+                    value = declaration.changes or declaration.does
+                    rows = [Fact(declaration.does, f"{value} ({declaration.cost})" if declaration.cost else value)]
+                else:
+                    rows = facts_fn()
+                    if rows is None:
+                        continue
+                contributions.append((declaration, rows))
+
+        if not contributions:
+            self._add_untouched_section(plan, set())
+            return
+
+        will_change = plan.section("will change")
+        seen_areas: list[str] = []
+        area_sections: dict[str, Section] = {}
+        for declaration, rows in contributions:
+            if declaration.area not in seen_areas:
+                seen_areas.append(declaration.area)
+                will_change.fact(declaration.area, declaration.changes or declaration.does)
+            area_section = area_sections.get(declaration.area)
+            if area_section is None:
+                area_section = plan.section(declaration.area)
+                area_sections[declaration.area] = area_section
+            area_section.facts.extend(rows)
+
+        stopping = [d for d, _ in contributions if d.stops_benches]
+        if stopping:
+            downtime = plan.section("downtime")
+            names = ", ".join(running) if running else "every targeted bench"
+            for declaration in stopping:
+                downtime.fact(declaration.area, f"{names} -- down while '{declaration.does}' runs")
+
+        on_failure = plan.section("if it fails")
+        on_failure.fact("on failure", _ON_FAILURE_OUTCOMES.get(self.on_failure, self.on_failure))
+        on_failure.fact("", "a different outcome is --on-failure's choice, not fixed")
+
+        self._add_untouched_section(plan, set(seen_areas))
+
+    def _add_untouched_section(self, plan: Plan, declared_areas: set[str]) -> None:
+        """Only ever rendered by a migration that says it declared ALL of its steps.
+
+        The complement is only checkable when the declarations are complete: 1.0.0 rewrites every
+        bench's compose files from steps that carry no declaration, so listing `benches` here
+        because nothing declared it would tell an operator their benches are safe while the run
+        is about to rewrite them. An absent section says nothing; a wrong one is worse.
+        """
+        if not all(getattr(migration, "declares_every_step", False) for migration in self.migrations):
+            return
+        untouched_areas = [area for area in PLAN_AREAS if area not in declared_areas]
+        if not untouched_areas:
+            return
+        untouched = plan.section("untouched")
+        for area in untouched_areas:
+            untouched.fact(area, "no selected step declared a change here")
 
     def _execute(self):  # noqa: PLR0911 - each early return is a distinct terminal outcome (nothing-to-do, unknown version, dry run, abort, failure policy)
         """The migration run itself; `execute` holds the host grip around it."""
