@@ -215,6 +215,7 @@ class DockerComposeWrapper:
         pull: Literal["missing", "never", "always"] = "missing",
         wait: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         """Start services defined in the compose file.
 
@@ -328,12 +329,15 @@ class DockerComposeWrapper:
         services: None | list[str] = None,
         timeout: int = 100,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         parameters["timeout"] = str(timeout)
 
         stop_cmd: list[str] = ["stop"]
-        remove_parameters = ["services", "stream", "self"]
+        # `timeout` is compose's own container-stop grace and belongs on the command line;
+        # `exec_timeout` bounds the docker CLI call itself and must never reach it.
+        remove_parameters = ["services", "stream", "self", "exec_timeout"]
 
         stop_cmd += parameters_to_options(parameters, exclude=remove_parameters)
 
@@ -598,6 +602,7 @@ class DockerComposeWrapper:
         ignore_pull_failures: bool = False,
         include_deps: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         """Pull service images defined in the compose file.
 
