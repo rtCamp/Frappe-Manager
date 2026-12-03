@@ -2655,7 +2655,7 @@ class MigrationV100(MigrationBase):
             ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine:3", "du", "-sb", "/data"],
             stream=False,
         )
-        return int("".join(output.stdout).split()[0])  # type: ignore[union-attr]
+        return int("\n".join(output.stdout).split()[0])  # type: ignore[union-attr]
 
     @staticmethod
     def _volume_free_bytes() -> int:
@@ -2672,7 +2672,10 @@ class MigrationV100(MigrationBase):
         finally:
             with contextlib.suppress(Exception):
                 run_command_with_exit_code(["docker", "volume", "rm", probe_volume], stream=False)
-        available_kb = int("".join(output.stdout).strip().splitlines()[-1].split()[3])  # type: ignore[union-attr]
+        # "\n", never "": stdout arrives as a LIST of lines, and joining them without a
+        # separator welds df's header onto its data row, so the fourth field is the word
+        # "Available" rather than a number. Unit tests mock this call and cannot see it.
+        available_kb = int("\n".join(output.stdout).strip().splitlines()[-1].split()[3])  # type: ignore[union-attr]
         return available_kb * 1024
 
     @staticmethod

@@ -6,11 +6,13 @@ process can `shutil.disk_usage` its way into.
 """
 
 import shutil
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from frappe_manager.exceptions import FrappeManagerException
+from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import DISK_SAFETY_FLOOR_BYTES, MigrationV100
 
 
@@ -116,3 +118,35 @@ def test_global_db_volume_is_none_for_a_bind_mount(step, tmp_path):
     step.services_manager.compose_file_manager = cfm
 
     assert step._global_db_volume(engine) is None
+
+
+class TestTheProbesParseRealCommandOutput:
+    """Both probes read a LIST of stdout lines. Joining that list without a separator welds
+    df's header onto its data row, so the free-space field reads the word "Available" and the
+    migration dies with "invalid literal for int()". Every other test here replaces these two
+    functions wholesale, which is exactly how that reached a live host.
+    """
+
+    def _output(self, *lines):
+        return SimpleNamespace(stdout=list(lines))
+
+    def test_free_space_is_read_from_dfs_data_row_not_its_header(self, step, monkeypatch):
+        monkeypatch.setattr(
+            migrate_mod,
+            "run_command_with_exit_code",
+            lambda *a, **k: self._output(
+                "Filesystem           1024-blocks      Used Available Capacity Mounted on",
+                "/dev/vda1              123456789  23456789  99000000      19% /data",
+            ),
+        )
+
+        assert MigrationV100._volume_free_bytes() == 99000000 * 1024
+
+    def test_a_volumes_size_is_the_first_field_of_dus_line(self, step, monkeypatch):
+        monkeypatch.setattr(
+            migrate_mod,
+            "run_command_with_exit_code",
+            lambda *a, **k: self._output("284368896\t/data"),
+        )
+
+        assert MigrationV100._volume_total_bytes("fm-mariadb-data") == 284368896
