@@ -17,6 +17,29 @@ from frappe_manager.utils.docker import (
 
 T = TypeVar("T")
 
+# How long `docker rm -f` itself gets when cleaning up a `run` container left by a SIGKILLed
+# CLI. Bounded so a wedged daemon cannot turn a bounded probe's cleanup into an unbounded wait.
+RUN_TIMEOUT_CLEANUP_SECONDS = 10
+
+
+def _compose_run_timeout_cleanup(name: str) -> Callable[[], None]:
+    """`docker compose run --rm`'s cleanup is CLIENT-side: the CLI calls the remove API itself
+    after the container it started exits. SIGKILLing that CLI for a timeout kills only the CLI --
+    the signal cannot reach into the container, and the removal call it was going to make never
+    happens either. `docker rm -f` reaches the container directly by the name the caller gave
+    it, stopping and removing it in one call with no dependency on the CLI that started it.
+    """
+
+    def cleanup() -> None:
+        run_command_with_exit_code(
+            ["docker", "rm", "-f", name],
+            stream=False,
+            expected_failure=True,
+            timeout=RUN_TIMEOUT_CLEANUP_SECONDS,
+        )
+
+    return cleanup
+
 
 def docker_command(
     subcommand: str,
@@ -75,9 +98,23 @@ def docker_command(
             expected_failure = bool(parameters.get("expected_failure"))
             exec_timeout = parameters.get("exec_timeout")
 
+            # A `run` bounded by exec_timeout MUST be able to name what it started: SIGKILLing
+            # the CLI on timeout leaves the container both running and unremoved (see
+            # `_compose_run_timeout_cleanup`), so without a name there is nothing left to
+            # `docker rm -f` it by and the leak this guards against comes right back.
+            on_timeout = None
+            if subcommand == "run" and exec_timeout is not None:
+                run_name = parameters.get("name")
+                if not run_name:
+                    raise ValueError(
+                        "compose run(exec_timeout=...) needs name=...: a killed run's container "
+                        "can only be cleaned up by name."
+                    )
+                on_timeout = _compose_run_timeout_cleanup(run_name)
+
             if should_stream:
                 stream_result = run_command_with_exit_code(
-                    full_cmd, stream=True, expected_failure=expected_failure, timeout=exec_timeout
+                    full_cmd, stream=True, expected_failure=expected_failure, timeout=exec_timeout, on_timeout=on_timeout
                 )
                 iterator = cast("Iterable[tuple[str, bytes]]", stream_result)
                 if self.output and stream_param is None:
@@ -95,9 +132,10 @@ def docker_command(
                     capture_output=parameters["capture_output"],
                     expected_failure=expected_failure,
                     timeout=exec_timeout,
+                    on_timeout=on_timeout,
                 )
             return run_command_with_exit_code(
-                full_cmd, stream=False, expected_failure=expected_failure, timeout=exec_timeout
+                full_cmd, stream=False, expected_failure=expected_failure, timeout=exec_timeout, on_timeout=on_timeout
             )
 
         return wrapper

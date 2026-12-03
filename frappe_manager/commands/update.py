@@ -597,9 +597,18 @@ def _apply_upload_limit(bench: Bench, plan: UpdatePlan, output) -> None:
         bench.save_bench_config()
         bench.ensure_fm_nginx_confs()
         bench.apply_upload_limit()
-        if bench.services.is_service_running("nginx-proxy"):
-            bench.services.nginx_controller.reload()
-        output.effect(f"Upload size limit for {site} updated to {plan.upload_limit}")
+        reloaded = bench.services.nginx_controller.reload() if bench.services.is_service_running("nginx-proxy") else False
+        if reloaded:
+            output.effect(f"Upload size limit for {site} updated to {plan.upload_limit}")
+        else:
+            # The proxy is either down or lost the docker-gen race (reload() warned which, when
+            # it ran at all); site_config/vhost.d are already written, but the running nginx is
+            # still enforcing the OLD limit, so an upload under the new one keeps failing with
+            # 413 against a line that said it was changed.
+            output.warning(
+                f"Upload size limit for {site} saved as {plan.upload_limit}, but the proxy did not reload; "
+                "uploads over the old limit still fail with 413. Run 'fmx services restart nginx-proxy' to apply it."
+            )
     else:
         output.change_head(f"Updating upload size limit to {plan.upload_limit}")
         bench.update_upload_limit(plan.upload_limit)

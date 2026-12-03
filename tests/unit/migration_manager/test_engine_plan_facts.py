@@ -84,6 +84,39 @@ def test_a_declared_engine_move_names_both_images_and_the_copy_tier(step, tmp_pa
     assert by_label["if it fails"].hints == ()
 
 
+def test_skip_db_backup_names_the_run_as_unrecoverable_instead_of_a_backup_location(step, tmp_path, monkeypatch):
+    """Mirrors `_upgrade_global_db_engine`'s own `skip_dump` gate: a real run under
+    --skip-db-backup never takes the datadir copy or the dump, so the plan must not promise a
+    "backup"/"location" the run will not have -- and must say plainly that it cannot be undone."""
+    datadir = _datadir(tmp_path, os.urandom(4096))
+    _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
+    step.migration_executor = MagicMock(skip_backup=False, skip_db_backup=True)
+
+    def _no_disk_gate(*_a, **_k):
+        raise AssertionError("the disk-tier gate must not run when the backup is skipped")
+
+    monkeypatch.setattr(step, "_choose_disk_tier", _no_disk_gate)
+
+    facts = step._engine_plan_facts()
+
+    by_label = {f.label: f for f in facts}
+    assert "backup" not in by_label
+    assert "location" not in by_label
+    assert "cannot be undone" in by_label["if it fails"].value
+    assert "--skip-db-backup" in by_label["if it fails"].value
+
+
+def test_skip_backup_also_names_the_run_as_unrecoverable(step, tmp_path, monkeypatch):
+    datadir = _datadir(tmp_path, os.urandom(4096))
+    _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
+    step.migration_executor = MagicMock(skip_backup=True, skip_db_backup=False)
+
+    facts = step._engine_plan_facts()
+
+    by_label = {f.label: f for f in facts}
+    assert "cannot be undone" in by_label["if it fails"].value
+
+
 def test_little_free_space_falls_back_to_the_archive_tier_and_hints_the_shortfall(step, tmp_path, monkeypatch):
     datadir = _datadir(tmp_path, os.urandom(2 * 1024 * 1024))
     _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)

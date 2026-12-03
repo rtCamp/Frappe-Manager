@@ -414,12 +414,47 @@ def test_a_stopped_service_gets_a_compose_run_that_smuggles_the_command_in_as_th
         stream=False,
         user="frappe",
         rm=True,
+        name=None,
         entrypoint="SOME COMMAND",
         env=None,
         expected_failure=False,
         exec_timeout=None,
     )
     manager.docker_client.compose.exec.assert_not_called()
+
+
+def test_a_bounded_run_fallback_gets_a_name_a_killed_cli_can_be_cleaned_up_by():
+    """`compose.run`'s own `--rm` is client-side cleanup tied to the CLI's own exit; SIGKILLing
+    that CLI on `exec_timeout` leaves its container running and un-removed. A name is the only
+    way `docker rm -f` can still reach it afterward, so a bounded run must always carry one."""
+    manager = make_manager(running=False)
+
+    manager._compose_exec_or_run("SOME COMMAND", rm=True, exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS)
+
+    run_name = manager.docker_client.compose.run.call_args.kwargs["name"]
+    assert run_name is not None
+    assert run_name.startswith("fm-db-probe-")
+
+
+def test_an_unbounded_run_fallback_gets_no_name():
+    """Export/import stay unbounded on purpose; they are never at risk of a killed CLI leaving
+    an orphan, so they pay no naming cost either."""
+    manager = make_manager(running=False)
+
+    manager._compose_exec_or_run("SOME COMMAND", rm=True)
+
+    assert manager.docker_client.compose.run.call_args.kwargs["name"] is None
+
+
+def test_the_ping_fallback_run_also_carries_a_name():
+    manager = make_manager(running=False)
+    manager.docker_client.compose.run.return_value = make_output(["mysqld is alive"])
+
+    manager.is_db_running()
+
+    run_name = manager.docker_client.compose.run.call_args.kwargs["name"]
+    assert run_name is not None
+    assert run_name.startswith("fm-db-probe-")
 
 
 def test_a_captured_query_asks_for_machine_readable_output_and_returns_it_verbatim():

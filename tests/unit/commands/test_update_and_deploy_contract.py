@@ -649,6 +649,21 @@ class TestUploadLimitPerSite:
         world.bench.ensure_fm_nginx_confs.assert_called_once()
         world.bench.apply_upload_limit.assert_called_once()
 
+    def test_site_scoped_change_warns_without_claiming_applied_when_the_proxy_does_not_reload(self, world):
+        """site_config and vhost.d are written either way; a failed reload must not claim the new
+        limit took effect, since the running nginx keeps enforcing the OLD one and uploads under
+        the new limit keep failing with 413."""
+        world.config.upload_limit = "50M"
+        world.config.sites = {}
+        world.config.effective_upload_limit.side_effect = lambda site: "50M"
+        world.bench.services.nginx_controller.reload.return_value = False
+
+        world.run(upload_limit="500M", site="other.localhost")
+
+        assert world.config.sites["other.localhost"].upload_limit == "500M"
+        assert not any("updated to 500M" in e for e in world.effects)
+        assert any("did not reload" in w and "other.localhost" in w for w in world.warnings)
+
     def test_bench_scoped_change_keeps_an_overriding_sites_own_value_and_names_it(self, world):
         world.config.upload_limit = "50M"
         world.config.sites_with_own_upload_limit.return_value = ["site-a"]
@@ -1540,6 +1555,7 @@ class TestPruneAllCategories:
             "Releases : nothing to prune (4 release(s) recorded, all within retention)",
             "Backups  : nothing beyond retention",
             "Logs     : nothing over the rotation threshold",
+            "Containers: none leaked",
         ]
 
     def test_backups_category_removes_stale_sessions_and_reports_size(self, ship):
@@ -1619,6 +1635,75 @@ class TestPruneAllCategories:
         assert stale_bad.exists()
         assert any("could not remove 1 path(s) (see -v)" in e for e in ship.effects)
 
+
+class _FakeBenchDocker:
+    """Deterministic stand-in: no real daemon, no real subprocess."""
+
+    def __init__(self, running=True, compose_working_dirs=None):
+        self._running = running
+        self._compose_working_dirs = dict(compose_working_dirs or {})
+        self.removed_containers: list[str] = []
+
+    def server_running(self):
+        return self._running
+
+    def container_names(self, prefix):
+        return []
+
+    def containers_by_compose_working_dir(self, working_dirs):
+        wanted = set(working_dirs)
+        return sorted(n for n, wd in self._compose_working_dirs.items() if wd in wanted)
+
+    def rm(self, container, force=False, volumes=False, stream=False):
+        self.removed_containers.append(container)
+
+
+class TestPruneLeakedContainers:
+    """A `docker compose run --rm` container the compose CLI never removed (docker_compose.py's
+    `_compose_run_timeout_cleanup` guards only its own timeout path) is the kind of debris prune
+    exists for; an operator hitting the leak should not have to uninstall to clear it."""
+
+    def test_dry_run_names_the_leaked_container_before_sweeping_it(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        name = f"{BENCH}-frappe-run-9"
+        docker = _FakeBenchDocker(compose_working_dirs={name: str(ship.bench.path)})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], dry_run=True)
+
+        assert any(f"rm          {name}" in p for p in ship.prints)
+        assert docker.removed_containers == []  # dry run: named, not touched
+
+    def test_real_run_removes_exactly_the_leaked_container(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        name = f"{BENCH}-frappe-run-9"
+        docker = _FakeBenchDocker(compose_working_dirs={name: str(ship.bench.path)})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert docker.removed_containers == [name]
+
+    def test_a_container_under_an_unrelated_working_dir_is_left_alone(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        docker = _FakeBenchDocker(compose_working_dirs={"other-app-run-1": "/srv/unrelated"})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert docker.removed_containers == []
+
+    def test_docker_unreachable_is_skipped_not_refused(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        ship.bench.docker_client = _FakeBenchDocker(running=False)
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert any("docker is not reachable" in p.lower() for p in ship.prints)
 
 KEEP_FLOOR_REFUSAL = "--keep must be at least 1: the current release is never pruned."
 

@@ -66,6 +66,75 @@ class TestStaleSessions:
         assert plan.size == 2048
 
 
+class TestMarkerProtection:
+    """A live park marker's `parked_to` protects the session it still points into, even one
+    whose short name coincides with an unrelated substring elsewhere in the path (the tmp
+    directory fixture itself is the case that caught this: a random pytest tmp dir can contain
+    'a' or 's1' as a substring with nothing to do with any session)."""
+
+    def test_a_session_a_live_marker_points_into_survives_past_keep(self, tmp_path):
+        root = _sessions(tmp_path / "migrations", ["a", "b", "c", "d"])
+        protect = str(root / "a" / "mariadb-datadir-upgraded")
+
+        plan = plan_session_prune(root, keep=2, protect=protect)
+
+        assert [p.name for p in plan.stale] == ["b"]
+        assert [p.name for p in plan.protected] == ["a"]
+
+    def test_a_short_session_name_is_not_protected_by_an_unrelated_substring_match(self, tmp_path):
+        root = _sessions(tmp_path / "migrations", ["a", "b", "c", "d"])
+        # Shares no path segment and no `-b` suffix with the real stale session "b", even though
+        # 'b' as a bare letter could appear inside an unrelated word.
+        protect = "fm-mariadb-data-upgraded-04-Dec-26--12-00-00"
+
+        plan = plan_session_prune(root, keep=2, protect=protect)
+
+        assert [p.name for p in plan.stale] == ["a", "b"]
+        assert plan.protected == []
+
+
+class TestRollbackVolumePrune:
+    def test_every_rollback_volume_is_stale_with_no_live_marker(self):
+        from frappe_manager.utils.prune import plan_rollback_volume_prune
+
+        volumes = [
+            "fm-mariadb-data",
+            "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+            "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+            "fm-postgres-data-restored-mismatch-04-Dec-26--12-00-00",
+            "some-other-project-data",
+        ]
+
+        plan = plan_rollback_volume_prune(volumes)
+
+        assert plan.stale == [
+            "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+            "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+            "fm-postgres-data-restored-mismatch-04-Dec-26--12-00-00",
+        ]
+        assert plan.protected == []
+
+    def test_every_volume_sharing_the_live_markers_run_is_protected_a_different_runs_sweeps(self):
+        """The marker protects the whole RUN (every stage sharing its timestamp), not only the
+        one volume name it happens to spell -- a rollback mid-ladder has already parked more than
+        one of these, and all of them are still needed until the marker clears."""
+        from frappe_manager.utils.prune import plan_rollback_volume_prune
+
+        volumes = [
+            "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+            "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+            "fm-mariadb-data-pre-upgrade-01-Jan-25--09-00-00",
+        ]
+
+        plan = plan_rollback_volume_prune(volumes, protect="fm-mariadb-data-upgraded-04-Dec-26--12-00-00")
+
+        assert plan.stale == ["fm-mariadb-data-pre-upgrade-01-Jan-25--09-00-00"]
+        assert plan.protected == [
+            "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+            "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+        ]
+
+
 class TestParseSize:
     @pytest.mark.parametrize(
         ("text", "expected"),

@@ -684,6 +684,7 @@ class BenchInfo:
             "leftovers": {
                 "jobs_paused_untracked": leftovers.jobs_paused_untracked,
                 "maintenance_on": leftovers.maintenance_on,
+                "maintenance_abandoned": leftovers.maintenance_abandoned,
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
                 "python_split": leftovers.python_split,
@@ -776,6 +777,11 @@ class BenchInfo:
                 card.fact("jobs", "paused, no command running")
             if leftovers.maintenance_on:
                 card.fact("maintenance", "on (Frappe flag)")
+            if leftovers.maintenance_abandoned:
+                card.fact(
+                    "maintenance",
+                    f"fmx's own page, stranded by a killed migration -- fmx maintenance disable {self.bench_name}",
+                )
             if leftovers.scheduler_paused:
                 card.fact("scheduler", "paused, no command running")
             if leftovers.mismatched:

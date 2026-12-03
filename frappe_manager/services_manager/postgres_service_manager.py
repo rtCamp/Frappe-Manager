@@ -123,11 +123,17 @@ class PostgresManager(DatabaseServiceManager):
                 expected_failure=expected_failure,
                 exec_timeout=exec_timeout,
             )
+        # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
+        # leaves the container it started running and un-removed (compose's own --rm is
+        # client-side cleanup, which a killed CLI never gets to perform), so the ONLY way back
+        # to zero containers is `docker rm -f` by name.
+        run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
         return self.docker_client.compose.run(
             self.run_on_compose_service,
             stream=stream,
             user=self._run_user,
             rm=True,
+            name=run_name,
             entrypoint=entrypoint or command,
             env=self._env,
             expected_failure=expected_failure,

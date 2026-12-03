@@ -67,10 +67,12 @@ def _migration(cls, declares_every_step=True):
     return migration
 
 
-def _executor(migrations, on_failure="rollback", running=None):
+def _executor(migrations, on_failure="rollback", running=None, skip_backup=False, skip_db_backup=False):
     executor = MigrationExecutor.__new__(MigrationExecutor)
     executor.migrations = migrations
     executor.on_failure = on_failure
+    executor.skip_backup = skip_backup
+    executor.skip_db_backup = skip_db_backup
     return executor, running or []
 
 
@@ -142,6 +144,53 @@ def test_if_it_fails_names_the_current_on_failure_outcome_and_the_flag():
     rendered = " ".join(f.render() for f in section.facts)
     assert "set failed benches aside" in rendered
     assert "--on-failure" in rendered
+
+
+def test_skip_db_backup_with_an_irreversible_database_step_adds_the_cannot_undo_sentence():
+    executor, running = _executor([_migration(_EngineLikeStep)], skip_db_backup=True)
+    plan = Plan("migration plan")
+
+    executor._add_step_declarations(plan, running)
+
+    (section,) = [s for s in plan.sections if s.name == "if it fails"]
+    assert section.sentence is not None
+    assert "cannot be undone" in section.sentence.text
+    assert "--skip-db-backup" in section.sentence.text
+    # The JSON document carries it too: `--dry-run --json` is read by agents, not only the card.
+    doc_section = next(s for s in plan.document()["sections"] if s["name"] == "if it fails")
+    assert doc_section["sentence"] == section.sentence.text
+
+
+def test_skip_backup_also_triggers_the_cannot_undo_sentence():
+    executor, running = _executor([_migration(_EngineLikeStep)], skip_backup=True)
+    plan = Plan("migration plan")
+
+    executor._add_step_declarations(plan, running)
+
+    (section,) = [s for s in plan.sections if s.name == "if it fails"]
+    assert section.sentence is not None
+
+
+def test_without_skip_db_backup_the_sentence_is_omitted():
+    executor, running = _executor([_migration(_EngineLikeStep)])
+    plan = Plan("migration plan")
+
+    executor._add_step_declarations(plan, running)
+
+    (section,) = [s for s in plan.sections if s.name == "if it fails"]
+    assert section.sentence is None
+
+
+def test_skip_db_backup_without_an_irreversible_step_this_run_adds_no_sentence():
+    """The flag alone proves nothing: a run with no database-engine step in scope has
+    nothing the flag could make irreversible."""
+    executor, running = _executor([_migration(_RenameStep)], skip_db_backup=True)
+    plan = Plan("migration plan")
+
+    executor._add_step_declarations(plan, running)
+
+    (section,) = [s for s in plan.sections if s.name == "if it fails"]
+    assert section.sentence is None
 
 
 def test_dry_run_json_carries_the_same_facts_as_the_card_including_hints():

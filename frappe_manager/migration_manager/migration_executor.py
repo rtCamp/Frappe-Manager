@@ -253,6 +253,17 @@ class MigrationExecutor:
         on_failure.fact("on failure", _ON_FAILURE_OUTCOMES.get(self.on_failure, self.on_failure))
         on_failure.fact("", "a different outcome is --on-failure's choice, not fixed")
 
+        # `irreversible` names a step whose own change has no built-in undo -- recovery is the
+        # KEPT backup alone. --skip-backup/--skip-db-backup is the one switch that removes that
+        # backup, so the combination (not the flag by itself) is what actually leaves this run
+        # with no route back; "if it fails" is where an operator already reads the consequence
+        # of the current run's settings, which is why the sentence lives here and not a second
+        # time in the `database` block above.
+        if (self.skip_backup or self.skip_db_backup) and any(
+            d.irreversible and d.area == "database" for d, _ in contributions
+        ):
+            on_failure.say("The database change cannot be undone: --skip-db-backup leaves no backup to restore.")
+
         self._add_untouched_section(plan, set(seen_areas))
 
     def _add_untouched_section(self, plan: Plan, declared_areas: set[str]) -> None:

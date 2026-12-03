@@ -131,6 +131,33 @@ class MigrationBase(ABC):
     declares_every_step: bool = False
     migration_executor = None
 
+    @property
+    def rollback_incomplete(self) -> list[str]:
+        """Named items THIS run's `down()` could not actually put back: a missing backup, an
+        engine rung that warned instead of restoring, a bench that never came back up, a
+        network never recreated. Filled by `down()` and whatever it calls, read by the
+        orchestrator once `down()` returns, so the closing line can name what is still broken
+        instead of the mere fact that rollback code ran.
+
+        A lazy per-instance list rather than one set in `__init__`: several tests build a
+        migration via `__new__` (bypassing `__init__` entirely) to exercise one rollback method
+        in isolation, and a class-level mutable default would hand every instance the SAME list.
+        """
+        incomplete = self.__dict__.get("_rollback_incomplete")
+        if incomplete is None:
+            incomplete = self.__dict__["_rollback_incomplete"] = []
+        return incomplete
+
+    @property
+    def rollback_reverted(self) -> list[str]:
+        """The counterpart to `rollback_incomplete`: what `down()` verified it actually put
+        back, so "some things reverted, X did not" can be told apart from "nothing could be
+        reverted" instead of both collapsing into one generic failure line."""
+        reverted = self.__dict__.get("_rollback_reverted")
+        if reverted is None:
+            reverted = self.__dict__["_rollback_reverted"] = []
+        return reverted
+
     def __init__(self, output_handler: OutputHandler | None = None):
         self.output = output_handler or get_global_output_handler()
         self.logger = get_logger(component="migration")
@@ -261,19 +288,45 @@ class MigrationBase(ABC):
 
     def down(self):
         self.output.change_head(f"Working on v{self.version!s} rollback")
+        self.rollback_incomplete.clear()
+        self.rollback_reverted.clear()
 
         for bench_name, bench_data in self.migration_executor.migrate_benches.items():
             if not bench_data["exception"]:
                 self.undo_bench_migrate(bench_data["object"])
 
         for backup in self.backup_manager.backups:
-            self.backup_manager.restore(backup, force=True)
+            if not backup.allow_restore:
+                # Deliberately not meant to come back this way (e.g. a `park_directory` entry
+                # the engine ladder restores on its own terms) -- `restore()` returning None here
+                # is the design, not a failure, and must never read as one below.
+                continue
+            self._restore_and_track(backup, str(backup.src))
 
         self.backup_manager.cleanup_new_files()
 
         self.undo_services_migrate()
 
-        self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
+        if not self.rollback_incomplete:
+            self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
+        elif self.rollback_reverted:
+            named = ", ".join(dict.fromkeys(self.rollback_incomplete))
+            self.output.display_error(
+                f"[bold]v{self.version!s}[/bold] rollback incomplete: {named} could not be restored"
+            )
+        else:
+            named = ", ".join(dict.fromkeys(self.rollback_incomplete))
+            self.output.display_error(f"[bold]v{self.version!s}[/bold] rollback failed: nothing could be restored ({named})")
+
+    def _restore_and_track(self, backup, label: str) -> None:
+        """Restore `backup` and record what actually happened, rather than printing "restored"
+        over whatever `BackupManager.restore` returns: it returns `None` for a backup that is
+        not where it was recorded, indistinguishable by shape alone from a restore that worked."""
+        if self.backup_manager.restore(backup, force=True) is None:
+            self.rollback_incomplete.append(label)
+        else:
+            self.rollback_reverted.append(label)
+            self.output.effect(f"Restored {label}")
 
     def on_migration_success(self) -> None:
         """Called once per selected migration, only after the WHOLE run (every bench and the
@@ -337,6 +390,14 @@ class MigrationBase(ABC):
             # again as a brand-new process, and this marker is the only thing that survives
             # between the two to tell "stopped because it was always stopped" from "stopped
             # because the last attempt stopped it".
+            from frappe_manager.migration_manager.migration_helpers import bench_was_running_marker
+
+            # Present BEFORE `record_bench_was_running` runs again means a PRIOR attempt wrote
+            # it and never reached the consume below -- i.e. this bench carries an abandoned
+            # run's leftover maintenance page, not one this attempt is about to raise itself.
+            # `migration_guard` already skips re-raising a page it finds up (an operator's page
+            # must survive it too), so only this retry path -- not the guard -- ever lowers it.
+            retrying_abandoned_run = bench_was_running_marker(bench.path) is True
             record_bench_was_running(bench.path, bench.running)
             bench_was_touched = False
             try:
@@ -353,6 +414,10 @@ class MigrationBase(ABC):
                             f"{bench.name}: migrated but did not restart ({e}); start it with: "
                             f"fmx start {bench.name}"
                         )
+                if retrying_abandoned_run and bench.running:
+                    from frappe_manager.site_manager.modules.leftovers import clear_abandoned_maintenance_page
+
+                    clear_abandoned_maintenance_page(bench.name, self.output)
             except Exception as e:
                 traceback_str = capture_and_format_exception()
                 self.logger.error(f"{bench.name} [ EXCEPTION TRACEBACK ]:\n {traceback_str}")

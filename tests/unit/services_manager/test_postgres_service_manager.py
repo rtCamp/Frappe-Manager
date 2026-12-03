@@ -141,6 +141,31 @@ class TestReadiness:
         with pytest.raises(DatabaseServiceStartTimeout):
             manager.wait_till_db_start(interval=0, timeout=2)
 
+    def test_a_probe_against_a_not_running_service_names_its_throwaway_container(self, tmp_path):
+        """`compose.run`'s own `--rm` is client-side cleanup, which a killed CLI never gets to
+        perform; `docker rm -f` by name is the only way back to zero containers, so a bounded
+        run must always carry one."""
+        docker = MagicMock()
+        docker.compose.get_all_services_status.return_value = [{"Name": SERVICE, "State": "exited"}]
+        docker.compose.run.return_value = _output("could not connect to server")
+        compose = MagicMock()
+        compose.compose_path = tmp_path / "bench" / "docker-compose.yml"
+        compose.get_container_names.return_value = {SERVICE: SERVICE}
+        m = PostgresManager(
+            DatabaseServerServiceInfo(host="pg.example", port=5432, user="postgres", password="s3cret", external=True),
+            compose,
+            docker,
+            run_on_compose_service=SERVICE,
+            output_handler=MagicMock(),
+        )
+
+        m.is_db_running()
+
+        docker.compose.exec.assert_not_called()
+        run_name = docker.compose.run.call_args.kwargs["name"]
+        assert run_name is not None
+        assert run_name.startswith("fm-db-probe-")
+
 
 class TestDatabases:
     def test_creating_an_existing_database_is_a_no_op(self, manager):

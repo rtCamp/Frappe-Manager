@@ -890,6 +890,39 @@ class Bench:
             + f"\n  Remove them once nothing holds them: docker volume rm {' '.join(still_there)}"
         )
 
+    def _sweep_leftover_networks(self) -> None:
+        """Remove any network still named after this bench. Docker's own list is the authority
+        here too, for the same partly-created-bench reason as the sweeps above.
+
+        `compose down` on the main project already removes `site-network` -- it is not external
+        there, unlike on the workers/admin-tools projects that merely attach to it -- so this is
+        a backstop for the two cases that skip it: a partly created bench with no compose file to
+        run down on at all, and a down that started but failed before reaching network teardown.
+        Left alone, the network keeps holding a subnet from the daemon's pool, which is what later
+        makes `fm create` die on "Pool overlaps with other one on this address space".
+
+        A warning, not a raise: by here `_sweep_leftover_containers` has already confirmed none of
+        THIS bench's own containers survive, so a refusal means something outside this bench holds
+        it (another project's endpoint, a stale one docker never cleaned up) -- worth saying
+        loudly, not worth blocking this bench's own teardown over.
+        """
+        prefix = get_container_name_prefix(self.name)
+        leftover = [name for name in self.docker_client.network_ls() if name.startswith(f"{prefix}__")]
+        if not leftover:
+            return
+
+        still_there = [name for name in leftover if not self.docker_client.network_rm(name)]
+        if not still_there:
+            self.output.effect(f"Removed {len(leftover)} leftover network(s)")
+            return
+
+        self.logger.warning(f"{self.name}: networks left behind: {', '.join(still_there)}")
+        self.output.warning(
+            f"{len(still_there)} network(s) could not be removed and are still holding a subnet:\n"
+            + "\n".join(f"  {name}" for name in still_there)
+            + f"\n  Remove them once nothing is attached: docker network rm {' '.join(still_there)}"
+        )
+
     def remove_containers_and_dirs(self):
         """Remove this bench's containers, then its directory.
 
@@ -942,6 +975,9 @@ class Bench:
         # After the containers: a volume docker refuses to drop while something holds it is the
         # case this exists for, and the sweep above is what releases the holder.
         self._sweep_leftover_volumes()
+        # Same ordering reason: a network with a container still attached refuses too, and by
+        # here the container sweep has already cleared this bench's own.
+        self._sweep_leftover_networks()
 
         self.output.change_head("Removing all bench files and directories")
         try:
@@ -961,6 +997,7 @@ class Bench:
                         command="-c 'chown -R frappe:frappe .'",
                         volume=[f"{self.path}/workspace:/workspace"],
                         stream=False,
+                        rm=True,
                     )
                     shutil.rmtree(self.path)
             except Exception:

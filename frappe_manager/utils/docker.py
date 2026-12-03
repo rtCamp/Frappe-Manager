@@ -1,7 +1,7 @@
 import os
 import shlex
 import shutil
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from subprocess import TimeoutExpired, run
 
@@ -23,6 +23,7 @@ def stream_stdout_and_stderr(
     input_data: bytes | None = None,
     expected_failure: bool = False,
     timeout: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> Iterable[tuple[str, bytes]]:
     """
     Executes a Docker command and streams the stdout and stderr outputs.
@@ -37,6 +38,9 @@ def stream_stdout_and_stderr(
         timeout: Forwarded to stream_command_output unchanged -- None (the default) is
             unbounded. A killed process surfaces here as a non-zero exit code, so it raises
             the same DockerException a real failure would.
+        on_timeout: Forwarded to stream_command_output unchanged -- runs once, right after the
+            SIGKILL, for a caller whose child can outlive its own death (a `docker compose run`
+            that started a container).
 
     Yields:
         Tuple[str, bytes]: A tuple containing the source ("stdout" or "stderr") and the output line.
@@ -50,7 +54,13 @@ def stream_stdout_and_stderr(
     output = []
 
     for source, line in stream_command_output(
-        full_cmd, env=env, cwd=cwd, input_data=input_data, expected_failure=expected_failure, timeout=timeout
+        full_cmd,
+        env=env,
+        cwd=cwd,
+        input_data=input_data,
+        expected_failure=expected_failure,
+        timeout=timeout,
+        on_timeout=on_timeout,
     ):
         output.append((source, line))
 
@@ -71,6 +81,7 @@ def run_command_with_exit_code(
     input_data: bytes | None = None,
     expected_failure: bool = False,
     timeout: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
     """
     Run a command and return the exit code.
@@ -84,6 +95,11 @@ def run_command_with_exit_code(
         timeout: Seconds before an unfinished command is killed and treated as a failure. None
             (the default) is unbounded; opt in per call, not here, so a long build or pull is
             never cut off by a default nobody chose.
+        on_timeout: Called once, right after the SIGKILL, when `timeout` fires -- see
+            `stream_command_output` for why a killed child alone is not enough for some callers.
+            Unused on the non-streaming, non-capturing path below: `subprocess.run`'s own
+            `TimeoutExpired` already kills that child, and nothing on that path spawns anything
+            which could outlive it.
     """
     if not stream:
         if not capture_output:
@@ -113,13 +129,19 @@ def run_command_with_exit_code(
 
         stream_output: SubprocessOutput = SubprocessOutput.from_output(
             stream_stdout_and_stderr(
-                full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure, timeout=timeout
+                full_cmd,
+                cwd=cwd,
+                env=env,
+                input_data=input_data,
+                expected_failure=expected_failure,
+                timeout=timeout,
+                on_timeout=on_timeout,
             ),
         )
         return stream_output
 
     output: Iterable[tuple[str, bytes]] = stream_stdout_and_stderr(
-        full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure, timeout=timeout
+        full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure, timeout=timeout, on_timeout=on_timeout
     )
     return output
 

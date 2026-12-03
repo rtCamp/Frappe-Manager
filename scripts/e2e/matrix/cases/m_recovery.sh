@@ -195,7 +195,7 @@ case_M11() {
     fi
 }
 
-describe M12 "SIGINT during the engine upgrade step should exit 130 and roll back cleanly (KNOWN DEFECT: crashes with a TypeError instead, reproduced 2x live post-846320dd)"
+describe M12 "SIGINT during the engine upgrade step exits 130 and rolls back cleanly"
 case_M12() {
     _m_allowed || return 0
     local bench old logfile pid

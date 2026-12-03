@@ -1227,6 +1227,14 @@ class ServicesManager:
             # After the up either way: a failed start must not leave a bench container off the
             # shared network, which would break it far worse than the address clash did.
             self.reattach_to_frontend(displaced)
+        # Compose marks a container "running" the moment its entrypoint execs, well before
+        # mariadb/postgres actually answers a client (crash recovery / MARIADB_AUTO_UPGRADE), so
+        # a crash-looping database passes the `up` above happily. `services=[]` means "started
+        # everything" to docker (and to the `up` call above), so re-derive the active set the
+        # same way `wait_for_database_services(None)` already does instead of waiting on
+        # nothing; a non-database service (nginx-proxy) has no equivalent answer here and this
+        # is a no-op for it.
+        self.wait_for_database_services(services=services or None)
 
     def stop_service(self, services: list[str] | None = None, timeout: int = 10):
         services = services or []
@@ -1235,3 +1243,7 @@ class ServicesManager:
     def restart_service(self, services: list[str] | None = None):
         services = services or []
         self.docker_client.compose.restart(services=services)
+        # See start_service's own comment: a restart answers no sooner than a fresh start does,
+        # and "apply a config change" (e.g. after `fm services trusted-proxies set`) is exactly
+        # when an operator runs this.
+        self.wait_for_database_services(services=services or None)

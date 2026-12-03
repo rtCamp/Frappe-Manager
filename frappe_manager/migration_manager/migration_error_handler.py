@@ -255,7 +255,7 @@ class MigrationErrorHandler:
 
         orchestrator = MigrationOrchestrator(self.executor)
         orchestrator.undo_stack = self.executor.undo_stack
-        orchestrator.rollback_migrations()
+        summary = orchestrator.rollback_migrations()
 
         # `rollback_version` is a FLOOR that picks which migrations rollback_migrations() just
         # undid (version > floor) -- it is not necessarily the version of anything still
@@ -274,7 +274,17 @@ class MigrationErrorHandler:
         if self.executor.global_services_need_migration:
             self.executor.fm_config_manager.set_system_migration_version(self.executor.rollback_version)
 
-        self.executor.output.effect("Rollback complete", emoji_code="")
+        # The outcome rollback_migrations() actually achieved, not the fact that it ran: an
+        # operator reads only the LAST line, and "Rollback complete" printed over a database
+        # that warned its way through every rung is the exact contradiction this replaces.
+        if summary.outcome == "complete":
+            self.executor.output.effect("Rollback complete", emoji_code="")
+        elif summary.outcome == "partial":
+            named = ", ".join(dict.fromkeys(summary.incomplete))
+            self.executor.output.display_error(f"Rollback incomplete: {named} could not be restored", emoji_code="")
+        else:
+            named = ", ".join(dict.fromkeys(summary.incomplete))
+            self.executor.output.display_error(f"Rollback failed: nothing could be restored ({named})", emoji_code="")
 
         if show_cli_downgrade_instructions:
             self.executor.output.print(

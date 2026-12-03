@@ -79,6 +79,7 @@ def _patched(
             "clear": clear_fragments,
             "rq_suspended": rq_suspended_mock,
             "orchestrator_cls": orchestrator_cls,
+            "services_cls": services_cls,
         }
 
 
@@ -179,6 +180,21 @@ def test_a_clean_run_lowers_the_page_immediately():
             pass
         mocks["clear"].assert_called_once()
         out.warning.assert_not_called()
+
+
+def test_a_clean_run_reports_honestly_when_the_proxy_does_not_reload():
+    """_lower_page must not claim the page is down when nginx never reloaded: right after a
+    FAILED migration the proxy is the likeliest thing to be down, so claiming success here is
+    exactly how the benches stay dark while the run says it put them back."""
+    out = _out()
+    with _patched(running={"a": True}) as mocks:
+        mocks["services_cls"].return_value.nginx_controller.reload.return_value = False
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["clear"].assert_called_once()
+        out.effect.assert_not_called()
+        assert "did not reload" in str(out.warning.call_args)
+        assert "a" in str(out.warning.call_args)
 
 
 def test_a_refusal_lowers_every_page_it_raised_and_leaves_a_pre_existing_one_alone():

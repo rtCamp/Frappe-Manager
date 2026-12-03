@@ -301,6 +301,7 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted
     assert data["leftovers"] == {
         "jobs_paused_untracked": True,
         "maintenance_on": True,
+        "maintenance_abandoned": False,
         "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
         "python_split": None,
@@ -316,6 +317,7 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
     assert data["leftovers"] == {
         "jobs_paused_untracked": False,
         "maintenance_on": False,
+        "maintenance_abandoned": False,
         "scheduler_paused": False,
         "mismatched_containers": [],
         "python_split": None,

@@ -229,12 +229,17 @@ def write_maintenance_fragments(
     allow_path: list[str] = (),
     message: str | None = None,
     page: Path | None = None,
-) -> None:
+) -> bool:
     """The mechanical half of `maintenance enable`: write the page and every domain's fragment,
     then reload nginx. `enable` itself keeps the CLI-only parts (confirmation, the migration
     gate, token reuse/rotation, the printed bypass URL) around this, and the migrate guard -- which
     runs non-interactively and must never hit the migration gate it is itself racing to clear --
     calls this directly with its own freshly-minted token.
+
+    Returns whether nginx actually reloaded, threaded straight through from
+    `nginx_controller.reload()`: the page and fragments are written either way, but a caller that
+    reports the page as live without checking this would be claiming traffic is fenced off when
+    the proxy never picked the fragment up.
     """
     html_host_dir.mkdir(parents=True, exist_ok=True)
     (html_host_dir / _page_filename(benchname)).write_text(_resolve_page_html(benchname, page, message))
@@ -253,7 +258,7 @@ def write_maintenance_fragments(
                 domain_secure_cookie(services, domain_ssl[domain]),
             ),
         )
-    services.nginx_controller.reload()
+    return services.nginx_controller.reload()
 
 
 def clear_maintenance_fragments(dropins: ProxyDropins, domains: list[str]) -> list[str]:

@@ -234,3 +234,22 @@ def consume_bench_was_running(bench_path: Path) -> bool:
     marker.unlink(missing_ok=True)
     return was_running
 
+
+def bench_was_running_marker(bench_path: Path) -> bool | None:
+    """Read-only peek at the marker `record_bench_was_running` left, WITHOUT consuming it --
+    unlike `consume_bench_was_running`, a caller that only wants to know "did an earlier,
+    unfinished migration attempt touch this bench" must not delete the fact a still-pending
+    retry needs to restore the bench afterward. Returns the recorded ``running`` value, or
+    None when there is no marker: "no migration left this behind", not "it was stopped".
+    Its PRESENCE before `record_bench_was_running` runs again is itself the retry signal --
+    a marker written fresh in the current attempt is not a leftover, one found already on
+    disk is (`migration_base.migrate_benches`, `leftovers._maintenance_abandoned`).
+    """
+    marker = bench_path / _WAS_RUNNING_MARKER_NAME
+    if not marker.exists():
+        return None
+    try:
+        return bool(json.loads(marker.read_text()).get("running"))
+    except (OSError, ValueError):
+        return None
+

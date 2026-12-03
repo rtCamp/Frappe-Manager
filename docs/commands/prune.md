@@ -16,7 +16,7 @@ $ fmx prune BENCH [OPTIONS]
 
 **Options**:
 
-* `--only [releases|backups|logs]`: Run only this category (repeatable): releases, backups, logs. Default: all three.
+* `--only [releases|backups|logs|containers]`: Run only this category (repeatable): releases, backups, logs, containers. Default: all four.
 * `--keep, --keep-releases INTEGER`: Releases to keep instead of \[switch].keep_releases. Minimum 1: the current release is never pruned.
 * `--keep-backups INTEGER`: Backup sessions to keep per location instead of \[prune].keep_backup_sessions.
 * `--keep-logs INTEGER`: Rotated archives to keep per log file instead of \[prune].keep_log_archives.

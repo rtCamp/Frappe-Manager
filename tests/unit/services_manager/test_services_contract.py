@@ -689,6 +689,7 @@ def test_starting_the_stack_reconciles_standalone_vhosts_first(tmp_path):
     """Written before the proxy reads conf.d; afterwards would need an extra reload and would have
     served 503 in the meantime."""
     manager, proxy = _standalone_world(tmp_path, linked=True)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service()
 
@@ -698,6 +699,7 @@ def test_starting_the_stack_reconciles_standalone_vhosts_first(tmp_path):
 
 def test_starting_with_no_names_starts_the_whole_stack_without_pulling(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service()
 
@@ -708,12 +710,75 @@ def test_starting_with_no_names_starts_the_whole_stack_without_pulling(tmp_path)
 
 def test_starting_named_services_passes_them_through_and_can_force_a_recreate(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service(["mariadb"], force_recreate=True)
 
     manager.docker_client.compose.up.assert_called_once_with(
         services=["mariadb"], detach=True, pull="never", force_recreate=True
     )
+
+
+def test_start_service_waits_for_database_readiness_before_returning(tmp_path):
+    """The dishonest version returned (and let the caller print "Started service mariadb")
+    straight after a bare `compose up`, which docker marks done the moment the container is
+    CREATED -- a crash-looping database passes that happily. The caller must not be able to act
+    on a return here until the same readiness check the migration path already trusts
+    (`wait_for_database_services`) has run."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.start_service(["mariadb"])
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_start_service_waits_on_the_whole_active_set_when_no_names_are_given(tmp_path):
+    """`services=[]` means "start everything" to docker's own `up` above; the readiness wait
+    must mean the same thing -- re-derive the active set the way `wait_for_database_services(None)`
+    already does -- not "wait on nothing"."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.start_service()
+
+    manager.wait_for_database_services.assert_called_once_with(services=None)
+
+
+def test_start_service_does_not_report_success_over_a_database_that_never_answers(tmp_path):
+    """A service that never becomes ready must not be reported started: the exception from the
+    readiness wait is not caught here, so a caller's own "Started" line is never reached."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(
+        side_effect=DatabaseServiceStartTimeout(150, "mariadb")
+    )
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        manager.start_service(["mariadb"])
+
+
+def test_start_service_is_not_failed_by_a_slow_but_healthy_database(tmp_path):
+    """A large database can take several retries to answer (`wait_till_db_start`'s own
+    interval*timeout budget covers that); start_service imposes no bound of its own on top, so a
+    wait that eventually succeeds -- however many retries it took -- must not raise here."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(return_value=None)
+
+    manager.start_service(["mariadb"])  # must not raise
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_start_service_waits_on_neither_name_when_only_nginx_was_touched(tmp_path):
+    """nginx-proxy has no equivalent of a database answering a client; `wait_for_database_services`
+    is already a no-op for it (see the gap (a) tests below), proven here through the real method
+    instead of mocked away: no database manager is built, so nothing probes docker at all."""
+    manager = make_manager(tmp_path)
+
+    manager.start_service(["nginx-proxy"])
+
+    manager.docker_client.compose.exec.assert_not_called()
+    manager.docker_client.compose.run.assert_not_called()
 
 
 def test_stopping_uses_a_bounded_default_timeout_and_honours_an_override(tmp_path):
@@ -730,10 +795,30 @@ def test_stopping_uses_a_bounded_default_timeout_and_honours_an_override(tmp_pat
 
 def test_restarting_with_no_names_restarts_the_whole_stack(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.restart_service()
 
     manager.docker_client.compose.restart.assert_called_once_with(services=[])
+
+
+def test_restart_service_waits_for_database_readiness_before_returning(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.restart_service(["mariadb"])
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_restart_service_does_not_report_success_over_a_database_that_never_answers(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(
+        side_effect=DatabaseServiceStartTimeout(150, "mariadb")
+    )
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        manager.restart_service(["mariadb"])
 
 
 def test_generate_compose_converts_user_dicts_into_uid_gid_pairs_and_commits_once(tmp_path):
@@ -1224,6 +1309,7 @@ class TestProxyAddressConflict:
         manager = make_manager(tmp_path)
         manager.free_pinned_proxy_address = mock.Mock(return_value=holder)
         manager.reattach_to_frontend = mock.Mock()
+        manager.wait_for_database_services = mock.MagicMock()
         return manager
 
     def test_the_intruder_is_reattached_only_after_the_proxy_has_claimed_its_address(self, tmp_path):

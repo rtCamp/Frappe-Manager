@@ -99,7 +99,7 @@ class FakeProcess:
         return self.returncode
 
 
-def drive(script, *, returncode: int = 0, alive_polls: int = 0, timeout: float | None = None):
+def drive(script, *, returncode: int = 0, alive_polls: int = 0, timeout: float | None = None, on_timeout=None):
     """Run stream_command_output against the scripted fake queue.
 
     Returns (yielded_items, process, fake_queue, clock, fake_logger).
@@ -117,7 +117,7 @@ def drive(script, *, returncode: int = 0, alive_polls: int = 0, timeout: float |
         monotonic=clock,
         logger=fake_logger,
     ):
-        items = list(subprocess_utils.stream_command_output(["fake-cmd"], timeout=timeout))
+        items = list(subprocess_utils.stream_command_output(["fake-cmd"], timeout=timeout, on_timeout=on_timeout))
 
     return items, process, queue, clock, fake_logger
 
@@ -329,6 +329,63 @@ class TestStreamCommandOutputTimeout:
 
 
 @pytest.mark.unit
+class TestStreamCommandOutputOnTimeoutCallback:
+    """SIGKILL only ever reaches the command this module started -- never anything THAT
+    command went on to start (a `docker compose run`'s own container, say). `on_timeout` is
+    the only way such a caller can reach the real thing once the CLI watching it is dead."""
+
+    POLLS_TO_DEADLINE = 3
+    TIMEOUT = POLLS_TO_DEADLINE * subprocess_utils.DRAIN_POLL_INTERVAL
+
+    @pytest.mark.timeout(30)
+    def test_on_timeout_fires_exactly_once_right_after_the_kill(self):
+        script = [EMPTY] * (self.POLLS_TO_DEADLINE - 1) + [EMPTY, None, None]
+        cleanup = MagicMock(name="on_timeout")
+        items, process, _queue, _clock, _fake_logger = drive(
+            script,
+            returncode=0,
+            alive_polls=self.POLLS_TO_DEADLINE,
+            timeout=self.TIMEOUT,
+            on_timeout=cleanup,
+        )
+
+        assert process.kill_calls == 1
+        cleanup.assert_called_once_with()
+        assert items == [("exit_code", b"0")]
+
+    @pytest.mark.timeout(30)
+    def test_on_timeout_is_never_called_when_no_timeout_fires(self):
+        idle_polls = 5
+        script = [EMPTY] * idle_polls + [("stdout", b"late"), None, None]
+        cleanup = MagicMock(name="on_timeout")
+        items, process, _queue, _clock, _fake_logger = drive(
+            script, returncode=0, alive_polls=idle_polls, timeout=None, on_timeout=cleanup
+        )
+
+        assert process.kill_calls == 0
+        cleanup.assert_not_called()
+        assert items == [("stdout", b"late"), ("exit_code", b"0")]
+
+    @pytest.mark.timeout(30)
+    def test_a_failing_on_timeout_callback_is_logged_and_swallowed(self):
+        """Cleanup is best-effort: a container `docker rm -f` could not reach must not also
+        crash the command that was already failing."""
+        script = [EMPTY] * (self.POLLS_TO_DEADLINE - 1) + [EMPTY, None, None]
+        cleanup = MagicMock(name="on_timeout", side_effect=RuntimeError("daemon unreachable"))
+        items, process, _queue, _clock, fake_logger = drive(
+            script,
+            returncode=0,
+            alive_polls=self.POLLS_TO_DEADLINE,
+            timeout=self.TIMEOUT,
+            on_timeout=cleanup,
+        )
+
+        cleanup.assert_called_once_with()
+        assert items == [("exit_code", b"0")]
+        assert any("daemon unreachable" in str(c) for c in fake_logger.warning.call_args_list)
+
+
+@pytest.mark.unit
 class TestStreamCommandOutputRealTimeoutKillsAWedgedChild:
     """The one test here that does NOT use the fake Popen/Queue/Thread harness: the fake
     `process.kill()` above proves the deadline-check fires, not that SIGKILL actually reaches
@@ -346,4 +403,14 @@ class TestStreamCommandOutputRealTimeoutKillsAWedgedChild:
         exit_code = int(items[-1][1].decode())
         # SIGKILL on POSIX; the exact negative value is the signal number, not a program choice.
         assert exit_code < 0
+
+    @pytest.mark.timeout(15)
+    def test_on_timeout_runs_against_a_real_killed_child_not_just_a_fake_one(self):
+        """The fake-harness tests above prove the CALL happens; this is the one test that lets
+        a real SIGKILL actually land before on_timeout runs, which is the only thing a mock
+        cannot stand in for."""
+        cleanup = MagicMock(name="on_timeout")
+        list(subprocess_utils.stream_command_output(["sleep", "30"], timeout=1, on_timeout=cleanup))
+
+        cleanup.assert_called_once_with()
 

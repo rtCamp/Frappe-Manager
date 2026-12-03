@@ -3,18 +3,27 @@
 The bench-tier counterpart is `fm prune BENCH`; this one covers what belongs to fm itself
 and to the shared services:
 
-- backups: host-tier migration backup sessions (~/frappe/backups/migrations/<ts>/) and the
+- backups:    host-tier migration backup sessions (~/frappe/backups/migrations/<ts>/), the
   wholesale `services_<date>` directory backups a services recreate leaves in
-  ~/frappe/backups/ -- both kept to [prune].keep_backup_sessions
-- logs:    the shared services' log files (~/frappe/services/mariadb/logs/,
+  ~/frappe/backups/, and engine-upgrade rollback-ladder volumes (both kept to
+  [prune].keep_backup_sessions / resolved-migration status)
+- logs:       the shared services' log files (~/frappe/services/mariadb/logs/,
   ~/frappe/services/nginx-proxy/logs/), gzip + truncate-in-place like the bench command.
   fm.log is excluded: it rotates itself.
+- containers: `docker compose run --rm` containers under the services directory that the
+  compose CLI never got to remove (utils/uninstall.py's `leaked_run_containers`)
 
-Purely path-based: it never talks to docker or constructs a ServicesManager, so it works on
-a stopped stack and on an install whose services tier is behind (it is whitelisted from the
-migration gate for exactly that reason -- a full disk is when you cannot migrate). Holds
-the ordinary SHARED host grip like any command, so a running migration (exclusive) refuses
-it and it refuses to start mid-migration, with no machinery of its own.
+Path-based for backups/logs, so both still work on a stopped stack and on an install whose
+services tier is behind (whitelisted from the migration gate for exactly that reason -- a full
+disk is when you cannot migrate); containers and the rollback-volume sweep need the daemon and
+are skipped, not refused, when it is unreachable. Holds the ordinary SHARED host grip like any
+command, so a running migration (exclusive) refuses it and it refuses to start mid-migration,
+with no machinery of its own.
+
+A live park marker (`utils.datadir_park`, set while an engine-upgrade rollback is moving a
+datadir or volume aside) protects whatever it still names: the backup session its `parked_to`
+points into, and any rollback volume sharing that run's timestamp, both survive the sweep even
+past retention -- deleting either would strand a rollback mid-recovery.
 """
 
 from pathlib import Path
@@ -25,16 +34,20 @@ from typer_examples import example
 
 from frappe_manager import CLI_DIR, CLI_SERVICES_DIRECTORY
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
+from frappe_manager.docker import DockerClient
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.prune import (
     execute_log_prune,
     execute_session_prune,
     format_size,
     parse_size,
     plan_log_prune,
+    plan_rollback_volume_prune,
     plan_session_prune,
 )
+from frappe_manager.utils.uninstall import leaked_run_containers
 
 
 def _legacy_services_dirs(backups_root: Path, keep: int) -> list[Path]:
@@ -56,14 +69,14 @@ def _legacy_services_dirs(backups_root: Path, keep: int) -> list[Path]:
     "",
     detail="Shows the full plan (every path) first, then asks. A bare Enter aborts; type y to proceed, or pass --yes.",
 )
-@example("Only rotate the shared services' logs", "--only logs")
+@example("Only sweep leaked run containers", "--only containers")
 def prune_services(
     ctx: typer.Context,
     only: Annotated[
         str | None,
         typer.Option(
             "--only",
-            help="Run only this category: backups or logs. Default: both.",
+            help="Run only this category: backups, logs, or containers. Default: all three.",
             show_default=False,
         ),
     ] = None,
@@ -103,12 +116,12 @@ def prune_services(
     fields: JsonFieldsOption = None,
 ):
     """
-    Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs.
+    Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers.
 
-    Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_<date> wholesale backups) and the shared services' log files. Retention comes from the \\[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. The bench tier has its own command, fmx prune BENCH.
+    Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_<date> wholesale backups), engine-upgrade rollback-ladder volumes, the shared services' log files, and `docker compose run` containers a killed CLI left running under the services directory. Retention comes from the \\[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. A live engine-upgrade rollback marker protects its own session and volumes from this sweep. The bench tier has its own command, fmx prune BENCH.
     """
-    if only is not None and only not in ("backups", "logs"):
-        raise typer.BadParameter(f"Unknown category '{only}': expected backups or logs.")
+    if only is not None and only not in ("backups", "logs", "containers"):
+        raise typer.BadParameter(f"Unknown category '{only}': expected backups, logs, or containers.")
 
     output = get_global_output_handler()
     if json_result:
@@ -123,12 +136,22 @@ def prune_services(
 
     backups_root = CLI_DIR / "backups"
 
+    docker = DockerClient()
+    if not docker.server_running():
+        output.warning("Docker is not running: leaked containers and rollback volumes will be left as they are.")
+        docker = None
+
+    marker = read_marker(CLI_SERVICES_DIRECTORY)
+
     total = 0
     backups_bytes = 0
     plan = None
     legacy: list = []
+    rollback = None
     if only in (None, "backups"):
-        plan = plan_session_prune(backups_root / "migrations", keep_sessions)
+        plan = plan_session_prune(
+            backups_root / "migrations", keep_sessions, protect=marker.parked_to if marker else None
+        )
         legacy = _legacy_services_dirs(backups_root, keep_sessions)
         legacy_size = sum(dir_size(p) for p in legacy)
         parts = []
@@ -138,6 +161,10 @@ def prune_services(
         if legacy:
             parts.append(f"services_*: {len(legacy)} old dir(s) ({format_size(legacy_size)})")
             backups_bytes += legacy_size
+        if docker is not None:
+            rollback = plan_rollback_volume_prune(docker.volume_ls(), protect=marker.parked_to if marker else None)
+            if rollback.stale:
+                parts.append(f"rollback volumes: {len(rollback.stale)}")
         total += backups_bytes
         if parts:
             output.print("Backups  : would remove " + " · ".join(parts), emoji_code="")
@@ -145,8 +172,16 @@ def prune_services(
                 output.print(f"session     {stale}", emoji_code="", prefix="  ")
             for stale in legacy:
                 output.print(f"session     {stale}", emoji_code="", prefix="  ")
+            if rollback is not None:
+                for name in rollback.stale:
+                    output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
         else:
             output.print("Backups  : nothing beyond retention", emoji_code="")
+        for stale in plan.protected:
+            output.print(f"Kept     : {stale}  (a live rollback marker still points into it)", emoji_code="")
+        if rollback is not None:
+            for name in rollback.protected:
+                output.print(f"Kept     : {name}  (a live rollback marker still points at it)", emoji_code="")
 
     log_plan = None
     logs_bytes = 0
@@ -161,6 +196,21 @@ def prune_services(
         logs_bytes = report_log_plan(output, log_plan, dry_run=True)
         total += logs_bytes
 
+    leaked_containers: list[str] = []
+    if only in (None, "containers"):
+        if docker is not None:
+            existing = set(docker.container_names("fm_"))
+            known = {name for name in ("fm_mariadb", "fm_postgres", "fm_nginx-proxy") if name in existing}
+            leaked_containers = leaked_run_containers(docker, [str(CLI_SERVICES_DIRECTORY)], known=known)
+            if leaked_containers:
+                output.print(f"Containers: {len(leaked_containers)}  leaked 'docker compose run' container(s)", emoji_code="")
+                for name in leaked_containers:
+                    output.print(f"rm          {name}", emoji_code="", prefix="  ")
+            else:
+                output.print("Containers: none leaked", emoji_code="")
+        else:
+            output.print("Containers: docker is not reachable, skipped", emoji_code="")
+
     if total:
         output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
 
@@ -174,16 +224,21 @@ def prune_services(
                 "sessions": session_plan_rows([plan]) if plan is not None else [],
                 "legacy": [str(p) for p in legacy],
                 "legacy_bytes": legacy_size if legacy else 0,
+                "rollback_volumes": rollback.stale if rollback is not None else [],
                 "bytes": backups_bytes,
             }
         )
     if only in (None, "logs"):
         plan_payload["categories"].append({"category": "logs", **log_plan_payload(log_plan)})
+    if only in (None, "containers"):
+        plan_payload["categories"].append({"category": "containers", "stale": leaked_containers})
 
     nothing_to_do = (
         (plan is None or not plan.count)
         and not legacy
+        and (rollback is None or not rollback.stale)
         and (log_plan is None or (not log_plan.rotations and not log_plan.drop_count))
+        and not leaked_containers
     )
     if dry_run:
         if output.wants_structured_data:
@@ -211,6 +266,18 @@ def prune_services(
         freed, failed = execute_session_prune(plan)
         reclaimed += freed
         failed_paths += failed
+    if rollback is not None and rollback.stale:
+        for name in rollback.stale:
+            if not docker.volume_rm(name):
+                failed_paths.append(f"volume {name}: could not be removed")
+    if leaked_containers:
+        with spinner(output, "Removing leaked containers"):
+            for name in leaked_containers:
+                output.change_head(f"Removing container {name}")
+                try:
+                    docker.rm(name, force=True, volumes=True, stream=False)
+                except Exception as e:
+                    failed_paths.append(f"container {name}: {e}")
     if legacy:
         import shutil
 

@@ -347,12 +347,12 @@ case_M2() {
     expect_http_until "$bench" 200
 }
 
-describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry (KNOWN DEFECT: fails today)"
-# Measured on 2 December: the services tier upgrades the MariaDB datadir in place, which is
-# one-way, so rollback restores a 10.6 compose onto an 11.8 datadir and the stack cannot boot.
-# "Rollback complete" is printed over a host with no database, and the retry then dies with
-# "Failed to get list of all databases" -- the bench can never be migrated again. This case
-# pins that promise and is RED until the rollback restores its own dump.
+describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry"
+# This case is why the rollback was rebuilt. Measured on 2 December, it was red for the worst
+# possible reason: the services tier upgraded the MariaDB datadir in place, which is one-way,
+# so the rollback restored a 10.6 compose onto an 11.8 datadir, the stack could not boot, and
+# "Rollback complete" printed over a host with no database. The datadir is now COPIED before
+# the engine is touched and restored from that copy, which is what makes this green.
 case_M3() {
     _m_allowed || return 0
     local bench injected old

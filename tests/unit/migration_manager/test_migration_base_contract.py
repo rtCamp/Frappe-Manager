@@ -131,6 +131,21 @@ class _LifecycleMigration(MigrationBase):
         self.calls.append(("undo_bench_migrate", bench.name))
 
 
+class _PartialRollbackMigration(_LifecycleMigration):
+    """`undo_services_migrate` reports whatever outcome a test wants, to exercise `down()`'s
+    honest summary without any real restore machinery."""
+
+    def __init__(self, output_handler, calls, incomplete=(), reverted=()):
+        super().__init__(output_handler=output_handler, calls=calls)
+        self._incomplete = list(incomplete)
+        self._reverted = list(reverted)
+
+    def undo_services_migrate(self):
+        self.calls.append("undo_services_migrate")
+        self.rollback_incomplete.extend(self._incomplete)
+        self.rollback_reverted.extend(self._reverted)
+
+
 class _BenchLoopMigration(MigrationBase):
     """Keeps the real ``migrate_benches`` loop; records/fails the per-bench hooks."""
 
@@ -384,6 +399,55 @@ def test_down_restores_every_backup_forcefully_then_cleans_up_and_undoes_service
     assert order == [("restore", first, True), ("restore", second, True), ("cleanup",)]
     # Services are unwound only after the files are back on disk.
     assert calls == ["undo_services_migrate"]
+
+
+def test_down_reports_success_plainly_when_nothing_is_incomplete(output, calls):
+    migration = _LifecycleMigration(output_handler=output, calls=calls)
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    output.effect.assert_called_once_with(f"[bold]v{migration.version!s}[/bold] rollback successful")
+    output.display_error.assert_not_called()
+
+
+def test_down_names_what_did_not_revert_when_something_else_did(output, calls):
+    """M11: the database warned its way through without being restored, but the config and
+    compose DID come back -- the closing line must say "incomplete", not "successful", and
+    must name the database specifically."""
+    migration = _PartialRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database (no pre-upgrade backup kept)"],
+        reverted=["the services compose file"],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "incomplete" in message
+    assert "the global database (no pre-upgrade backup kept)" in message
+    output.effect.assert_not_called()
+
+
+def test_down_reports_failure_when_nothing_could_be_reverted(output, calls):
+    migration = _PartialRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database (no pre-upgrade backup kept)"],
+        reverted=[],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "failed" in message
+    assert "nothing could be restored" in message
 
 
 def test_missing_services_compose_refuses_the_service_migration(output, tmp_path):
@@ -709,6 +773,98 @@ def test_a_failed_restart_is_reported_but_does_not_fail_an_otherwise_successful_
 
     built[0].compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
     assert any("did not restart" in str(c.args) for c in output.warning.call_args_list)
+
+
+# --- maintenance_abandoned: a retry clears its OWN stranded page, never an operator's ---
+
+
+def test_a_retried_migration_clears_its_own_abandoned_maintenance_page(bench_loop, output):
+    """The marker's mere PRESENCE before THIS attempt touches the bench is the retry signal
+    (`_maintenance_abandoned`'s join, second clause): a prior, never-finished attempt left it,
+    and this run finding the bench healthy again is proof the page outlived its purpose."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
+    built = []
+
+    def _failing_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_failing_attempt), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    retry = bench_loop(["alpha"], target_benches=["alpha"])
+    retried = []
+
+    def _retry_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True  # the retry's own migrate_bench already brought it back
+        retried.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_retry_attempt),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        retry.migrate_benches()
+
+    clear.assert_called_once_with("alpha", output)
+
+
+def test_a_normal_first_time_migration_never_touches_the_maintenance_page(bench_loop):
+    """No marker existed before THIS attempt wrote one, so this is not a retry of anything --
+    `migration_guard`'s own closing step still owns lowering the page here, unchanged."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_bench),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        migration.migrate_benches()
+
+    clear.assert_not_called()
+
+
+def test_a_retried_migration_leaves_the_page_up_if_the_bench_is_still_down(bench_loop):
+    """A retry that succeeds but cannot bring the bench back (e.g. a failed restart) must not
+    clear the page either: it is still protecting a bench that cannot answer -- the same
+    bench-is-back gate `_maintenance_abandoned` applies from the read side."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
+    built = []
+
+    def _failing_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_failing_attempt), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    retry = bench_loop(["alpha"], target_benches=["alpha"])
+    retried = []
+
+    def _retry_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = False  # the restart below fails to bring it back up
+        retried.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_retry_attempt),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        retry.migrate_benches()
+
+    clear.assert_not_called()
 
 
 def test_a_docker_failure_while_cleaning_up_does_not_mask_the_migration_error(bench_loop):

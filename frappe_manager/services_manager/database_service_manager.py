@@ -311,11 +311,18 @@ class MariaDBManager(DatabaseServiceManager):
                 expected_failure=expected_failure,
                 exec_timeout=exec_timeout,
             )
+        # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
+        # leaves the container it started running and un-removed (compose's own --rm is
+        # client-side cleanup, which a killed CLI never gets to perform), so the ONLY way back
+        # to zero containers is `docker rm -f` by name. Unbounded calls (export/import) need
+        # no name: they are expected to outlive the CLI only by seconds, if ever.
+        run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
         return self.docker_client.compose.run(
             self.run_on_compose_service,
             stream=stream,
             user=user,
             rm=rm,
+            name=run_name,
             entrypoint=command,
             env=self._env,
             expected_failure=expected_failure,

@@ -1153,8 +1153,7 @@ class MigrationV100(MigrationBase):
 
         for backup in self.backup_manager.backups:
             if backup.src == compose_path:
-                self.backup_manager.restore(backup, force=True)
-                self.output.effect(f"Restored admin tools compose for {bench.name}")
+                self._restore_and_track(backup, f"admin tools compose for {bench.name}")
                 break
 
         # Only the FILE this migration placed, never the directory: docker resolves that
@@ -3176,6 +3175,21 @@ class MigrationV100(MigrationBase):
         if datadir is None and volume is None:
             return facts
 
+        # Mirrors `_upgrade_global_db_engine`'s own `skip_dump` gate exactly: a real run under
+        # --skip-backup/--skip-db-backup never takes the datadir/volume copy or the whole-engine
+        # dump this block would otherwise describe, so showing a "backup"/"location" row here
+        # would name a safety net the run is not going to have. This is the one row that matters
+        # instead: the flag is what makes the run irreversible, and the plan is where an
+        # operator decides whether to pass it.
+        if bool(self.migration_executor) and (self.migration_executor.skip_backup or self.migration_executor.skip_db_backup):
+            facts.append(
+                Fact(
+                    "if it fails",
+                    "cannot be undone -- no pre-upgrade backup is kept (--skip-db-backup)",
+                )
+            )
+            return facts
+
         try:
             decision = (
                 self._choose_disk_tier(datadir, CLI_DIR)
@@ -3364,14 +3378,12 @@ class MigrationV100(MigrationBase):
 
         for backup in self.backup_manager.backups:
             if backup.src == compose_path:
-                self.backup_manager.restore(backup, force=True)
-                self.output.effect("Restored the services compose file")
+                self._restore_and_track(backup, "the services compose file")
                 break
 
         for backup in self.backup_manager.backups:
             if backup.src == CLI_FM_CONFIG_PATH:
-                self.backup_manager.restore(backup, force=True)
-                self.output.effect("Restored the global fmx config")
+                self._restore_and_track(backup, "the global fmx config")
                 break
 
         self._rollback_engine_datadir()
@@ -3404,6 +3416,7 @@ class MigrationV100(MigrationBase):
                 "The global database datadir was upgraded in place and there is no pre-upgrade "
                 "backup (--skip-db-backup was in effect). It is NOT rolled back."
             )
+            self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
 
         compose_file_manager = self.services_manager.compose_file_manager
@@ -3417,6 +3430,7 @@ class MigrationV100(MigrationBase):
                 f"Could not find global-db in the restored compose file; the datadir is left "
                 f"as upgraded at {state.datadir}."
             )
+            self.rollback_incomplete.append("the global database engine (datadir left upgraded)")
             return
 
         session_dir = self.backup_manager.backup_dir
@@ -3471,6 +3485,7 @@ class MigrationV100(MigrationBase):
                         f"Rolled back the global database engine to {state.old_image}, verified "
                         "against the pre-upgrade record."
                     )
+                    self.rollback_reverted.append("the global database engine")
                     return
 
                 parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
@@ -3532,6 +3547,7 @@ class MigrationV100(MigrationBase):
                 f"Rolled back the global database engine to {state.old_image} by loading the "
                 "pre-upgrade dump into a fresh datadir."
             )
+            self.rollback_reverted.append("the global database engine")
         finally:
             self._engine_rollback_state = None
 
@@ -3547,6 +3563,7 @@ class MigrationV100(MigrationBase):
                 "The global database volume was upgraded in place and there is no pre-upgrade "
                 "backup (--skip-db-backup was in effect). It is NOT rolled back."
             )
+            self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
 
         compose_file_manager = self.services_manager.compose_file_manager
@@ -3557,6 +3574,7 @@ class MigrationV100(MigrationBase):
                 f"Could not find global-db in the restored compose file; the volume {state.volume} "
                 "is left as upgraded."
             )
+            self.rollback_incomplete.append("the global database engine (volume left upgraded)")
             return
 
         session_dir = self.backup_manager.backup_dir
@@ -3614,6 +3632,7 @@ class MigrationV100(MigrationBase):
                         f"Rolled back the global database engine to {state.old_image}, verified "
                         "against the pre-upgrade record."
                     )
+                    self.rollback_reverted.append("the global database engine")
                     return
 
                 parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
@@ -3673,6 +3692,7 @@ class MigrationV100(MigrationBase):
                 f"Rolled back the global database engine to {state.old_image} by loading the "
                 "pre-upgrade dump into a fresh volume."
             )
+            self.rollback_reverted.append("the global database engine")
         finally:
             self._engine_rollback_state = None
 
@@ -4255,11 +4275,13 @@ class MigrationV100(MigrationBase):
         self.output.info(f"Moved {bench.name}'s NewRelic settings to \\[telemetry.newrelic]")
         return True
 
-    def _start_bench(self, bench: MigrationBench):
+    def _start_bench(self, bench: MigrationBench) -> bool:
         """Bring a previously-running bench back on the renamed networks. Best-effort
         with a loud report: the cutover itself is complete at this point, and failing
         the whole migration because one bench would not start would roll back every
-        other bench's working state."""
+        other bench's working state. Returns whether it ended up verified answering, so
+        the rollback summary can name it rather than assuming "started" means "working".
+        """
         # The nginx entrypoint renders `conf.d/default.conf` once, when it is missing, and
         # never again -- so whichever image this call is about to bring up (a freshly
         # retagged one going forward, the reverted OLD one on a rollback) must find it
@@ -4318,7 +4340,8 @@ class MigrationV100(MigrationBase):
             self.output.warning(
                 f"{bench.name} was renamed but did not come back up ({e}); start it with: fmx start {bench.name}"
             )
-            return
+            self.rollback_incomplete.append(f"{bench.name} (did not come back up)")
+            return False
 
         # The proxy's own upstream can still name a container that no longer exists at the
         # address it resolved before this bench went down, and docker-gen's own event-driven
@@ -4332,10 +4355,15 @@ class MigrationV100(MigrationBase):
             self._reload_proxy()
         except DockerException as e:
             self.output.warning(f"Could not reload the global proxy for {bench.name} ({e}); it may answer stale routes.")
+            self.rollback_incomplete.append("the global proxy (not reloaded; may answer stale routes)")
 
-        self._wait_bench_answers(bench)
+        if self._wait_bench_answers(bench):
+            self.rollback_reverted.append(bench.name)
+            return True
+        self.rollback_incomplete.append(f"{bench.name} (not answering)")
+        return False
 
-    def _wait_bench_answers(self, bench: MigrationBench, deadline_seconds: int = 90):
+    def _wait_bench_answers(self, bench: MigrationBench, deadline_seconds: int = 90) -> bool:
         """A bench's containers being up is not the bench answering: gunicorn still has to boot and
         the proxy has to re-resolve the new address. Returning before that makes a rollback's
         'the host is back' claim true of docker and false of every visitor.
@@ -4350,7 +4378,7 @@ class MigrationV100(MigrationBase):
                 conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=5)
                 conn.request("GET", "/", headers={"Host": domain})
                 if conn.getresponse().status < 500:
-                    return
+                    return True
             except Exception:
                 pass
             finally:
@@ -4360,6 +4388,7 @@ class MigrationV100(MigrationBase):
         self.output.warning(
             f"{bench.name} is up but {domain} did not answer within {deadline_seconds}s; check it with: fmx info {bench.name}"
         )
+        return False
 
     def _undo_service_rename_services(self):
         """Put the files and networks back after the framework restored the backed-up files.
@@ -4426,8 +4455,7 @@ class MigrationV100(MigrationBase):
         compose_path = self.services_manager.compose_file_manager.compose_path
         for backup in self.backup_manager.backups:
             if backup.src == compose_path:
-                self.backup_manager.restore(backup, force=True)
-                self.output.effect("Restored the services compose file")
+                self._restore_and_track(backup, "the services compose file")
                 break
 
         self._recreate_external_networks(compose_path)
@@ -4471,6 +4499,7 @@ class MigrationV100(MigrationBase):
             self.output.warning(
                 f"Could not reload the global proxy after the rollback ({e}); it may still be serving stale routes."
             )
+            self.rollback_incomplete.append("the global proxy (not reloaded; may serve stale routes)")
 
     def _recreate_external_networks(self, compose_path) -> None:
         """Recreate networks a restored legacy compose expects to pre-exist."""
@@ -4488,6 +4517,7 @@ class MigrationV100(MigrationBase):
                 cmd += ["--subnet", subnet]
             try:
                 run_command_with_exit_code([*cmd, network["name"]], stream=False)
+                self.rollback_reverted.append(f"docker network {network['name']}")
             except Exception as e:
                 # "already exists" is the ordinary case on a re-run and is not a problem; docker
                 # exits non-zero for it just the same. Warning on it would cry wolf in the one
@@ -4501,3 +4531,4 @@ class MigrationV100(MigrationBase):
                     f"Rollback could not recreate the {network['name']} network ({e}); "
                     "benches will not start until it exists."
                 )
+                self.rollback_incomplete.append(f"docker network {network['name']} (not recreated)")

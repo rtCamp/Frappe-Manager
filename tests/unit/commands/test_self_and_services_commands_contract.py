@@ -43,6 +43,7 @@ from frappe_manager.commands.self.upgrade import upgrade
 from frappe_manager.commands.services.info import info as services_info
 from frappe_manager.commands.services.ports import ports
 from frappe_manager.commands.services.shell import shell_services
+from frappe_manager.commands.services.restart import restart_services
 from frappe_manager.commands.services.start import start_services
 from frappe_manager.commands.services.stop import stop_services
 from frappe_manager.commands.services.trusted_proxies import clear, set_trusted
@@ -917,6 +918,38 @@ def test_starting_a_switched_off_service_says_so_instead_of_reporting_success(ou
     assert "switched off" in joined(out.warning)
 
 
+def test_a_service_that_never_becomes_ready_is_not_reported_as_started(out):
+    """`start_service()` now blocks on database readiness (`wait_for_database_services`) before
+    returning, so a database that never answers raises instead of letting this command print
+    "Started service mariadb" over a crash-looping container. Uncaught here, same as every other
+    `FrappeManagerException` -- fm's own handler (tests/unit/cli/test_exception_hierarchy.py) is
+    what turns it into the non-zero exit."""
+    from frappe_manager.services_manager import ServicesEnum
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
+
+    ctx, services = make_services_ctx(running=False)
+    services.start_service.side_effect = DatabaseServiceStartTimeout(150, "mariadb")
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        start_services(ctx, ServicesEnum.mariadb)
+
+    assert "Started service mariadb" not in joined(out.print)
+
+
+def test_a_service_that_never_becomes_ready_is_not_reported_as_restarted(out):
+    from frappe_manager.services_manager import ServicesEnum
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
+
+    ctx, services = make_services_ctx(running=False)
+    services.restart_service.side_effect = DatabaseServiceStartTimeout(150, "mariadb")
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        restart_services(ctx, ServicesEnum.mariadb)
+
+    assert "Restarted service mariadb" not in joined(out.print)
+
+
+
 def test_services_shell_refuses_all_instead_of_running_a_bogus_exec():
     """D66: `all` is a valid ServicesEnum value but shell has no `all` branch, so it ran
     `docker compose exec all /bin/bash` and docker's "no such service: all" was swallowed and
@@ -1039,8 +1072,40 @@ def test_services_migrate_hands_the_kind_scoped_backup_flags_through(out):
 # =========================================================================== #
 
 
-def _run_services_prune(tmp_path, out, **kwargs):
-    """Drive the real command against a tmp host tree: [prune] defaults, no docker."""
+class _FakeServicesDocker:
+    """Deterministic stand-in for DockerClient: no real daemon, no real subprocess. Matches
+    the file's own contract (line 27: no docker daemon) now that the prune command touches it."""
+
+    def __init__(self, running=False, compose_working_dirs=None, volumes=(), containers=()):
+        self._running = running
+        self._compose_working_dirs = dict(compose_working_dirs or {})
+        self._volumes = list(volumes)
+        self._containers = list(containers)
+        self.removed_containers: list[str] = []
+        self.removed_volumes: list[str] = []
+
+    def server_running(self):
+        return self._running
+
+    def container_names(self, prefix):
+        return [c for c in self._containers if c.startswith(prefix)]
+
+    def containers_by_compose_working_dir(self, working_dirs):
+        wanted = set(working_dirs)
+        return sorted(n for n, wd in self._compose_working_dirs.items() if wd in wanted)
+
+    def volume_ls(self):
+        return list(self._volumes)
+
+    def volume_rm(self, name):
+        self.removed_volumes.append(name)
+        return True
+
+    def rm(self, container, force=False, volumes=False, stream=False):
+        self.removed_containers.append(container)
+
+def _run_services_prune(tmp_path, out, docker=None, **kwargs):
+    """Drive the real command against a tmp host tree: [prune] defaults, no real docker daemon."""
     import os
     import time
 
@@ -1070,16 +1135,20 @@ def _run_services_prune(tmp_path, out, **kwargs):
     logs.mkdir(parents=True)
     (logs / "error.log").write_bytes(b"e" * 2048)
 
+    docker = docker if docker is not None else _FakeServicesDocker(running=False)
     with (
         patch.object(prune_module, "CLI_DIR", tmp_path),
         patch.object(prune_module, "CLI_SERVICES_DIRECTORY", services),
+        patch.object(prune_module, "DockerClient", return_value=docker),
     ):
         try:
             prune_module.prune_services(ctx, **kwargs)
             raised = None
         except typer.Exit as exc:
             raised = exc
-    return SimpleNamespace(exit=raised, backups=backups, sessions=sessions, logs=logs, output=out)
+    return SimpleNamespace(
+        exit=raised, backups=backups, sessions=sessions, logs=logs, output=out, services=services, docker=docker
+    )
 
 
 def test_services_prune_trims_sessions_and_legacy_dirs_and_rotates_logs(tmp_path, out):
@@ -1121,6 +1190,92 @@ def test_services_prune_only_logs_leaves_backups_alone(tmp_path, out):
     assert len(list(r.sessions.iterdir())) == 5
     assert (r.logs / "error.log").stat().st_size == 0
 
+
+def test_services_prune_dry_run_names_a_leaked_container_before_sweeping_it(tmp_path, out):
+    name = "services-mariadb-run-9"
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={name: str(tmp_path / "services")})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", dry_run=True)
+
+    assert r.exit is None
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"rm          {name}" in prints
+    assert docker.removed_containers == []  # dry run: named, not touched
+
+
+def test_services_prune_real_run_removes_exactly_the_leaked_container(tmp_path, out):
+    name = "services-mariadb-run-9"
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={name: str(tmp_path / "services")})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_containers == [name]
+
+
+def test_services_prune_leaves_an_unrelated_container_alone(tmp_path, out):
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={"other-app-run-1": "/srv/unrelated"})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_containers == []
+
+
+def test_services_prune_dry_run_names_a_rollback_volume_before_sweeping_it(tmp_path, out):
+    volume = "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00"
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", dry_run=True)
+
+    assert r.exit is None
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"volume rm   {volume}" in prints
+    assert docker.removed_volumes == []
+
+
+def test_services_prune_real_run_sweeps_a_rollback_volume_with_no_live_marker(tmp_path, out):
+    volume = "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00"
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_volumes == [volume]
+
+
+def test_services_prune_protects_a_volume_a_live_rollback_marker_points_at(tmp_path, out):
+    from frappe_manager.utils.datadir_park import write_marker
+
+    services_dir = tmp_path / "services"
+    services_dir.mkdir(parents=True)
+    volume = "fm-mariadb-data-upgraded-04-Dec-26--12-00-00"
+    write_marker(services_dir, engine="mariadb", parked_to=Path(volume))
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_volumes == []
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"Kept     : {volume}" in prints
+
+
+def test_services_prune_protects_a_backup_session_a_live_rollback_marker_points_into(tmp_path, out):
+    from frappe_manager.utils.datadir_park import write_marker
+
+    services_dir = tmp_path / "services"
+    services_dir.mkdir(parents=True)
+    sessions = tmp_path / "backups" / "migrations"
+    write_marker(services_dir, engine="mariadb", parked_to=sessions / "s0" / "mariadb-datadir-upgraded")
+
+    r = _run_services_prune(tmp_path, out, only="backups", yes=True)
+
+    assert r.exit is None
+    assert (r.sessions / "s0").exists()  # the one a live marker still needs survives the sweep
+    assert sorted(p.name for p in r.sessions.iterdir()) == ["s0", "s2", "s3", "s4"]
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert "Kept     :" in prints and "s0" in prints
 
 def test_services_prune_rejects_an_unknown_category(tmp_path, out):
     import pytest as _pytest

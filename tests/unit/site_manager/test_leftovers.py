@@ -11,6 +11,7 @@ from frappe_manager.site_manager.modules.leftovers import (
     BenchLeftovers,
     check_and_warn,
     check_leftovers,
+    clear_abandoned_maintenance_page,
     mismatch_label,
     mismatched_containers,
 )
@@ -536,3 +537,115 @@ def test_warn_names_the_restart_command_for_a_python_runtime_split(tmp_path):
     message = output.warning.call_args.args[0]
     assert f"fmx restart {BENCH}" in message
     assert "web 3.14.2, workers 3.12.14" in message
+
+
+# --------------------------------------------------------------------------- maintenance_abandoned
+
+
+def _write_was_running_marker(bench_path, running=True):
+    (bench_path / ".fm-migrate-was-running").write_text(json.dumps({"running": running}))
+
+
+def test_maintenance_abandoned_true_when_marker_fragment_and_health_all_agree(tmp_path):
+    """The full join: fmx's own fragment is up, the marker proves a migration raised it, and
+    the bench answers again -- nothing else can ever satisfy all three at once."""
+    bench = _bench(tmp_path)
+    bench.running = True
+    _write_was_running_marker(tmp_path)
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=True),
+    ):
+        assert check_leftovers(bench, lock_held_by_caller=True).maintenance_abandoned is True
+
+
+def test_maintenance_abandoned_false_without_the_marker_even_though_a_page_is_up(tmp_path):
+    """An operator's own page: no marker was ever written for it, so it must never be read as
+    fmx's to clear -- the rule this whole feature exists to never weaken."""
+    bench = _bench(tmp_path)
+    bench.running = True
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=True),
+    ):
+        assert check_leftovers(bench, lock_held_by_caller=True).maintenance_abandoned is False
+
+
+def test_maintenance_abandoned_false_while_the_bench_is_still_down(tmp_path):
+    """A genuinely halted run: marker present, page up, bench not answering -- left up exactly
+    as today, because there is nothing yet for the page to stop protecting."""
+    bench = _bench(tmp_path)
+    bench.running = False
+    _write_was_running_marker(tmp_path)
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=True),
+    ):
+        assert check_leftovers(bench, lock_held_by_caller=True).maintenance_abandoned is False
+
+
+def test_maintenance_abandoned_false_when_no_fragment_is_actually_active(tmp_path):
+    bench = _bench(tmp_path)
+    bench.running = True
+    _write_was_running_marker(tmp_path)
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=False),
+    ):
+        assert check_leftovers(bench, lock_held_by_caller=True).maintenance_abandoned is False
+
+
+def test_check_and_warn_clears_the_abandoned_page_automatically_and_prints_no_warning(tmp_path):
+    bench = _bench(tmp_path)
+    bench.running = True
+    bench.docker_client.compose.exec.side_effect = RuntimeError("not suspended")
+    _write_was_running_marker(tmp_path)
+    output = MagicMock()
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=True),
+        patch(
+            "frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page",
+            return_value=["a.test"],
+        ) as clear,
+    ):
+        leftovers = check_and_warn(bench, output, lock_held_by_caller=True)
+    clear.assert_called_once_with(BENCH, output)
+    assert leftovers.maintenance_abandoned is False
+    output.warning.assert_not_called()
+
+
+def test_check_and_warn_still_warns_when_the_repair_itself_clears_nothing(tmp_path):
+    """A failed reload or a race that already cleared it: the flag stays set so the operator
+    still gets a command to run by hand, rather than silence."""
+    bench = _bench(tmp_path)
+    bench.running = True
+    _write_was_running_marker(tmp_path)
+    output = MagicMock()
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.conf_state", return_value=True),
+        patch(
+            "frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page",
+            return_value=[],
+        ),
+    ):
+        leftovers = check_and_warn(bench, output, lock_held_by_caller=True)
+    assert leftovers.maintenance_abandoned is True
+    message = output.warning.call_args.args[0]
+    assert f"fmx maintenance disable {BENCH}" in message
+
+
+def test_clear_abandoned_maintenance_page_is_a_no_op_when_nothing_is_active(tmp_path):
+    """Defense in depth: even called directly, it re-checks `conf_state` itself rather than
+    trust a caller's own finding, so a stale call never reloads nginx for nothing."""
+    output = MagicMock()
+    with (
+        patch("frappe_manager.commands.maintenance._helpers._bench_domains", return_value=(["a.test"], {}, ["a.test"])),
+        patch("frappe_manager.commands.maintenance._helpers.clear_maintenance_fragments", return_value=[]) as clear_frags,
+        patch("frappe_manager.services_manager.services.ServicesManager.init", lambda self: None),
+    ):
+        disabled = clear_abandoned_maintenance_page(BENCH, output)
+    clear_frags.assert_called_once()
+    assert disabled == []
+    output.effect.assert_not_called()

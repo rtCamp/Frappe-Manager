@@ -8,7 +8,7 @@ that works for any subprocess (Docker, acme.sh, git, npm, etc.).
 import contextvars
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from queue import Empty, Queue
 from subprocess import PIPE, Popen
 from threading import Thread
@@ -112,6 +112,7 @@ def stream_command_output(
     input_data: bytes | None = None,
     expected_failure: bool = False,
     timeout: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """
     Execute a command and stream stdout/stderr output in real-time.
@@ -136,6 +137,12 @@ def stream_command_output(
             of minutes, so this is opt-in per call, never a blanket default. A killed process's
             exit code is whatever the OS reports (SIGKILL, typically -9), which the caller's
             existing non-zero-exit handling already treats as a failure -- no second code path.
+        on_timeout: Called once, right after the SIGKILL, when `timeout` actually fires. SIGKILL
+            only ever reaches THIS process; a `docker compose run` child that spawned a
+            container is unaffected by its own death, so a caller whose child can outlive it
+            passes a callback here to reach the real thing (e.g. `docker rm -f` the container
+            by name). A failing callback is logged and swallowed -- cleanup must never crash
+            the command that was already failing.
 
     Yields:
         Tuple[str, bytes]:
@@ -232,6 +239,11 @@ def stream_command_output(
                     killed = True
                     logger.warning(f"Killing after {timeout}s timeout: no exit yet", extra_fields=cmd_tag)
                     process.kill()
+                    if on_timeout is not None:
+                        try:
+                            on_timeout()
+                        except Exception as e:
+                            logger.warning(f"Timeout cleanup callback failed: {e}", extra_fields=cmd_tag)
                 continue
             if grace_deadline is None:
                 grace_deadline = monotonic() + DRAIN_GRACE_PERIOD_AFTER_EXIT
