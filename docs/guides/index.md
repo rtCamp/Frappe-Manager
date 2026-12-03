@@ -30,7 +30,13 @@ For immutable releases and rolling swaps, see [Deployment](../deploy/index.md) i
 
     ---
 
-    Mailpit for mail and Adminer for the database, plus the `fmx auth` basic auth prompt that can front either the tools or the whole site.
+    Mailpit for mail and Adminer for the database.
+
+-   :lucide-key:{ .lg .middle } &nbsp; **[Password-protecting a bench](auth.md)**
+
+    ---
+
+    The `fmx auth` basic auth prompt that can front the whole site, one site among several, or just the admin tools.
 
 </div>
 
@@ -83,7 +89,7 @@ A few tasks are documented where the thing they change lives:
 | I want to | Page |
 |---|---|
 | Switch a bench between `dev` and `prod` | [Environments](../concepts/environments.md) |
-| Raise the file upload limit | [`upload_limit` reference](../reference/configuration.md#upload-limit) |
+| Raise the file upload limit | [`upload_limit` reference](../reference/configuration/bench-basics.md#upload-limit) |
 | Run fmx on Windows | [Installation](../getting-started/installation.md#windows) |
 | Run bench commands, or get a shell in a bench | [`fmx shell` command](../commands/shell.md) |
 | Restart or drain a single process without touching the whole bench | [Inside the bench container](../reference/bench-container.md) |

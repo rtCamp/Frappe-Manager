@@ -92,7 +92,7 @@ Global proxy:
 
 ## Version-specific backup artifacts {#version-backups}
 
-Beyond the standard set every migration takes (see [Backup and restore](../guides/backup-restore.md#before-a-migration)), individual versions add their own:
+Beyond the standard set every migration takes (see [fmx's own backups](backups.md#before-a-migration)), individual versions add their own:
 
 | Artifact | Version | Why |
 |---|---|---|
@@ -103,4 +103,4 @@ Beyond the standard set every migration takes (see [Backup and restore](../guide
 | `global-db-all-databases-<timestamp>.sql.gz` | v1.0.0 | whole-server dump taken while the old engine still runs, because the datadir upgrade is one-way (the dump precedes the same migration's service rename, so the file carries the old `global-db` name) |
 | `fm_config.toml` | v1.0.0 | its DNS-credential relocation backs the file up before rewriting; other versions rewind only the version field in place, without a copy |
 
-**See also:** [Migrations reference](migrations.md), [Configuration reference](configuration.md)
+**See also:** [Migrations reference](migrations.md), [Configuration reference](configuration/index.md)

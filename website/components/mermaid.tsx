@@ -8,7 +8,19 @@ import { useEffect, useId, useRef, useState } from 'react';
  * `chart` is passed to `mermaid.render()` untouched, so a leading
  * `%%{init: {...}}%%` directive in the source is honoured by mermaid itself:
  * nothing here parses or strips it.
+ *
+ * Mermaid only ever runs client-side (see the dynamic import below), so the
+ * server-rendered HTML -- what a no-JS reader, a search indexer, or the
+ * site's "Copy Markdown" extractor actually sees -- would otherwise contain
+ * no trace of the diagram. Until the client effect produces a real `svg`,
+ * this renders the chart source itself (init directive stripped, since
+ * that's mermaid config noise, not diagram content) as plain text, so
+ * content exists even where the effect never runs.
  */
+function stripInitDirective(chart: string) {
+  return chart.replace(/^%%\{[\s\S]*?\}%%\s*\n?/, '');
+}
+
 export function Mermaid({ chart }: { chart: string }) {
   const id = useId().replace(/[:]/g, '-');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -124,7 +136,11 @@ export function Mermaid({ chart }: { chart: string }) {
       // eslint-disable-next-line react/no-danger
       dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
     >
-      {svg ? undefined : <span className="text-fd-muted-foreground text-sm">Rendering diagram…</span>}
+      {svg ? undefined : (
+        <pre className="text-fd-muted-foreground overflow-auto text-xs">
+          <code>{stripInitDirective(chart)}</code>
+        </pre>
+      )}
     </div>
   );
 }

@@ -57,5 +57,5 @@ fmx create mybench --config 'telemetry.newrelic={enabled=true,license_key="KEY"}
 ## See also
 
 - [`fmx telemetry` reference](../commands/telemetry.md): full flag list for enable, disable and status
-- [`[telemetry.newrelic]` reference](../reference/configuration.md#telemetry-newrelic): the stored config keys
+- [`[telemetry.newrelic]` reference](../reference/configuration/state.md#telemetry-newrelic): the stored config keys
 - [Environments](../concepts/environments.md): where the Gunicorn wrapper this agent attaches to comes from

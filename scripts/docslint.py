@@ -25,8 +25,8 @@ Why each check exists, so nobody has to guess before deleting one:
   `check_message_commands` uses on fm's own source, so a chain and its flags are judged
   together, not against the flat union of everything fm accepts anywhere.
 - **Config keys, both directions.** Every field a `BenchConfig`/`FMConfigManager` model
-  actually writes to disk should have a documented key in configuration.md, and every key
-  that page documents should come from a real field. Neither direction is implied by the
+  actually writes to disk should have a documented key somewhere under `docs/reference/configuration/`,
+  and every key documented there should come from a real field. Neither direction is implied by the
   flag checks, which only look at `--cli-flags`, not TOML keys: `tools_user`, `tools_password`,
   `backend_subnet_cidr` and `startup_timeout` all went missing from the page at once with
   nothing here to notice until this check existed.
@@ -57,6 +57,11 @@ FMX_SRC = ROOT / "Docker" / "frappe" / "fmx"
 
 # Flags owned by other tools, legitimately named as theirs in our docs.
 FOREIGN = {
+    # scripts/install.sh, documented on the installation page; it is a shell
+    # installer, not a CLI subcommand, so the Typer app never carries these
+    "--branch",
+    "--username",
+    "--non-interactive",
     # generic, or ours-by-coincidence across many tools
     "--help",
     "--version",
@@ -819,7 +824,7 @@ def check_stale_fm_docs(files: list[Path], spec: dict[tuple[str, ...], dict]) ->
 
 
 
-CONFIG_DOC = Path("docs/reference/configuration.md")
+CONFIG_DOC_DIR = Path("docs/reference/configuration")
 
 # model_of/unwrap below stop recursing at these two files' boundary: a nested model defined
 # elsewhere (SSLCertificate, DNSProviderConfig) is out of scope for THIS check, which reads
@@ -1070,7 +1075,7 @@ def check_config_keys() -> tuple[list[str], list[str]]:
     """Every persisted model field documented, and every documented key backed by a field.
 
     This is what would have caught `tools_user`, `tools_password`, `backend_subnet_cidr` and
-    `startup_timeout` all missing from docs/reference/configuration.md at once: each is a real
+    `startup_timeout` all missing from the configuration reference at once: each is a real
     field on a model that already has a page, which neither the flag checks above nor mkdocs
     itself has any reason to notice.
     "Documented" means `documented_config_keys` recognises the key: a table row, a backticked
@@ -1079,11 +1084,14 @@ def check_config_keys() -> tuple[list[str], list[str]]:
     to pass this direction for free the moment that word appeared ANYWHERE in prose, which is
     not being documented, it is coincidence. `SITE_CONFIG_KEY_ALLOWLIST`/`GLOBAL_CONFIG_KEY_ALLOWLIST`
     name the keys that are genuinely documented but not through one of those four positions.
-    """
-    if not CONFIG_DOC.exists():
-        return [], []
-    doc_text = CONFIG_DOC.read_text()
 
+    The reference split into one page per subject (`docs/reference/configuration/*.md`); every
+    key lives on exactly one page, so concatenating all of them in a stable order reproduces the
+    single page this check used to read, headings and all, with no change to the regexes below.
+    """
+    if not CONFIG_DOC_DIR.is_dir():
+        return [], []
+    doc_text = "\n".join(p.read_text() for p in sorted(CONFIG_DOC_DIR.glob("*.md")))
     site_blocks = []
     headings = list(re.finditer(r"^#{2,4}\s+.*$", doc_text, re.M))
     for idx, h in enumerate(headings):
@@ -1104,11 +1112,11 @@ def check_config_keys() -> tuple[list[str], list[str]]:
             continue
         documented = site_documented if scope == "site" else global_documented
         if key not in documented:
-            missing.append(f"{CONFIG_DOC}: {scope} key `{key}` has no model field documented on this page")
+            missing.append(f"{CONFIG_DOC_DIR}: {scope} key `{key}` has no model field documented on this page")
 
     model_keys = all_model_keys()
     unknown = [
-        f"{CONFIG_DOC}: documents `{key}`, which no BenchConfig/FMConfigManager field produces"
+        f"{CONFIG_DOC_DIR}: documents `{key}`, which no BenchConfig/FMConfigManager field produces"
         for key in sorted(global_documented - model_keys)
     ]
     return missing, unknown
@@ -1183,7 +1191,7 @@ def main() -> int:
         print(f"  {line}")
 
     missing_keys, unknown_keys = check_config_keys()
-    print(f"persisted config fields undocumented in configuration.md: {len(missing_keys)}")
+    print(f"persisted config fields undocumented in docs/reference/configuration/: {len(missing_keys)}")
     for line in missing_keys[:40]:
         print(f"  {line}")
     print(f"documented config keys with no backing model field: {len(unknown_keys)}")

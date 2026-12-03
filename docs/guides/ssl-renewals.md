@@ -17,7 +17,7 @@ Renewal resolves a DNS-01 certificate's credentials afresh every time, from the 
 
 If acme.sh has no record of a certificate (its account was reset, or its files were removed by hand), renewal falls back to a full re-issue instead of failing, printing `Certificate not found in acme.sh, re-issuing`. That is a fresh ACME challenge, so it counts against the same weekly duplicate-certificate rate limit as any other issuance.
 
-`--test-ca` rehearses a renewal against Let's Encrypt's staging CA the same way it does for `fmx ssl add` ([details](ssl.md#before-you-start)): nothing is kept, so check a suspected problem there before spending a real attempt. `FM_LETSENCRYPT_STAGING` ([details](../reference/configuration.md#env-fm-letsencrypt-staging)) does the same for every issue and renew, without passing the flag each time.
+`--test-ca` rehearses a renewal against Let's Encrypt's staging CA the same way it does for `fmx ssl add` ([details](ssl.md#before-you-start)): nothing is kept, so check a suspected problem there before spending a real attempt. `FM_LETSENCRYPT_STAGING` ([details](../reference/configuration/environment.md#env-fm-letsencrypt-staging)) does the same for every issue and renew, without passing the flag each time.
 
 Because fmx ships no scheduler, add the cron job yourself. acme.sh itself is installed with its own cron disabled (`--nocron`): left on, it would renew certificates outside fmx's bookkeeping, so nginx keeps serving a stale copy forever after. This cron job is the only renewal path, not a backstop for one acme.sh would otherwise run on its own.
 

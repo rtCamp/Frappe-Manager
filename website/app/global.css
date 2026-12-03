@@ -179,7 +179,7 @@ figure.shiki {
 
 /* ---- reference pages: one config/property key per entry ----
  * A key's heading, metadata strip and `---` divider repeat dozens of times
- * on pages like reference/configuration.md. Styled as a scannable list of
+ * on pages like reference/configuration/bench-basics.md. Styled as a scannable list of
  * entries instead of a stack of full-size section headings.
  */
 

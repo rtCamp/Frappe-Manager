@@ -24,7 +24,7 @@ The gate is shared, not restart-specific: every command below suspends workers t
 
 `[workers].drain = false` still skips the suspend entirely, same as it always has.
 
-Raising the budget is `[workers].drain_timeout` in the [configuration reference](../reference/configuration.md#workers); the alternative is `--no-drain`. Only genuinely busy workers count against the gate: a worker holding no job that stops responding is declared stale after 15 seconds (`[workers].stale_timeout`) and skipped, so a dead worker cannot block restarts.
+Raising the budget is `[workers].drain_timeout` in the [configuration reference](../reference/configuration/deploy.md#workers); the alternative is `--no-drain`. Only genuinely busy workers count against the gate: a worker holding no job that stops responding is declared stale after 15 seconds (`[workers].stale_timeout`) and skipped, so a dead worker cannot block restarts.
 
 The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only applies when a still-busy worker is sent a stop signal (`--no-drain`, `--force`, or the escalation above): supervisor SIGKILLs the worker at that ceiling.
 

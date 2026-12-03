@@ -52,7 +52,7 @@ An `image`-runtime bench replaces both fmx stack images with its own bake. `fmx 
 
 The app tag is always named on the command line (`--app-image`); the companion defaults to the same tag with `-nginx` on the repository, or `--nginx-image` names it explicitly. Either way the pairing is recorded, not derived again later: bake stamps an `fm.nginx.image` label on the app image naming its companion, and the two are deployed and pruned together.
 
-The repository comes from [`image`](../configuration.md#images) in `bench_config.toml` and the tag from [`[deployments]`](../configuration.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
+The repository comes from [`image`](../configuration/deploy.md#images) in `bench_config.toml` and the tag from [`[deployments]`](../configuration/state.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
 
 `fmx self update-images` pulls the current set.
 

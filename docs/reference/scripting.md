@@ -217,7 +217,7 @@ Everywhere else, a Ctrl-C raises `typer.exceptions.Abort`, which `frappe_manager
 
 ## Running without a human
 
-- On a CI runner, fmx detects it and flips to `--non-interactive` and plain `--progress` on its own, with neither flag typed. A step needing an answer refuses the same way it would under `--non-interactive` by hand. See [Configuration → CI detection](configuration.md#env-ci-detection) for the exact variables and the falsey-value exception.
+- On a CI runner, fmx detects it and flips to `--non-interactive` and plain `--progress` on its own, with neither flag typed. A step needing an answer refuses the same way it would under `--non-interactive` by hand. See [Configuration → CI detection](configuration/environment.md#env-ci-detection) for the exact variables and the falsey-value exception.
 - A command's own `--json` implies `--non-interactive`: a step that would confirm refuses instead of prompting nobody is there to answer, naming the flag that answers it instead.
 - Every prompt defaults to No, so a bare Enter (or EOF, under `--non-interactive`) is a decline, not an accident waiting to happen.
 - `--yes`/`-y` means exactly "do the thing I typed": it answers a confirmation and nothing else. A choice that changes *what* happens (`--restore-db`, `--on-failure`, which image to pull) always has its own named flag; `--yes` never answers one of those for you.
@@ -243,4 +243,4 @@ A script needing one of these today has to parse prose or avoid the command; che
 
 ---
 
-**See also:** [Commands → every command's own flags](../commands/index.md), [Configuration files](configuration.md)
+**See also:** [Commands → every command's own flags](../commands/index.md), [Configuration files](configuration/index.md)

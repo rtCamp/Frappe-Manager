@@ -31,6 +31,7 @@ nav = [
     { "Python and Node versions" = "guides/python-node-versions.md" },
     { "VS Code integration"     = "guides/vscode.md" },
     { "Admin tools"             = "guides/admin-tools.md" },
+    { "Password-protecting a bench" = "guides/auth.md" },
     { "Monitoring with New Relic" = "guides/telemetry.md" },
     { "Domains and remote access" = "guides/domains.md" },
     { "Customizing the bench's nginx" = "guides/nginx-customization.md" },
@@ -51,6 +52,7 @@ nav = [
     { "Releases, history and pruning" = "deploy/releases.md" },
     { "Rollback"                  = "deploy/rollback.md" },
     { "Transports and platforms"  = "deploy/transports.md" },
+    { "Running fmx in CI"         = "deploy/ci.md" },
   ]},
   { "Commands" = [
     "commands/index.md",
@@ -85,10 +87,20 @@ nav = [
   ]},
   { "Reference" = [
     "reference/index.md",
-    { "Configuration files" = "reference/configuration.md" },
+    { "Configuration files" = [
+      "reference/configuration/index.md",
+      { "Global config"      = "reference/configuration/global.md" },
+      { "Bench basics"       = "reference/configuration/bench-basics.md" },
+      { "Security and access" = "reference/configuration/security.md" },
+      { "Deploy tables"      = "reference/configuration/deploy.md" },
+      { "State fmx records"  = "reference/configuration/state.md" },
+      { "Environment variables" = "reference/configuration/environment.md" },
+      { "Where the files live"  = "reference/configuration/directory-layout.md" },
+    ] },
     { "Logs and debugging"  = "reference/logs.md" },
     { "Migrations"          = "reference/migrations.md" },
     { "Migration history"   = "reference/migration-history.md" },
+    { "fmx's own backups"   = "reference/backups.md" },
     { "Process locks"       = "reference/locks.md" },
     { "What fmx writes"     = "reference/state-changes.md" },
     { "Architecture"        = [

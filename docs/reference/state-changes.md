@@ -81,7 +81,7 @@ fmx writes these too, but the write should always be either the command's stated
 - `fm_config.toml`, including the `[network]` subnets recorded when they are first chosen and the `[proxy]` table written by `fmx services ports`
 - `services/docker-compose.yml`, including published ports, the proxy's environment and which database services are switched off
 - `sites/<bench>/bench_config.toml`
-- each site's `site_config.json`, with one standing exception: `max_file_size` is fmx's, reasserted from `upload_limit` on every `fmx start`. fmx says so when it overwrites a value you set. See [`upload_limit`](configuration.md#upload-limit)
+- each site's `site_config.json`, with one standing exception: `max_file_size` is fmx's, reasserted from `upload_limit` on every `fmx start`. fmx says so when it overwrites a value you set. See [`upload_limit`](configuration/bench-basics.md#upload-limit)
 
 ## Writes outside `~/frappe`
 

@@ -491,9 +491,10 @@ class TestConfigKeyDocumentedPosition:
     """
 
     def test_a_key_used_only_as_an_ordinary_word_is_still_reported_missing(self, dl, tmp_path, monkeypatch):
-        config = tmp_path / "configuration.md"
-        config.write_text("## Networking\n\nPlease bind your proxy to the interface you like.\n")
-        monkeypatch.setattr(dl, "CONFIG_DOC", config)
+        config_dir = tmp_path / "configuration"
+        config_dir.mkdir()
+        (config_dir / "global.md").write_text("## Networking\n\nPlease bind your proxy to the interface you like.\n")
+        monkeypatch.setattr(dl, "CONFIG_DOC_DIR", config_dir)
         monkeypatch.setattr(dl, "persisted_config_fields", lambda: [("global", "bind")])
         monkeypatch.setattr(dl, "all_model_keys", lambda: {"bind"})
 
@@ -502,9 +503,10 @@ class TestConfigKeyDocumentedPosition:
         assert any("bind" in m for m in missing)
 
     def test_a_key_named_in_a_file_key_line_is_recognised(self, dl, tmp_path, monkeypatch):
-        config = tmp_path / "configuration.md"
-        config.write_text("## Networking\n\n**File key:** `bind`\n")
-        monkeypatch.setattr(dl, "CONFIG_DOC", config)
+        config_dir = tmp_path / "configuration"
+        config_dir.mkdir()
+        (config_dir / "global.md").write_text("## Networking\n\n**File key:** `bind`\n")
+        monkeypatch.setattr(dl, "CONFIG_DOC_DIR", config_dir)
         monkeypatch.setattr(dl, "persisted_config_fields", lambda: [("global", "bind")])
         monkeypatch.setattr(dl, "all_model_keys", lambda: {"bind"})
 

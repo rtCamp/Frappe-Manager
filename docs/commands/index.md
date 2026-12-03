@@ -2,46 +2,6 @@
 
 Every `fmx` command has a page here: arguments, options and worked examples. `fmx <command> --help` prints the same option list in the terminal.
 
-<div class="grid cards" markdown>
-
--   :material-plus-circle:{ .lg .middle } **[Create a bench](create.md)**
-
-    ---
-
-    ```bash
-    fmx create mybench
-    fmx create mybench --apps erpnext
-    ```
-
--   :material-play-circle:{ .lg .middle } **[Start and stop](start.md)**
-
-    ---
-
-    ```bash
-    fmx start mybench
-    fmx stop mybench
-    ```
-
--   :material-console:{ .lg .middle } **[Run commands](shell.md)**
-
-    ---
-
-    ```bash
-    fmx shell mybench
-    fmx shell mybench -c "bench --version"
-    ```
-
--   :material-certificate:{ .lg .middle } **[Add HTTPS](ssl.md)**
-
-    ---
-
-    ```bash
-    fmx ssl add mybench/example.com
-    fmx ssl add mybench/example.com --challenge dns01
-    ```
-
-</div>
-
 ## Global options
 
 These come before the subcommand and work everywhere.

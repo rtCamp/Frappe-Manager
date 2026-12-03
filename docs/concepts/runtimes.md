@@ -51,7 +51,7 @@ There is no command that flips a bench from one runtime to the other, in either 
 - **Need an editable copy of what an image bench runs?** Don't touch the image bench: `fmx create NAME --apps-from REPO:TAG` creates a *new* bench and extracts the same paths out of the same image into its workspace.
 - **Need an image bench?** Create one directly: `fmx create NAME --runtime image --app-image REPO:TAG`. Move it to later releases with `fmx bake` then `fmx switch`; see the [Deployment guide](../deploy/index.md).
 
-The backing key ([`runtime`](../reference/configuration.md#runtime)) is documented in the configuration reference; it is set once, at create, and `fmx update` does not touch it.
+The backing key ([`runtime`](../reference/configuration/deploy.md#runtime)) is documented in the configuration reference; it is set once, at create, and `fmx update` does not touch it.
 
 ## Three image flags, three jobs
 

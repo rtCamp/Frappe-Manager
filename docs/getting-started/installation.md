@@ -148,7 +148,7 @@ If the pull fails partway, fmx removes the half-made `~/frappe/` it just created
 | `~/frappe/logs/` | CLI logs; see [Logs](../reference/logs.md) |
 | `~/frappe/backups/` | Pre-migration backups |
 | `~/frappe/archived/` | Benches a failed `fmx migrate` rolled back and set aside (its `archive` failure action) |
-| `~/frappe/fm_config.toml` | Global fmx config; see [Configuration](../reference/configuration.md) |
+| `~/frappe/fm_config.toml` | Global fmx config; see [Configuration](../reference/configuration/index.md) |
 
 To remove fmx and everything it created, including benches, shared services and its dev CA, see [`fmx self uninstall`](../faq.md#how-do-i-remove-fmx-completely-from-a-host).
 

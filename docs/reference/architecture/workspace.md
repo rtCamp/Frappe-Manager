@@ -105,7 +105,7 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 3. **Migration backups**: one directory per migration session, named `%d-%b-%y--%H-%M-%S`, with a per-bench subdirectory inside.
 4. **Archived benches**: benches moved aside by `fmx migrate --on-failure=archive`.
 5. **Host and bench locks**: the flock files behind [Process locks](../locks.md), `migration.lock` and one `bench-<name>.lock` per bench.
-6. **Bake's build context**: where `fmx bake` stages the multi-GB provisioned tree, unless [`TMPDIR`](../configuration.md#env-other) is set, since `/tmp` is often a small RAM-backed tmpfs.
+6. **Bake's build context**: where `fmx bake` stages the multi-GB provisioned tree, unless [`TMPDIR`](../configuration/environment.md#env-other) is set, since `/tmp` is often a small RAM-backed tmpfs.
 7. **Global services**: the `mariadb`, `postgres` and `nginx-proxy` stack.
 8. **Database secrets**: `db_password.txt` and `db_root_password.txt` for MariaDB, `postgres_root_password.txt` for Postgres, mounted into their containers as Docker secrets.
 9. **MariaDB data**: Linux only. macOS uses the named volume `fm-mariadb-data` to avoid bind-mount slowness.
@@ -138,4 +138,4 @@ fmx keeps everything under a single root directory (default `~/frappe/`).
 
 ---
 
-**See also:** [Configuration files](../configuration.md), [When fmx writes to your files](../state-changes.md)
+**See also:** [Configuration files](../configuration/index.md), [When fmx writes to your files](../state-changes.md)

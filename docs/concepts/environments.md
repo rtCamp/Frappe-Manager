@@ -69,7 +69,7 @@ The Docker restart policy is a **per-bench setting** (`restart_policy` in `bench
 
 Environment only picks the *default at create time*: a `dev` bench's containers stay down after a crash or host reboot (run `fmx start mybench` manually), while a `prod` bench's containers auto-restart unless you explicitly stopped them with `fmx stop`.
 
-Accepted values and defaults: [`restart_policy` reference](../reference/configuration.md#restart-policy).
+Accepted values and defaults: [`restart_policy` reference](../reference/configuration/bench-basics.md#restart-policy).
 
 Change it any time, independently of the environment:
 
@@ -90,7 +90,7 @@ fmx update mybench --restart-policy unless-stopped   # no | always | on-failure 
 - Full Python tracebacks in the browser
 - Hot-reloading of Python changes without restart
 
-It is on by default in `dev` benches and off in `prod` ones; see the [`developer_mode` reference](../reference/configuration.md#developer-mode).
+It is on by default in `dev` benches and off in `prod` ones; see the [`developer_mode` reference](../reference/configuration/bench-basics.md#developer-mode).
 
 You can toggle `developer_mode` **independently** of the environment:
 
@@ -126,7 +126,7 @@ Adminer is a full database console routed on the bench's own hostname, and a dev
 
 This is a **create-time default**; existing benches keep whatever `admin_tools` they recorded.
 
-See the [`admin_tools` reference](../reference/configuration.md#admin-tools).
+See the [`admin_tools` reference](../reference/configuration/bench-basics.md#admin-tools).
 
 Turn them on explicitly:
 
@@ -139,13 +139,7 @@ See [Admin tools](../guides/admin-tools.md) for details.
 
 ---
 
-### 5. Logs
-
-See [Logs](../reference/logs.md) for the file layout in each environment and `fmx logs` usage.
-
----
-
-### 6. Dev packages
+### 5. Dev packages
 
 If your apps declare dev dependencies in `pyproject.toml` under `[tool.bench.dev-dependencies]`, you can sync them:
 
@@ -174,6 +168,7 @@ Use `dev` on your own machine, while you're editing app code and want the asset 
     - [Hosting on a server](../guides/hosting.md): the full dev-to-prod go-live sequence
     - [Deployment](../deploy/index.md): ship production code as immutable images
     - [Admin tools](../guides/admin-tools.md): Mailpit and Adminer details
+    - [Logs and debugging](../reference/logs.md): file layout and `fmx logs` usage in each environment
     - [Web serving and concurrency](web-serving.md): Gunicorn workers and threads
     - [Monitoring with New Relic](../guides/telemetry.md): APM instrumentation for a prod bench
     - [HTTPS certificates](../guides/ssl.md): secure production benches with HTTPS

@@ -107,7 +107,7 @@ Secure every alias in one pass with `fmx ssl add mybench/all`, which issues one 
     - [fmx ssl command reference](../commands/ssl.md): every flag and subcommand
     - [Cloudflare DNS config: `fmx ssl dns-config cloudflare`](../commands/ssl.md#fmx-ssl-dns-config-cloudflare)
     - [Environments](../concepts/environments.md): prod and dev differences
-    - [Configuration reference](../reference/configuration.md#ssl-certificates): how certificates are recorded in `bench_config.toml`
+    - [Configuration reference](../reference/configuration/security.md#ssl-certificates): how certificates are recorded in `bench_config.toml`
 
 ## Go deeper
 

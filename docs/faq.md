@@ -53,7 +53,7 @@ They are the two ways `bench_config.toml` and the disk can disagree, and they ar
 
 `unmanaged` is a site directory fmx has no record of, which is what `bench new-site` inside `fmx shell` leaves behind. fmx reports it and never touches it: it does not drop a schema it did not create, so `fmx delete BENCH --all-sites` will not take that database with it. Adopt it by recording it yourself, or remove the directory and its schema by hand.
 
-`missing` is the reverse: a site recorded in `[sites]` with no `sites/<site>/site_config.json`. Frappe cannot open such a site, so it can be listed and routed while no command can act on it, and it is skipped when fmx decides which site is the bench's [primary](reference/configuration.md#primary-site). Clear the record with:
+`missing` is the reverse: a site recorded in `[sites]` with no `sites/<site>/site_config.json`. Frappe cannot open such a site, so it can be listed and routed while no command can act on it, and it is skipped when fmx decides which site is the bench's [primary](reference/configuration/bench-basics.md#primary-site). Clear the record with:
 
 ```bash
 fmx delete mybench/ghost.localhost --yes
@@ -65,7 +65,7 @@ fmx will say it found no schema name to drop. That is the point of the message r
 
 A command that names a bench without naming a site acts on the bench's primary, and the first thing that decides it is Frappe's own `default_site` in `common_site_config.json`. So `bench use other.localhost`, run inside a shell at any point in the past, moves it.
 
-`fmx info mybench` shows which site fmx resolves to, marked `● primary`. To act on a different one, address it: `fmx shell mybench/other.localhost`. The [full resolution order](reference/configuration.md#primary-site) is in the configuration reference.
+`fmx info mybench` shows which site fmx resolves to, marked `● primary`. To act on a different one, address it: `fmx shell mybench/other.localhost`. The [full resolution order](reference/configuration/bench-basics.md#primary-site) is in the configuration reference.
 
 ---
 

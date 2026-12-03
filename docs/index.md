@@ -33,7 +33,7 @@ It replaces the stack most Frappe developers end up hand-rolling: a bench direct
 
     ---
 
-    Open a bench in VS Code already attached to its running container, with the Frappe debugger configured. Your edits are live in the browser without a restart.
+    Open a bench in VS Code already attached to its running container, with the Frappe debugger configured. fmx installs the extensions you need, debugpy, Ruff, ESLint and Prettier, automatically.
 
 -   :lucide-puzzle:{ .lg .middle } &nbsp; **[Install any Frappe app](guides/app-management.md)**
 

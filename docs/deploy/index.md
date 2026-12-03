@@ -1,13 +1,8 @@
 # Deployment
 
-fmx runs a bench in one of two **runtimes**:
-
-| Runtime | What runs | For |
-|---|---|---|
-| `mount` | your editable workspace, bind-mounted into containers | development |
-| `image` | an immutable, pre-built app image (code + venv + assets baked in) | production |
-
 This page covers the image lifecycle: **bake** an image, **deploy** it, **roll back**, keep the release history **pruned**, and how fmx moves traffic without dropping requests.
+
+fmx runs every bench in one of two runtimes, `mount` or `image`; this is the `image` half of the story. See [Runtimes: mount vs image](../concepts/runtimes.md) for what each one is.
 
 ## Your first deploy
 
@@ -48,7 +43,7 @@ Before anything else: `[build].source` defaults to `provision`, which clones eac
 
     The switch then runs the full pipeline, and you'll see its steps in order: fetch, a pre-flight boot check, the compose re-pin, the migrate decision, the worker drain, the DB dump, the migrate, the swap, a health gate, and finalize.
 
-    A failure before any site's schema has moved unwinds cleanly and the old stack never stopped serving; once a site starts migrating, a failure instead parks the bench (see [Key properties](pipeline.md#the-maintenance-window) below).
+    A failure before any site's schema has moved unwinds cleanly and the old stack never stopped serving; once a site starts migrating, a failure instead **parks** the bench: it leaves the maintenance page up and workers suspended until you finish the migrate or roll back (see [The maintenance window](pipeline.md#the-maintenance-window)).
 
 4. **Verify it:**
 
@@ -59,8 +54,6 @@ Before anything else: `[build].source` defaults to `provision`, which clones eac
     The **deploys** section lists every release, newest first, with its migrate status and whether a DB dump was taken.
 
 That's the whole loop. The rest of this page gives you the lifecycle at a glance.
-
-The pages linked at the bottom cover [how a bake works](bake.md), [how a switch works underneath](pipeline.md), [switch hooks](hooks.md), [releases, history and pruning](releases.md), [rolling back](rollback.md), [image transports and architectures](transports.md), and [every config key](../reference/configuration.md#deploy-tables).
 
 !!! tip "Baking outside the bench"
     The first image doesn't have to come from `fmx bake` on this host: CI can build and push one (`fmx bake --apps ... --app-image ... --push`), and `fmx create --app-image` points the new bench straight at it.
@@ -79,7 +72,7 @@ flowchart LR
 ```
 
 - `fmx bake [<bench>] [--app-image REF] [--nginx-image REF] [--base-image REF]`: build the image pair only, deploying nothing (prints both images). An image-runtime bench refuses to be baked from; see [How a bake works](bake.md).
-    - `--app-image` is the app image produced; `--base-image` is what it's built from, the command-line form of [`[build].base_image`](../reference/configuration.md#deploy-tables).
+    - `--app-image` is the app image produced; `--base-image` is what it's built from, the command-line form of [`[build].base_image`](../reference/configuration/deploy.md#deploy-tables).
 
 ## Go deeper
 
@@ -119,9 +112,15 @@ flowchart LR
 
     ---
 
-    Getting the image to where it runs: registry pulls, airgapped save/load, CI pipelines, and CPU architectures.
+    Getting the image to where it runs: registry pulls, airgapped save/load, and CPU architectures.
 
--   :lucide-settings-2:{ .lg .middle } &nbsp; **[Configuration](../reference/configuration.md#deploy-tables)**
+-   :lucide-rocket:{ .lg .middle } &nbsp; **[Running fmx in CI](ci.md)**
+
+    ---
+
+    The GitHub Action, secrets expansion in a committed config, and finding a PATH-less `fmx` on the switch target.
+
+-   :lucide-settings-2:{ .lg .middle } &nbsp; **[Configuration](../reference/configuration/deploy.md#deploy-tables)**
 
     ---
 

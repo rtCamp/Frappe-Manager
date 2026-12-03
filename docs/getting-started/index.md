@@ -20,7 +20,7 @@ Two steps from nothing to a running Frappe bench on your machine.
 
 ## What you need
 
-Docker, Python 3.13 or 3.14, Git, and ports 80 and 443 free. Full checklist and the commands to check each one: [Before you install](installation.md#before-you-install).
+See [Before you install](installation.md#before-you-install) for the full prerequisite checklist.
 
 ## After your first bench
 

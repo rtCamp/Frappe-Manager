@@ -6,7 +6,7 @@ Bake never touches a running bench. It either builds standalone, from `--apps`/`
 
 An image-runtime bench refuses to be baked from at all, since it has no editable workspace and its apps live inside the image it already runs. Build a new image standalone or from a mount bench instead, then deploy it with [`fmx switch`](pipeline.md).
 
-See [How a switch works](pipeline.md) for what deploys this image, [Switch hooks](hooks.md), [Rollback](rollback.md) and [Transports and platforms](transports.md) for getting the pair to where it runs, and [every `[build]` key](../reference/configuration.md#deploy-tables) and [`commands/bake`](../commands/bake.md) for the full flag reference.
+See [How a switch works](pipeline.md) for what deploys this image, [Switch hooks](hooks.md), [Rollback](rollback.md) and [Transports and platforms](transports.md) for getting the pair to where it runs, and [every `[build]` key](../reference/configuration/deploy.md#deploy-tables) and [`commands/bake`](../commands/bake.md) for the full flag reference.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}}}%%
@@ -54,28 +54,22 @@ fmx switch prodbench local/mybench:v2
 
 Bake warns about this before spending build time and prints the exact `fmx create NAME --runtime image --app-image TAG` command again once the tag exists, for seeding a brand new image bench from it.
 
-## Extra host paths: `--include`
+## Inputs
 
-`--include src` or `--include src:dest` copies a host path into the image after the app source has populated it, with `dest` relative to the bench root (default: the source's basename). It overwrites whatever the app source already put there, so use it for files the clone or snapshot would not otherwise carry. Repeatable, and persisted as `[build].include`.
+`--include src` or `--include src:dest`
+:   Copies a host path into the image after the app source has populated it, with `dest` relative to the bench root (default: the source's basename). Overwrites whatever the app source already put there, so use it for files the clone or snapshot would not otherwise carry. Repeatable, and persisted as `[build].include`.
 
-## Private repos: `--github-token`
+`--github-token`
+:   A standalone bake (no bench name) that needs a private app repo takes this, or reads `GITHUB_TOKEN` from the environment. A bench-mode bake reads whatever credentials the bench's own clones already use.
 
-A standalone bake (no bench name) that needs a private app repo takes `--github-token`, or reads `GITHUB_TOKEN` from the environment. A bench-mode bake reads whatever credentials the bench's own clones already use.
+`--python` / `--node`
+:   Standalone bake only: picks the Python and Node versions baked into the image, persisted as `[build].python_version` and `[build].node_version`. Omitted, bake reads the requirement from the apps being baked.
 
-## Overriding the toolchain: `--python` / `--node`
+Temp files
+:   A bake writes the whole provisioned app tree, several gigabytes for a real app, into a temporary directory, plus a second copy of the assets for the nginx image, landing under fmx's own data directory by default, not `/tmp`. On many hosts `/tmp` is a RAM-backed tmpfs sized to a fraction of RAM, and overflows with a misleading disk-quota error even when the disk has plenty of room elsewhere; set `TMPDIR` yourself to point bake at scratch space of your own instead.
 
-Standalone bake only: `--python` and `--node` pick the Python and Node versions baked into the image, persisted as `[build].python_version` and `[build].node_version`. Omitted, bake reads the requirement from the apps being baked.
+`--config` overlays
+:   A bench-mode bake's `--config` overlay is merged into that bench's `bench_config.toml` and stays there for every bake after. A standalone bake's `--config` supplies the whole transient config for that one run only; there is no bench to persist it into.
 
-## Where bake's temp files go
-
-A bake writes the whole provisioned app tree, several gigabytes for a real app, into a temporary directory, plus a second copy of the assets for the nginx image. That lands under fmx's own data directory by default, not `/tmp`.
-
-On many hosts `/tmp` is a RAM-backed tmpfs sized to a fraction of RAM, and overflows with a misleading disk-quota error even when the disk has plenty of room elsewhere. Set `TMPDIR` yourself to point bake at scratch space of your own instead.
-
-## `--config` overlays: persisted or not
-
-A bench-mode bake's `--config` overlay is merged into that bench's `bench_config.toml` and stays there for every bake after. A standalone bake's `--config` supplies the whole transient config for that one run only; there is no bench to persist it into.
-
-## The image repository must be bare
-
-The bench's (or standalone config's) top-level `image` key names where bake's generated tag goes, and it must be a bare repository with no `:tag` or `@digest` of its own: bake always appends its own `<timestamp>-<sha>`, so a pinned value would silently produce `repo:tag:<timestamp>-<sha>`. Pass a full reference to `--app-image` instead if you need one built exactly as typed.
+The image repository
+:   The bench's (or standalone config's) top-level `image` key names where bake's generated tag goes, and it must be a bare repository with no `:tag` or `@digest` of its own: bake always appends its own `<timestamp>-<sha>`, so a pinned value would silently produce `repo:tag:<timestamp>-<sha>`. Pass a full reference to `--app-image` instead if you need one built exactly as typed.

@@ -4,11 +4,11 @@ Lookup, not learning. These pages are written to be searched and deep-linked rat
 
 <div class="grid cards" markdown>
 
--   :material-cog:{ .lg .middle } **[Configuration files](configuration.md)**
+-   :material-cog:{ .lg .middle } **[Configuration files](configuration/index.md)**
 
     ---
 
-    Every key in `fm_config.toml` and `bench_config.toml`: default, type, the environment variable that overrides it, and the command that changes it. One named anchor per key, for example [`restart_policy`](configuration.md#restart-policy) and [`[workers]`](configuration.md#workers).
+    Every key in `fm_config.toml` and `bench_config.toml`: default, type, the environment variable that overrides it, and the command that changes it. One named anchor per key, for example [`restart_policy`](configuration/bench-basics.md#restart-policy) and [`[workers]`](configuration/deploy.md#workers).
 
 -   :material-text-box-search:{ .lg .middle } **[Logs and debugging](logs.md)**
 
@@ -27,6 +27,12 @@ Lookup, not learning. These pages are written to be searched and deep-linked rat
     ---
 
     What each shipped migration actually changed, version by version, plus the extra backup artifacts individual versions take. The archaeology page for installs that sat out several releases.
+
+-   :material-archive:{ .lg .middle } **[fmx's own backups](backups.md)**
+
+    ---
+
+    The configuration and database snapshots fmx takes before a migration, services migration, or a schema-changing deploy, so fmx can undo fmx. Where they land, restoring one by hand, and what each `--on-failure`/`--skip-backup` flag changes.
 
 -   :material-lock:{ .lg .middle } **[Process locks](locks.md)**
 

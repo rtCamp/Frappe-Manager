@@ -52,10 +52,10 @@ def test_the_example_is_inert(relative):
     assert live == [], f"{relative} has uncommented lines: {live}"
 
 
-# ------------------------- the hand-written examples in configuration.md
+# ------------------------- the hand-written examples in configuration/index.md
 
 
-"""The TOML in `docs/reference/configuration.md` has to be loadable, and honoured.
+"""The TOML in `docs/reference/configuration/index.md` has to be loadable, and honoured.
 
 `bench_config.example.toml` is generated from the models, so it cannot drift. The examples in
 the prose are hand-written and did: they showed `alias_domains` at the TOP LEVEL long after the
@@ -70,7 +70,7 @@ import tempfile
 
 from frappe_manager.site_manager.bench_config import BenchConfig
 
-DOC = Path(__file__).resolve().parents[3] / "docs" / "reference" / "configuration.md"
+DOC = Path(__file__).resolve().parents[3] / "docs" / "reference" / "configuration" / "index.md"
 
 
 def _documented_bench_config() -> str:

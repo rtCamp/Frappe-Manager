@@ -81,7 +81,7 @@ fmx ssl add clienttwo.example.com/clienttwo.example.com
 
 - **Backups**: fmx does not back up site data; `bench backup` does, and the artefacts live inside the bench you are backing up. See [Backup and restore](backup-restore.md), then get the files off the server.
 - **Disk**: nothing in fmx cleans up on its own, so a server that runs for months accumulates migration sessions, deploy dumps and service logs. `fmx services info` shows a disk row naming what is reclaimable; `fmx prune BENCH` and `fmx services prune` are the commands that reclaim it, both plan first and ask before deleting anything.
-- **HSTS**: off by default. fmx sends no Strict-Transport-Security header until you set one per bench in `bench_config.toml`: see [SSL certificates](../reference/configuration.md#ssl-certificates).
+- **HSTS**: off by default. fmx sends no Strict-Transport-Security header until you set one per bench in `bench_config.toml`: see [SSL certificates](../reference/configuration/security.md#ssl-certificates).
 - **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx). Three commands in order: `fmx self upgrade`, then `fmx services migrate`, then `fmx migrate all`. Skipping the middle one makes the last refuse.
 - **Behind a CDN or load balancer**: trusting the front is one host-level setting, not a per-certificate flag. See [Running fmx behind something else](#running-fmx-behind-something-else) below.
 - **Monitoring**: report the web process to New Relic APM; see [Monitoring with New Relic](telemetry.md).

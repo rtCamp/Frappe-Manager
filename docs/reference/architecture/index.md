@@ -11,15 +11,12 @@ fmx's containers split into two tiers:
 
 Many benches share one host, fmx's database servers and one proxy.
 
-Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](../configuration.md#runtime) in `bench_config.toml`):
+Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](../configuration/deploy.md#runtime) in `bench_config.toml`):
 
 - **`mount`** (default): app code lives on the host in `workspace/frappe-bench/` and is live-mounted into the containers. Editable; built for development.
 - **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`). Only the whole `sites/` directory is bound in from the workspace, plus `logs` and `config`; built assets and installed apps live in the image itself.
 
 The topology below is identical in both runtimes; only where the app code comes from differs. See the [Deployment guide](../../deploy/index.md).
-
-!!! tip "Quick navigation"
-    Jump to: [The request path](request-path.md) · [Workspace layout](workspace.md) · [Global services](services.md) · [Per-bench services](services.md#per-bench-services) · [Networks](docker.md) · [Volumes](docker.md#volumes)
 
 ### Service architecture diagram
 
@@ -53,8 +50,6 @@ Only the `frappe` container differs between environments:
 - **prod:** gunicorn with `gthread` workers, sized automatically. See [Web serving and concurrency](../../concepts/web-serving.md#gunicorn-workers-and-threads).
 
 ---
-
-## The request path {#request-path}
 
 ## The rest of this section
 
@@ -94,7 +89,7 @@ Only the `frappe` container differs between environments:
 
 ## See also
 
-- [Configuration files](../configuration.md): every key in `fm_config.toml` and `bench_config.toml`
+- [Configuration files](../configuration/index.md): every key in `fm_config.toml` and `bench_config.toml`
 - [Web serving and concurrency](../../concepts/web-serving.md): how requests are served and sized
 - [Background jobs and workers](../../concepts/background-jobs.md): queues and worker configuration
 - [Environments](../../concepts/environments.md): what changes between `dev` and `prod`

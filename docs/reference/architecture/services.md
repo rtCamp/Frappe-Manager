@@ -13,7 +13,7 @@ A `docker pull` here is a no-op until an fmx upgrade re-renders the compose file
 
 `mariadb:11.8`, reachable on 3306 over the backend network only: it publishes no host port.
 
-Each site gets its own schema in this one server, with a dedicated user scoped to it; the naming is under [`db_name`](../configuration.md#db-name). Passwords are generated on setup and mounted as Docker secrets from `services/secrets/`.
+Each site gets its own schema in this one server, with a dedicated user scoped to it; the naming is under [`db_name`](../configuration/bench-basics.md#db-name). Passwords are generated on setup and mounted as Docker secrets from `services/secrets/`.
 
 Storage is a bind mount at `services/mariadb/data/` on Linux and the named volume `fm-mariadb-data` on macOS. The server runs with `utf8mb4` defaults and `--skip-character-set-client-handshake`, and `MARIADB_AUTO_UPGRADE` runs `mariadb-upgrade` when the engine version changes.
 
@@ -60,9 +60,9 @@ Container names are prefixed `fm__<benchname>__`, with dots in the bench name re
 
 Extra queues come from the `workers` key of `common_site_config.json`, each getting its own container. Each container runs `background_workers` RQ processes (default 1, also from `common_site_config.json`); see [Background jobs and workers](../../concepts/background-jobs.md).
 
-**Admin tools** (`docker-compose.admin-tools.yml`, only when [`admin_tools`](../configuration.md#admin-tools) is true, off by default on every environment): mailpit at `/mailpit/` catching all outgoing mail, adminer at `/adminer/` for the database. Toggle with `fmx tools enable|disable <bench>`; see the [Admin Tools guide](../../guides/admin-tools.md).
+**Admin tools** (`docker-compose.admin-tools.yml`, only when [`admin_tools`](../configuration/bench-basics.md#admin-tools) is true, off by default on every environment): mailpit at `/mailpit/` catching all outgoing mail, adminer at `/adminer/` for the database. Toggle with `fmx tools enable|disable <bench>`; see the [Admin Tools guide](../../guides/admin-tools.md).
 
-All of a bench's services start and stop together with `fmx start` and `fmx stop`. Auto-recovery after a daemon or host restart is governed by [`restart_policy`](../configuration.md#restart-policy).
+All of a bench's services start and stop together with `fmx start` and `fmx stop`. Auto-recovery after a daemon or host restart is governed by [`restart_policy`](../configuration/bench-basics.md#restart-policy).
 
 Inspect the effective stack, images and all, with:
 

@@ -126,4 +126,4 @@ The replaced code is **stashed, never deleted**: it moves to a timestamped `.fm-
 
     A drain that times out changes nothing: the workers resume and the command exits non-zero, so raise `[workers].drain_timeout` or re-run in a quieter window. `--no-drain` skips the wait instead, interrupting whatever is in flight.
 
-    See [Background jobs](../concepts/background-jobs.md) for how draining works across every fmx command that does it, and [`[workers]`](../reference/configuration.md#workers) for the timeouts.
+    See [Background jobs](../concepts/background-jobs.md) for how draining works across every fmx command that does it, and [`[workers]`](../reference/configuration/deploy.md#workers) for the timeouts.

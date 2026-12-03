@@ -287,7 +287,7 @@ def resolve_link_target(target: str, path: Path) -> str:
         elif resolved.endswith("/index"):
             resolved = resolved[: -len("/index")]
     else:
-        # The only real case: reference/configuration.md linking at its own
+        # The only real case: reference/configuration/index.md linking at its own
         # generated *.example.toml files. write_output() copies those into
         # PUBLIC_DIR at the matching path so this href resolves.
         NON_MD_LINKS.append(f"{path.relative_to(DOCS_DIR)} -> {target}")
@@ -1084,7 +1084,7 @@ def write_output(entries: list[NavPage | NavSection]) -> None:
 
 def copy_linked_assets() -> None:
     """A link docs/**/*.md points at a non-.md file, not a page this script
-    converts -- the only real case is reference/configuration.md's two
+    converts -- the only real case is reference/configuration/index.md's two
     generated *.example.toml files. The MDX href already resolves to
     {DOCS_ROUTE_PREFIX}/<path>; mirror the actual file to PUBLIC_DIR/<path>
     so Next serves it there, with basePath and the trailing slash applied

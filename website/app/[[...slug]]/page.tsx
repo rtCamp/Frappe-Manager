@@ -18,6 +18,15 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
   if (!page) notFound();
 
   const MDX = page.data.body;
+  // Command pages are generated from the Typer app as subcommand (h2 or h3) ->
+  // "Examples" (h3 or h4) -> one heading per example (h4 or h5): a bench with
+  // several subcommands and several examples each turns into a TOC rail of 50+
+  // entries, with each example title ranked the same as the subcommand it
+  // belongs to. Dropping depth > 3 keeps subcommands navigable and leaves the
+  // example headings as real anchors (still linked, still deep-linkable) without
+  // listing them in the rail. No other section nests this deep, so the cap is
+  // scoped to `/commands/*` rather than applied site-wide.
+  const toc = page.slugs[0] === 'commands' ? page.data.toc.filter((item) => item.depth <= 3) : page.data.toc;
   // fumadocs-ui runs this through its own withBasePath, which reads import.meta.env.BASE_URL,
   // a Vite convention that is undefined under Next: it resolves to "/" and the copy-markdown
   // button fetches a path that does not exist once the site is served under a basePath.
@@ -27,7 +36,7 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
   const sourcePath = `docs/${page.path.replace(/\.mdx$/, '.md')}`;
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
+    <DocsPage toc={toc} full={page.data.full}>
       <DocsTitle>{page.data.title}</DocsTitle>
       {/* No DocsDescription: the description is derived from the page's own first
           sentence, so rendering it here opened all 75 pages by saying the same

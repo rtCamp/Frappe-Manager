@@ -86,7 +86,7 @@ file_level = "DEBUG"
 
 Accepts `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Anything else raises a configuration error listing the valid names. This setting applies to `fm.log` only; console verbosity is a separate flag (see below).
 
-**See also:** [`logs.file_level`](configuration.md#logs-file-level)
+**See also:** [`logs.file_level`](configuration/global.md#logs-file-level)
 
 ---
 
@@ -122,7 +122,7 @@ Docker's `json-file` driver never rotates on its own, so without a cap a contain
 
 Every service fmx writes into a compose file (the bench's web tier and workers, admin tools, and the shared MariaDB and proxy) keeps three 10 MB log files by default.
 
-Move the default, or give one service its own ceiling, in `fm_config.toml`: [`logs.container_max_size` / `container_max_files`](configuration.md#logs-container-caps) apply to every service, [`logs.containers.<service>`](configuration.md#logs-containers) overrides one.
+Move the default, or give one service its own ceiling, in `fm_config.toml`: [`logs.container_max_size` / `container_max_files`](configuration/global.md#logs-container-caps) apply to every service, [`logs.containers.<service>`](configuration/global.md#logs-containers) overrides one.
 
 A compose file fmx already wrote is read, never re-rendered, so a cap you edited by hand stays put. `fmx migrate` and `fmx services migrate` add the default cap to a pre-1.0.0 compose file that declared none, leaving a service that already has a logging block alone.
 
@@ -241,6 +241,6 @@ Frappe does not rotate its own logs, and FM does not rotate them on a schedule. 
 
 **`fmx prune` (everywhere else, or until you set that up).** [`fmx prune BENCH --only logs`](../commands/prune.md) rotates the bench's frappe and nginx logs on demand: files over `rotate_logs_over` (10 MB by default) are gzipped to `<name>.log.<timestamp>.gz` and truncated in place, keeping `keep_log_archives` archives per file.
 
-[`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do: the two coexist safely.
+[`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration/global.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do: the two coexist safely.
 
-**See also:** [Configuration reference](configuration.md), [Architecture reference](architecture/index.md)
+**See also:** [Configuration reference](configuration/index.md), [Architecture reference](architecture/index.md)

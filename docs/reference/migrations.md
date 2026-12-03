@@ -146,9 +146,9 @@ Answering `no` prints the `uv tool install frappe-manager==<previous>` command t
 
 ## Backups
 
-Every migration backs up what it is about to touch, per bench and per version, before that version's steps run. Backups are never deleted as a side effect: a successful run prints a hint when old sessions exceed the configured keep, and trimming is an explicit command (`fmx prune BENCH`, `fmx services prune`; retention in the [`[prune]` config table](configuration.md#fm-prune)).
+Every migration backs up what it is about to touch, per bench and per version, before that version's steps run. Backups are never deleted as a side effect: a successful run prints a hint when old sessions exceed the configured keep, and trimming is an explicit command (`fmx prune BENCH`, `fmx services prune`; retention in the [`[prune]` config table](configuration/global.md#fm-prune)).
 
-The layout on disk, restoring by hand, and the troubleshooting recipes live in [Backup and restore](../guides/backup-restore.md#before-a-migration); version-specific extra artifacts are listed in the [Migration history](migration-history.md#version-backups).
+The layout on disk, restoring by hand, and the troubleshooting recipes live in [fmx's own backups](backups.md#before-a-migration); version-specific extra artifacts are listed in the [Migration history](migration-history.md#version-backups).
 
 ### Skipping backups {#skip-backups}
 
@@ -219,4 +219,4 @@ For each selected version, in ascending order:
 
 Benches are never migrated in parallel. Once a bench has failed, later versions skip it instead of compounding the damage.
 
-**See also:** [Migration history](migration-history.md), [Process locks](locks.md), [Backup and restore](../guides/backup-restore.md), [`fmx migrate`](../commands/migrate.md)
+**See also:** [Migration history](migration-history.md), [Process locks](locks.md), [fmx's own backups](backups.md), [`fmx migrate`](../commands/migrate.md)

@@ -2,7 +2,7 @@
 
 By default every site fmx creates lives on `mariadb`, the MariaDB container fmx runs and owns. Point a site at your own server instead when you want a managed database, a replicated one, or one your DBA already administers.
 
-Every site records its database per site, not per bench, as a [`[sites."<sitename>".database]`](../reference/configuration.md#sites-database) table in `bench_config.toml`.
+Every site records its database per site, not per bench, as a [`[sites."<sitename>".database]`](../reference/configuration/deploy.md#sites-database) table in `bench_config.toml`.
 
 That table names two independent things: `type` is the engine, and `host` is whose server.
 
@@ -183,7 +183,7 @@ The two sides are independent: naming only `--redis-queue` moves the queue out a
 
 Only when both sides are external must they avoid the same logical index: a restore mass-deletes the cache index and would take the queue with it.
 
-fmx suppresses only the container for whichever side you moved out. The keys land in [`[redis]`](../reference/configuration.md#redis).
+fmx suppresses only the container for whichever side you moved out. The keys land in [`[redis]`](../reference/configuration/deploy.md#redis).
 
 `fmx switch` re-checks this live on every run, not just at config load: if `[redis].cache` and `[redis].queue` resolve to the same server, it refuses before touching anything, since a restore against that pair would wipe the queue along with the cache.
 
@@ -257,4 +257,4 @@ Back up the site, create a new bench with the flags above, and restore into it. 
 !!! info "See also"
     - [fmx create command](../commands/create.md): every external database and redis flag
     - [Architecture](../reference/architecture/index.md): how a bench reaches its database
-    - [Configuration](../reference/configuration.md#sites-database): the `[sites."<site>".database]` and [`[redis]`](../reference/configuration.md#redis) keys, key by key
+    - [Configuration](../reference/configuration/deploy.md#sites-database): the `[sites."<site>".database]` and [`[redis]`](../reference/configuration/deploy.md#redis) keys, key by key

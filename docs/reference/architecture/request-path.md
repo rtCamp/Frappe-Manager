@@ -32,7 +32,7 @@ Bench nginx declares `expose: 80`, never `ports:`. Nothing about a bench is reac
 
 Both shared networks get a `/16` in `10.0.0.0/8`, chosen the same way: fmx reuses the subnet of a same-named network that is already running (from a previous install, say), and otherwise picks the first free `10.x.0.0/16`, preferring `10.1.0.0/16` for the frontend and a different free range for the backend once the frontend's is taken.
 
-Each choice is made once and persisted in `fm_config.toml`: the frontend as [`network.subnet_cidr`](../configuration.md#network) and the proxy's static address as `network.proxy_ip`, the backend as `network.backend_subnet_cidr`. Both are written into the services compose file.
+Each choice is made once and persisted in `fm_config.toml`: the frontend as [`network.subnet_cidr`](../configuration/global.md#network) and the proxy's static address as `network.proxy_ip`, the backend as `network.backend_subnet_cidr`. Both are written into the services compose file.
 
 !!! note "Containers resolve their own domain to the proxy"
     `frappe`, `socketio` and `schedule` get `extra_hosts` entries mapping the bench's domains to the proxy's frontend-network IP. An outbound HTTP call from inside the bench to its own site therefore travels the full chain rather than short-circuiting, so it sees the same nginx rules and the same TLS as an external visitor.
