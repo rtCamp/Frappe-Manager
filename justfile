@@ -287,6 +287,12 @@ docs-gen:
 llms-txt: docs-gen
     uv run python scripts/generate_llms_txt.py
 
+# Bridge docs/**/*.md + zensical.toml's nav into website/content/docs/**/*.mdx
+# and meta.json for the Fumadocs site. Safe to rerun: wipes and regenerates
+# website/content/docs/ every time, never touches docs/.
+docs-mdx:
+    uv run python scripts/docs_to_mdx.py
+
 # Generate the annotated example configs from the pydantic models
 config-example:
     uv run python scripts/gen_config_example.py
@@ -430,6 +436,39 @@ docs-build: css llms-txt
     #!/usr/bin/env bash
     version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
     mike deploy dev --title "$version" -F zensical.toml
+
+# ── Docs preview (Fumadocs/Next.js, static export) ─────────────────────────────
+# Separate from the `docs-*`/mike recipes above: this builds website/, a parallel
+# Next.js static export of docs/ content, not yet the published site.
+
+# Install the website/ app's dependencies
+docs-next-install:
+    cd website && bun install
+
+# Run the website/ dev server
+docs-next-dev:
+    cd website && bun run dev
+
+# Watch docs/*.md and regenerate the site's MDX as you edit
+docs-next-watch:
+    uv run python scripts/docs_watch.py
+
+# Live preview: regenerate on every docs/ edit AND hot-reload the browser
+docs-next-live:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    uv run python scripts/docs_watch.py &
+    watcher=$!
+    trap 'kill $watcher 2>/dev/null || true' EXIT
+    cd website && bun run dev
+
+# Build the website/ static export (output in website/out)
+docs-next-build:
+    cd website && bun run build
+
+# Serve the built website/out export with a plain static file server
+docs-next-preview port="3939":
+    bunx serve website/out -l {{port}}
 
 # ── Migration Testing ──────────────────────────────────────────────────────────
 # Migration testing is group M of the e2e matrix. It REPLACES ~/frappe and restarts the

@@ -1,0 +1,101 @@
+name: Deploy Documentation (Next preview)
+
+# Builds the Fumadocs/Next.js static export in website/ and publishes it to the
+# `next/` subdirectory of the SAME gh-pages branch the mkdocs/zensical site
+# (.github/workflows/pages.yml) already publishes to, via `keep_files: true`:
+# every mike-versioned directory, the root CNAME, and versions.json are left
+# untouched. Nothing here replaces the live site; it is a side-by-side preview
+# until parity is agreed, at which point NEXT_BASE_PATH below drops the
+# trailing `/next` and the publish step's `destination_dir` is removed.
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - 'docs/**'
+      - 'zensical.toml'
+      - 'website/**'
+      - 'scripts/docs_to_mdx.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Same group as pages.yml on purpose: both workflows push to gh-pages, and
+# queuing (not cancelling) avoids two concurrent pushes racing the same ref.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: 'latest'
+      - name: Install Python dependencies
+        run: uv sync --no-dev
+      - name: Generate MDX content from docs/
+        run: uv run python scripts/docs_to_mdx.py
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install website dependencies
+        run: bun install --frozen-lockfile
+        working-directory: website
+
+      # A fork's preview must not send readers back to the upstream repo: "Edit
+      # this page", "View on GitHub" and the basePath all need to point at the
+      # fork. Mirrors the equivalent step in pages.yml, which rewrites
+      # zensical.toml's site_url/repo_name/repo_url/edit_uri for the same
+      # reason; there is no single config file here, so these become env vars
+      # consumed by website/next.config.mjs and website/lib/shared.ts instead.
+      - name: Resolve fork-aware repo info and base path
+        id: repo
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          if [ -n "${{ vars.PAGES_CNAME }}" ]; then
+            root="/Frappe-Manager"
+          else
+            root="/${repo}"
+          fi
+          echo "base_path=${root}/next" >> "$GITHUB_OUTPUT"
+          echo "owner=${owner}" >> "$GITHUB_OUTPUT"
+          echo "repo=${repo}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static export
+        working-directory: website
+        env:
+          NEXT_BASE_PATH: ${{ steps.repo.outputs.base_path }}
+          NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
+          NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
+          NEXT_PUBLIC_GITHUB_BRANCH: develop
+        run: bun run build
+
+      # GitHub Pages ignores `_next/` (leading underscore) unless `.nojekyll`
+      # is present. The branch root already carries one (see pages.yml /
+      # mike), but writing it into this subtree too means the next/ export
+      # keeps working even if that root file is ever moved or renamed.
+      - name: Write .nojekyll
+        run: touch website/out/.nojekyll
+
+      - name: Publish to next/ on gh-pages
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: website/out
+          destination_dir: next
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Deploy Next docs preview: ${{ github.sha }}'

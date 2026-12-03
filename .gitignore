@@ -16,6 +16,17 @@ docs/llms-full.txt
 site/
 htmlcov/
 
+# Fumadocs/Next.js docs preview (website/): node_modules, Next's own caches, the
+# static export, and content/docs -- which scripts/docs_to_mdx.py generates from
+# docs/**/*.md on every build and is never hand-edited.
+website/node_modules/
+website/.next/
+website/out/
+website/content/docs/
+website/.source/
+website/public/reference/
+website/public/.docs-to-mdx-assets.json
+
 # transient marker written by scripts/mutation_test.py while source files are mutated
 .mutation-in-progress
 

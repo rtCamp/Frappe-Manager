@@ -1,0 +1,41 @@
+import { llms, loader } from 'fumadocs-core/source';
+import { docsRoute } from './shared';
+import { defineDocs } from 'fumadocs-mdx/macro';
+import { applyMdxPreset } from 'fumadocs-mdx/config';
+import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
+import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
+
+const docs = defineDocs({
+  dir: 'content/docs',
+  docs: {
+    schema: pageSchema,
+    // `applyMdxPreset` is the same builder fumadocs-mdx uses for its own
+    // defaults (GFM, headings, images, TOC, structured data…); calling it
+    // ourselves keeps those while splicing `remarkMdxMermaid` in, which turns
+    // ```mermaid fences into `<Mermaid chart="...">` before syntax
+    // highlighting ever sees them, so the raw source (incl. any leading
+    // `%%{init: ...}%%` directive) reaches the Mermaid component untouched.
+    mdxOptions: applyMdxPreset({ remarkPlugins: [remarkMdxMermaid] }),
+    postprocess: {
+      includeProcessedMarkdown: true,
+    },
+  },
+  meta: {
+    schema: metaSchema,
+  },
+});
+
+// See https://fumadocs.dev/docs/headless/source-api for more info
+export const source = loader({
+  baseUrl: docsRoute,
+  source: docs.toFumadocsSource(),
+  plugins: [],
+});
+
+export const docsLlms = llms(source, {
+  renderPage: async (page) => `# ${page.data.title} (${page.url})
+
+${await page.data.getText('processed')}`,
+  // link to the files under `/llms.mdx`
+  renderUrl: (item) => (/^\/.*\.(md|txt)$/.test(item.url) ? `/llms.mdx${item.url}` : item.url),
+});

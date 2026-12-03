@@ -1,0 +1,111 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+html {
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}
+
+/* =============================================================================
+ * Frappe Manager docs theme
+ * Built to match /tmp/fm-docs-fumadocs.html exactly: neutral stone surfaces,
+ * one orange accent used only for the active sidebar item, links, the active
+ * TOC marker and the card hover border. The orange/purple gradient appears in
+ * exactly two places: the nav logo mark and the callout dot, both inline JSX,
+ * not here. No content card, no shadows, no background pattern.
+ * ========================================================================== */
+
+:root {
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #1c1917;
+  --color-fd-card: #fafaf9;
+  --color-fd-card-foreground: #1c1917;
+  --color-fd-popover: #fafaf9;
+  --color-fd-popover-foreground: #1c1917;
+  --color-fd-muted: #fafaf9;
+  --color-fd-muted-foreground: #78716c;
+  --color-fd-border: #e7e5e4;
+  --color-fd-ring: #a8a29e;
+  --color-fd-accent: #f5f5f4;
+  --color-fd-accent-foreground: #1c1917;
+  --color-fd-secondary: #fafaf9;
+  --color-fd-secondary-foreground: #78716c;
+  --color-fd-primary: #e8552f;
+  --color-fd-primary-foreground: #ffffff;
+
+  /* code block surface: one shade off --color-fd-card, matching the mock's
+     separate --code token rather than reusing the panel color */
+  --rt-code-bg: #f5f5f4;
+  --rt-accent-bg: rgba(255, 110, 66, 0.09);
+}
+
+.dark {
+  --color-fd-background: #0c0a09;
+  --color-fd-foreground: #fafaf9;
+  --color-fd-card: #121110;
+  --color-fd-card-foreground: #fafaf9;
+  --color-fd-popover: #121110;
+  --color-fd-popover-foreground: #fafaf9;
+  --color-fd-muted: #121110;
+  --color-fd-muted-foreground: #a8a29e;
+  --color-fd-border: #262322;
+  --color-fd-ring: #78716c;
+  --color-fd-accent: #1c1917;
+  --color-fd-accent-foreground: #fafaf9;
+  --color-fd-secondary: #121110;
+  --color-fd-secondary-foreground: #a8a29e;
+  --color-fd-primary: #ff8a66;
+  --color-fd-primary-foreground: #1c1917;
+
+  --rt-code-bg: #161413;
+  --rt-accent-bg: rgba(255, 110, 66, 0.14);
+}
+
+/* ---- links: the accent, used sparingly, inside doc body copy only ---- */
+.prose a:not([data-card]) {
+  color: var(--color-fd-primary);
+  font-weight: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fd-primary) 40%, transparent);
+  transition: border-color 0.15s ease;
+}
+
+.prose a:not([data-card]):hover {
+  opacity: 1;
+  border-bottom-color: var(--color-fd-primary);
+}
+
+/* ---- code blocks: distinct surface from the panel, per the mock ---- */
+figure.shiki {
+  background-color: var(--rt-code-bg) !important;
+}
+
+/* ---- numbered steps: bordered circle, matching the mock's muted marker ---- */
+.fd-step:before {
+  border: 1px solid var(--color-fd-border);
+}
+
+/* ---- cards: no fill change on hover, only the accent border ---- */
+[data-card] {
+  background-color: var(--color-fd-background);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+[data-card]:hover {
+  background-color: var(--color-fd-background) !important;
+  border-color: var(--color-fd-primary);
+}
+
+/* ---- headings: plain (no colour, inherited above), tight tracking ---- */
+.prose h1 {
+  letter-spacing: -0.02em;
+}
+
+.prose h2 {
+  letter-spacing: -0.015em;
+}
