@@ -151,6 +151,7 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from frappe_manager.utils import toml_document
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.datadir_park import clear_marker, write_marker
 from frappe_manager.utils.docker import run_command_with_exit_code
 from frappe_manager.utils.helpers import get_container_name_prefix, get_template_path, upstream_images
@@ -557,6 +558,11 @@ class MigrationV100(MigrationBase):
         super().init()
         # Benches that were up before the cutover; only these are brought back.
         self._was_running: set[str] = set()
+        # False until the rename's own bench/stack teardown loop actually begins: a run that
+        # fails earlier (the global-db pre-upgrade disk gate, the pullable-images preflight)
+        # never took anything down, so the rollback must not tear the host down either --
+        # that would turn a REFUSAL (nothing touched) into the exact outage a halt is for.
+        self._rename_started = False
         # Daemon-truth subnets of the OLD networks, captured before anything is deleted;
         # keyed by the NEW compose network key. The rollback needs them too.
         self._old_subnets: dict[str, str | None] = {}
@@ -1122,9 +1128,25 @@ class MigrationV100(MigrationBase):
         # rollback, pinned here rather than at the flag's own forward-pass site because THIS is
         # the boundary between what the forward run touched and what the undo is allowed to see.
         self._images_retagged = False
-        self._undo_service_rename_services()
+        # Captured BEFORE the engine datadir rollback below, which clears
+        # `_engine_rollback_state` in its own `finally` once it has run: this is the one chance
+        # to see whether the engine step stopped the live container before that evidence is gone.
+        engine_was_stopped = self._engine_rollback_state is not None
+        # A refusal that never reached the rename's own teardown loop (the global-db pre-upgrade
+        # disk gate, the pullable-images preflight, or anything earlier still) has nothing of
+        # the rename's to undo -- every bench and the global stack are exactly as this run found
+        # them. Tearing them down here anyway, and then reaching `_start_restored_global_stack`
+        # with `_was_running` empty (only the rename's own loop ever populates it), is what
+        # turns a refusal into the outage a halt is supposed to be the only way to get.
+        # `getattr`, like the engine-state check above's siblings elsewhere in this class: a
+        # direct call into this method (a test, a retry) predating this flag has nothing to
+        # undo of the rename's either.
+        rename_started = getattr(self, "_rename_started", False)
+        if rename_started:
+            self._undo_service_rename_services()
         self._undo_admin_tools_and_config_services()
-        self._start_restored_global_stack()
+        if rename_started or engine_was_stopped:
+            self._start_restored_global_stack()
 
     def undo_bench_migrate(self, bench: MigrationBench):
         compose_path = bench.path / "docker-compose.admin-tools.yml"
@@ -1868,6 +1890,11 @@ class MigrationV100(MigrationBase):
         Never overwrites. An existing value is the operator's or frappe's answer, including one set
         by `bench use` after create, and this step exists to fill a gap rather than to take the
         decision back.
+
+        Written atomically (`write_text_atomic`), not `common.write_text`: every container in the
+        bench reads this file as authoritative, and this step took no backup before overwriting
+        it, so a disk-full or interrupted write mid-`write_text` used to leave the ONLY copy
+        truncated with nothing to restore from.
         """
         common = bench.path / "workspace" / "frappe-bench" / "sites" / "common_site_config.json"
         if not common.exists():
@@ -1893,7 +1920,7 @@ class MigrationV100(MigrationBase):
             return
 
         data["default_site"] = resolved
-        common.write_text(json.dumps(data, indent=1))
+        write_text_atomic(common, json.dumps(data, indent=1))
         self.output.effect(f"Recorded default_site = {resolved} for {bench.name}")
 
     def _rewrite_switch_migrate(self, bench: MigrationBench):
@@ -3853,8 +3880,12 @@ class MigrationV100(MigrationBase):
         services = compose_file_manager.yml.get("services") or {}
         if "mariadb" in services and "global-db" not in services:
             # Dev builds re-run this migration (1.0.0.dev0 sorts below 1.0.0); an
-            # already-renamed install has nothing to cut over.
+            # already-renamed install has nothing to cut over. `_migrate_all_benches_files`
+            # below still rewrites and restarts every bench, so a later failure still owes
+            # this host the same stack bring-up a completed rename would -- set here, not left
+            # for the main branch's teardown loop below, which this path never reaches.
             self.logger.debug("[rename] services already on engine names, skipping")
+            self._rename_started = True
             self._migrate_all_benches_files()
             return
 
@@ -3880,6 +3911,10 @@ class MigrationV100(MigrationBase):
         # 1. Every bench's containers must be REMOVED: removed containers are what free
         #    the old networks, and the bench composes are about to reference new ones.
         all_benches = self.benches_manager.get_all_benches()
+        # Nothing is down yet, so this is the last point a failure above (the preflight just
+        # above, or anything earlier in migrate_services) still counts as a pure refusal.
+        # From here on, `undo_services_migrate` owes this host a teardown's worth of rollback.
+        self._rename_started = True
         with spinner(self.output, "Taking every bench down for the rename"):  # type: ignore[arg-type]
             for bench_name, compose_path in all_benches.items():
                 bench = MigrationBench(bench_name, compose_path.parent, output=self.output)

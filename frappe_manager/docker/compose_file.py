@@ -1,4 +1,5 @@
 import copy
+from io import StringIO
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -16,6 +17,7 @@ from frappe_manager.docker.compose_exceptions import (
 )
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.helpers import (
     ImageRef,
     fm_image,
@@ -451,19 +453,25 @@ class ComposeFile:
             _warn_missing_service(container, "extra_hosts")
 
     def write_to_file(self):
+        """Serialise `self.yml` to a string, then write it atomically; raise on failure.
+
+        Serialising first matters the same way it does for `toml_document.save`: it happens
+        before anything on disk is touched, so a `ruamel.yaml` failure cannot leave the file
+        damaged. The old `open(path, "w")` truncated before the dump even started, and the
+        `except Exception: ... output.error(...)` below it printed and returned as if the write
+        had succeeded -- every later caller (the next `docker compose` invocation, the next
+        `commit()`) then read whatever partial content the truncate-then-write left behind as if
+        it were current. Letting the exception propagate is the point: a caller that cannot
+        tolerate a failed write here must stop, not carry on believing the file now says what
+        `self.yml` says.
         """
-        Writes the Docker Compose file to the specified path.
-        """
-        try:
-            with open(self.compose_path, "w") as f:
-                yaml.dump(self.yml, f, transform=represent_null_empty)
-            # A file on the operator's disk, rewritten from four call paths with nothing said at
-            # any verbosity -- which is why "why does my compose file keep changing?" had no
-            # answer.
-            get_global_output_handler().info(f"Wrote {self.compose_path}")
-        except Exception as e:
-            output = get_global_output_handler()
-            output.error("Error in writing compose file.", e)
+        buffer = StringIO()
+        yaml.dump(self.yml, buffer, transform=represent_null_empty)
+        write_text_atomic(self.compose_path, buffer.getvalue())
+        # A file on the operator's disk, rewritten from four call paths with nothing said at
+        # any verbosity -- which is why "why does my compose file keep changing?" had no
+        # answer.
+        get_global_output_handler().info(f"Wrote {self.compose_path}")
 
     def get_all_volumes(self):
         """

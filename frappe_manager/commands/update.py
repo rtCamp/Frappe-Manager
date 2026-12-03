@@ -1,6 +1,3 @@
-import json
-import os
-import tempfile
 import time
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
@@ -28,6 +25,7 @@ from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
 from frappe_manager.site_manager.modules.worker_drain import frappe_maintenance_mode, rq_suspended
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.helpers import save_dict_to_file
 from frappe_manager.utils.process_lock import bench_lock
 from frappe_manager.utils.site import host_bench_dir
 
@@ -804,26 +802,19 @@ def _apply_pending_restarts(bench: Bench, plan: UpdatePlan, output) -> None:
 
 def _apply_common_site_config_reconfigure(bench: Bench, output) -> None:
     """Rewrite common_site_config.json with fmx's defaults (redis wiring, container prefix,
-    `install_apps`, the web/socketio ports, developer_mode), atomically: a temp file written
-    inside the same `sites/` directory, then `os.replace` onto the real path. The old
-    `open(path, "w")` truncated a file every running container has open; a crash mid-write left
-    that inode corrupt for frappe, socketio, schedule and the workers all at once. B10.
+    `install_apps`, the web/socketio ports, developer_mode).
+
+    Delegates to `save_dict_to_file`, which merges onto the existing file and writes atomically
+    (temp file in the same `sites/` directory, `os.replace` onto the real path) rather than
+    duplicating that dance here: the old hand-rolled `open(path, "w")` truncated a file every
+    running container has open, and a crash mid-write left that inode corrupt for frappe,
+    socketio, schedule and the workers all at once. B10.
     """
     output.change_head("Rewriting common_site_config.json with fmx's defaults")
     common_bench_config_path = host_bench_dir(bench.path) / "sites" / "common_site_config.json"
     if not common_bench_config_path.exists():
         raise BenchException(bench.name, message="common_site_config.json not found.")
-    current = json.loads(common_bench_config_path.read_text())
-    current.update(bench.bench_config.get_commmon_site_config_data())
-    fd, tmp_path_str = tempfile.mkstemp(dir=common_bench_config_path.parent, prefix=".common_site_config.json.")
-    tmp_path = Path(tmp_path_str)
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(current, fh)
-        tmp_path.replace(common_bench_config_path)
-    except BaseException:
-        tmp_path.unlink()
-        raise
+    save_dict_to_file(bench.bench_config.get_commmon_site_config_data(), common_bench_config_path)
     output.effect("Rewrote common_site_config.json")
 
 

@@ -27,6 +27,7 @@ from frappe_manager.docker import DOCKER_LINE_NOISE
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.docker import run_command_with_exit_code
 
 logger = get_logger(component="helpers")
@@ -537,20 +538,23 @@ def get_certificate_expiry_date(fullchain_path: Path) -> datetime:
 
 
 def save_dict_to_file(config: dict, json_file_path: Path):
-    """
-    Sets the config value in the json_file_path file.
+    """Merge `config` onto whatever is already at `json_file_path`, atomically.
+
+    `common_site_config.json` and `site_config.json` are read as authoritative by every
+    container in the bench (frappe, workers, socketio, schedule), so the old `open(path, "w")`
+    truncate-then-write left a corrupt, half-written file at the real path on a full disk or a
+    crash mid-write -- every one of those containers then reads garbage, and nothing in fm
+    reports an error. `write_text_atomic` writes the new content beside the target and
+    `os.replace`s it in, so a reader always sees either the old file whole or the new one whole.
 
     Args:
         config (dict): A dictionary containing the key-value pairs.
     """
-
-    final_config = {}
     with open(json_file_path) as f:
         final_config = json.load(f)
     for key, value in config.items():
         final_config[key] = value
-    with open(json_file_path, "w") as f:
-        json.dump(final_config, f)
+    write_text_atomic(json_file_path, json.dumps(final_config))
 
 
 @dataclass(frozen=True)
