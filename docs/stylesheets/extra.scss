@@ -142,13 +142,22 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
 
   h1, h2 { color: var(--rtcamp-orange); }
 
-  // Inline code only - light mode (not inside pre blocks)
+  // Inline code, light mode. A dense paragraph here names five flags and three
+  // config keys, so inline code at link strength competed with the links and with
+  // the headings: it keeps the tint, at a weight that reads as text.
   :not(pre) > code {
     border-radius: 0.3rem;
-    background-color: ot(0.08);
-    color: $orange-dark;
-    padding: 0.1em 0.4em;
+    background-color: ot(0.05);
+    color: color.mix($orange-dark, $light-footer-text, 55%);
+    font-size: 0.86em;
+    padding: 0.1em 0.35em;
   }
+
+  // Reading rhythm: long lines on a wide page need the extra leading.
+  p, li { line-height: 1.75; }
+
+  h2 { margin-top: 2.2em; }
+  h3 { color: var(--md-default-fg-color); }
 
   // Pre blocks - warm orange-tinted bg derived from $light-pre-bg token
   pre {
@@ -523,4 +532,42 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
   border: 1px solid pt(0.30);
   color: $purple-soft;
   box-shadow: 0 2px 0 pt(0.20);
+}
+
+// =============================================================================
+// 16. PAGE WIDTH
+// =============================================================================
+
+// The theme caps the grid at 61rem and gives each sidebar 12.1rem. Its root font
+// size grows with the viewport (20px at 1280, 24px at 2200), so every rem figure
+// here is a moving pixel count: the sidebars measured 242px, 266px and 290px at
+// those widths, widening as fast as the page did.
+.md-grid {
+  max-width: 140rem;
+}
+
+// Both sidebars hold short link text, so they are pinned in px: in rem they grew
+// with the root font size and the reading column gained nothing from a wider
+// window. 140rem above is likewise ~3080px at the largest root size, which is a
+// cap no screen reaches rather than a layout target.
+.md-sidebar {
+  width: 240px;
+}
+
+@media screen and (min-width: 76.25em) {
+  .md-content {
+    max-width: none;
+  }
+}
+
+// =============================================================================
+// 17. DIAGRAMS
+// =============================================================================
+
+// Diagrams render at their natural size (useMaxWidth is off in every diagram's
+// own init block) rather than being scaled down to the column, which shrank the
+// labels past reading. One wider than the column scrolls here instead.
+.mermaid {
+  overflow-x: auto;
+  padding-bottom: 0.4rem;
 }
