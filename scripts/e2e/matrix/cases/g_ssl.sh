@@ -183,7 +183,7 @@ case_G4() {
 describe G5 "ssl add --test-ca issues against Let's Encrypt staging, and the staging env var never leaks into the next issuance"
 case_G5() {
     if [[ -z "${FM_E2E_LE_DOMAIN:-}" ]]; then
-        log "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host); skipping staging issuance"
+        skip_case "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host)"
         return 0
     fi
 
@@ -243,7 +243,7 @@ case_G6() {
     expect_out "No 'e2eg6-global'"
 
     if [[ -z "${FM_E2E_CF_TOKEN:-}" || -z "${FM_E2E_CF_DOMAIN:-}" ]]; then
-        log "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set; skipping real dns01 issuance against Cloudflare"
+        skip_case "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set"
         return 0
     fi
 
@@ -348,7 +348,7 @@ case_G9() {
     fi
 
     if [[ ! -x "$acmesh_bin" ]]; then
-        log "acme.sh could not be installed on this host (no internet reachable from here?); skipping passthrough check"
+        skip_case "acme.sh could not be installed on this host (no internet reachable from here?)"
         return 0
     fi
 

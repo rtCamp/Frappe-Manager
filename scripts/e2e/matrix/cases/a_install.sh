@@ -43,7 +43,7 @@ _a6_children() {
 describe A1 "self uninstall --dry-run matches the real removal, wipes ~/frappe and ~/.cache/fm, and leaves a foreign container alone (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
 case_A1() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; A1 would wipe this host's fmx install, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; A1 would wipe this host's fmx install"
         return 0
     fi
 
@@ -93,7 +93,7 @@ real: $real_summary"
 describe A2 "the first command on a bare host installs the whole stack"
 case_A2() {
     if ! _bare_host; then
-        log "host already has an fmx install; A2 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A2 needs a bare host"
         return 0
     fi
 
@@ -113,7 +113,7 @@ case_A2() {
 describe A3 "the first command refuses when port 80 is already taken, names services ports, and leaves nothing behind"
 case_A3() {
     if ! _bare_host; then
-        log "host already has an fmx install; A3 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A3 needs a bare host"
         return 0
     fi
 
@@ -131,7 +131,7 @@ case_A3() {
 describe A4 "services ports before any install only records the setting; the next create publishes there"
 case_A4() {
     if ! _bare_host; then
-        log "host already has an fmx install; A4 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A4 needs a bare host"
         return 0
     fi
 
@@ -354,7 +354,7 @@ case_J4() {
 describe J5 "self uninstall --only acts on exactly one tier at a time (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
 case_J5() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; J5 would tear this host's fmx install apart tier by tier, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; J5 would tear this host's fmx install apart tier by tier"
         return 0
     fi
 

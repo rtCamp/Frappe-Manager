@@ -25,11 +25,11 @@ M_STATE="${M_STATE:-$HOME/fm-migsnap}"
 # group that is simply not allowed to run there.
 _m_allowed() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; the M group replaces ~/frappe, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; the M group replaces ~/frappe"
         return 1
     fi
     if [[ -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/fm-lanes}/exclusive" ]]; then
-        log "the host is not held; run: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M"
+        skip_case "the host is not held; run: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M"
         return 1
     fi
     # `lane.sh exclusive` waits for lanes to go IDLE; it does not end their leases. That is
@@ -38,7 +38,7 @@ _m_allowed() {
     local lease
     for lease in "${LANE_ROOT:-$HOME/fm-lanes}"/*.lease; do
         [[ -e "$lease" ]] || continue
-        log "lane $(basename "$lease" .lease) is leased and this group would delete its benches, skipping"
+        skip_case "lane $(basename "$lease" .lease) is leased and this group would delete its benches"
         return 1
     done
     local stale

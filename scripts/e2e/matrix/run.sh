@@ -97,15 +97,17 @@ mkdir -p "$E2E_RUN_DIR/logs"
 : >"$E2E_REPORT"
 started=$(date +%s)
 
-printf '%s %s cases, fmx at %s\n\n' "$(c_yellow '●')" "${#selected[@]}" "$("$FM_BIN" --version 2>&1 | head -1)" >&2
+printf '%s %s cases, fmx at %s\n  %s\n\n' "$(c_yellow '●')" "${#selected[@]}" \
+    "$("$FM_BIN" --version 2>&1 | head -1)" "$(c_dim "$FM_BIN")" >&2
 for id in "${selected[@]}"; do run_case "$id"; done
 
 total=$(($(date +%s) - started))
 passed=$(grep -c $'\tPASS\t' "$E2E_REPORT" || true)
 failed=$(grep -c $'\tFAIL\t' "$E2E_REPORT" || true)
+skipped=$(grep -c $'\tSKIP\t' "$E2E_REPORT" || true)
 
 printf '\n%s\n' "────────────────────────────────────────────" >&2
-printf '%s passed, %s failed, %ss total\n' "$(c_green "$passed")" "$(c_red "$failed")" "$total" >&2
+printf '%s passed, %s failed, %s skipped, %ss total\n' "$(c_green "$passed")" "$(c_red "$failed")" "$skipped" "$total" >&2
 if [[ $failed -gt 0 ]]; then
     printf '\nfailed:\n' >&2
     awk -F'\t' '$2=="FAIL" {printf "  %-5s %s\n", $1, $4}' "$E2E_REPORT" >&2

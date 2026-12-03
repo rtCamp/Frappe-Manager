@@ -4,7 +4,10 @@
 # A case is a bash function `case_<ID>`. It never calls `exit`: a failed assertion marks the
 # case and returns, so a run of 70 cases reports 70 results instead of stopping at the first.
 
-FM_BIN="${FM_BIN:-$HOME/fm-src/.venv/bin/fmx}"
+# Default to the venv of the checkout these cases live in, NOT a fixed path: a run launched from
+# a second checkout silently exercised ~/fm-src and reported a whole pass against code that did
+# not contain the fixes under test.
+FM_BIN="${FM_BIN:-$(cd "${BASH_SOURCE[0]%/*}/../../.." && pwd)/.venv/bin/fmx}"
 E2E_RUN_DIR="${E2E_RUN_DIR:-$HOME/fm-e2e}"
 E2E_REPORT="${E2E_REPORT:-$E2E_RUN_DIR/report.tsv}"
 
@@ -311,6 +314,11 @@ E2E_MIN_FREE_GB="${E2E_MIN_FREE_GB:-25}"
 
 free_gb() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
 
+skip_case() {
+    CASE_SKIP="$1"
+    log "skipping: $1"
+}
+
 run_case() {
     local id="$1" start end secs status avail
     avail="$(free_gb)"
@@ -322,6 +330,7 @@ run_case() {
     fi
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0
+    CASE_SKIP=""
     CASE_CLEANUP=()
     mkdir -p "$(dirname "$CURRENT_LOG")"
     : >"$CURRENT_LOG"
@@ -333,7 +342,13 @@ run_case() {
     end=$(date +%s)
     secs=$((end - start))
 
-    if [[ $CASE_FAILURES -eq 0 ]]; then
+    # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
+    # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
+    # exists to prevent.
+    if [[ -n "$CASE_SKIP" ]]; then
+        status=SKIP
+        printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
+    elif [[ $CASE_FAILURES -eq 0 ]]; then
         status=PASS
         printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
     else
