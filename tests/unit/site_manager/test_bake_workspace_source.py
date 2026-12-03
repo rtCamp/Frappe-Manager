@@ -3,10 +3,13 @@
 `BakeManager._copy_workspace` filtered-copies a bench's on-disk frappe-bench into
 the build context: code + venv + built assets are kept, while dev/site state
 (per-site data, its secrets, logs, pids, sockets, caches, .git) is excluded and
-the sites files are reseeded clean.
+the sites files are reseeded clean. `.uv/cache` (B124) is excluded by the same
+ignore callback but, unlike logs/pids, must survive as an empty, writable
+directory -- runtime points `UV_CACHE_DIR` at it unconditionally.
 """
 
 import json
+import stat
 
 from frappe_manager.site_manager.modules.bake import BakeManager
 
@@ -24,6 +27,8 @@ def _make_workspace(root):
     (fb / "env" / "bin" / "python").write_text("#!/workspace/frappe-bench/env/bin/python")
     (fb / ".uv").mkdir()
     (fb / ".uv" / "cpython").write_text("py")
+    (fb / ".uv" / "cache").mkdir()
+    (fb / ".uv" / "cache" / "wheel-abc123.whl").write_bytes(b"0" * 1024)
     # sites: keep assets/apps.txt/apps.json, drop site data + common_site_config
     sites = fb / "sites"
     sites.mkdir()
@@ -132,3 +137,56 @@ def test_copy_never_reads_a_large_site_file(tmp_path, monkeypatch):
 
     assert str(big) not in copied
     assert not (dest / "sites" / "fm.localhost").exists()
+
+
+def test_copy_excludes_uv_cache_contents_but_keeps_dir_writable(tmp_path):
+    """B124: `.uv/cache` is pure uv download scratch (hundreds of MB on a real bench) and must
+    never ride into the image, but the directory itself has to exist and stay writable -- every
+    bench's `UV_CACHE_DIR` (bench_app.py) points straight at it, with no existence check first.
+    """
+    src = _make_workspace(tmp_path / "bench")
+    dest = tmp_path / "ctx" / "frappe-bench"
+    BakeManager._copy_workspace(src, dest)
+
+    cache = dest / ".uv" / "cache"
+    assert cache.is_dir()
+    assert list(cache.iterdir()) == []
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o777
+    assert (dest / ".uv" / "cpython").read_text() == "py"  # non-cache .uv content kept
+
+
+def test_copy_never_reads_uv_cache_contents(tmp_path, monkeypatch):
+    """Same peak-disk-use guarantee as the large site file: the wheel cache is excluded at
+    copytree's `ignore`, never read off disk at all."""
+    from frappe_manager.site_manager.modules import bake as bake_module
+
+    src = _make_workspace(tmp_path / "bench")
+    copied: list[str] = []
+    real_copy2 = bake_module.shutil.copy2
+
+    def spy_copy2(src_path, dst_path, *args, **kwargs):
+        copied.append(str(src_path))
+        return real_copy2(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(bake_module.shutil, "copy2", spy_copy2)
+
+    dest = tmp_path / "ctx" / "frappe-bench"
+    BakeManager._copy_workspace(src, dest)
+
+    assert not any(".uv/cache" in p or ".uv\\cache" in p for p in copied)
+
+
+def test_copy_creates_uv_cache_when_source_never_had_one(tmp_path):
+    """A bench that never ran uv has no `.uv` at all; the copy still has to leave an empty,
+    writable `.uv/cache` behind, since runtime needs it unconditionally."""
+    src = tmp_path / "bench" / "workspace" / "frappe-bench"
+    src.mkdir(parents=True)
+    (src / "apps").mkdir()
+    dest = tmp_path / "ctx" / "frappe-bench"
+
+    BakeManager._copy_workspace(src, dest)
+
+    cache = dest / ".uv" / "cache"
+    assert cache.is_dir()
+    assert list(cache.iterdir()) == []
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o777

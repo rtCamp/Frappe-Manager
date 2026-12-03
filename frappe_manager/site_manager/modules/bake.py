@@ -70,6 +70,21 @@ def _bake_tempdir_base() -> str | None:
     return str(base)
 
 
+def _clear_uv_cache(frappe_bench_dir: Path) -> None:
+    """Empty `.uv/cache` inside a staged bench, keeping the directory present and writable.
+
+    `UV_CACHE_DIR` points every bench's uv at this directory (bench_app.py), so runtime needs
+    it to exist -- but it is pure download scratch, hundreds of MB that a provisioned or
+    snapshotted bench otherwise drags into every baked image verbatim. The base image chmods
+    it 777 so any runtime UID can write into it; recreate that here rather than inherit
+    whatever mode the staging copy happened to leave behind.
+    """
+    uv_cache = frappe_bench_dir / ".uv" / "cache"
+    shutil.rmtree(uv_cache, ignore_errors=True)
+    uv_cache.mkdir(parents=True, exist_ok=True)
+    os.chmod(uv_cache, 0o777)
+
+
 class BakeManager:
     """Bakes an immutable app image from a bench configuration."""
 
@@ -418,6 +433,7 @@ class BakeManager:
         sites_dir = src / "sites"
         logs_dir = src / "logs"
         pids_dir = src / "config" / "pids"
+        uv_cache_dir = src / ".uv" / "cache"
         base_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.sock", ".cache", ".git")
         keep_in_sites = ("assets", "apps.txt", "apps.json")
 
@@ -426,7 +442,7 @@ class BakeManager:
             path = Path(dirpath)
             if path == sites_dir:
                 skip |= {n for n in names if n not in keep_in_sites}
-            elif path in (logs_dir, pids_dir):
+            elif path in (logs_dir, pids_dir, uv_cache_dir):
                 skip |= set(names)
             return skip
 
@@ -439,6 +455,10 @@ class BakeManager:
         sites = dest / "sites"
         if not sites.is_dir():
             sites.mkdir(parents=True, exist_ok=True)
+        # B124: `ignore` above skips .uv/cache's CONTENTS (never read off disk, same reasoning
+        # as sites/logs/pids), but the directory itself needs to exist whether or not the source
+        # bench had ever used uv -- runtime points UV_CACHE_DIR at it unconditionally.
+        _clear_uv_cache(dest)
         # Reseed minimal sites files (the real ones are volume-mounted at runtime).
         apps_txt = sites / "apps.txt"
         if not apps_txt.exists():
@@ -673,7 +693,10 @@ class BakeManager:
                     github_token=self.bench_config.github_token,
                     use_run=True,
                 )
-
+                # B124: UV_CACHE_DIR (bench_app.py) points straight at this bind-mounted
+                # directory, so `provision`'s pip/uv installs leave their wheel cache sitting in
+                # the build context -- hundreds of MB that would otherwise ride into the image.
+                _clear_uv_cache(frappe_bench_dir)
             self.output.change_head("Relocating built assets")
             self._relocate_assets(frappe_bench_dir)
 

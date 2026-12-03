@@ -26,7 +26,7 @@ from frappe_manager.utils.callbacks import (
     sites_autocompletion_callback,
 )
 from frappe_manager.utils.helpers import ImageRef, has_explicit_tag
-from frappe_manager.utils.process_lock import bench_lock
+from frappe_manager.utils.process_lock import bench_lock_scope
 
 
 def _bake_name(image: str | None) -> str:
@@ -215,7 +215,6 @@ def _build_standalone_config(
     "--config ci/build.toml",
     detail="The config supplies the image, [[apps]] and [build]; nothing else on disk is needed.",
 )
-@bench_lock(shared=True, operation="bake")
 def bake(
     ctx: typer.Context,
     benchname: Annotated[
@@ -346,112 +345,118 @@ def bake(
         raise typer.Exit(2)
 
     standalone = benchname is None
+    # B125: resolved BEFORE the lock, and the lock is keyed on the resolved name -- the raw
+    # argument may be a legacy short name (`shop`) that resolves to `shop.localhost`, and every
+    # other bench-mutating command locks the resolved name too (sitename_callback runs in their
+    # typer argument callback; bake's benchname has none, since `None` must raise a usage error
+    # here instead of falling through to sitename_callback's interactive picker).
+    resolved_name = None if standalone else sitename_callback(benchname)
 
-    if standalone:
-        try:
-            bench_config = _build_standalone_config(
-                apps_config, app_image, python_version, node_version, github_token, config
-            )
-        except ConfigOverlayError as e:
-            output.display_error(str(e))
-            raise typer.Exit(e.exit_code) from e
-        if not bench_config.apps_list:
-            output.display_error("Standalone bake needs apps: pass --apps or a --config providing \\[\\[apps]].")
-            raise typer.Exit(2)
-    else:
-        if apps_config or python_version or node_version:
-            output.display_error("--apps/--python/--node are only for standalone bake (omit the bench name).")
-            raise typer.Exit(2)
-        resolved_name = sitename_callback(benchname)
-        bench_config_path = CLI_BENCHES_DIRECTORY / resolved_name / CLI_BENCH_CONFIG_FILE_NAME
-        if not bench_config_path.exists():
-            output.display_error(f"Bench '{resolved_name}' not found ({bench_config_path} missing).")
-            raise typer.Exit(2)
-        # Image benches carry their apps inside the image and mount no editable workspace, so there
-        # is nothing on disk to bake FROM. Refuse before any --config overlay is persisted.
-        pre = BenchConfig.import_from_toml(bench_config_path)
-        if pre.runtime == BenchRuntime.image:
-            output.display_error(_image_bench_bake_refusal(resolved_name, pre))
-            raise typer.Exit(1)
-        # The mirror case, and a warning rather than a refusal: `fm switch` takes only an image
-        # bench, so a mount bench can never deploy its own bake -- but the image is still a valid
-        # seed for a NEW bench, which is a real workflow. Said BEFORE the build because that is
-        # the only point at which the minutes can still be saved; the tag does not exist yet, so
-        # the paste-able command is printed again at the end.
-        if pre.runtime != BenchRuntime.image:
-            output.warning(_mount_bench_bake_notice(resolved_name))
-        try:
-            apply_config_overlays(bench_config_path, config)
-        except ConfigOverlayError as e:
-            output.display_error(str(e))
-            raise typer.Exit(e.exit_code) from e
-        bench_config = BenchConfig.import_from_toml(bench_config_path)
-
-    # A digest is a hash of content that does not exist until the image is built, so it can name
-    # an image to RUN but never one to produce. The inverse of everywhere else, where a digest is
-    # the preferred way to name an image.
-    for flag, value in (("--app-image", app_image), ("--nginx-image", nginx_image)):
-        if value and ImageRef.parse(value).is_digest_pinned:
-            output.display_error(
-                f"{flag} {value} is a digest reference, which names content that already exists. A "
-                f"bake produces the image, so its output is named with a repository or a "
-                f"repository and a tag.",
-            )
-            raise typer.Exit(2)
-
-    explicit_tag: str | None = None
-    if app_image:
-        if has_explicit_tag(app_image):
-            explicit_tag = app_image
+    with bench_lock_scope(resolved_name, shared=True, operation="bake", ctx=ctx):
+        if standalone:
+            try:
+                bench_config = _build_standalone_config(
+                    apps_config, app_image, python_version, node_version, github_token, config
+                )
+            except ConfigOverlayError as e:
+                output.display_error(str(e))
+                raise typer.Exit(e.exit_code) from e
+            if not bench_config.apps_list:
+                output.display_error("Standalone bake needs apps: pass --apps or a --config providing \\[\\[apps]].")
+                raise typer.Exit(2)
         else:
-            bench_config.image = app_image
+            if apps_config or python_version or node_version:
+                output.display_error("--apps/--python/--node are only for standalone bake (omit the bench name).")
+                raise typer.Exit(2)
+            bench_config_path = CLI_BENCHES_DIRECTORY / resolved_name / CLI_BENCH_CONFIG_FILE_NAME
+            if not bench_config_path.exists():
+                output.display_error(f"Bench '{resolved_name}' not found ({bench_config_path} missing).")
+                raise typer.Exit(2)
+            # Image benches carry their apps inside the image and mount no editable workspace, so there
+            # is nothing on disk to bake FROM. Refuse before any --config overlay is persisted.
+            pre = BenchConfig.import_from_toml(bench_config_path)
+            if pre.runtime == BenchRuntime.image:
+                output.display_error(_image_bench_bake_refusal(resolved_name, pre))
+                raise typer.Exit(1)
+            # The mirror case, and a warning rather than a refusal: `fm switch` takes only an image
+            # bench, so a mount bench can never deploy its own bake -- but the image is still a valid
+            # seed for a NEW bench, which is a real workflow. Said BEFORE the build because that is
+            # the only point at which the minutes can still be saved; the tag does not exist yet, so
+            # the paste-able command is printed again at the end.
+            if pre.runtime != BenchRuntime.image:
+                output.warning(_mount_bench_bake_notice(resolved_name))
+            try:
+                apply_config_overlays(bench_config_path, config)
+            except ConfigOverlayError as e:
+                output.display_error(str(e))
+                raise typer.Exit(e.exit_code) from e
+            bench_config = BenchConfig.import_from_toml(bench_config_path)
 
-    if nginx_image and not has_explicit_tag(nginx_image):
-        output.display_error(
-            f"--nginx-image {nginx_image} is a repository, not an image reference: it names no "
-            f"version. The companion is built under exactly what is passed, so name the version too "
-            f"(e.g. {nginx_image}:v42), or omit the flag to take the app image's tag.",
-        )
-        raise typer.Exit(2)
+        # A digest is a hash of content that does not exist until the image is built, so it can name
+        # an image to RUN but never one to produce. The inverse of everywhere else, where a digest is
+        # the preferred way to name an image.
+        for flag, value in (("--app-image", app_image), ("--nginx-image", nginx_image)):
+            if value and ImageRef.parse(value).is_digest_pinned:
+                output.display_error(
+                    f"{flag} {value} is a digest reference, which names content that already exists. A "
+                    f"bake produces the image, so its output is named with a repository or a "
+                    f"repository and a tag.",
+                )
+                raise typer.Exit(2)
 
-    if base_image:
-        if bench_config.build is None:
-            bench_config.build = BuildConfig()
-        bench_config.build.base_image = base_image
+        explicit_tag: str | None = None
+        if app_image:
+            if has_explicit_tag(app_image):
+                explicit_tag = app_image
+            else:
+                bench_config.image = app_image
 
-    if source is not None:
-        if source not in ("provision", "workspace"):
-            output.display_error("--source must be 'provision' or 'workspace'.")
+        if nginx_image and not has_explicit_tag(nginx_image):
+            output.display_error(
+                f"--nginx-image {nginx_image} is a repository, not an image reference: it names no "
+                f"version. The companion is built under exactly what is passed, so name the version too "
+                f"(e.g. {nginx_image}:v42), or omit the flag to take the app image's tag.",
+            )
             raise typer.Exit(2)
-        if bench_config.build is None:
-            bench_config.build = BuildConfig()
-        bench_config.build.source = source
 
-    if standalone and bench_config.build and bench_config.build.source == "workspace":
-        output.display_error(
-            "--source workspace requires a bench (it snapshots the bench's workspace); omit it for standalone bake.",
-        )
-        raise typer.Exit(2)
+        if base_image:
+            if bench_config.build is None:
+                bench_config.build = BuildConfig()
+            bench_config.build.base_image = base_image
 
-    if include:
-        if bench_config.build is None:
-            bench_config.build = BuildConfig()
-        bench_config.build.include = [*bench_config.build.include, *include]
+        if source is not None:
+            if source not in ("provision", "workspace"):
+                output.display_error("--source must be 'provision' or 'workspace'.")
+                raise typer.Exit(2)
+            if bench_config.build is None:
+                bench_config.build = BuildConfig()
+            bench_config.build.source = source
 
-    try:
-        bake_manager = BakeManager(bench_config, output_handler=output)
-        built_tag = bake_manager.bake(tag=explicit_tag, push=push, nginx_tag=nginx_image)
-    except BakeError as e:
-        output.display_error(str(e))
-        raise typer.Exit(1) from e
+        if standalone and bench_config.build and bench_config.build.source == "workspace":
+            output.display_error(
+                "--source workspace requires a bench (it snapshots the bench's workspace); omit it for standalone bake.",
+            )
+            raise typer.Exit(2)
 
-    output.effect(f"Baked image: {built_tag}", emoji_code=":package:")
+        if include:
+            if bench_config.build is None:
+                bench_config.build = BuildConfig()
+            bench_config.build.include = [*bench_config.build.include, *include]
 
-    # Repeated from the pre-build warning ON PURPOSE: that one could not name the tag, because it
-    # did not exist yet, and a constraint stated four minutes ago has scrolled off the screen by
-    # the time the operator needs the command.
-    if not standalone and bench_config.runtime != BenchRuntime.image:
-        output.print(_mount_bench_bake_next_step(resolved_name, built_tag), emoji_code=":information:")
+        try:
+            bake_manager = BakeManager(bench_config, output_handler=output)
+            built_tag = bake_manager.bake(tag=explicit_tag, push=push, nginx_tag=nginx_image)
+        except BakeError as e:
+            output.display_error(str(e))
+            raise typer.Exit(1) from e
 
-    if output.wants_structured_data:
-        output.print_data(_bake_result(built_tag, bake_manager, standalone=standalone))
+        output.effect(f"Baked image: {built_tag}", emoji_code=":package:")
+
+        # Repeated from the pre-build warning ON PURPOSE: that one could not name the tag, because it
+        # did not exist yet, and a constraint stated four minutes ago has scrolled off the screen by
+        # the time the operator needs the command.
+        if not standalone and bench_config.runtime != BenchRuntime.image:
+            output.print(_mount_bench_bake_next_step(resolved_name, built_tag), emoji_code=":information:")
+
+        if output.wants_structured_data:
+            output.print_data(_bake_result(built_tag, bake_manager, standalone=standalone))
