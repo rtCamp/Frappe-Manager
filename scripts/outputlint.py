@@ -41,7 +41,7 @@ PACKAGE = Path(__file__).resolve().parent.parent / "frappe_manager"
 # Recorded on the commit that finished the reclassification. Lower these when you improve a line;
 # never raise one to make a new line fit.
 BASELINE = {
-    "gerund": 18,
+    "gerund": 17,
     "successfully": 1,
     "trailing_period": 56,
     "value_first": 14,
