@@ -206,7 +206,8 @@ class BakeManager:
         ``apps_list`` is not persisted to ``bench_config.toml``; the source of
         truth for an existing bench is the cloned git repos under
         ``apps/`` (ordered by ``sites/apps.txt``, frappe first). Each app's
-        origin URL + current branch become a reproducible clone spec.
+        origin URL + current ref (branch, or -- on a detached HEAD -- the
+        exact tag/commit) become a reproducible clone spec.
         """
         bench_dir = Path(self.bench_config.root_path).parent
         frappe_bench = host_bench_dir(bench_dir)
@@ -231,7 +232,6 @@ class BakeManager:
                 self.output.warning(f"Skipping app '{name}': not a git repository")
                 continue
             url = self._git_output(app_path, "config", "--get", "remote.origin.url")
-            branch = self._git_output(app_path, "rev-parse", "--abbrev-ref", "HEAD")
             if not url:
                 # Falling back to the bare NAME changes which repository gets baked: fm resolves
                 # it against its own defaults rather than the checkout in front of it.
@@ -239,14 +239,47 @@ class BakeManager:
                     f"Could not read {name}'s origin URL from {app_path}; baking it by name, which may "
                     "resolve to a different repository than your checkout."
                 )
+            branch = self._git_output(app_path, "rev-parse", "--abbrev-ref", "HEAD")
+            ref = self._derive_app_ref(app_path, name, branch)
             spec = url or name
-            if branch and branch != "HEAD":
-                spec = f"{spec}:{branch}"
+            if ref:
+                spec = f"{spec}:{ref}"
             apps.append(AppConfig.from_string(spec))
 
         if not apps:
             raise BakeError(f"No git-backed apps found under {apps_dir} to bake.")
         return apps
+
+    def _derive_app_ref(self, app_path: Path, name: str, branch: str | None) -> str | None:
+        """Clone ref for app ``name``: the checked-out branch, or -- on a detached HEAD, where
+        ``rev-parse --abbrev-ref HEAD`` returns the literal string ``"HEAD"`` -- the exact tag
+        or commit, so a tag/commit checkout no longer silently bakes the app's default branch.
+        """
+        if branch and branch != "HEAD":
+            self._warn_unpushed_commits(app_path, name, branch)
+            return branch
+        tag = self._git_output(app_path, "describe", "--tags", "--exact-match")
+        if tag:
+            return tag
+        sha = self._git_output(app_path, "rev-parse", "HEAD")
+        if not sha:
+            raise BakeError(f"Could not resolve a ref for detached app '{name}' at {app_path}")
+        self.output.warning(
+            f"App '{name}' is on a detached HEAD with no tag pointing at it; baking the exact "
+            f"commit {sha[:8]} instead of a branch."
+        )
+        return sha
+
+    def _warn_unpushed_commits(self, app_path: Path, name: str, branch: str) -> None:
+        """Local commits on ``branch`` that origin lacks are invisible to a clone-source bake
+        (it clones ``origin/<branch>``), so baking from them would silently drop that work.
+        """
+        count = self._git_output(app_path, "rev-list", f"origin/{branch}..HEAD", "--count")
+        if count and count.isdigit() and int(count) > 0:
+            self.output.warning(
+                f"App '{name}' has {count} local commit(s) on '{branch}' not pushed to origin; "
+                f"the baked image will not include them."
+            )
 
     @staticmethod
     def _git_output(app_path: Path, *args: str) -> str | None:
@@ -375,38 +408,42 @@ class BakeManager:
 
     @staticmethod
     def _copy_workspace(src: Path, dest: Path) -> None:
-        """Filtered copy of a frappe-bench tree for a workspace-source bake."""
+        """Filtered copy of a frappe-bench tree for a workspace-source bake.
+
+        A site's own directory under ``sites/`` can hold gigabytes of uploads, private files
+        and DB backups. Excluding it in copytree's ``ignore`` callback -- not with a post-copy
+        ``rmtree`` -- means that data is never read off disk at all, so peak staging disk use
+        during a bake is the code+assets size, never the whole bench.
+        """
+        sites_dir = src / "sites"
+        logs_dir = src / "logs"
+        pids_dir = src / "config" / "pids"
+        base_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.sock", ".cache", ".git")
+        keep_in_sites = ("assets", "apps.txt", "apps.json")
+
+        def ignore(dirpath: str, names: list[str]) -> set[str]:
+            skip = set(base_ignore(dirpath, names))
+            path = Path(dirpath)
+            if path == sites_dir:
+                skip |= {n for n in names if n not in keep_in_sites}
+            elif path in (logs_dir, pids_dir):
+                skip |= set(names)
+            return skip
+
         shutil.copytree(
             src,
             dest,
             symlinks=True,  # preserve the relocatable venv's /workspace/... symlinks
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.sock", ".cache", ".git"),
+            ignore=ignore,
         )
-        # Drop dev/site state under sites/: keep only assets + apps.txt/apps.json.
         sites = dest / "sites"
-        if sites.is_dir():
-            for child in sites.iterdir():
-                if child.name in ("assets", "apps.txt", "apps.json"):
-                    continue
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    child.unlink(missing_ok=True)
-        else:
+        if not sites.is_dir():
             sites.mkdir(parents=True, exist_ok=True)
         # Reseed minimal sites files (the real ones are volume-mounted at runtime).
         apps_txt = sites / "apps.txt"
         if not apps_txt.exists():
             apps_txt.write_text("frappe\n")
         (sites / COMMON_SITE_CONFIG_FILE).write_text("{}")
-        for rel in ("logs", "config/pids"):
-            volatile = dest / rel
-            if volatile.is_dir():
-                for item in volatile.iterdir():
-                    if item.is_dir():
-                        shutil.rmtree(item, ignore_errors=True)
-                    else:
-                        item.unlink(missing_ok=True)
 
     def _relocate_assets(self, frappe_bench_dir: Path) -> None:
         """Move built assets from ``sites/assets`` to bench-root ``assets/``, leaving

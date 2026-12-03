@@ -84,11 +84,10 @@ def test_copy_reseeds_appstxt_when_missing(tmp_path):
     assert (dest / "sites" / "common_site_config.json").read_text() == "{}"
 
 
-def test_copy_never_dies_on_site_state_it_cannot_remove(tmp_path):
-    """Dropping dev/site state is best effort, and it has to be: `shutil.rmtree` refuses to
-    recurse into a symlinked directory at all (OSError, whatever the link points at), so a bench
-    whose `sites/<site>` is a symlink to shared storage would abort the whole bake in the middle
-    of populating the build context if the cleanup were strict.
+def test_copy_never_follows_a_symlinked_site_dir(tmp_path):
+    """A site's own directory under `sites/` is excluded by name at copytree's `ignore`, before
+    any entry inside it is ever stat'd or opened -- so a bench whose `sites/<site>` is a symlink
+    to shared storage is simply skipped, never followed, never partially copied.
     """
     src = _make_workspace(tmp_path / "bench")
     shared = tmp_path / "shared" / "linked.localhost"
@@ -99,11 +98,37 @@ def test_copy_never_dies_on_site_state_it_cannot_remove(tmp_path):
     dest = tmp_path / "ctx" / "frappe-bench"
     BakeManager._copy_workspace(src, dest)
 
-    # The steps that come AFTER the cleanup loop still ran, i.e. it did not abort partway.
     assert (dest / "sites" / "common_site_config.json").read_text() == "{}"
     assert (dest / "sites" / "apps.txt").read_text() == "frappe\nerpnext\n"
     assert (dest / "sites" / "assets" / "erpnext.bundle.js").read_text() == "built"
-    # What it could not remove is left as it was found: a link, never followed.
-    assert (dest / "sites" / "linked.localhost").is_symlink()
-    # …and the ordinary site directory next to it was still dropped.
+    # Never copied, so there is nothing at dest to be a link or a directory.
+    assert not (dest / "sites" / "linked.localhost").exists()
+    assert not (dest / "sites" / "fm.localhost").exists()
+
+
+def test_copy_never_reads_a_large_site_file(tmp_path, monkeypatch):
+    """Peak staging disk use during a bake is the code+assets size, not the whole bench: a
+    site's private file must never be read off disk, let alone copied, in the first place.
+    """
+    from frappe_manager.site_manager.modules import bake as bake_module
+
+    src = _make_workspace(tmp_path / "bench")
+    private = src / "sites" / "fm.localhost" / "private" / "files"
+    private.mkdir(parents=True)
+    big = private / "backup.sql"
+    big.write_bytes(b"0" * (1024 * 1024))  # stand-in for a huge backup/upload
+
+    copied: list[str] = []
+    real_copy2 = bake_module.shutil.copy2
+
+    def spy_copy2(src_path, dst_path, *args, **kwargs):
+        copied.append(str(src_path))
+        return real_copy2(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(bake_module.shutil, "copy2", spy_copy2)
+
+    dest = tmp_path / "ctx" / "frappe-bench"
+    BakeManager._copy_workspace(src, dest)
+
+    assert str(big) not in copied
     assert not (dest / "sites" / "fm.localhost").exists()
