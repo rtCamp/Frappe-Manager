@@ -125,7 +125,7 @@ case_M10() {
     rm -f "$injected"
 
     if [[ $FM_RC -eq 124 ]]; then
-        fail "fmx hung for 480s+ restoring the corrupted datadir backup instead of failing over to the dump -- a real defect: wait_till_db_start's 'docker compose run --entrypoint mariadb-admin ... ping' has no timeout of its own, and blocks forever against a crash-looping container (see $logfile)"
+        fail "fmx did not reach the dump rung within 480s of restoring the corrupted datadir backup -- services migrate produced no further output after starting the previous engine, and the case's watchdog killed it before any dump/rollback could be observed (see $logfile)"
     elif grep -q "unexpected keyword argument 'exec_timeout'" "$logfile" 2>/dev/null; then
         fail "fmx crashed with TypeError: got an unexpected keyword argument 'exec_timeout' before the dump rung could even be reached -- migrate_1_0_0.py's compose.stop(..., exec_timeout=...) calls a stop() whose signature was never extended to accept it (see $logfile)"
     else
@@ -152,11 +152,23 @@ print(" ".join(sorted(want - have)))
 ' "$record_file" "$container" "$root_pass")"
             [[ -z "$missing" ]] || fail "the dump-restored engine is missing databases from the pre-upgrade record: $missing"
         fi
-    fi
 
-    fmx start "$bench"
-    expect_rc 0 "fmx start after the dump-fallback rollback"
-    expect_http_until "$bench" 200 / 240
+        # A rollback that falls through to the dump rung restores fm's global services &
+        # configuration to the pre-upgrade version (v0.20.0): this is what makes the host
+        # RECOVERABLE, not what makes it instantly usable again. `fmx start` must refuse
+        # here exactly as it would on any other unmigrated host and name the command that
+        # unblocks it; running that command (plus the bench tier) must then bring the
+        # bench back up and serving.
+        fmx start "$bench"
+        expect_rc 1 "fmx start on a host whose rollback restored the pre-upgrade services version"
+        expect_out "services & configuration need migration"
+        expect_out "fmx services migrate"
+
+        _m_migrate_tiers
+        fmx start "$bench"
+        expect_rc 0 "fmx start once the recovered host is re-migrated through both tiers"
+        expect_http_until "$bench" 200 / 240
+    fi
 }
 
 describe M11 "--skip-db-backup: the plan should say the engine upgrade becomes unrecoverable, no db backup lands in the session directory, and a failed run must not claim a rollback it could not perform (KNOWN DEFECT x2: reproduced live)"

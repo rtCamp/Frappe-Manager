@@ -33,6 +33,7 @@ from frappe_manager.services_manager.database_service_manager import (
     DB_PING_PROBE_TIMEOUT_SECONDS,
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
+    _service_restart_count,
     retry_on_connection_refused,
 )
 from frappe_manager.services_manager.services_exceptions import (
@@ -180,9 +181,23 @@ class PostgresManager(DatabaseServiceManager):
             return False
 
     def wait_till_db_start(self, interval: int = 5, timeout: int = 30) -> bool:
-        for _ in range(timeout):
+        # See `MariaDBManager.wait_till_db_start`'s own comment: the `interval` * `timeout`
+        # budget is cold-start patience and stays as-is; a climbing RestartCount is what tells a
+        # crash-looping container (WAL the server refuses to even open) apart from one still
+        # legitimately replaying it inside the SAME, never-restarted container.
+        last_restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+        for i in range(timeout):
             if self.is_db_running():
                 return True
+            restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+            if last_restart_count is not None and restart_count is not None and restart_count > last_restart_count:
+                raise DatabaseServiceStartTimeout(
+                    interval * (i + 1),
+                    self.run_on_compose_service,
+                    message="DB container is crash-looping (restarted while waiting for it); gave up after {}s rather than exhausting the full wait.",
+                )
+            if restart_count is not None:
+                last_restart_count = restart_count
             time.sleep(interval)
         raise DatabaseServiceStartTimeout(interval * timeout, self.run_on_compose_service)
 

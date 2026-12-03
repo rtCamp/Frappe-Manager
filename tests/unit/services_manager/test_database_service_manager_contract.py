@@ -603,6 +603,46 @@ def test_waiting_gives_up_after_timeout_attempts_and_reports_interval_times_time
     assert excinfo.value.service_name == "mariadb"
 
 
+@pytest.mark.timeout(15)
+def test_a_climbing_restart_count_fails_fast_instead_of_exhausting_every_attempt():
+    """M10: a corrupted datadir backup makes the restored engine crash on startup, and
+    `restart: always` recreates it -- the container's own RestartCount climbs between polls,
+    the one signal that tells "will never answer" apart from "still recovering, same
+    container". This must fail right after the climb, not after all `timeout` attempts.
+    """
+    manager = make_manager()
+    manager.docker_client.container_inspect.side_effect = [0, 1]  # baseline, then climbed
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=5, timeout=30)
+
+    assert ping.call_count == 1
+    sleep.assert_not_called()
+    assert "crash-looping" in str(excinfo.value)
+    assert "5" in str(excinfo.value)  # interval * 1 attempt, not interval * timeout (150)
+
+
+@pytest.mark.timeout(15)
+def test_a_restart_count_that_stays_flat_does_not_fail_a_slow_but_healthy_start():
+    """A server still replaying crash recovery inside the SAME container never restarts, so
+    RestartCount never climbs however many attempts it takes -- the fast path must not cut that
+    patience short."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", side_effect=[False, False, True]) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+    ):
+        assert manager.wait_till_db_start(interval=5, timeout=30) is True
+
+    assert ping.call_count == 3
+    assert sleep.call_count == 2
+
+
+
 # --- MariaDBManager: users ---
 
 

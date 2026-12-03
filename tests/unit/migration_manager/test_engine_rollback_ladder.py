@@ -15,6 +15,9 @@ from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _EngineUpgradeRollbackState
+from frappe_manager.services_manager.database_service_manager import (
+    DatabaseServerServiceInfo as RealDatabaseServerServiceInfo,
+)
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.utils.datadir_park import read_marker
 
@@ -223,6 +226,78 @@ def test_a_restored_engine_that_starts_but_never_answers_falls_through_to_the_du
     assert read_marker(tmp_path / "services") is None
     printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
     assert "loading the pre-upgrade dump into a fresh datadir" in printed
+
+
+def test_a_crash_looping_restored_engine_reaches_the_dump_rung_without_exhausting_the_old_budget(
+    tmp_path, monkeypatch
+):
+    """The real `MariaDBManager.wait_till_db_start` this time -- not mocked away like every test
+    above -- against a docker client shaped exactly like M10's corrupted datadir: the restored
+    container never answers a ping AND its RestartCount climbs between polls, because
+    `restart: always` keeps recreating it. That must fail over to the dump rung after ONE
+    ping, not the old 30-attempt/150s budget, and the fresh engine the dump rung starts (which
+    never crash-loops here) must still be allowed to answer normally.
+    """
+    migration = MigrationV100.__new__(MigrationV100)
+    migration.output = MagicMock()
+    migration.logger = MagicMock()
+    migration.backup_manager = BackupManager(name="1.0.0", backup_dir=tmp_path / "backups")
+
+    compose_path = tmp_path / "services" / "docker-compose.yml"
+    compose_path.parent.mkdir(parents=True)
+    compose_path.write_text("services: {}\n")
+    cfm = MagicMock()
+    cfm.compose_path = compose_path
+    cfm.yml = {"services": {"global-db": {"image": "mariadb:10.6"}}}
+    cfm.get_container_names.return_value = {"global-db": "fm_mariadb"}
+    migration.services_manager = MagicMock()
+    migration.services_manager.compose_file_manager = cfm
+
+    monkeypatch.setattr(migrate_mod, "spinner", lambda *a, **k: contextlib.nullcontext())
+    # MariaDBManager is the REAL class here: only its endpoint resolution is faked, not its
+    # wait loop.
+    info = RealDatabaseServerServiceInfo(host="global-db", user="root", port=3306, password="pw")
+    monkeypatch.setattr(
+        migrate_mod, "DatabaseServerServiceInfo", MagicMock(import_from_compose_file=MagicMock(return_value=info))
+    )
+
+    docker = migration.services_manager.docker
+    docker.compose.get_all_services_status.return_value = [
+        {"Name": "fm_mariadb", "Service": "global-db", "State": "running"}
+    ]
+    # Ping: the restored engine never says "alive" (call 1); the fresh engine the dump rung
+    # starts does, immediately (call 2) -- it never crash-loops, so it answers like any healthy
+    # start.
+    docker.compose.exec.side_effect = [
+        SubprocessOutput(stdout=["ERROR 2002 (HY000)"], stderr=[], combined=["ERROR 2002 (HY000)"], exit_code=1),
+        SubprocessOutput(stdout=["mysqld is alive"], stderr=[], combined=["mysqld is alive"], exit_code=0),
+    ]
+    # RestartCount: 0 (baseline), then 1 (climbed -- the restored container already got
+    # recreated once by the time we poll again) for the restored engine; a third read (the
+    # fresh engine's own baseline) is never compared against anything because its ping already
+    # succeeds on the first poll, so its value does not matter.
+    docker.container_inspect.side_effect = [0, 1, 1]
+
+    session_dir = migration.backup_manager.backup_dir
+    datadir = _upgraded_datadir(tmp_path)
+    backup_dir = _pre_upgrade_copy(session_dir)
+    dump_path = session_dir / "dump.sql.gz"
+    dump_path.write_bytes(b"not a real dump, just a path")
+    migration._engine_rollback_state = _state(datadir, backup_dir, dump_path=dump_path)
+    migration._restore_dump_into_server = MagicMock()
+
+    migration._rollback_engine_datadir()
+
+    migration._restore_dump_into_server.assert_called_once()
+    # Exactly one ping for the restored engine: the climb raised before a second attempt, let
+    # alone the old 30.
+    assert docker.compose.exec.call_count == 2
+    mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
+    assert (mismatch_dir / "mysql_upgrade_info").read_text() == "10.6.28-MariaDB\n"
+    assert read_marker(tmp_path / "services") is None
+    printed = " ".join(str(c.args[0]) for c in migration.output.effect.call_args_list if c.args)
+    assert "loading the pre-upgrade dump into a fresh datadir" in printed
+
 
 
 def test_a_second_failure_stops_destroys_nothing_and_names_all_three_paths(step, tmp_path):

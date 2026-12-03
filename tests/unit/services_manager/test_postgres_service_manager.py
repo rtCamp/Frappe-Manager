@@ -141,6 +141,35 @@ class TestReadiness:
         with pytest.raises(DatabaseServiceStartTimeout):
             manager.wait_till_db_start(interval=0, timeout=2)
 
+    def test_a_climbing_restart_count_fails_fast_instead_of_exhausting_every_attempt(self, manager):
+        """Same crash-loop signal MariaDBManager uses: a corrupted datadir makes the engine
+        crash on startup, and `restart: always` recreates it -- a climbing RestartCount must
+        fail the wait right away, not after every attempt."""
+        manager.docker_client.container_inspect.side_effect = [0, 1]
+        with (
+            patch.object(PostgresManager, "is_db_running", return_value=False) as ping,
+            patch("frappe_manager.services_manager.postgres_service_manager.time.sleep") as sleep,
+            pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+        ):
+            manager.wait_till_db_start(interval=5, timeout=30)
+
+        assert ping.call_count == 1
+        sleep.assert_not_called()
+        assert "crash-looping" in str(excinfo.value)
+
+    def test_a_restart_count_that_stays_flat_does_not_fail_a_slow_but_healthy_start(self, manager):
+        """A server still replaying WAL inside the SAME container never restarts, so
+        RestartCount never climbs -- the fast path must not cut that patience short."""
+        manager.docker_client.container_inspect.return_value = 0
+        with (
+            patch.object(PostgresManager, "is_db_running", side_effect=[False, False, True]) as ping,
+            patch("frappe_manager.services_manager.postgres_service_manager.time.sleep") as sleep,
+        ):
+            assert manager.wait_till_db_start(interval=5, timeout=30) is True
+
+        assert ping.call_count == 3
+        assert sleep.call_count == 2
+
     def test_a_probe_against_a_not_running_service_names_its_throwaway_container(self, tmp_path):
         """`compose.run`'s own `--rm` is client-side cleanup, which a killed CLI never gets to
         perform; `docker rm -f` by name is the only way back to zero containers, so a bounded

@@ -60,6 +60,25 @@ DB_PING_PROBE_TIMEOUT_SECONDS = 15
 DB_SHORT_QUERY_TIMEOUT_SECONDS = 60
 
 
+def _service_restart_count(docker_client: DockerClient, compose_file_manager: ComposeFile, service: str) -> int | None:
+    """RestartCount of `service`'s own container -- not the throwaway one `_compose_exec_or_run`
+    spins up to probe it -- straight from `docker inspect`, which asks the daemon about the
+    container's own recorded state rather than running anything INSIDE it, so this cannot hang
+    on the same crash-looping container `is_db_running` is busy failing to reach.
+
+    None means "no signal", on purpose, for two cases a caller must not treat as 0: the
+    container does not exist yet (nothing to inspect), and `docker inspect` itself failing
+    (`container_inspect` already degrades that to `{}`). Either read as 0 would make "never
+    created" indistinguishable from "created and never restarted", and a caller comparing two
+    None-as-zero reads could see a false climb between "doesn't exist" and "exists, 0 restarts".
+    """
+    container_name = compose_file_manager.get_container_names().get(service)
+    if container_name is None:
+        return None
+    count = docker_client.container_inspect(container_name, format="{{json .RestartCount}}")
+    return count if isinstance(count, int) else None
+
+
 def retry_on_connection_refused(
     fn: Callable[[], Any],
     *,
@@ -364,11 +383,35 @@ class MariaDBManager(DatabaseServiceManager):
             raise
 
     def wait_till_db_start(self, interval: int = 5, timeout: int = 30) -> bool:
+        # `interval` * `timeout` (default 150s of sleeping, plus up to `timeout` *
+        # DB_PING_PROBE_TIMEOUT_SECONDS if every probe itself hangs its full 15s) is patience
+        # for a COLD START: InnoDB crash recovery / MARIADB_AUTO_UPGRADE on a large database can
+        # legitimately take minutes, inside the SAME container, which never restarts while it
+        # works -- so this budget is left exactly as it was, for every caller alike, rather than
+        # shortened. A dead engine is a different shape entirely: a datadir the server cannot
+        # even open makes it exit immediately, and `restart: always` (every global-db/postgres
+        # container fm writes carries it unconditionally) recreates it, over and over, which a
+        # climbing RestartCount can see directly -- no need to guess a shorter number and risk
+        # cutting off exactly the slow-but-healthy start this budget exists for.
+        last_restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
         for i in range(timeout):
-            if not self.is_db_running():
-                time.sleep(interval)
-            else:
+            if self.is_db_running():
                 return True
+            restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+            # A read of 0 proves nothing by itself -- `compose up --force-recreate` always starts
+            # a fresh container at 0 -- so only an INCREASE since the last poll counts: that can
+            # only mean the container exited and got recreated by its own restart policy since we
+            # last looked, which a healthy recovery still running inside its original container
+            # never produces, however long it takes.
+            if last_restart_count is not None and restart_count is not None and restart_count > last_restart_count:
+                raise DatabaseServiceStartTimeout(
+                    interval * (i + 1),
+                    self.run_on_compose_service,
+                    message="DB container is crash-looping (restarted while waiting for it); gave up after {}s rather than exhausting the full wait.",
+                )
+            if restart_count is not None:
+                last_restart_count = restart_count
+            time.sleep(interval)
         total_timeout = interval * timeout
         raise DatabaseServiceStartTimeout(total_timeout, self.run_on_compose_service)
 
