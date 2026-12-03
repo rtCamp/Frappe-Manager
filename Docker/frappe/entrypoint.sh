@@ -51,13 +51,29 @@ rm -rf "$SOCK_SERVICE_PATH"
 sed -i "s|/opt/user/supervisor\.sock|${SOCK_SERVICE_PATH}|g" /opt/user/supervisord.conf
 echo "supervisord configured $?"
 
+# group_add is dropped by both gosu and setpriv (neither preserves docker's compose-level
+# supplementary groups -- measured, see bake changelog entry), so the baked gid-1000 group is
+# named explicitly instead. setpriv sets it numerically, no /etc/passwd lookup needed, unlike
+# `gosu <name>` which would resolve to the image's build-time uid, not the host's. Both
+# entrypoints call gosu as `uid:gid`, not by name, so it grants no supplementary groups beyond
+# the primary one either -- setpriv's explicit list below matches that, not a named gosu call.
+if [ -f /etc/fm-group-shared ]; then
+	# setpriv does none of gosu's passwd-entry setup, so $HOME is never touched -- it stays
+	# entrypoint's own /root, and supervisord, bench build's caches, pip and the chromium
+	# download all then hit EACCES trying to write there.
+	export HOME=/workspace
+	DROP_CMD=(setpriv --reuid="$USERID" --regid="$USERGROUP" --groups="$USERGROUP,1000" --)
+else
+	DROP_CMD=(gosu "$USERID:$USERGROUP")
+fi
+
 if [ "$#" -gt 0 ]; then
 	script_path="/scripts/$1"
 	shift
-	gosu "$USERID":"$USERGROUP" "$script_path" "$@" &
+	"${DROP_CMD[@]}" "$script_path" "$@" &
 	running_script_pid=$!
 else
-	gosu "${USERID}":"${USERGROUP}" /scripts/user-script.sh &
+	"${DROP_CMD[@]}" /scripts/user-script.sh &
 	running_script_pid=$!
 fi
 

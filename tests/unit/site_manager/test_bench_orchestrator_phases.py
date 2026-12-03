@@ -2554,6 +2554,94 @@ def test_a_mismatched_main_compose_is_left_alone_while_parked(tmp_path):
     harness.bench.docker_ops.render_image_compose.assert_not_called()
 
 
+def test_a_rolling_render_stuck_on_the_unchanged_image_is_restored_before_start(tmp_path):
+    """`fmx restart --rolling` killed mid-swap leaves frappe/nginx scaled with no
+    `container_name` and the SAME image already in the compose -- the record comparison above
+    never fires (nothing about the image changed), so this is the other half of B7's guard:
+    restore the canonical shape on whatever image the file already has."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_called_once_with(IMAGE_TAG, IMAGE_NGINX_TAG)
+    harness.events.before("render_image_compose", "docker_ops_start")
+
+
+def test_a_canonical_main_compose_is_never_re_rendered_just_because_it_is_checked(tmp_path):
+    """Guard against the stuck-render check itself causing a spurious heal: every service
+    already carries its `container_name`, so nothing is stuck and the render must not fire."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {
+            "frappe": {"container_name": "fm__app__frappe"},
+            "nginx": {"container_name": "fm__app__nginx"},
+            "socketio": {"container_name": "fm__app__socketio"},
+        }
+    }
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
+def test_a_stuck_rolling_render_is_healed_even_while_parked(tmp_path):
+    """A rolling `fmx switch` killed mid-swap leaves the SAME stripped shape behind a now-PARKED
+    bench. Unlike an image mismatch (the operator's to resolve via `fmx switch`), the shape heal
+    decides nothing about which image wins -- it re-renders on whatever image the file already
+    has -- so it must still run here: it is what makes `_frappe_running` see the bench as up
+    again, which `fmx switch --dismiss`/finish need to proceed past their own "is stopped" guard."""
+    config = _config(tmp_path, runtime="image")
+    config.deployments.in_progress = InProgressDeploy(app_image=IMAGE_TAG, started_at="t0", phase="swap")
+    harness = _Harness(config, tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx"]
+    harness.bench.compose_file_manager.yml = {"services": {"frappe": {}, "nginx": {}}}
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_called_once_with(IMAGE_TAG, IMAGE_NGINX_TAG)
+
+
+def test_a_mismatched_image_with_no_stuck_shape_still_stays_untouched_while_parked(tmp_path):
+    """The image-mismatch re-pin is a different decision (which image the record says the bench
+    should run) and stays the operator's to resolve via `fmx switch` -- confirmed against the
+    SAME compose a stuck-shape heal would otherwise touch, so this is not passing by accident."""
+    config = _config(tmp_path, runtime="image")
+    config.deployments.in_progress = InProgressDeploy(app_image=IMAGE_TAG, started_at="t0", phase="swap")
+    harness = _Harness(config, tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": "ghcr.io/fm/app:stale"},
+        "nginx": {"image": "ghcr.io/fm/app-nginx:stale"},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {
+            "frappe": {"container_name": "fm__app__frappe"},
+            "nginx": {"container_name": "fm__app__nginx"},
+        }
+    }
+
+    harness.orchestrator().start_bench()
+
+    harness.bench.docker_ops.render_image_compose.assert_not_called()
+
+
 def test_a_mount_bench_never_reads_or_re_renders_the_compose_from_a_record(tmp_path):
     """The record comparison is image-mode only: a mount bench has no `deployments.current` to
     compare against, and `render_image_compose` itself refuses a non-image bench."""

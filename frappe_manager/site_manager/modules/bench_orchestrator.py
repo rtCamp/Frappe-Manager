@@ -102,6 +102,16 @@ def missing_web_containers(bench) -> list[str]:
     ]
 
 
+def _rolling_render_stuck(compose_file_manager) -> bool:
+    """``start_bench``'s image-pin guard below is keyed off an IMAGE mismatch, which never
+    catches a rolling swap killed mid-flight that never changed the image at all (`fmx restart
+    --rolling`). Thin wrapper over the shared check (`compose_shape.rolling_render_stuck`) so
+    this module and `deploy_orchestrator`'s own refusal cannot drift on what "stuck" means."""
+    from frappe_manager.site_manager.modules.compose_shape import rolling_render_stuck
+
+    return rolling_render_stuck(compose_file_manager)
+
+
 class BenchOrchestrator:
     """
     Orchestrator for complex multi-step bench workflows.
@@ -1516,29 +1526,41 @@ class BenchOrchestrator:
 
         # The main compose must agree with the deploy record BEFORE anything comes up: the
         # workers' own re-pin below (`pin_workers_to_current_deployment`) always re-affirms
-        # `deployments.current`, regardless of what the main compose currently says. Left alone,
-        # a main compose stuck on a different image (a switch interrupted between rendering it
-        # and recording, or a stale pin left by an earlier partial operation) would bring the web
-        # tier up on ONE image while the workers land on ANOTHER -- one bench silently split
+        # the bench's record -- `deployments.current`, or wherever an open switch's own pin
+        # names (`in_progress.pinned_image`) -- regardless of what the main compose currently
+        # says. Left alone, a main compose stuck on a different image (a switch interrupted
+        # between rendering it and recording, or a stale pin left by an earlier partial
+        # operation) would bring the web tier up on ONE image while the workers land on
+        # ANOTHER -- one bench silently split
         # across two images. Skipped while parked: a mid-switch bench is the operator's to
         # resolve (`fmx switch --previous` / dismiss), not something a plain start re-pins out
         # from under them. Whatever mismatch this creates between the (now corrected) compose
         # file and whatever image the containers are still actually running is exactly what
         # `mismatched_containers` already reports after start, naming `fmx restart --recreate`.
         deployments = bench.bench_config.deployments
-        if (
-            bench.bench_config.runtime == BenchRuntime.image
-            and deployments is not None
-            and deployments.in_progress is None
-            and deployments.current is not None
-        ):
-            current = deployments.current
+        image_mode = bench.bench_config.runtime == BenchRuntime.image
+        if image_mode and deployments is not None:
             try:
-                compose_image = bench.compose_file_manager.get_all_images().get("frappe", {}).get("image")
+                images = bench.compose_file_manager.get_all_images()
+                compose_image = images.get("frappe", {}).get("image")
+                compose_nginx_image = images.get("nginx", {}).get("image")
             except Exception:
-                compose_image = None
-            if compose_image and compose_image != current.app_image:
+                compose_image = compose_nginx_image = None
+            current = deployments.current
+            parked = deployments.in_progress is not None
+            if not parked and compose_image and current is not None and compose_image != current.app_image:
                 bench.docker_ops.render_image_compose(current.app_image, current.nginx_image)
+            # `fmx restart --rolling` killed mid-flight leaves frappe/nginx scaled with
+            # `container_name` stripped and the SAME image already in the file -- the pin
+            # mismatch above never fires for it, since nothing about the image changed, only the
+            # shape. A rolling `fmx switch` killed mid-swap leaves that SAME stripped shape
+            # behind a now-PARKED bench, so this runs regardless of `parked`: re-rendering
+            # restores `container_name` on whatever image the file ALREADY has -- deciding
+            # nothing about which image wins, only the shape -- so `_frappe_running` (and so
+            # `fmx switch --dismiss`/finish) sees the bench as up again instead of refusing
+            # forever, waiting on a start that never heals it.
+            elif compose_image and compose_nginx_image and _rolling_render_stuck(bench.compose_file_manager):
+                bench.docker_ops.render_image_compose(compose_image, compose_nginx_image)
 
         self.output.change_head("Starting bench services")
         bench.docker_ops.start(services=[], force_recreate=False, pull="never")

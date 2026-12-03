@@ -95,6 +95,7 @@ def value_metavar(annotation: Any) -> str | None:
     """The placeholder `--help` shows after an option that takes a value; None for bare flags."""
     import enum
     import types
+    from typing import Literal
 
     origin = get_origin(annotation)
     if origin in (list, set, tuple):
@@ -105,6 +106,8 @@ def value_metavar(annotation: Any) -> str | None:
             if arg is not type(None):
                 return value_metavar(arg)
         return None
+    if origin is Literal:
+        return "[" + "|".join(str(a) for a in get_args(annotation)) + "]"
     if isinstance(annotation, type):
         if issubclass(annotation, bool):
             return None

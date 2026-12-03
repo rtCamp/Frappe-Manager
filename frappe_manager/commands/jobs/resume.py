@@ -56,14 +56,28 @@ def resume(
     orchestrator.workers_config.drain = True
 
     if not orchestrator.rq_already_suspended():
-        output.effect(f"Background jobs on {benchname} are not paused", changed=False)
+        jobs_cfg = bench.bench_config.jobs
+        cleared_record = jobs_cfg is not None and bool(jobs_cfg.paused_at)
+        if cleared_record:
+            # Redis was never actually suspended (or recovered on its own) while
+            # `[jobs].paused_at` still says paused -- the record is stale, not a real hold, and
+            # left alone it suppresses `check_leftovers`' own suspend probe forever
+            # (`_jobs_recorded_pause`, leftovers.py).
+            jobs_cfg.paused_at = None
+            bench.save_bench_config(print_message=False)
+            output.effect(
+                f"Background jobs on {benchname} were already running; cleared the pause record",
+                changed=True,
+            )
+        else:
+            output.effect(f"Background jobs on {benchname} are not paused", changed=False)
         # Answered rather than silent: "nothing to resume" is the state the caller asked about,
         # and empty stdout is indistinguishable from a command that printed nothing.
+        # `cleared_pause_record` is the only state this branch can change, so a caller can tell a
+        # run that fixed a stale record from one that found nothing to do at all.
         if output.wants_structured_data:
-            output.print_data({"resumed": False, "was_paused_by": None})
+            output.print_data({"resumed": False, "was_paused_by": None, "cleared_pause_record": cleared_record})
         return
-
-    orchestrator.resume_workers()
 
     jobs_cfg = bench.bench_config.jobs
     # The same leftover/recorded split `fmx jobs pause`'s own report draws: a `paused_at` means this
@@ -74,6 +88,14 @@ def resume(
         jobs_cfg.paused_at = None
     bench.save_bench_config(print_message=False)
 
+    # The record must already be clear before this call: `resume_workers()` (deploy_orchestrator.py)
+    # refuses to lift a hold while `[jobs].paused_at` is still set, to protect a parked switch's own
+    # suspend -- clearing it after would leave `rq:suspended` set with the "Resumed" message lying
+    # about it.
+    orchestrator.resume_workers()
+
     output.effect(f"Resumed background jobs on {benchname}")
     if output.wants_structured_data:
-        output.print_data({"resumed": True, "was_paused_by": was_paused_by})
+        output.print_data(
+            {"resumed": True, "was_paused_by": was_paused_by, "cleared_pause_record": was_paused_by == "recorded"}
+        )

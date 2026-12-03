@@ -225,6 +225,32 @@ class TestRestartWorkersRecreatePath:
         h.main_client.compose.up.assert_called_once()
         h.docker_ops.restart_services.assert_not_called()
 
+    @pytest.mark.timeout(15)
+    def test_recreate_re_pins_workers_to_current_deployment_before_force_recreating(self, harness):
+        h = harness()
+        order = []
+        with patch(
+            "frappe_manager.site_manager.modules.deploy_orchestrator.pin_workers_to_current_deployment",
+            side_effect=lambda workers: order.append("pin"),
+        ) as pin:
+            h.workers_client.compose.up.side_effect = lambda **kw: order.append("up")
+
+            h.coordinator.restart_workers_containers_services(recreate=True)
+
+        pin.assert_called_once_with(h.workers)
+        assert order == ["pin", "up", "up"]
+
+    @pytest.mark.timeout(15)
+    def test_recreate_skips_the_pin_when_there_are_no_worker_services(self, harness):
+        h = harness(worker_services=[])
+
+        with patch(
+            "frappe_manager.site_manager.modules.deploy_orchestrator.pin_workers_to_current_deployment"
+        ) as pin:
+            h.coordinator.restart_workers_containers_services(recreate=True)
+
+        pin.assert_not_called()
+
 
 # --------------------------------------------------------- supervisor restart path
 

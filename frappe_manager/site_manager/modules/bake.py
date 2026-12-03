@@ -17,6 +17,7 @@ The provisioning step is the exact same shared path used by ``fm create``
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -453,6 +454,52 @@ class BakeManager:
                 shutil.copy2(src, dest)
             self.output.info(f"Included {src_str} -> frappe-bench/{dest_rel}")
 
+    def _apply_group_share(self, frappe_bench_dir: Path) -> None:
+        """Make the staged tree group-writable (``g=u``) so a container running under a host
+        uid with no account in the image can write through its supplementary gid-1000 group
+        instead of ``update_uid_gid``'s per-file chown walk.
+
+        Run on the STAGING copy, before ``_buildx``, so the modes ride inside the single
+        ``COPY --chown=frappe:frappe`` layer in runtime.Dockerfile. A ``RUN chmod`` done inside
+        the image instead would copy up the whole baked tree into its own layer on overlayfs
+        (measured: 4.65GB for one layer) -- the same cost this is meant to remove.
+
+        The bench ROOT itself is chmod'd too, not just its contents, for every build that reads
+        the staged tree directly (`[build].source = "workspace"` reuses it on disk, and it is
+        what a manual inspection of the context would see). The image's own
+        `/workspace/frappe-bench` is set separately in runtime.Dockerfile instead: COPY creates
+        that destination directory fresh rather than carrying the staging root's own mode onto
+        it (measured), unlike everything copied INTO it, which does keep the mode set here.
+
+        ``.ssh`` is pruned outright, directories and contents: OpenSSH refuses a
+        group-accessible private key outright, and ``[build].include`` is how deploy keys land
+        in the tree. A FILE outside ``.ssh`` that already carries zero group bits (an included
+        deploy key or ``.pem`` dropped elsewhere) is left alone for the same reason: there is
+        nothing to widen yet, only a new permission to invent. A directory is always widened
+        regardless, since its mode guards traversal rather than secret content.
+        """
+        self._share_one(frappe_bench_dir)
+        for root, dirs, files in os.walk(frappe_bench_dir):
+            if ".ssh" in dirs:
+                dirs.remove(".ssh")
+            for name in dirs + files:
+                self._share_one(Path(root) / name)
+
+    @staticmethod
+    def _share_one(path: Path) -> None:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(mode):
+            return
+        current = stat.S_IMODE(mode)
+        if not stat.S_ISDIR(mode) and not current & stat.S_IRWXG:
+            return
+        shared = (current & ~stat.S_IRWXG) | ((current & stat.S_IRWXU) >> 3)
+        if shared != current:
+            path.chmod(shared)
+
     @staticmethod
     def parse_manifest_architectures(manifest_json: str) -> set[str] | None:
         """Architectures offered by a ``docker manifest inspect`` output.
@@ -597,6 +644,9 @@ class BakeManager:
             if includes:
                 self.output.change_head("Applying extra includes")
                 self._apply_includes(frappe_bench_dir, includes)
+
+            self.output.change_head("Sharing staged tree by group")
+            self._apply_group_share(frappe_bench_dir)
 
             self.output.change_head(f"Building runtime image {tag}")
             py_version = read_bench_python_version(frappe_bench_dir)

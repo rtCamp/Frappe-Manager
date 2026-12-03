@@ -668,13 +668,16 @@ def test_remove_regen_failure_warns_but_does_not_abort(h):
 
 
 @pytest.mark.timeout(15)
-def test_add_treats_a_failed_host_name_write_as_non_fatal(h):
-    """A bench whose site does not exist yet has no site_config.json; that must not fail the add."""
+def test_add_warns_when_the_site_address_cannot_be_updated(h):
+    """B30: a failed host_name write is not fatal, but it is said, with the command that sets it."""
     h.bench.set_bench_site_config.side_effect = RuntimeError("no site_config.json")
 
     _add(h, test_ca=False)
 
-    assert any("Could not update host_name to https://" in d for d in h.debugs())
+    assert any(
+        f"own address to https://{DOMAIN}" in w and "no site_config.json" in w and "set-config host_name" in w
+        for w in h.warnings()
+    )
     assert f"SSL certificate added for {DOMAIN}" in h.effects()
 
 
@@ -772,12 +775,13 @@ def test_remove_announces_the_same_head_twice(h):
 
 
 @pytest.mark.timeout(15)
-def test_remove_treats_a_failed_host_name_write_as_non_fatal(h):
+def test_remove_warns_when_the_site_address_cannot_be_updated(h):
+    """B30: same rule on the remove path, where the address goes back to http."""
     h.bench.set_bench_site_config.side_effect = RuntimeError("gone")
 
     _remove(h)
 
-    assert any("Could not update host_name to http://" in d for d in h.debugs())
+    assert any(f"own address to http://{DOMAIN}" in w and "set-config host_name" in w for w in h.warnings())
     assert f"SSL certificate removed for {DOMAIN}" in h.effects()
 
 

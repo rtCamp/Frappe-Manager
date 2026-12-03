@@ -50,7 +50,8 @@ def start(
         if missing_web:
             output.warning(
                 f"No web container under fmx's name for {benchname}; the site cannot be served. "
-                f"Run fmx restart {benchname} --recreate."
+                f"Run fmx start {benchname} again (if that reports a container name conflict, something "
+                f"is squatting on fm__{benchname}__nginx -- remove it first: docker rm -f fm__{benchname}__nginx)."
             )
             raise typer.Exit(1)
 

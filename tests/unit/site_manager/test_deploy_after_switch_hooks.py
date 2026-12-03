@@ -59,6 +59,7 @@ SPIED = (
     "_up_workers",
     "_health_check",
     "_ensure_nginx",
+    "_refresh_apps_txt",
     "_install_new_apps",
     "_apply_config_merges",
     "_exec_frappe",
@@ -197,12 +198,14 @@ def test_a_rollback_that_also_fails_fires_halted_not_aborted(tmp_path):
 
 def test_health_gate_failure_with_no_previous_image_fires_halted(tmp_path):
     """No previous image -> the new (unhealthy) image stays pinned; new code on new schema is
-    matched, so this is `halted` (page it), NOT a rollback (do not restore the DB here)."""
+    matched, so this is `halted` (page it), NOT a rollback (do not restore the DB here).
+    `migrate=False` never raised the page, so the halted message must not claim it did."""
     orch = _orch(tmp_path, _switch(migrate=False), deployments=None)
     orch._health_check.return_value = False
 
-    with pytest.raises(DeployError, match="halted in maintenance"):
+    with pytest.raises(DeployError, match="is halted: there is no previous image") as excinfo:
         orch.deploy(NEW)
+    assert "maintenance mode" not in str(excinfo.value)
 
     orch.rollback.assert_not_called()
     env = _env(orch)

@@ -1,12 +1,14 @@
 """Contract tests for the rolling deploy eligibility gate.
 
-Defends: auto-mode picks rolling whenever the replica overlap is safe -- a
-no-migrate deploy, an operator-asserted additive migration (empty
-maintenance_mode_phases), or a migrate deploy covered by an active maintenance
-window (both replicas serve the maintenance 503 off the shared
-common_site_config, so old code never executes real requests against the
-migrated schema). Only a migrate deploy with the maintenance window DISABLED
-must recreate-swap. The --rolling/--no-rolling override wins regardless.
+Defends: under the three-value `[switch].maintenance` design, auto mode is ALWAYS
+rolling-eligible. `drain` and `migrate` both run the migrate and the swap under an
+active maintenance window (both replicas serve the maintenance 503 off the shared
+common_site_config, so old code never executes a real request against the migrated
+schema); `never` is the operator's own additive assertion, which is exactly what
+makes the overlap safe with no window at all. The old recreate-forcing row --
+a migrate with the window disabled while asserting nothing -- cannot be expressed
+by any of the three values any more, so there is nothing left for auto mode to
+refuse. Only the --rolling/--no-rolling override can still force a choice.
 """
 
 import pytest
@@ -14,25 +16,18 @@ import pytest
 from frappe_manager.site_manager.modules.deploy_orchestrator import rolling_eligible
 
 
-@pytest.mark.parametrize(
-    ("migrate", "maintenance_mode", "phases", "expected"),
-    [
-        (False, True, ["migrate"], True),  # no migrate -> old code cannot break on new schema
-        (False, False, [], True),  # no migrate, no window needed
-        (True, False, [], True),  # migrate but operator asserts additive (no maintenance page)
-        (True, True, ["migrate"], True),  # migrate covered by the maintenance window -> rolling is safe
-        (True, True, ["migrate", "build"], True),  # window covers it regardless of extra phases
-        (True, False, ["migrate"], False),  # migrate with the window DISABLED -> recreate-swap
-    ],
-)
-def test_auto_mode(migrate, maintenance_mode, phases, expected):
-    assert rolling_eligible(migrate, maintenance_mode, phases) is expected
+@pytest.mark.parametrize("maintenance", ["drain", "migrate", "never"])
+def test_auto_mode_is_always_rolling_eligible(maintenance):
+    assert rolling_eligible(maintenance) is True
 
 
-@pytest.mark.parametrize("migrate", [True, False])
-@pytest.mark.parametrize("maintenance_mode", [True, False])
-@pytest.mark.parametrize("phases", [[], ["migrate"]])
-def test_override_forces(migrate, maintenance_mode, phases):
-    # --rolling / --no-rolling win over the auto gate in every combination.
-    assert rolling_eligible(migrate, maintenance_mode, phases, override=True) is True
-    assert rolling_eligible(migrate, maintenance_mode, phases, override=False) is False
+@pytest.mark.parametrize("maintenance", ["drain", "migrate", "never"])
+def test_override_forces(maintenance):
+    # --rolling / --no-rolling win regardless of the maintenance value.
+    assert rolling_eligible(maintenance, override=True) is True
+    assert rolling_eligible(maintenance, override=False) is False
+
+
+def test_an_unknown_maintenance_value_is_refused_rather_than_silently_trusted():
+    with pytest.raises(AssertionError):
+        rolling_eligible("sometimes")

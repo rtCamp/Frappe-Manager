@@ -57,11 +57,12 @@
 # failed. This is a startup budget, not a per-request timeout: it covers the whole boot. [default:
 # 300]
 # startup_timeout = ...
-# Show maintenance page during schema-changing steps. [default: True]
-# maintenance_mode = ...
-# Phases with maintenance page: 'migrate'. [] asserts a backward-compatible migration (no page).
-# [default: ['migrate']]
-# maintenance_mode_phases = ...
+# Maintenance window for schema-changing steps (migrate or --restore-db). 'drain': today's order
+# -- page UP, drain, backup, migrate, swap, page DOWN. 'migrate': drain while the site still
+# serves, then page UP before backup, migrate, swap, page DOWN -- for a bench where the drain is
+# the long part. 'never': no page at any point, which is also what makes the deploy eligible for a
+# rolling swap; fmx cannot check the migration is additive and says so. [default: 'drain']
+# maintenance = ...
 # Dump the DB (+ site-config snapshot) before the switch: true, false, or 'auto' (dump only when
 # the deploy will run bench migrate). [default: True]
 # backup_db = ...

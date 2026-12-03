@@ -3,8 +3,9 @@ every bench-mutating command's lock, and read again by `fm info`/`fm list`.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from frappe_manager.site_manager.modules.leftovers import (
     BenchLeftovers,
@@ -18,12 +19,15 @@ from frappe_manager.utils.process_lock import acquire, bench_lock_path
 BENCH = "mybench"
 
 
-def _compose(*, exists=True, container_names=None, hashes=None, labels=None):
+def _compose(*, exists=True, container_names=None, hashes=None, labels=None, yml=None, compose_path=None):
     cfm = MagicMock()
     cfm.exists.return_value = exists
     cfm.get_container_names.return_value = {} if container_names is None else container_names
+    cfm.yml = {"services": {}} if yml is None else yml
+    cfm.compose_path = compose_path if compose_path is not None else Path("/tmp/fmx-leftovers-test/docker-compose.yml")
     docker_client = MagicMock()
     docker_client.compose.config_hash.return_value = {} if hashes is None else hashes
+    docker_client.compose.docker_compose_cmd = ["docker", "compose", "-f", cfm.compose_path.as_posix()]
     docker_client.container_labels.return_value = {} if labels is None else labels
     return cfm, docker_client
 
@@ -186,6 +190,45 @@ def test_mismatched_containers_spans_workers_and_admin_tools_too(tmp_path):
     )
     bench = _bench(tmp_path, workers=SimpleNamespace(compose_file_manager=workers_compose, docker_client=workers_dc))
     assert mismatched_containers(bench) == ["long-worker"]
+
+
+def test_mismatched_containers_ignores_a_rolling_swap_survivor(tmp_path):
+    """A post-rolling-swap survivor was stamped with the ROLLING render's hash (no
+    `container_name`); it must not drift-warn forever just because the canonical re-render that
+    follows restores `container_name` and so hashes differently."""
+    compose_path = tmp_path / "docker-compose.yml"
+    compose = _compose(
+        container_names={"frappe": "mybench-frappe"},
+        hashes={"frappe": "canonical-hash"},
+        labels={"mybench-frappe": {"com.docker.compose.config-hash": "rolling-hash"}},
+        yml={"services": {"frappe": {"container_name": "mybench-frappe", "image": "x"}}},
+        compose_path=compose_path,
+    )
+    bench = _bench(tmp_path, compose=compose)
+    with patch(
+        "frappe_manager.site_manager.modules.leftovers.run",
+        return_value=SimpleNamespace(stdout=b"frappe rolling-hash\n", returncode=0),
+    ):
+        assert mismatched_containers(bench) == []
+
+
+def test_mismatched_containers_still_reports_a_real_image_change_despite_the_rolling_fallback(tmp_path):
+    """The rolling-render fallback only forgives the `container_name` difference -- a label that
+    matches NEITHER the canonical nor the rolling hash (a real image/env change) still drifts."""
+    compose_path = tmp_path / "docker-compose.yml"
+    compose = _compose(
+        container_names={"frappe": "mybench-frappe"},
+        hashes={"frappe": "canonical-hash"},
+        labels={"mybench-frappe": {"com.docker.compose.config-hash": "stale-hash"}},
+        yml={"services": {"frappe": {"container_name": "mybench-frappe", "image": "x"}}},
+        compose_path=compose_path,
+    )
+    bench = _bench(tmp_path, compose=compose)
+    with patch(
+        "frappe_manager.site_manager.modules.leftovers.run",
+        return_value=SimpleNamespace(stdout=b"frappe rolling-hash\n", returncode=0),
+    ):
+        assert mismatched_containers(bench) == ["frappe"]
 
 
 def test_mismatch_label_names_workers_only_when_only_workers_drifted():

@@ -887,6 +887,18 @@ class InProgressDeploy(BaseModel):
 
     app_image: str = Field(..., description="Target of the unfinished switch.")
     nginx_image: str | None = Field(None, description="Its nginx companion, if resolved before the switch stopped.")
+    # Distinct from `app_image`/`nginx_image` above: those name the switch's TARGET, used for the
+    # "Finish it" suggestion even after a revert (see `unfinished_switch_suggestions`); these name
+    # what the workers compose should ACTUALLY be pinned to right now, which moves backward (to
+    # `from_image`) when an abort reverts the web tier while the park itself survives (a
+    # schema-moved rolling-swap abort: `_abort_rolling`), including to None when there was no
+    # prior deployment to revert to. `worker_pin_set` tells the two apart from "never written":
+    # False means either a fresh switch before its first pin, or a record from before this field
+    # existed -- both read as "not yet diverged", so `pinned_image`/`pinned_nginx_image` below
+    # fall back to the target pair instead of treating an unset None as an explicit no-image.
+    worker_image: str | None = Field(None, description="What the workers compose is pinned to right now, once it diverges from app_image.")
+    worker_nginx_image: str | None = Field(None, description="Its nginx companion, paired with worker_image.")
+    worker_pin_set: bool = Field(default=False, description="Whether worker_image/worker_nginx_image were ever explicitly recorded.")
     from_image: str | None = Field(None, description="What the bench ran when the switch began (the rollback target).")
     started_at: str = Field(..., description="ISO 8601 UTC timestamp the switch entered its unwind window.")
     phase: str = Field(
@@ -932,6 +944,18 @@ class InProgressDeploy(BaseModel):
         description="Its value, when allow_reads_prior_present is True (meaningless/absent otherwise). Any, "
         "not bool: an operator may have set it to something other than True/False.",
     )
+
+    @property
+    def pinned_image(self) -> str | None:
+        """The image the workers compose should be pinned to right now -- `worker_image` (which
+        may itself be None: no prior deployment to revert to) once `worker_pin_set` records an
+        explicit divergence, else `app_image`."""
+        return self.worker_image if self.worker_pin_set else self.app_image
+
+    @property
+    def pinned_nginx_image(self) -> str | None:
+        """`nginx_image` companion of `pinned_image`, same fallback rule."""
+        return self.worker_nginx_image if self.worker_pin_set else self.nginx_image
 
     @property
     def schema_moved(self) -> bool:
@@ -1195,10 +1219,14 @@ class SwitchConfig(BaseModel):
         description="Seconds a newly started frappe container may take to answer before the deploy is "
         "considered failed. This is a startup budget, not a per-request timeout: it covers the whole boot.",
     )
-    maintenance_mode: bool = Field(True, description="Show maintenance page during schema-changing steps.")
-    maintenance_mode_phases: list[str] = Field(
-        default_factory=lambda: ["migrate"],
-        description="Phases with maintenance page: 'migrate'. [] asserts a backward-compatible migration (no page).",
+    maintenance: Literal["drain", "migrate", "never"] = Field(
+        "drain",
+        description="Maintenance window for schema-changing steps (migrate or --restore-db). "
+        "'drain': today's order -- page UP, drain, backup, migrate, swap, page DOWN. 'migrate': "
+        "drain while the site still serves, then page UP before backup, migrate, swap, page DOWN -- "
+        "for a bench where the drain is the long part. 'never': no page at any point, which is also "
+        "what makes the deploy eligible for a rolling swap; fmx cannot check the migration is "
+        "additive and says so.",
     )
     backup_db: bool | Literal["auto"] = Field(
         True,
@@ -1237,6 +1265,10 @@ class SwitchConfig(BaseModel):
 # Keys removed from a model: add one line here so `_drop_removed_config_keys` (migrate_1_0_0.py)
 # strips it off disk during the 1.0.0 migration, freeing the name for reuse.
 #
+# `[switch].maintenance_mode`/`maintenance_mode_phases` are NOT listed here even though they are
+# gone from the model: a blind strip would run with no memory of what the keys SAID, and
+# `_rewrite_switch_maintenance` (migrate_1_0_0.py) needs their values to translate them into
+# `maintenance` first. That rewrite does its own stripping and runs before this blind one.
 # Not a read-path filter: these models are `extra="allow"`, so a leftover key is retained as an
 # unknown extra and warned about by `import_from_toml` once the bench is current (not while it is
 # still behind `version`, since the migration has not gotten to it yet).

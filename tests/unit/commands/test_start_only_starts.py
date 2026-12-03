@@ -75,17 +75,27 @@ def test_no_mismatch_means_no_warning_and_nothing_recreated(cli, monkeypatch):
 
 def test_a_missing_web_container_is_reported_and_exits_1(cli, monkeypatch):
     """B8: a container count that silently omits frappe/nginx/socketio must not be reported as
-    success -- the site cannot be served without one of them."""
+    success -- the site cannot be served without one of them.
+
+    The suggested command must actually work in this exact state: `fmx restart --recreate`
+    refuses outright on a bench that is not fully running (the same `bench.running` gate
+    `fmx restart --service nginx` hits), which this state always is. `fmx start` run again is
+    what clears it (see migrate_0_20_0.py's nginx/frappe startup race, which names "the next
+    `fm start`" as its own fix) -- and when a foreign container squats on the canonical nginx
+    name, the recovery needs `docker rm -f` named explicitly first."""
     bench = _bench()
     monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
     monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
     monkeypatch.setattr(start_mod, "missing_web_containers", lambda b: ["frappe"])
 
     result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
+    flat = " ".join(result.output.split())
 
     assert result.exit_code == 1
-    assert "No web container under fmx's name for x.localhost; the site cannot be served." in result.output
-    assert "Run fmx restart x.localhost --recreate." in result.output
+    assert "No web container under fmx's name for x.localhost; the site cannot be served." in flat
+    assert "Run fmx start x.localhost again" in flat
+    assert "fmx restart" not in flat
+    assert "docker rm -f fm__x.localhost__nginx" in flat
     bench.orchestrator.verify_site_serving.assert_not_called()
 
 

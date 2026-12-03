@@ -86,6 +86,7 @@ SPIED = (
     "_up_workers",
     "_health_check",
     "_ensure_nginx",
+    "_refresh_apps_txt",
     "_install_new_apps",
     "_apply_config_merges",
     "_exec_frappe",
@@ -159,6 +160,7 @@ def _rig(tmp_path, switch=None, running=True, backups=None, external=False, site
     orch._snapshot_compose.return_value = {"snap": b"x"}
     orch.drain_workers.return_value = True
     orch._health_check.return_value = True
+    orch._ensure_nginx.return_value = (True, None)
     orch._frappe_running = MagicMock(return_value=running)
     # Real `_resolve_nginx_image` would read a docker label off `orch.docker` (a MagicMock),
     # handing `InProgressDeploy`/`Deployment` a MagicMock instead of a string -- this file is

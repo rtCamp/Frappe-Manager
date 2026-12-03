@@ -267,8 +267,10 @@ def _add_bench_certificate(
             else:
                 output.debug(f"No site maps {domain}; leaving host_name alone")
         except Exception as e:
-            # Non-fatal -- site config may not exist yet if site isn't created
-            output.debug(f"Could not update host_name to {host_name}: {e}")
+            output.warning(
+                f"Could not set {served}'s own address to {host_name} ({e}); links in its emails keep the old one\n"
+                f"  Set it: fmx shell {bench.name} -c 'bench --site {served} set-config host_name {host_name}'"
+            )
         output.effect(f"SSL certificate added for {domain}", emoji_code=":white_check_mark:")
 
         if _regenerate_bench_compose(bench, output):
@@ -338,7 +340,10 @@ def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, y
             else:
                 output.debug(f"No site maps {domain}; leaving host_name alone")
         except Exception as e:
-            output.debug(f"Could not update host_name to {host_name}: {e}")
+            output.warning(
+                f"Could not set {served}'s own address to {host_name} ({e}); links in its emails keep the old one\n"
+                f"  Set it: fmx shell {bench.name} -c 'bench --site {served} set-config host_name {host_name}'"
+            )
 
         output.effect(f"SSL certificate removed for {domain}", emoji_code=":white_check_mark:")
 

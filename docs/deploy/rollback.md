@@ -22,7 +22,7 @@ If that migrate would run this image's OLDER code against a schema a NEWER image
 ## What the flags do
 
 - **`--previous`** disables migrate for the run: old code must never migrate a newer schema. Override with an explicit `--migrate`. It's exclusive with an explicit IMAGE: pass one or the other. On a parked bench it targets the image the switch started from, not the last completed deploy, and is refused unless combined with `--restore-db`; see [If a switch is parked](#if-a-switch-is-parked).
-- **`--restore-db`** restores the DB dump recorded on the **current** (bad) deploy's own record, and imports it before the swap. A restore is schema-grade, so it runs under the maintenance window like a migrate does. Rows written after the bad deploy went live are discarded, which is why it's never implicit. It fails up front, before anything is touched, when the current deploy has no recorded dump. Dumps live under `<bench>/backups/deploy-*/`. On a parked bench the dump instead comes from the stuck switch's own record (`[deployments.in_progress].backup_dir`), not a completed deploy's; it fails up front the same way when none was recorded.
+- **`--restore-db`** restores the DB dump recorded on the **current** (bad) deploy's own record, and imports it before the swap. A restore is schema-grade, so it runs under the maintenance window like a migrate does. Rows written after the bad deploy went live are discarded, which is why it's never implicit. It fails up front, before anything is touched, when the current deploy has no recorded dump. Dumps live under `<bench>/backups/deploy-*/`. On a parked bench the dump instead comes from the stuck switch's own record (`[deployments.in_progress].backup_dir`), not a completed deploy's (true whether this run finishes the park with the same image or goes back with `--previous`); it fails up front the same way when none was recorded.
 - After a rollback, `[deployments].previous.app_image` points at the image you just left. Running `fmx switch --previous` again re-deploys it: rollback of a rollback is a redo, deliberately. On a parked bench nothing has completed yet, so this doesn't apply; `--previous` there goes back to the image the switch started from and clears the park instead.
 
 ## If a switch is parked
@@ -31,9 +31,9 @@ A failure or a Ctrl-C after any site's migrate has started leaves the bench **pa
 
 Three ways out:
 
-- **Finish it.** `fmx switch mybench <image>` with the same image continues the stuck switch.
+- **Finish it.** `fmx switch mybench <image>` with the same image continues the stuck switch; add `--restore-db` to import the park's own pre-migrate dumps before re-running. Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever `[deployments.in_progress]` recorded was there before the original switch: a `maintenance_mode`/`pause_scheduler` you had set yourself before switching is left as you set it.
 - **Go back.** `fmx switch mybench --previous --restore-db` returns to the image the switch started from and restores that switch's own dumps.
-- **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page and resumes jobs, leaving the new image live as is.
+- **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page it raised and resumes the jobs it suspended, leaving the new image live as is; an `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start mybench` first.
 
 While parked, a switch to a different image refuses, and `--previous` without `--restore-db` refuses too (old code must not run against a schema it may not match). `fmx info mybench` shows `parked` on the headline plus an **unfinished switch** section with the target image, phase and backup location.
 
