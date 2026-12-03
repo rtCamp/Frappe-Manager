@@ -73,6 +73,9 @@ STATS = {
     "card_grids": 0,
     "cards": 0,
     "steps_groups": 0,
+    "heading_steps": 0,
+    "components": 0,
+    "property_meta": 0,
     "anchors": 0,
     "icons_dropped": 0,
     "plain_grid_divs_dropped": 0,
@@ -81,10 +84,10 @@ STATS = {
     "angle_escapes": 0,
 }
 STEPS_PAGES: list[str] = []
+PROPERTY_META_PAGES: dict[str, int] = {}
 NON_MD_LINKS: list[str] = []
 ASSET_PATHS: set[str] = set()
 HEADING_IDS: set[str] = set()  # reset per page in convert_page()
-
 
 # --------------------------------------------------------------------------
 # nav
@@ -101,7 +104,40 @@ class NavSection:
     title: str
     folder: str
     index_path: str
+    # A section holds pages and, one level deep, sub-sections: Fumadocs reads a
+    # nested folder's own meta.json, so the nesting the sidebar shows is the
+    # nesting on disk. Deeper than one level is refused, not because Fumadocs
+    # cannot do it, but because a docs sidebar three levels deep stops being
+    # navigable.
     pages: list[NavPage] = field(default_factory=list)
+    sections: list["NavSection"] = field(default_factory=list)
+
+
+def load_section(title: str, value: list, parent_folder: str | None = None, depth: int = 1) -> NavSection:
+    if depth > 2:
+        fail(TOML_PATH, f"nav section {title!r} nests more than one level deep")
+    if not value or not isinstance(value[0], str):
+        fail(TOML_PATH, f"nav section {title!r} must start with its own index.md path")
+    index_path = value[0]
+    if not index_path.endswith("/index.md"):
+        fail(TOML_PATH, f"nav section {title!r} first entry {index_path!r} is not an index.md")
+    folder = index_path.rsplit("/", 1)[0]
+    if parent_folder and not folder.startswith(parent_folder + "/"):
+        fail(TOML_PATH, f"nav sub-section {title!r} folder {folder!r} is outside {parent_folder!r}")
+    section = NavSection(title=title, folder=folder, index_path=index_path)
+    for sub in value[1:]:
+        if not isinstance(sub, dict) or len(sub) != 1:
+            fail(TOML_PATH, f"nav section {title!r} has a malformed page entry: {sub!r}")
+        (sub_title, sub_value), = sub.items()
+        if isinstance(sub_value, list):
+            section.sections.append(load_section(sub_title, sub_value, parent_folder=folder, depth=depth + 1))
+            continue
+        if not isinstance(sub_value, str):
+            fail(TOML_PATH, f"nav section {title!r} has a malformed page entry: {sub!r}")
+        if not sub_value.startswith(folder + "/"):
+            fail(TOML_PATH, f"nav page {sub_value!r} is outside its section folder {folder!r}")
+        section.pages.append(NavPage(title=sub_title, path=sub_value))
+    return section
 
 
 def load_nav() -> list[NavPage | NavSection]:
@@ -118,23 +154,7 @@ def load_nav() -> list[NavPage | NavSection]:
             continue
         if not isinstance(value, list):
             fail(TOML_PATH, f"nav section {title!r} value is neither a path nor a list")
-        if not value or not isinstance(value[0], str):
-            fail(TOML_PATH, f"nav section {title!r} must start with its own index.md path")
-        index_path = value[0]
-        if not index_path.endswith("/index.md"):
-            fail(TOML_PATH, f"nav section {title!r} first entry {index_path!r} is not an index.md")
-        folder = index_path.rsplit("/", 1)[0]
-        section = NavSection(title=title, folder=folder, index_path=index_path)
-        for sub in value[1:]:
-            if not isinstance(sub, dict) or len(sub) != 1:
-                fail(TOML_PATH, f"nav section {title!r} has a malformed page entry: {sub!r}")
-            (sub_title, sub_path), = sub.items()
-            if not isinstance(sub_path, str):
-                fail(TOML_PATH, f"nav section {title!r} nests a sub-section, which is unsupported: {sub_title!r}")
-            if not sub_path.startswith(folder + "/"):
-                fail(TOML_PATH, f"nav page {sub_path!r} is outside its section folder {folder!r}")
-            section.pages.append(NavPage(title=sub_title, path=sub_path))
-        entries.append(section)
+        entries.append(load_section(title, value))
     return entries
 
 
@@ -144,8 +164,9 @@ def validate_nav_covers_docs(entries: list[NavPage | NavSection]) -> None:
         if isinstance(e, NavPage):
             referenced.add(e.path)
         else:
-            referenced.add(e.index_path)
-            referenced.update(p.path for p in e.pages)
+            for section in walk_sections(e):
+                referenced.add(section.index_path)
+                referenced.update(p.path for p in section.pages)
 
     on_disk = {
         str(p.relative_to(DOCS_DIR)).replace("\\", "/") for p in DOCS_DIR.rglob("*.md")
@@ -358,6 +379,21 @@ TAB_RE = re.compile(r'^=== "(.+)"\s*$')
 ORDERED_RE = re.compile(r"^(\d+)\.\s+(.*)$")
 LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
 
+# The repeated "config-key entry" shape on reference pages (heading, then a
+# contiguous run of **Label:** value lines, then prose): collapsed into one
+# <PropertyMeta> component instead of stacked bold lines. Only labels this
+# corpus is actually known to use are mapped; anything else immediately
+# after a heading in that position is a label this script was never taught,
+# and fails loudly naming the file rather than silently leaving stray bold
+# text or guessing a prop.
+PROPERTY_LABEL_RE = re.compile(r"^\*\*([A-Za-z][A-Za-z ]*):\*\*\s*(.*)$")
+PROPERTY_LABEL_MAP = {
+    "Default": "defaultValue",
+    "Defaults": "defaultValue",
+    "Type": "type",
+    "File key": "fileKey",
+}
+
 
 def is_block_start(line: str) -> bool:
     s = line.strip()
@@ -478,6 +514,14 @@ def parse_blocks(lines: list[str], path: Path, allow_steps: bool = True) -> list
                 i += 1
             if not closed:
                 fail(path, f"unterminated code fence starting {line!r}")
+            # A ```component fence carries JSX for a React component registered in
+            # components/mdx.tsx. It is the only passthrough: markdown has no
+            # syntax for an interactive element, and the old site renders the
+            # fence as a plain code block rather than silently dropping it.
+            if stripped[3:].strip() == "component":
+                STATS["components"] += 1
+                blocks.append({"type": "component", "lines": fence_lines[1:-1]})
+                continue
             fence_lines[0] = remap_fence_lang(fence_lines[0])
             blocks.append({"type": "fence", "lines": fence_lines})
             continue
@@ -564,6 +608,36 @@ def parse_blocks(lines: list[str], path: Path, allow_steps: bool = True) -> list
                 tbl.append(lines[i])
                 i += 1
             blocks.append({"type": "table", "lines": tbl})
+            continue
+
+        if (
+            blocks
+            and blocks[-1]["type"] == "heading"
+            and (m := PROPERTY_LABEL_RE.match(stripped))
+            and m.group(1) in PROPERTY_LABEL_MAP
+        ):
+            props: dict[str, str] = {}
+            while i < n:
+                m2 = PROPERTY_LABEL_RE.match(lines[i].rstrip())
+                if not m2:
+                    break
+                label, value = m2.group(1), m2.group(2).strip()
+                if label not in PROPERTY_LABEL_MAP:
+                    fail(
+                        path,
+                        f"unrecognized property-meta label {label!r} right after heading "
+                        f"{blocks[-1]['raw']!r} -- teach docs_to_mdx.py PROPERTY_LABEL_MAP "
+                        "or confirm it belongs in prose instead",
+                    )
+                prop = PROPERTY_LABEL_MAP[label]
+                if prop in props:
+                    fail(path, f"duplicate {label!r} label in one property-meta block (heading: {blocks[-1]['raw']!r})")
+                props[prop] = value
+                i += 1
+            STATS["property_meta"] += 1
+            rel = str(path.relative_to(DOCS_DIR))
+            PROPERTY_META_PAGES[rel] = PROPERTY_META_PAGES.get(rel, 0) + 1
+            blocks.append({"type": "property_meta", "props": props})
             continue
 
         para = [line]
@@ -731,6 +805,8 @@ def render_blocks(blocks: list[dict], path: Path) -> list[str]:
                 out.append("</Card>")
             out.append("")
             out.append("</Cards>")
+        elif t == "component":
+            out.extend(b["lines"])
         elif t == "steps":
             out.append("<Steps>")
             for item in b["items"]:
@@ -742,11 +818,28 @@ def render_blocks(blocks: list[dict], path: Path) -> list[str]:
                 out.append("</Step>")
             out.append("")
             out.append("</Steps>")
+        elif t == "heading_steps":
+            out.append("<Steps>")
+            for step_blocks in b["steps"]:
+                out.append("")
+                out.append("<Step>")
+                out.append("")
+                out.extend(render_blocks(step_blocks, path))
+                out.append("")
+                out.append("</Step>")
+            out.append("")
+            out.append("</Steps>")
         elif t == "ordered_list":
             for idx, item in enumerate(b["items"], start=1):
                 if idx > 1:
                     out.append("")
                 out.extend(render_ordered_item(idx, item, path))
+        elif t == "property_meta":
+            prop_order = ("defaultValue", "type", "fileKey", "env")
+            attrs = " ".join(
+                f"{prop}={jsx_attr(b['props'][prop])}" for prop in prop_order if prop in b["props"]
+            )
+            out.append(f"<PropertyMeta {attrs} />")
         else:
             fail(path, f"unhandled block type {t!r}")
     return out
@@ -765,14 +858,60 @@ def render_ordered_item(number: int, item_lines: list[str], path: Path) -> list[
     return out
 
 
+DESCRIPTION_EMOJI_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
+
+
+def _description_candidates(raw_text: str) -> list[str]:
+    """Every `.`/`!`/`?`-terminated sentence in the paragraph, in order; if
+    none exists (a line that only ends in ':', introducing a table or list)
+    the whole text is still offered as one candidate so it can be rejected
+    by `_is_good_description` instead of being returned unfiltered."""
+    sentences = [m.group(1) for m in re.finditer(r"(.{1,400}?[.!?])(?:\s|$)", raw_text)]
+    return sentences or [raw_text]
+
+
+def _is_good_description(raw_candidate: str) -> bool:
+    """A description surfaces in prev/next cards, OG tags, search results and
+    llms.txt, so a bad pick travels everywhere.
+
+    Rejected: an icon-led line (a callout fragment, not a summary) and anything
+    under three words. Bold at the start is NOT rejected: our pages open with
+    `**fmx bake** builds an image pair...`, which is the ideal description,
+    while a real bold LABEL ends in a colon and is caught by the trim below.
+    """
+    s = plaintext(_trim_at_colon(raw_candidate)).strip()
+    if not s or DESCRIPTION_EMOJI_RE.match(s):
+        return False
+    return len(s.split()) >= 3
+
+
+def _trim_at_colon(raw_candidate: str) -> str:
+    """A sentence introducing a list ends in a colon, and the clause before it
+    is usually the summary we want: "stores settings in TOML files at two
+    scopes:" describes the page, where the next sentence down the page does not.
+    Trim it when what remains still says something; otherwise leave it to fail.
+    """
+    s = raw_candidate.strip()
+    if not s.endswith(":"):
+        return s
+    trimmed = s[:-1].strip()
+    return trimmed if len(plaintext(trimmed).split()) >= 5 else s
+
+
 def extract_description(blocks: list[dict], path: Path) -> str:
     for b in blocks:
-        if b["type"] == "paragraph":
-            text = " ".join(ln.strip() for ln in b["lines"])
-            text = plaintext(text)
-            m = re.search(r"^(.{1,400}?[.!?])(\s|$)", text)
-            return (m.group(1) if m else text).strip()
-    fail(path, "no plain paragraph found to use as the frontmatter description")
+        if b["type"] != "paragraph":
+            continue
+        raw_text = " ".join(ln.strip() for ln in b["lines"])
+        for candidate in _description_candidates(raw_text):
+            if _is_good_description(candidate):
+                return plaintext(_trim_at_colon(candidate)).strip()
+    fail(
+        path,
+        "no paragraph produced a usable frontmatter description -- every "
+        "candidate sentence was colon-terminated, led with an emoji/bold "
+        "label, or too short",
+    )
 
 
 def page_slug(path: Path) -> str:
@@ -805,10 +944,73 @@ def extract_title_and_body(path: Path) -> tuple[str, list[str]]:
     return plaintext(m.group(2)), lines[1:]
 
 
+NUMBERED_HEADING_RE = re.compile(r"^(\d+)\.\s+(.*)$")
+
+# An enumeration of differences, not a procedure: its numbered headings describe
+# dev versus prod side by side, so step chrome would promise an order it has none of.
+NOT_A_WALKTHROUGH = {"concepts/environments.md"}
+
+
+def group_heading_steps(blocks: list[dict], path: Path) -> list[dict]:
+    """A run of sibling headings numbered from 1 is a procedure written the only
+    way mkdocs allowed; Fumadocs has Steps. Three is the floor: two numbered
+    headings are as often a pair of alternatives as a sequence."""
+    if str(path.relative_to(DOCS_DIR)) in NOT_A_WALKTHROUGH:
+        return blocks
+
+    out: list[dict] = []
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
+        m = NUMBERED_HEADING_RE.match(b["raw"]) if b["type"] == "heading" else None
+        if not m or m.group(1) != "1":
+            out.append(b)
+            i += 1
+            continue
+
+        level = b["level"]
+        steps: list[list[dict]] = []
+        expected = 1
+        j = i
+        while j < len(blocks):
+            hb = blocks[j]
+            hm = NUMBERED_HEADING_RE.match(hb["raw"]) if hb["type"] == "heading" else None
+            if not hm or hb["level"] != level or int(hm.group(1)) != expected:
+                break
+            # The step title drops the "1." mkdocs needed, but its id must not: the
+            # live site serves `#1-prepare-the-server`, and once this output becomes
+            # the source there is no converter left to repair a dead deep link.
+            if re.search(r"\{#[a-zA-Z0-9_-]+\}\s*$", hb["raw"]):
+                step_heading = dict(hb, raw=NUMBERED_HEADING_RE.sub(r"\2", hb["raw"], count=1))
+            else:
+                kept = mkdocs_slugify(plaintext(hb["raw"]))
+                step_heading = dict(hb, raw=f"{hm.group(2)} {{#{kept}}}")
+            body = [step_heading]
+            j += 1
+            while j < len(blocks):
+                nxt = blocks[j]
+                if nxt["type"] == "heading" and nxt["level"] <= level:
+                    break
+                body.append(nxt)
+                j += 1
+            steps.append(body)
+            expected += 1
+
+        if len(steps) >= 3:
+            STATS["heading_steps"] += 1
+            STEPS_PAGES.append(f"{path.relative_to(DOCS_DIR)} ({len(steps)} numbered headings)")
+            out.append({"type": "heading_steps", "steps": steps})
+            i = j
+        else:
+            out.append(b)
+            i += 1
+    return out
+
+
 def convert_page(path: Path, title: str, lines: list[str]) -> str:
     HEADING_IDS.clear()
     lines = strip_passthrough_divs(lines)
-    blocks = parse_blocks(lines, path)
+    blocks = group_heading_steps(parse_blocks(lines, path), path)
     description = extract_description(blocks, path)
     body = render_blocks(blocks, path)
 
@@ -820,11 +1022,43 @@ def convert_page(path: Path, title: str, lines: list[str]) -> str:
 # meta.json / page tree
 
 
-def nav_entry_pages_item(entry: NavPage, real_title: str) -> str:
-    slug = Path(entry.path).stem
-    if plaintext(entry.title) == real_title:
-        return slug
-    return f"[{entry.title}](./{slug})"
+def nav_entry_pages_item(entry: NavPage) -> str:
+    """Fumadocs' meta.json has no syntax for "same page, different sidebar
+    label": `[Text](url)` is its Link type, a navigation entry that is NOT
+    bound to the target's own page data. Four nav entries used to carry a
+    shorter title than their page's real H1 and got routed through that
+    syntax -- which left their breadcrumb a plain label and broke prev/next
+    for them and their neighbours, because Link nodes don't resolve like a
+    real page in the tree. `page.data.title` (the H1) is read everywhere
+    on the site (sidebar, breadcrumb, OG, prev/next), so the bare slug,
+    deferring to that title, is the only form that stays consistent;
+    `entry.title` is parsed from zensical.toml's own nav labels but has no
+    remaining reader here.
+    """
+    return Path(entry.path).stem
+
+
+def walk_sections(section: NavSection) -> list[NavSection]:
+    out = [section]
+    for sub in section.sections:
+        out.extend(walk_sections(sub))
+    return out
+
+
+def write_section(section: NavSection) -> None:
+    write_mdx(section.index_path)
+    pages = []
+    for p in section.pages:
+        write_mdx(p.path)
+        pages.append(nav_entry_pages_item(p))
+    for sub in section.sections:
+        write_section(sub)
+        # A nested folder is listed by its folder NAME in the parent's meta, the
+        # same way the root lists a section: Fumadocs then reads that folder's
+        # own meta.json for its title and order.
+        pages.append(sub.folder.rsplit("/", 1)[-1])
+    (OUT_DIR / section.folder).mkdir(parents=True, exist_ok=True)
+    write_json(OUT_DIR / section.folder / "meta.json", {"title": section.title, "pages": pages})
 
 
 def write_output(entries: list[NavPage | NavSection]) -> None:
@@ -835,16 +1069,13 @@ def write_output(entries: list[NavPage | NavSection]) -> None:
     root_pages: list[str] = []
     for e in entries:
         if isinstance(e, NavPage):
-            real_title = write_mdx(e.path)
-            root_pages.append(nav_entry_pages_item(e, real_title))
+            write_mdx(e.path)
+            root_pages.append(nav_entry_pages_item(e))
         else:
-            write_mdx(e.index_path)
-            section_pages = []
-            for p in e.pages:
-                real_title = write_mdx(p.path)
-                section_pages.append(nav_entry_pages_item(p, real_title))
-            (OUT_DIR / e.folder).mkdir(parents=True, exist_ok=True)
-            write_json(OUT_DIR / e.folder / "meta.json", {"title": e.title, "pages": section_pages})
+            write_section(e)
+            # The folder must also be listed in the ROOT meta, or Fumadocs renders a sidebar
+            # of loose root pages with every section missing, and prev/next empties out for
+            # every page inside one.
             root_pages.append(e.folder)
 
     write_json(OUT_DIR / "meta.json", {"pages": root_pages})
@@ -921,7 +1152,7 @@ def main() -> int:
     print(
         f"callouts={STATS['callouts']} tab_groups={STATS['tab_groups']} "
         f"card_grids={STATS['card_grids']} cards={STATS['cards']} "
-        f"steps_groups={STATS['steps_groups']} anchors={STATS['anchors']}"
+        f"steps_groups={STATS['steps_groups']} property_meta={STATS['property_meta']} anchors={STATS['anchors']}"
     )
     print(
         f"dropped: icons={STATS['icons_dropped']} plain-grid-divs={STATS['plain_grid_divs_dropped']} "
@@ -932,6 +1163,10 @@ def main() -> int:
         print("Steps emitted on:")
         for s in STEPS_PAGES:
             print(f"  {s}")
+    if PROPERTY_META_PAGES:
+        print("PropertyMeta entries converted:")
+        for rel, count in sorted(PROPERTY_META_PAGES.items()):
+            print(f"  {rel}: {count}")
     if NON_MD_LINKS:
         print(f"non-.md links (asset copied to {PUBLIC_DIR}, href resolved):")
         for s in NON_MD_LINKS:

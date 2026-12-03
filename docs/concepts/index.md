@@ -53,7 +53,7 @@ One machine runs many benches. They share:
 
 `fmx services` manages all three. Everything else belongs to a single bench.
 
-Two Docker networks underlie all of this, shared across every bench rather than private to one: `fm-frontend-network`, the only route into any bench's nginx, and `fm-backend-network`, which reaches the database servers. See [Architecture: Docker networks](../reference/architecture.md#networks).
+Two Docker networks underlie all of this, shared across every bench rather than private to one: `fm-frontend-network`, the only route into any bench's nginx, and `fm-backend-network`, which reaches the database servers. See [Architecture: Docker networks](../reference/architecture/docker.md).
 
 A bench can skip the shared database at create time by pointing at an external server; after that, only the CA is editable, with `fmx update --db-ca`.
 
@@ -81,7 +81,7 @@ Redis is more flexible: either side, cache or queue, can move to an external ser
 
     How fmx stops job processing without losing a job: the drain budget, what aborts, and `fmx jobs pause`.
 
--   :lucide-network:{ .lg .middle } &nbsp; **[Architecture](../reference/architecture.md)**
+-   :lucide-network:{ .lg .middle } &nbsp; **[Architecture](../reference/architecture/index.md)**
 
     ---
 

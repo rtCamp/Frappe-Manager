@@ -66,6 +66,100 @@ class TestDashStyle:
         assert dl.check_dashes(_doc(tmp_path, "Pass --no-drain to interrupt the job.\n")) == []
 
 
+class TestMdxHazards:
+    """Four prose shapes that mkdocs/zensical ignore today and MDX will not compile: a raw
+    `<` or `{`, a CommonMark autolink, and an unrecognised fence language.
+    """
+
+    def test_a_placeholder_like_bench_is_caught(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "Set it to <bench> and restart.\n"))
+
+    def test_a_paired_placeholder_pattern_is_caught(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "The container is named fm__<bench>__nginx.\n"))
+
+    def test_a_two_placeholder_tag_is_caught(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "The image is built as <repo>-nginx:<tag> today.\n"))
+
+    def test_an_unpaired_less_than_is_caught(self, dl, tmp_path):
+        """`<3.14`: no closing `>` at all, still read as the start of JSX."""
+        assert dl.check_mdx_hazards(_doc(tmp_path, "Works on any version <3.14.\n"))
+
+    def test_a_shell_style_brace_expansion_is_caught(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "Set base_image to ${FM_ACTION_BASE_TAG} first.\n"))
+
+    def test_an_attribute_list_brace_is_caught(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "- :material-cog:{ .lg .middle } **Settings**\n"))
+
+    def test_a_heading_anchor_gets_its_own_targeted_message(self, dl, tmp_path):
+        hits = dl.check_mdx_hazards(_doc(tmp_path, "## The scheduler {#the-scheduler}\n"))
+
+        assert hits
+        assert "[#id]" in hits[0]
+
+    def test_a_commonmark_autolink_is_caught(self, dl, tmp_path):
+        hits = dl.check_mdx_hazards(_doc(tmp_path, "Go to <https://example.com/tokens> first.\n"))
+
+        assert hits
+        assert "[text](https://example.com/tokens)" in hits[0]
+
+    def test_an_autolink_is_not_also_reported_as_a_raw_less_than(self, dl, tmp_path):
+        hits = dl.check_mdx_hazards(_doc(tmp_path, "Go to <https://example.com/tokens> first.\n"))
+
+        assert len(hits) == 1
+
+    def test_an_unknown_fence_language_is_caught(self, dl, tmp_path):
+        hits = dl.check_mdx_hazards(_doc(tmp_path, "```tree\nroot/\n  child/\n```\n"))
+
+        assert hits
+        assert "tree" in hits[0]
+
+    def test_a_known_fence_language_is_left_alone(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "```bash\necho <bench>\n```\n")) == []
+
+    def test_a_fence_with_no_language_is_left_alone(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "```\necho hi\n```\n")) == []
+
+    def test_a_backtick_span_protects_every_class(self, dl, tmp_path):
+        body = (
+            "Use `<bench>`, `${FM_ACTION_BASE_TAG}` and `<https://example.com>` in your "
+            "command, same as `{ .lg .middle }`.\n"
+        )
+
+        assert dl.check_mdx_hazards(_doc(tmp_path, body)) == []
+
+    def test_a_fenced_block_protects_every_class_but_its_own_language(self, dl, tmp_path):
+        body = "```bash\necho <bench> ${FM_ACTION_BASE_TAG} <https://example.com>\n```\n"
+
+        assert dl.check_mdx_hazards(_doc(tmp_path, body)) == []
+
+    def test_a_file_with_every_class_reports_one_hit_per_class_at_least(self, dl, tmp_path):
+        """The fixture the acceptance check runs by hand: one instance of each of the four
+        classes in prose, each also present inside backticks or a fence to prove those are
+        left alone.
+        """
+        body = (
+            "A placeholder like <bench> breaks here, as does fm__<bench>__nginx and a bare "
+            "<3.14.\n\n"
+            "A variable like ${FM_ACTION_BASE_TAG} and an attribute list { .lg .middle } "
+            "both break too.\n\n"
+            "Go to <https://example.com/tokens> for a token.\n\n"
+            "## A heading {#a-heading}\n\n"
+            "```tree\nroot/\n```\n\n"
+            "All fine inside code: `<bench>`, `${FM_ACTION_BASE_TAG}`, `<https://example.com>`, "
+            "`{ .lg .middle }`.\n\n"
+            "```bash\necho <bench> ${FM_ACTION_BASE_TAG} <https://example.com>\n```\n"
+        )
+        hits = dl.check_mdx_hazards(_doc(tmp_path, body))
+
+        assert any("raw '<'" in h for h in hits)
+        assert any("raw '{'" in h for h in hits)
+        assert any("CommonMark autolink" in h for h in hits)
+        assert any("heading id" in h for h in hits)
+        assert any("fence language" in h for h in hits)
+        # Nothing from the all-backticked line or the fenced bash example leaked through.
+        assert not any(":11:" in h or ":13:" in h for h in hits)
+
+
 class TestFlagsExist:
     def test_a_flag_the_cli_does_not_have_is_reported(self, dl, tmp_path):
         unknown = dl.check_flags(_doc(tmp_path, "Run `fm restart --no-such-flag` now.\n"), {"--drain"})

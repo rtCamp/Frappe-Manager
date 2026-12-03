@@ -9,7 +9,7 @@ An image-runtime bench refuses to be baked from at all, since it has no editable
 See [How a switch works](pipeline.md) for what deploys this image, [Switch hooks](hooks.md), [Rollback](rollback.md) and [Transports and platforms](transports.md) for getting the pair to where it runs, and [every `[build]` key](../reference/configuration.md#deploy-tables) and [`commands/bake`](../commands/bake.md) for the full flag reference.
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}}}%%
 flowchart TB
     START(["fmx bake"]) --> MODE{apps from?}
     MODE -->|bench named| APPS["its cloned repos<br/>or --source workspace"]

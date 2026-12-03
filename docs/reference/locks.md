@@ -52,4 +52,4 @@ The observation commands (`list`, `info`, `logs`, `services info`, `ssl list`, `
 - The name written into a lock file is diagnostic; with several *shared* holders it carries the most recent one. The lock itself is always exact.
 - `fmx shell` and `fmx compose` release their hold when they hand off to docker (the fmx process is replaced), so an idle shell left open overnight never blocks a migration; the flip side is that the interactive session itself is not protected from one.
 
-**See also:** [Migrations reference](migrations.md), [Architecture reference](architecture.md)
+**See also:** [Migrations reference](migrations.md), [Architecture reference](architecture/index.md)

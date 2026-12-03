@@ -90,12 +90,6 @@ version = "1.0.0"
 
 Settings in `~/frappe/fm_config.toml` apply to all benches and fmx operations.
 
-### `version` (retired) {#version}
-
-Older releases kept a top-level `version` key recording the fmx version that last wrote the file. It carried no meaning of its own and is retired: fmx removes it on the next write, and the migration state below is the only version key. A leftover `version` line in an old file is harmless.
-
----
-
 ### `ngrok_auth_token` {#ngrok-auth-token}
 
 **Default:** `null`  
@@ -307,6 +301,8 @@ rotate_logs_over     = "10M"  # only log files larger than this get rotated
 **File key:** `[schema]` → `version`
 
 fmx version the global services & configuration were last migrated to, stamped by `fmx services migrate` (the same key name the per-bench ledger uses in `bench_config.toml`). Do not edit. fmx reads `[schema].version`; it still accepts the older `[migration_state]` table and the `migrated_to` / `system_migrated_to` key spellings on read, rewriting them to the new names on the next migration.
+
+This is the only version key. Older releases also wrote a top-level `version` recording the fmx that last touched the file; it carried no meaning, fmx deletes it on the next write, and a leftover `version` line in an old file is harmless.
 
 ```toml
 [schema]
@@ -597,7 +593,7 @@ could act on. `fmx info` lists those entries under `missing`.
 **Type:** `string`  
 **File key:** `db_name`
 
-Schema this bench's site uses on the fmx-managed `mariadb` container. Generated at creation as `fm_<name>_<16 hex chars>`, where `<name>` is the bench name with every `.` and `-` replaced by `_`.
+Schema this site uses on the fmx-managed `mariadb` container. Generated at creation as `fm_<site>_<16 hex chars>`, where `<site>` is the site name with every `.` and `-` replaced by `_`. Off the site, not the bench, so a bench serving several sites holds one schema per site.
 
 ```toml
 db_name = "fm_mybench_localhost_9f4c1a77d0e35b62"
@@ -679,7 +675,7 @@ This table is what every site of the bench follows. A single site can override t
 
 | Key | Default | Meaning |
 |---|---|---|
-| `user` | `admin` | basic auth username for the web surface, and the tools surface's fallback |
+| `user` | generated | basic auth username for the web surface, and the tools surface's fallback; a first `fmx auth enable` with no `--user` mints a random 12-character name |
 | `password` | generated | basic auth password for the web surface, and the tools surface's fallback; minted on first enable |
 | `web` | `false` | prompt on the frappe and socketio surface |
 | `tools` | `false` | prompt on the admin tools paths |
@@ -919,11 +915,11 @@ Bench runtime model:
 **Default:** `null`  
 **Type:** `string | null`
 
-| Key | Applies to | Meaning |
+| Key | Applies to | Meaning |
 |---|---|---|
-| `image` | image runtime | App image repository, the pre-built app image the bench runs. Set by `fmx create --runtime image --app-image <repo:tag>`, which persists the repo half here, and by `fmx bake --app-image`, which bakes into it. fmx manages the `:tag` separately through [`[deployments].current.app_image`](#deployments), rewritten by `fmx switch` on every deploy, so this key is the repo and never the running image |
-| `base_image` | mount runtime | The base frappe image (`repo:tag`) the frappe/socketio/schedule/workers containers **run from**, under your editable workspace. Set by `fmx create --app-image`, and static once set: nothing rewrites it. Not the same key as [`[build].base_image`](#deploy-tables), which is what a bake builds from |
-| `apps_from` | mount runtime | Provenance record: the baked image the workspace was seeded from at create (`fmx create --apps-from`). Read once at create and never again, unlike `base_image`, which the containers run from at every start |
+| `image` | image runtime | App image repository, the pre-built app image the bench runs. Set by `fmx create --runtime image --app-image <repo:tag>`, which persists the repo half here, and by `fmx bake --app-image`, which bakes into it. fmx manages the `:tag` separately through [`[deployments].current.app_image`](#deployments), rewritten by `fmx switch` on every deploy, so this key is the repo and never the running image |
+| `base_image` | mount runtime | The base frappe image (`repo:tag`) the frappe/socketio/schedule/workers containers **run from**, under your editable workspace. Set by `fmx create --app-image`, and static once set: nothing rewrites it. Not the same key as [`[build].base_image`](#deploy-tables), which is what a bake builds from |
+| `apps_from` | mount runtime | Provenance record: the baked image the workspace was seeded from at create (`fmx create --apps-from`). Read once at create and never again, unlike `base_image`, which the containers run from at every start |
 
 ---
 
@@ -1007,11 +1003,7 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 
     This is deliberate, and it is a safety property rather than laxity. Rejecting an unrecognised key would mean a bench fmx refuses to load, and `fmx list`, `fmx bake` and `fmx switch` skip the migration gate: one file carrying a key from a newer fmx, or a table a migration has not reached yet, would take `fmx list` down for every bench on the host.
 
-    `[ssl]` carries one deliberately narrow exception. Keys fmx itself used to write into a `[[ssl.certificates]]` entry (`api_token`, `api_key`, `email`, `preferred_challenge`, `status`, `cert_path`, `key_path`, `issued_date`, `last_renewal_attempt`, `toml_exclude`) are dropped on read instead of rejected, and the 1.0.0 migration removes them from the file.
-
-    They are ignored, never interpreted, so a retired key cannot change what fmx does.
-
-    Rejecting them would mean a bench fmx cannot load until it is migrated, and `fmx list`, `fmx bake` and `fmx switch` skip the migration gate: one un-migrated file would take `fmx list` down for every bench on the host.
+    `[ssl]` carries one deliberately narrow exception. Keys fmx itself used to write into a `[[ssl.certificates]]` entry (`api_token`, `api_key`, `email`, `preferred_challenge`, `status`, `cert_path`, `key_path`, `issued_date`, `last_renewal_attempt`, `toml_exclude`) are dropped on read rather than rejected, and the 1.0.0 migration removes them from the file.
 
 ---
 
@@ -1431,7 +1423,7 @@ Detecting one flips fmx to `--non-interactive` and plain `--progress` automatica
 
 ## Where the files live {#directory-layout}
 
-Only the paths that hold configuration or credentials. The [Architecture reference](architecture.md) has the annotated tree of everything else.
+Only the paths that hold configuration or credentials. The [Architecture reference](architecture/index.md) has the annotated tree of everything else.
 
 ```
 ~/frappe/                                    ← FRAPPE_MANAGER_HOME

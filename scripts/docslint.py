@@ -112,6 +112,57 @@ FOREIGN = {
 
 DASHES = {"\u2014": "em dash", "\u2013": "en dash", "\u2015": "horizontal bar", "\u2012": "figure dash"}
 
+# Every language id (and alias) `@shikijs/langs` ships, plus the ones Shiki special-cases
+# instead of shipping a grammar for: "" is a fence with no language (the common case, left
+# as plain text), "plaintext"/"txt"/"text"/"plain" are the same thing spelled out, and "ansi"
+# is terminal-output colouring, not a grammar. Regenerated with, from `website/`:
+# `bun run -e "import('shiki/langs').then(m=>console.log(JSON.stringify(Object.keys(m.bundledLanguages))))"`
+KNOWN_SHIKI_LANGS = frozenset(
+    {
+        "",
+        "plaintext",
+        "txt",
+        "text",
+        "plain",
+        "ansi",
+        "1c", "1c-query", "abap", "actionscript", "actionscript-3", "ada", "adoc", "ahk", "ahk1",
+        "ahk2", "angular-html", "angular-ts", "apache", "apex", "apl", "applescript", "ara", "as3",
+        "asciidoc", "asm", "astro", "awk", "ballerina", "bash", "bat", "batch", "be", "beancount",
+        "berry", "bibtex", "bicep", "bird", "bird2", "blade", "bsl", "c", "c#", "c++", "c3", "cadence",
+        "cairo", "cdc", "chapel", "chpl", "cjs", "clarity", "clj", "clojure", "closure-templates",
+        "cmake", "cmd", "cobol", "codeowners", "codeql", "coffee", "coffeescript", "common-lisp",
+        "console", "coq", "cpp", "cql", "crystal", "cs", "csharp", "css", "csv", "cts", "cue",
+        "cypher", "d", "dart", "dax", "desktop", "diff", "docker", "dockerfile", "dotenv",
+        "dream-maker", "edge", "elisp", "elixir", "elm", "emacs-lisp", "erb", "erl", "erlang", "f",
+        "f#", "f03", "f08", "f18", "f77", "f90", "f95", "fennel", "fish", "fluent", "for",
+        "fortran-fixed-form", "fortran-free-form", "fs", "fsharp", "fsl", "ftl", "gd", "gdresource",
+        "gdscript", "gdshader", "genie", "gherkin", "git-commit", "git-rebase", "gjs", "gleam",
+        "glimmer-js", "glimmer-ts", "glsl", "gn", "gnuplot", "go", "gql", "graphql", "groovy", "gts",
+        "hack", "haml", "handlebars", "haskell", "haxe", "hbs", "hcl", "hjson", "hlsl", "hs", "html",
+        "html-derivative", "http", "hurl", "hxml", "hy", "imba", "ini", "jade", "java", "javascript",
+        "jinja", "jison", "jl", "js", "json", "json5", "jsonc", "jsonl", "jsonnet", "jssm", "jsx",
+        "julia", "just", "justfile", "kdl", "kotlin", "kql", "kt", "kts", "kusto", "latex", "lean",
+        "lean4", "less", "liquid", "lisp", "lit", "llvm", "log", "logo", "lua", "luau", "make",
+        "makefile", "markdown", "marko", "matlab", "mbt", "mbti", "md", "mdc", "mdx", "mediawiki",
+        "mermaid", "mips", "mipsasm", "mjs", "mmd", "mojo", "moonbit", "move", "mts", "nar", "narrat",
+        "nextflow", "nextflow-groovy", "nf", "nginx", "nim", "nix", "nsis", "nu", "nushell", "objc",
+        "objective-c", "objective-cpp", "ocaml", "odin", "openscad", "org", "pascal", "perl", "perl6",
+        "php", "pkl", "plsql", "po", "polar", "postcss", "pot", "potx", "powerquery", "powershell",
+        "prisma", "prolog", "properties", "proto", "protobuf", "ps", "ps1", "pug", "puppet",
+        "purescript", "pwsh", "py", "python", "ql", "qml", "qmldir", "qss", "r", "racket", "raku",
+        "razor", "rb", "rbs", "reg", "regex", "regexp", "rel", "riscv", "ron", "rosmsg", "rs", "rst",
+        "ruby", "ruby-signature", "rust", "sas", "sass", "scad", "scala", "scheme", "scss", "sdbl",
+        "sh", "shader", "shaderlab", "shell", "shellscript", "shellsession", "smalltalk", "smithy",
+        "solidity", "soy", "sparql", "spl", "splunk", "sql", "ssh-config", "stata", "styl", "stylus",
+        "surql", "surrealql", "svelte", "swift", "system-verilog", "systemd", "talon", "talonscript",
+        "tasl", "tcl", "templ", "terraform", "tex", "tf", "tfvars", "toml", "tres", "ts", "ts-tags",
+        "tscn", "tsp", "tsv", "tsx", "turtle", "twig", "typ", "typescript", "typespec", "typst", "v",
+        "vala", "vb", "verilog", "vhdl", "vim", "viml", "vimscript", "vue", "vue-html", "vue-vine",
+        "vy", "vyper", "wasm", "wenyan", "wgsl", "wiki", "wikitext", "wit", "wl", "wolfram", "xml",
+        "xsl", "yaml", "yml", "zenscript", "zig", "zsh", "\u6587\u8a00",
+    }
+)
+
 
 # Anything under these is somebody else's markdown: a virtualenv, an installed package, a
 # node_modules tree. `just test-fmx` builds Docker/frappe/fmx/.venv, which put a vendored
@@ -269,6 +320,102 @@ def all_docs() -> list[Path]:
     as in a hand-written one, so the command/flag/link checks all read this same set.
     """
     return sorted(p for p in Path("docs").rglob("*.md") if _ours(p))
+
+
+# A CommonMark autolink: a bare scheme URI or email inside `< >`, the only two shapes that
+# make it through a stock markdown parser as a real link today (`<https://x>` renders
+# clickable, unlike `<bench>`, which a markdown parser treats as inert text because `bench`
+# is not a URI scheme or an email). MDX implements neither shape: every `<` opens JSX, full
+# stop, so this needs its own message -- the fix is a markdown link, not a backtick -- and
+# its own regex, scanned first so the generic `<` check below never reports the same character
+# twice.
+_AUTOLINK = re.compile(r"<(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>]+)>")
+
+# `{#id}` at the end of a heading line: python-markdown's explicit-anchor syntax, written
+# constantly in these docs (`anchors_of` above already parses it for the link checker).
+# Fumadocs' equivalent is `[#id]` -- brackets, not braces -- because `{` is never inert text
+# to MDX; this gets a one-line fix instead of the generic brace message below.
+_HEADING_ID = re.compile(r"\{#[\w-]+\}\s*$")
+
+
+def check_mdx_hazards(files: list[Path]) -> list[str]:
+    """Four ways today's prose will not survive becoming MDX, none of them visible to
+    mkdocs/zensical: python-markdown either ignores the character outright or, for a fenced
+    block's language, never asks whether a highlighter recognises it.
+
+    - A bare `<` MDX reads as the start of JSX, paired or not: a placeholder (`<bench>`), a
+      template (`<repo>-nginx:<tag>`), literal HTML kept from the old theme
+      (`<div class="grid cards" markdown>`), and an unpaired one in running prose (`<3.14`)
+      all fail the same way, at the first `<` MDX sees.
+    - A bare `{` MDX reads as the start of a JS expression: a shell/CI variable
+      (`${FM_ACTION_BASE_TAG}`), an attribute list (`{ .lg .middle }`), or a heading's
+      explicit anchor (`{#id}`).
+    - A CommonMark autolink (`<https://example.com>`): valid markdown today, a JSX parse
+      error under MDX, which has no autolink syntax at all.
+    - A fenced block whose language Shiki has no grammar for (`tree`): parses fine, then
+      throws at build time inside Fumadocs' syntax highlighter instead of failing here with
+      a file and a line number.
+
+    All four are fine inside backticks or a fenced block -- the same prose/code distinction
+    `check_dashes` makes, extended here to also read each fence's own language off its
+    opening line.
+    """
+    hits: list[str] = []
+    for f in files:
+        fenced = False
+        for i, line in enumerate(f.read_text().splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("```"):
+                if not fenced:
+                    info = stripped[3:].split()
+                    lang = info[0] if info else ""
+                    if lang.lower() not in KNOWN_SHIKI_LANGS:
+                        hits.append(
+                            f"{f}:{i}: fence language {lang!r} -- Shiki has no grammar for it, "
+                            f"Fumadocs will throw at build time; use a real language id or drop "
+                            f"it for plain text: {line.strip()[:70]}"
+                        )
+                fenced = not fenced
+                continue
+            if fenced:
+                continue  # these hazards are about prose; code bodies are copied verbatim
+            backticked = [m.span() for m in re.finditer(r"`[^`]*`", line)]
+
+            def quoted(pos: int, spans: list = backticked) -> bool:
+                return any(start <= pos < end for start, end in spans)
+
+            autolinks: list[tuple[int, int]] = []
+            for m in _AUTOLINK.finditer(line):
+                if quoted(m.start()):
+                    continue
+                autolinks.append(m.span())
+                hits.append(
+                    f"{f}:{i}: CommonMark autolink -- MDX has no autolink syntax, use a real "
+                    f"link `[text]({m.group(0)[1:-1]})`: {line.strip()[:70]}"
+                )
+
+            for m in re.finditer(r"<", line):
+                if quoted(m.start()) or any(start <= m.start() < end for start, end in autolinks):
+                    continue
+                hits.append(
+                    f"{f}:{i}: raw '<' -- MDX reads it as the start of JSX, wrap it in "
+                    f"backticks or escape it as `&lt;`: {line.strip()[:70]}"
+                )
+
+            for m in re.finditer(r"\{", line):
+                if quoted(m.start()):
+                    continue
+                if _HEADING_ID.match(line, m.start()):
+                    hits.append(
+                        f"{f}:{i}: heading id `{{#...}}` -- Fumadocs spells this `[#id]`, not "
+                        f"`{{#id}}`: {line.strip()[:70]}"
+                    )
+                else:
+                    hits.append(
+                        f"{f}:{i}: raw '{{' -- MDX reads it as the start of a JS expression, "
+                        f"wrap it in backticks or escape it as `&#123;`: {line.strip()[:70]}"
+                    )
+    return hits
 
 
 def check_links() -> tuple[list[str], list[str]]:
@@ -984,6 +1131,7 @@ def main() -> int:
         return 2
 
     dash_hits = check_dashes(files)
+    mdx_hazards = check_mdx_hazards(all_files)
     absolute, broken = check_links()
     unknown = check_flags(files, fm | fmx | FOREIGN)
     unknown_src = check_source_flags(fm | fmx | FOREIGN | SOURCE_FOREIGN)
@@ -1002,6 +1150,16 @@ def main() -> int:
     print(f"flags in fm's own messages that the CLI does not have: {len(unknown_src)}")
     for flag, where in sorted(unknown_src.items()):
         print(f"  {flag:<32} {sorted(where)[:2]}")
+
+    # Counted, not failed, while the published site is still mkdocs: `<bench>` and `{#id}`
+    # are correct markdown today and only become errors once authoring is MDX. The number
+    # is the size of the one-time conversion; the check becomes a gate when `docs/` holds
+    # .mdx files, which is what the `any .mdx` condition below waits for.
+    mdx_is_authoring_format = any((ROOT / "docs").rglob("*.mdx"))
+    gate = "" if mdx_is_authoring_format else " (counted, not failed: authoring is still markdown)"
+    print(f"MDX hazards in docs/{gate}: {len(mdx_hazards)}")
+    for line in mdx_hazards:
+        print(f"  {line}")
 
     spec = fm_command_spec()
     bad_commands = check_message_commands(spec, container_flags=fmx)
@@ -1039,6 +1197,7 @@ def main() -> int:
 
     failed = bool(
         dash_hits
+        or (mdx_hazards and mdx_is_authoring_format)
         or absolute
         or broken
         or unknown

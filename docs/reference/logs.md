@@ -73,7 +73,7 @@ Lines tagged `[component=output] [OUTPUT]` are the mirror of what was printed to
 
 ### Rotation {#fm-log-rotation}
 
-Rotates at 10 MB, keeping three gzipped backups: `fm.log.1.gz`, `fm.log.2.gz`, `fm.log.3.gz`. There is no way to turn this off.
+Rotates at 10 MiB, keeping three gzipped backups: `fm.log.1.gz`, `fm.log.2.gz`, `fm.log.3.gz`. There is no way to turn this off.
 
 ### File log level {#file-level}
 
@@ -243,4 +243,4 @@ Frappe does not rotate its own logs, and FM does not rotate them on a schedule. 
 
 [`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do: the two coexist safely.
 
-**See also:** [Configuration reference](configuration.md), [Architecture reference](architecture.md)
+**See also:** [Configuration reference](configuration.md), [Architecture reference](architecture/index.md)

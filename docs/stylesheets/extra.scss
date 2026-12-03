@@ -115,6 +115,9 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
   --md-accent-fg-color:              #{$purple}         !important;
   --md-accent-fg-color--transparent: #{pt(0.1)}        !important;
   --md-typeset-a-color:              #{$orange}         !important;
+  // The brand cream already carries header, tabs and footer; the body was the
+  // one pure-white surface on the page.
+  --md-default-bg-color:             #{$light-cream}    !important;
 }
 
 // Dark mode MkDocs variable overrides
@@ -134,6 +137,9 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
 // =============================================================================
 
 .md-typeset {
+  // 16.5px on a 1132px column was small for body copy; this lands near 18px.
+  font-size: 0.84rem;
+
   a {
     color: $orange;
     transition: color 0.2s ease;
@@ -182,11 +188,13 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
   h1, h2 { color: $purple-light; }
   h3, h4 { color: $purple-mid; }
 
-  // Inline code - purple tint
+  // Inline code: same weight reduction as light mode, so a paragraph naming
+  // five flags reads as sentences rather than a row of chips.
   :not(pre) > code {
-    background-color: pt(0.15) !important;
-    color: $purple-soft !important;
-    border: 1px solid pt(0.25);
+    background-color: pt(0.10) !important;
+    color: color.mix($purple-soft, #cfc9d6, 45%) !important;
+    border: 1px solid pt(0.16);
+    font-size: 0.86em;
   }
 
   // Pre wrapper gets the bg + shape - code inside inherits, no double bg
@@ -570,4 +578,45 @@ $svg-footer-dark:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/
 .mermaid {
   overflow-x: auto;
   padding-bottom: 0.4rem;
+}
+
+// =============================================================================
+// 18. THE PAGE BLOCK
+// =============================================================================
+
+// The page is cream; the words sit on paper. Without this the whole window is
+// one flat sheet and nothing says where the content starts.
+@media screen and (min-width: 76.25em) {
+  .md-content {
+    background-color: #ffffff;
+    border: 1px solid $light-border;
+    border-radius: 0.6rem;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(0, 0, 0, 0.04);
+    margin: 0.8rem 0 2rem;
+  }
+
+  .md-content__inner {
+    padding: 0.4rem 2rem 1.2rem;
+  }
+
+  [data-md-color-scheme="slate"] .md-content {
+    background-color: rgba(255, 255, 255, 0.025);
+    border-color: pt(0.18);
+    box-shadow: none;
+  }
+}
+
+// Diagrams are figures, not prose: they get their own surface so a flowchart
+// stops floating in the middle of the paragraph flow.
+.md-typeset .mermaid {
+  background-color: color.mix($orange, $light-cream, 4%);
+  border: 1px solid $light-border;
+  border-radius: 0.5rem;
+  padding: 0.8rem;
+  margin: 1.2em 0;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .mermaid {
+  background-color: rgba(255, 255, 255, 0.03);
+  border-color: pt(0.18);
 }

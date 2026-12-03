@@ -58,18 +58,18 @@ fmx domain add mybench example.com
 
 ### HTTP-01 checklist
 
-- [ ] The domain's A record points to this server's public IP
-- [ ] Ports 80 and 443 are open in your firewall and security group
-- [ ] No other process owns port 80 on the host
+- The domain's A record points to this server's public IP
+- Ports 80 and 443 are open in your firewall and security group
+- No other process owns port 80 on the host
 
 !!! note "A moved HTTP port refuses HTTP-01 outright"
     Let's Encrypt's CA dials port 80 directly, so if the proxy's own HTTP port has moved off 80 (`fmx services ports`), `fmx ssl add` refuses before it starts, naming `--challenge dns01`, `--dev`, or `--custom` as the alternatives.
 
 ### DNS-01 checklist
 
-- [ ] Cloudflare manages the DNS zone for the domain
-- [ ] You have a Cloudflare API Token scoped to **Zone > DNS > Edit** for that zone
-- [ ] The token is saved with `fmx ssl dns-config cloudflare`
+- Cloudflare manages the DNS zone for the domain
+- You have a Cloudflare API Token scoped to **Zone > DNS > Edit** for that zone
+- The token is saved with `fmx ssl dns-config cloudflare`
 
 !!! warning "Rehearse first"
     `--test-ca` issues against the Let's Encrypt **staging** CA and keeps nothing: no certificate is installed, no symlink or `vhostd` redirect is written, and nginx is not restarted. It does still reach the staging endpoint and register an account there, so it is a network operation, not an offline check.

@@ -18,7 +18,7 @@ What the image is built *from* is a separate input, `--base-image` (persisted as
 Whether anything has to be transported at all depends on where those two commands run.
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 50}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 50}}}%%
 flowchart LR
     B["fmx bake"] --> LI[image pair on<br/>the build daemon]
     LI -->|"same host:<br/>no pull"| RD[target daemon]

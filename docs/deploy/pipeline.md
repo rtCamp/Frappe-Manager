@@ -9,7 +9,7 @@ Forward deploys and rollbacks are the *same pipeline* pointed at different image
 **Before anything is swapped**, the switch gets the image onto the daemon, pins the compose files to it, and takes the backup. Everything here is reversible: an abort puts the bench back as it was.
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}}}%%
 flowchart LR
     F([fetch image pair]) --> PRE["boot check<br/>snapshot, re-pin"]
     PRE --> MAINT["maintenance page<br/>if this run migrates"]
@@ -19,7 +19,7 @@ flowchart LR
 **Then the schema and the traffic move**, and from the first site's migrate onwards a failure parks the bench rather than unwinding it:
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 52}}}%%
 flowchart LR
     MIG{migrate?} -->|fails| PARKED(["parked"])
     MIG -->|ok, or skipped| SWAP["swap<br/>rolling or recreate"]
@@ -36,7 +36,7 @@ The page does two jobs: it stops writes landing after the backup, which a restor
 `[switch].maintenance` picks where that window sits, and `fmx switch --maintenance drain|migrate|never` overrides it for one run:
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 22, "rankSpacing": 40}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 22, "rankSpacing": 40}}}%%
 flowchart TB
     subgraph D["maintenance = drain (default)"]
         direction LR
@@ -107,7 +107,7 @@ Key properties:
 When the version overlap is safe, fmx runs old and new web replicas side by side and drains the old before removing it. That minimises dropped requests, about one per swap under continuous load, instead of the recreate blip:
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 46}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 46}}}%%
 flowchart LR
     A(["old stack serving"]) --> B["new replicas up<br/>frappe, then nginx"]
     B --> C["both versions serve<br/>skew possible"]

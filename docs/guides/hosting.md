@@ -2,35 +2,41 @@
 
 The end-to-end runbook: from a fresh Ubuntu server to production benches served over HTTPS, one domain per client. Every step links to the guide that covers it in depth.
 
-This runbook uses `mount` benches in the `prod` environment: editable code under Gunicorn, the simple VPS setup. If you want immutable releases with rolling swaps and one-command rollbacks instead, see [Deployment](../deploy/index.md).
+For a server you intend to keep, build the bench on the `image` runtime: the code, venv and assets are baked ahead of time, a release is one `fmx switch`, and a bad one is undone by another. `mount` puts an editable workspace on the server, which is what makes a production box drift from anything you can rebuild, so this runbook uses `image` and says where `mount` is the honest choice instead.
 
 ## 1. Prepare the server
 
 On a fresh Ubuntu server:
 
-- [ ] **Install Docker Engine**: follow [Docker's official instructions](https://docs.docker.com/engine/install/ubuntu/).
-- [ ] **Let your user run Docker without root**: `sudo usermod -aG docker $USER`, then log out and back in. Verify with `docker ps`.
-- [ ] **Never run fmx with sudo**: fmx refuses to run as root and exits without doing anything. Frappe's own bench refuses root too, and fmx's service containers are shared per host rather than per user, so a root run would fight the benches your own user owns. Adding your user to the `docker` group above is what removes the temptation.
-- [ ] **Open ports 80 and 443** in your firewall or cloud security group; the global nginx proxy listens on them, and Let's Encrypt HTTP-01 validation needs port 80.
-- [ ] **Point DNS at the server**: create an `A` (or `AAAA`) record for each client domain, e.g. `clientone.example.com -> your.server.ip`. See [Domains](domains.md).
+- **Install Docker Engine**: follow [Docker's official instructions](https://docs.docker.com/engine/install/ubuntu/).
+- **Let your user run Docker without root**: `sudo usermod -aG docker $USER`, then log out and back in. Verify with `docker ps`.
+- **Never run fmx with sudo**: fmx refuses to run as root and exits without doing anything. Frappe's own bench refuses root too, and fmx's service containers are shared per host rather than per user, so a root run would fight the benches your own user owns. Adding your user to the `docker` group above is what removes the temptation.
+- **Open ports 80 and 443** in your firewall or cloud security group; the global nginx proxy listens on them, and Let's Encrypt HTTP-01 validation needs port 80.
+- **Point DNS at the server**: create an `A` (or `AAAA`) record for each client domain, e.g. `clientone.example.com -> your.server.ip`. See [Domains](domains.md).
 
 ## 2. Install fmx
 
 ```bash
-uv tool install --python 3.14 frappe-manager
+uv tool install --python 3.13 frappe-manager
 ```
 
 See [Installation](../getting-started/installation.md) for pipx and other options.
 
 ## 3. Create the production bench
 
-Name the bench after the domain it will serve; the bench name is the primary domain:
+Name the bench after the domain it will serve; the bench name is the primary domain. Build the image first, then create the bench onto it:
 
 ```bash
-fmx create clientone.example.com -e prod
+fmx bake --apps frappe --apps erpnext:version-16 --app-image local/clientone:v1
+fmx create clientone.example.com -e prod --runtime image --app-image local/clientone:v1
 ```
 
-`prod` gives you Gunicorn, restart-on-crash defaults, and no admin tools (the right defaults for a public server). See [Environments](../concepts/environments.md) for exactly what changes.
+`prod` gives you Gunicorn, restart-on-crash defaults, and no admin tools, the right defaults for a public server. See [Environments](../concepts/environments.md) for exactly what changes, and [How a bake works](../deploy/bake.md) for what goes into the image.
+
+Every release after this is a bake and a switch, with a rollback that is one command: see [Deployment](../deploy/index.md).
+
+!!! info "When `mount` is the honest choice"
+    A bench you will edit on the server itself, a staging box, or a one-off demo: `fmx create clientone.example.com -e prod` with no `--runtime` gives you an editable workspace under Gunicorn. The cost is that the server's code becomes the only copy of what is running, and `fmx switch` refuses a mount bench, so there is no rollback to reach for. The way out is `fmx bake clientone.example.com`, which builds an image FROM that workspace; a new image bench created on it runs the same code with releases you can switch between.
 
 ## 4. Add HTTPS
 
@@ -42,8 +48,9 @@ fmx ssl add clientone.example.com/clientone.example.com             # then issue
 fmx installs no renewal timer, so add the renewal once per server:
 
 ```bash
-# crontab: safe to run daily, certificates that are not due are skipped
-0 3 * * * fmx ssl renew all
+# crontab: safe to run daily, certificates that are not due are skipped.
+# Use the absolute path: cron's PATH does not include fmx, and the job fails silently without it.
+0 3 * * * /full/path/to/fmx ssl renew all
 ```
 
 The [DNS-01 and wildcard certificates](ssl-dns.md) guide covers the Cloudflare challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
@@ -62,7 +69,7 @@ A `200` over HTTPS means DNS, the proxy, the certificate and the bench are all i
 One machine runs many benches behind the same nginx proxy; each new client is a repeat of steps 3-5 with its own domain:
 
 ```bash
-fmx create clienttwo.example.com -e prod
+fmx create clienttwo.example.com -e prod --runtime image --app-image local/clienttwo:v1
 fmx ssl add clienttwo.example.com/clienttwo.example.com
 ```
 
@@ -75,7 +82,7 @@ fmx ssl add clienttwo.example.com/clienttwo.example.com
 - **Backups**: fmx does not back up site data; `bench backup` does, and the artefacts live inside the bench you are backing up. See [Backup and restore](backup-restore.md), then get the files off the server.
 - **Disk**: nothing in fmx cleans up on its own, so a server that runs for months accumulates migration sessions, deploy dumps and service logs. `fmx services info` shows a disk row naming what is reclaimable; `fmx prune BENCH` and `fmx services prune` are the commands that reclaim it, both plan first and ask before deleting anything.
 - **HSTS**: off by default. fmx sends no Strict-Transport-Security header until you set one per bench in `bench_config.toml`: see [SSL certificates](../reference/configuration.md#ssl-certificates).
-- **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx) (`fmx self upgrade` then `fmx migrate all`).
+- **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx). Three commands in order: `fmx self upgrade`, then `fmx services migrate`, then `fmx migrate all`. Skipping the middle one makes the last refuse.
 - **Behind a CDN or load balancer**: trusting the front is one host-level setting, not a per-certificate flag. See [Running fmx behind something else](#running-fmx-behind-something-else) below.
 - **Monitoring**: report the web process to New Relic APM; see [Monitoring with New Relic](telemetry.md).
 - **Web concurrency**: Gunicorn worker and thread counts have sensible RAM/CPU-based defaults; see [Web serving and concurrency](../concepts/web-serving.md).
@@ -143,6 +150,6 @@ fmx services trusted-proxies set --cdn cloudflare
 
 A fronted bench still needs its own certificate for its self-calls, and trusting the front has a residual gap of its own against a forged header: see [Behind an external TLS terminator](ssl-topology.md#behind-proxy) and [HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for both.
 
-## Prefer immutable releases?
+## Prefer an editable server instead?
 
-This runbook keeps code editable on the server. For repeatable image-based deploys (bake once, roll out with a rolling swap that minimises downtime, roll back in one command), see [Deployment](../deploy/index.md).
+This runbook builds immutable releases: bake an image, switch onto it, roll back in one command. A bench you intend to edit on the server itself is a `mount` bench, created without `--runtime image`; [Runtimes](../concepts/runtimes.md) is the comparison, and the cost is named in step 3 above.

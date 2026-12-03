@@ -5,7 +5,7 @@ Environment decides how the web process runs: `dev` serves through Frappe's auto
 !!! note "Runtime comes first"
     Environment does not decide where your code lives; that's the [runtime (mount vs image)](runtimes.md). A `prod` bench can still be fully editable (`mount`), and an immutable `image` bench can run `dev`. Read [Concepts](index.md) first if you haven't.
 
-Running `dev` on a public server is asking for trouble: it exposes debug tools, serves one request at a time, and won't come back after a crash. Switch such benches to `prod`.
+Running `dev` on a public server is asking for trouble: it exposes debug tools, runs an unsupervised dev server, and won't come back after a crash. Switch such benches to `prod`.
 
 ## Switching environments
 
@@ -29,7 +29,7 @@ fmx update mybench --environment dev
 
 | | `dev` | `prod` |
 |---|---|---|
-| **Web server** | Werkzeug (single-threaded) | Gunicorn (multi-worker) |
+| **Web server** | Werkzeug, a thread per request | Gunicorn (multi-worker) |
 | **Restart on crash** | ❌ supervisord leaves the process down | ✅ supervisord restarts the web process |
 | **Hot-reload** | ✅ Assets + Python | ❌ Disabled |
 | **Performance** | Slower (for DX) | Optimized for load |
@@ -48,7 +48,7 @@ bench serve --host 0.0.0.0 --port 80   # Werkzeug development server
 bench watch                            # asset rebuild watcher
 ```
 
-`--host` and `--port` are `bench serve`'s own options; fmx supplies `0.0.0.0:80`, and falls back to `--port 80` alone on bench releases that do not accept `--host`. Single-threaded, one request at a time, and supervisord is told not to restart either process if it dies.
+`--host` and `--port` are `bench serve`'s own options; fmx supplies `0.0.0.0:80`, and falls back to `--port 80` alone on bench releases that do not accept `--host`. One process with a thread per request and no worker pool ([Web serving](web-serving.md) has the comparison), and supervisord is told not to restart either process if it dies.
 
 **Production (`prod`):** supervisord runs a generated wrapper, `workspace/frappe-bench/config/fm-web-server.sh`, which execs Gunicorn with worker and thread counts fmx sizes from the host's CPU and RAM. See [Web serving and concurrency](web-serving.md) for the sizing formula and the `common_site_config.json` keys that override each value.
 

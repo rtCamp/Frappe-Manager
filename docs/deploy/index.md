@@ -70,7 +70,7 @@ The pages linked at the bottom cover [how a bake works](bake.md), [how a switch 
 ## The lifecycle at a glance
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": true, "useMaxWidth": false, "wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 50}, "themeVariables": {"fontSize": "15px"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280, "nodeSpacing": 24, "rankSpacing": 50}}}%%
 flowchart LR
     W[bench workspace<br/>or app repos] -->|bake| I["immutable image"]
     I -->|switch IMAGE| R([the running release])

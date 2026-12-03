@@ -27,31 +27,31 @@ It replaces the stack most Frappe developers end up hand-rolling: a bench direct
 
     ---
 
-    Issue a Let's Encrypt certificate for any bench domain with `fmx ssl add`, over HTTP-01 or DNS-01, or import one you already have with `--custom`. Renewal is `fmx ssl renew all`, safe to run from a daily cron.
+    Any bench domain gets a real Let's Encrypt certificate, including wildcards over DNS-01 when port 80 is closed. Certificates you already hold work too, and renewal is one scheduled command.
 
 -   :lucide-code-2:{ .lg .middle } &nbsp; **[Built for developers](guides/vscode.md)**
 
     ---
 
-    `fmx code mybench` opens the bench in VS Code attached to its running container; add `--debugger` for the Frappe debug launch config. On a `mount` bench your edits are live.
+    Open a bench in VS Code already attached to its running container, with the Frappe debugger configured. Your edits are live in the browser without a restart.
 
 -   :lucide-puzzle:{ .lg .middle } &nbsp; **[Install any Frappe app](guides/app-management.md)**
 
     ---
 
-    Add ERPNext, HRMS, or any custom app with `--apps`, at create time or later on a running `mount` bench. Pin each one to a branch, tag, or commit.
+    ERPNext, HRMS or your own app, added when you create a bench or later on a running one. Every app is pinned to the branch, tag or commit you name.
 
 -   :lucide-wrench:{ .lg .middle } &nbsp; **[Admin tools, on request](guides/admin-tools.md)**
 
     ---
 
-    Read outgoing mail in Mailpit and browse the database in Adminer, path-routed under the bench URL. Off by default; turn them on with `fmx tools enable BENCH`, and protect them separately with `fmx auth enable BENCH --tools`.
+    Read outgoing mail in Mailpit and browse the database in Adminer, served under the bench's own URL. Both are off until you ask for them, and carry their own password.
 
 -   :lucide-ship:{ .lg .middle } &nbsp; **[Ship immutable deploys](deploy/index.md)**
 
     ---
 
-    Bake your bench into a Docker image and deploy it with a rolling swap that minimises downtime, or a maintenance window for zero request loss. Roll back with `fmx switch --previous`, or add `--restore-db` to take the database back with the code.
+    Bake a bench into a Docker image and roll it out with a swap that keeps the site answering, or behind a maintenance page when a migration demands one. A bad release goes back in one command, database included if you want it.
 
 </div>
 
