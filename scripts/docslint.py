@@ -91,6 +91,8 @@ FOREIGN = {
     "--threads",
     "--worker-class",
     "--max-requests",  # gunicorn
+    "--keep-alive",
+    "--worker-tmp-dir",
     "--graceful-timeout",
     "--max-requests-jitter",
     "--host",  # gunicorn
@@ -101,8 +103,11 @@ FOREIGN = {
     "--target",
     "--build-arg",
     "--label",  # docker/buildx
+    "--format",
     "--db-instance-identifier",
     "--db-snapshot-identifier",  # aws rds
+    "--nocron",
+    "--renew",  # acme.sh
 }
 
 DASHES = {"\u2014": "em dash", "\u2013": "en dash", "\u2015": "horizontal bar", "\u2012": "figure dash"}
@@ -224,7 +229,8 @@ def anchors_of(text: str) -> set[str]:
         if explicit:
             found.add(explicit.group(1))
         bare = re.sub(r"\{#[\w-]+\}", "", heading)
-        found.add(re.sub(r"[^\w\s-]", "", bare).strip().lower().replace(" ", "-"))
+        # mkdocs collapses runs of separators, so a heading naming `--events` slugs to one hyphen.
+        found.add(re.sub(r"-+", "-", re.sub(r"[^\w\s-]", "", bare).strip().lower().replace(" ", "-")).strip("-"))
     return found
 
 
@@ -456,7 +462,7 @@ def check_message_commands(
     """
     problems: list[str] = []
     for path, text in source_strings():
-        for match in re.finditer(r"(?<![\w-])fmx ((?:[a-z][a-z0-9-]*)(?: [^\s'\"`,;]+)*)", text):
+        for match in re.finditer(r"(?<![\w-])fmx ((?:[a-z][a-z0-9-]*)(?: [^\s'\"`,;|&]+)*)", text):
             tokens = match.group(1).split()
             chain: tuple[str, ...] = ()
             index = 0
@@ -575,7 +581,7 @@ def check_doc_commands(
             def quoted(pos: int, fenced: bool = fenced, spans: list = backticks) -> bool:
                 return fenced or any(start <= pos < end for start, end in spans)
 
-            for match in re.finditer(r"(?<![\w-])fmx ((?:[a-z][a-z0-9-]*)(?: [^\s'\"`,;]+)*)", line):
+            for match in re.finditer(r"(?<![\w-])fmx ((?:[a-z][a-z0-9-]*)(?: [^\s'\"`,;|&]+)*)", line):
                 tokens = match.group(1).split()
                 chain: tuple[str, ...] = ()
                 index = 0
