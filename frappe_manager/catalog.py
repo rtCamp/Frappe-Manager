@@ -75,13 +75,25 @@ CONCEPTS: dict[str, Any] = {
         "a decision that changes behaviour gets its own named flag, never --yes alone",
         "--force selects a stronger action; never skips a question",
         "--dry-run prints the plan, changes nothing: exit 0, never prompts",
+        "--json implies --non-interactive: a command that would confirm refuses instead",
         "exit answers 'did the thing happen', not 'did anything go wrong'",
     ],
-    "exit_codes": {"0": "done", "1": "fmx tried and could not", "2": "the command line was wrong"},
+    # 130 is ngrok's alone today: a tunnel runs until stopped, so a Ctrl-C there is it finishing.
+    # Everywhere else an interrupt lands on click's Abort and exits 1, which rule R9 says should
+    # be 130 as well -- until that is fixed, saying so generally would be a lie an agent acts on.
+    "exit_codes": {
+        "0": "done",
+        "1": "fmx tried and could not, including an interrupt on most commands",
+        "2": "the command line was wrong",
+        "130": "interrupted, from a command that runs until stopped (fmx ngrok)",
+    },
     "home": "~/frappe, moved with FRAPPE_MANAGER_HOME; fmx's log is logs/fm.log under it; no command renders it",
     "channels": {
         "--events json": "the run, as it happens: one JSON line per event",
         "command --json": "the answer: one document on clean stdout",
+        "command --dry-run --json": "the plan, BEFORE it happens: what would change, with sizes as raw bytes",
+        "kind": "on a DRY-RUN document only, saying which it is: 'plan', or 'config' from fmx create, which resolves a config rather than listing changes. A real result carries none -- ok already says the run finished",
+        "details": "a failure carries its own facts there, beside error_type and exit_code: a switch that could not finish says whether the bench is parked and what it is running now",
     },
 }
 
@@ -131,10 +143,13 @@ def _examples(command: Command) -> list[dict[str, str]]:
     caller copying an example needs the line it would actually type."""
     found = []
     for ex in getattr(command.callback, "_typer_examples", []) or []:
-        argv = ex.code
+        argv, detail = ex.code, ex.detail or ""
+        # Both, not just argv: a `{benchname}` left in the prose reaches the reader as a literal
+        # brace, and a catalogue entry naming a bench that does not exist is worse than no prose.
         for name, value in (ex.vars or {}).items():
             argv = argv.replace("{" + name + "}", value)
-        found.append({"title": ex.desc, "argv": argv, "detail": ex.detail})
+            detail = detail.replace("{" + name + "}", value)
+        found.append({"title": ex.desc, "argv": argv, "detail": detail or None})
     return found
 
 

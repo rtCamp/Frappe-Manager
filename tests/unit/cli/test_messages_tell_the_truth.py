@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 
+from frappe_manager.exceptions import FrappeManagerException
+
 from frappe_manager.commands.self.uninstall import uninstall
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.site_manager.modules.db_probe import CheckStatus
@@ -38,8 +40,10 @@ def _run_uninstall(plan: TeardownPlan, docker, tmp_path) -> tuple[list[str], lis
         patch("frappe_manager.commands.self.uninstall.TrustStoreManager") as trust,
     ):
         trust.return_value.uninstall.return_value = ([], [])
-        # Exit 1 is expected whenever a removal failed; the summary lines are what is under test.
-        with contextlib.suppress(typer.Exit):
+        # A failed removal ends the command: as typer.Exit when nothing failed to report, and
+        # as the fm exception carrying the failures when something did. The summary lines printed
+        # before either are what is under test.
+        with contextlib.suppress(typer.Exit, FrappeManagerException):
             uninstall(only=None, keep_backups=False, keep_images=False, yes=True, dry_run=False)
     printed = [str(c.args[0]) for c in [*output.print.call_args_list, *output.effect.call_args_list]]
     warned = [str(c.args[0]) for c in output.warning.call_args_list]
@@ -100,7 +104,7 @@ class TestTheUninstallSummaryCountsWhatWent:
             patch("frappe_manager.commands.self.uninstall.TrustStoreManager") as trust,
         ):
             trust.return_value.uninstall.return_value = ([], [])
-            with contextlib.suppress(typer.Exit):
+            with contextlib.suppress(typer.Exit, FrappeManagerException):
                 uninstall(only=None, keep_backups=False, keep_images=False, yes=True, dry_run=False)
 
         printed = [str(c.args[0]) for c in [*output.print.call_args_list, *output.effect.call_args_list]]

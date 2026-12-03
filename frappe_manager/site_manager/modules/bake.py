@@ -522,6 +522,9 @@ class BakeManager:
         tag = tag or self.resolve_tag()
         # Before the app image is built, because it is stamped INTO that image.
         nginx_tag = nginx_tag or self.default_nginx_image(tag)
+        # Exposed so a caller (fmx bake --json) reports the companion bake actually chose, instead
+        # of re-deriving it from the app tag -- which would silently diverge from --nginx-image.
+        self.nginx_tag = nginx_tag
         dockerfile = self._runtime_dockerfile()
 
         self.output.info(f"Baking image {tag}")
@@ -618,6 +621,11 @@ class BakeManager:
                 # operator chose, so nothing in the reference identifies it as fm's -- which is why
                 # `fm self uninstall` kept every baked image while claiming to remove what fm built.
                 BAKED_LABEL: "true",
+                # WHICH bench built it, on the same terms as ownership above. `fm.baked` says the
+                # image is fm's; without this nothing says whose, so deleting a bench could not
+                # offer its images without guessing from the reference. A standalone bake belongs
+                # to no bench and carries no name here.
+                "fm.bench": getattr(getattr(self, "bench_config", None), "name", None),
             }
             extra = ["--build-arg", f"BASE_IMAGE={base_image}"]
             for _k, _v in labels.items():
@@ -635,7 +643,10 @@ class BakeManager:
 
             self._build_nginx_image(frappe_bench_dir, nginx_tag, platform=platform)
 
-            if self._should_push(push):
+            # Exposed alongside nginx_tag: fmx bake --json reports whether THIS run reached the
+            # registry rather than re-deriving it from [build].push.
+            self.pushed = self._should_push(push)
+            if self.pushed:
                 self._push_images([tag, nginx_tag])
             else:
                 # The next host's `fm switch` depends on this, and the silence after "Built
@@ -755,12 +766,20 @@ class BakeManager:
                 shutil.copy2(src, staging / fname)
 
             self.output.change_head(f"Building app-nginx image {nginx_tag}")
+            companion_labels = ["--label", f"{BAKED_LABEL}=true"]
+            # The owner goes on the companion as well as the app image. Reading it off the app
+            # image's `fm.nginx.image` is the normal route, but that route disappears the moment
+            # someone removes the app image by hand, and an unattributable companion is exactly
+            # what nothing can reclaim.
+            bench_name = getattr(getattr(self, "bench_config", None), "name", None)
+            if bench_name:
+                companion_labels += ["--label", f"fm.bench={bench_name}"]
             self._buildx(
                 dockerfile=nginx_dockerfile,
                 tag=nginx_tag,
                 context=staging,
                 platform=platform,
-                extra=["--target", "app-assets", "--label", f"{BAKED_LABEL}=true"],
+                extra=["--target", "app-assets", *companion_labels],
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)

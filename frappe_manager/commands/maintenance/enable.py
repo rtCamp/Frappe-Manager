@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -8,6 +9,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.maintenance._helpers import (
     _ALLOW_PATH_RE,
     _bench_domains,
@@ -116,6 +118,8 @@ def enable(
         bool,
         typer.Option("--yes", "-y", help="Serve the maintenance page without asking for confirmation."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Put a bench's domains, aliases included, behind a maintenance page. Confirms before taking the domains down; a non-interactive run (no terminal attached, e.g. a script) refuses with "Cannot prompt in non-interactive mode" unless --yes is passed.
@@ -128,6 +132,9 @@ def enable(
     """
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     benchname = address
 
     # Same gate every other command that MUTATES a live bench carries (update, restart, start,
@@ -222,3 +229,15 @@ def enable(
         output.info(f"Allowed paths: {', '.join(allow_path)}")
     output.print(f"Bypass (sets a cookie so you see the real site): {base}/fm-bypass/{token}")
     output.print(f"Drop the bypass again: {base}/fm-bypass/off")
+
+    if output.wants_structured_data:
+        # Not masked: the plain path already prints this bypass URL in cleartext above, so the
+        # --json caller is the same operator reading the same fact, not a new audience for it.
+        output.print_data(
+            {
+                "domains": domains,
+                "bypass_url": f"{base}/fm-bypass/{token}",
+                "allowed_ips": allow_ip,
+                "enabled_at": datetime.now(UTC).isoformat(),
+            }
+        )

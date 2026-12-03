@@ -1,9 +1,11 @@
+from datetime import UTC, datetime
 from typing import Annotated
 
 import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.maintenance._helpers import (
     _bench_domains,
     _extract_bench,
@@ -36,6 +38,8 @@ def disable(
             callback=bench_site_callback,
         ),
     ] = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Take the addressed domains out of maintenance and serve them again.
@@ -44,6 +48,9 @@ def disable(
     """
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     benchname = address
 
     check_bench_migration_required(benchname)
@@ -76,9 +83,14 @@ def disable(
         dropins.remove(domain, "maintenance")
         orphans.append(domain)
 
-    if not disabled and not orphans:
+    domains_cleared = [*disabled, *orphans]
+    if not domains_cleared:
+        if output.wants_structured_data:
+            output.print_data({"domains": [], "disabled_at": None})
         return
     services.nginx_controller.reload()
-    # `disabled`, not `domains`: the loop skips domains with no active fragment, so printing
-    # everything it was ASKED about named domains this run never touched.
-    output.effect(f"Maintenance disabled for: {', '.join([*disabled, *orphans])}")
+    # `disabled`/`orphans`, not `domains`: the loop skips domains with no active fragment, so
+    # printing everything it was ASKED about named domains this run never touched.
+    output.effect(f"Maintenance disabled for: {', '.join(domains_cleared)}")
+    if output.wants_structured_data:
+        output.print_data({"domains": domains_cleared, "disabled_at": datetime.now(UTC).isoformat()})

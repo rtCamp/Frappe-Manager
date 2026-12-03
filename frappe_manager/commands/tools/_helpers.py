@@ -8,8 +8,33 @@ the exact same guards.
 import typer
 
 from frappe_manager.output_manager import OutputHandler, spinner
+from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme, public_url
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME
+
+
+def _tools_domain(bench: Bench) -> str | None:
+    """The one hostname admin-tools URLs are printed against: the bench's resolved primary site,
+    else its first recorded site. None when the bench records no site at all -- there is then no
+    hostname nginx routes the tools to, the same gap `fm info`'s JSON `url` leaves null rather
+    than guessing the bench's own name."""
+    sites = bench.bench_config.site_names if bench.bench_config.sites else []
+    if not sites:
+        return None
+    return bench.bench_config.primary_site_or_none() or sites[0]
+
+
+def admin_tools_urls(bench: Bench) -> dict[str, str] | None:
+    """adminer/mailpit URLs for `_tools_domain`, built with the exact `public_url` + fixed-path
+    pattern `fm info`'s admin-tools section uses, so the two surfaces never show a different host
+    or scheme for the same bench. None when there is no site to route from."""
+    domain = _tools_domain(bench)
+    if domain is None:
+        return None
+    front, http_port, https_port = host_proxy_state()
+    protocol = public_scheme(bench.has_certificate(), front)
+    base = public_url(domain, protocol, http_port, https_port)
+    return {"adminer": f"{base}/adminer", "mailpit": f"{base}/mailpit"}
 
 
 def route_sites(bench: Bench, site: str, output: OutputHandler, *, wanted: bool) -> None:

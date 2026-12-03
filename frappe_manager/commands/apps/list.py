@@ -11,6 +11,13 @@ from frappe_manager.utils.site import host_bench_dir
 @example(
     "List a bench's apps",
     "{benchname}",
+    detail="Every app the bench carries, the ref each is on, and which are installed into its sites.",
+    benchname="mybench",
+)
+@example(
+    "Check an image bench, as data",
+    "{benchname} --json",
+    detail="installed comes back null, not [], on an image-runtime bench: there is no mounted sites/apps.txt to read, so fmx says it does not know rather than guessing empty.",
     benchname="mybench",
 )
 def list_apps(

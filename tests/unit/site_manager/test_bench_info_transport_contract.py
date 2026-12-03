@@ -853,7 +853,7 @@ def test_display_info_headline_gains_the_leftovers_token_and_section(tmp_path, m
         bench_info,
         "check_leftovers",
         lambda info, lock_held_by_caller=False: BenchLeftovers(
-            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+            jobs_paused_untracked=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
         ),
     )
     info = _displayable(tmp_path)

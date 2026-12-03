@@ -70,6 +70,8 @@ from frappe_manager.site_manager.site import Bench, SiteSchema
 from frappe_manager.ssl_manager.proxy_conf import hsts_conf
 
 SITE = "test.localhost"
+# The volume prefix fm gives this bench; the sweep filters on it, so a test name must match.
+VOL = "fm__test_localhost"
 SUBNET = "10.20.0.0/16"
 
 # The bench nginx volumes ProxyStoragePaths reads to build `dirs`.
@@ -1643,7 +1645,7 @@ class TestMultiSiteRemoval:
 
 
 class TestRemoveContainersAndDirs:
-    def _bench(self, harness, *, main=True, workers=True, admin=True, leftover=()):
+    def _bench(self, harness, *, main=True, workers=True, admin=True, leftover=(), volumes=(), stuck=()):
         bench = harness.bench
         bench.docker_ops = MagicMock()
         bench.compose_file_manager.exists.return_value = main
@@ -1656,6 +1658,9 @@ class TestRemoveContainersAndDirs:
         remaining = list(leftover)
         bench.docker_client.container_names.side_effect = lambda _prefix: list(remaining)
         bench.docker_client.rm.side_effect = lambda name, **_kw: remaining.remove(name)
+        # Docker's own volume list, and which of them it refuses to drop.
+        bench.docker_client.volume_ls.return_value = list(volumes)
+        bench.docker_client.volume_rm.side_effect = lambda name: name not in stuck
         return bench
 
     def test_all_three_compose_projects_are_torn_down_then_the_directory(self, harness):
@@ -1705,6 +1710,45 @@ class TestRemoveContainersAndDirs:
 
         bench.docker_client.rm.assert_not_called()
         assert not any("no compose file" in str(c) for c in bench.output.effect.call_args_list)
+
+    def test_a_volume_docker_refuses_to_drop_is_named_instead_of_reported_as_removed(self, harness):
+        """The bug: `compose down --volumes` reports a refusal as an ordinary progress line
+        ("Resource is still in use") and delete printed success over it. Measured on a host where
+        six of eight volume sets belonged to benches that no longer existed."""
+        bench = self._bench(
+            harness,
+            volumes=[f"{VOL}__fm-sockets", f"{VOL}__redis-cache-data", "fm__other__fm-sockets"],
+            stuck=[f"{VOL}__fm-sockets"],
+        )
+
+        bench.remove_containers_and_dirs()
+
+        warning = " ".join(str(c) for c in bench.output.warning.call_args_list)
+        assert f"{VOL}__fm-sockets" in warning
+        assert f"docker volume rm {VOL}__fm-sockets" in warning
+        # Another bench's volume is not this delete's business, and removing it would take its data.
+        assert "fm__other__fm-sockets" not in warning
+        assert [c.args[0] for c in bench.docker_client.volume_rm.call_args_list] == [
+            f"{VOL}__fm-sockets",
+            f"{VOL}__redis-cache-data",
+        ]
+
+    def test_volumes_that_go_quietly_are_counted_not_warned_about(self, harness):
+        bench = self._bench(harness, volumes=[f"{VOL}__fm-sockets", f"{VOL}__redis-queue-data"])
+
+        bench.remove_containers_and_dirs()
+
+        bench.output.warning.assert_not_called()
+        assert any("Removed 2 leftover volume(s)" in str(c) for c in bench.output.effect.call_args_list)
+
+    def test_a_bench_with_no_volumes_left_says_nothing_about_them(self, harness):
+        """The common path: compose already took them, so there is nothing to chase or report."""
+        bench = self._bench(harness)
+
+        bench.remove_containers_and_dirs()
+
+        bench.docker_client.volume_rm.assert_not_called()
+        assert not any("volume" in str(c) for c in bench.output.effect.call_args_list)
 
     def test_a_failing_admin_tools_teardown_does_not_block_removal_but_warns(self, harness):
         """Containers are re-checked by the leftover sweep, volumes are not: a failed

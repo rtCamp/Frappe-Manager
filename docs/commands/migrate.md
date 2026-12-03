@@ -24,6 +24,8 @@ $ fmx migrate BENCH|all [OPTIONS]
 * `--dry-run`: Print the migration plan and exit without migrating; never prompts.  [default: false]
 * `--rerun`: Re-run the migration steps on a bench that is already up to date.  [default: false]
 * `--on-failure [prompt|archive|rollback]`: What to do when a bench fails: prompt (ask, the default), archive (set failed benches aside and keep the rest migrated), rollback (revert every bench). A single-bench run always rolls back.
+* `--json`: Emit this command's result as JSON on clean stdout.  [default: false]
+* `--fields TEXT`: Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
 
 ## Examples
 

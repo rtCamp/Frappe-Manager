@@ -77,9 +77,28 @@ fmx create          # exit 2, caught by the parser
 fmx info            # exit 2, caught by fmx
 ```
 
+**Exit 130 means interrupted, on a command that runs until you stop it.** `fmx ngrok` is the one today: a tunnel is asked to run until stopped, so a Ctrl-C is it finishing rather than failing, and a caller that reads 130 as an unknown failure retries a run that was healthy. Everywhere else an interrupt is a failure and exits 1, which is the same answer as "fmx tried and could not" — a caller cannot currently tell a cancelled deploy from one that broke. Where an interrupt leaves a bench half-changed, the command says so and names what clears it.
+
 **`--events` is the stream; a command's `--json` is the result.** They answer different questions and are deliberately not the same flag. `fmx --events json` describes what fmx did, as it happens: one JSON line per event, ending in a terminal exit event, useful for a CI log or a progress UI. A command's own `--json`, such as `fmx list --json`, returns the answer: one document on clean stdout, ready for `jq`. `--events` comes before the subcommand because it changes how everything is rendered; `--json` comes after it, because it belongs to that command. Docker Compose splits the same way, with `--progress json` against `ps --format json`.
 
 A `--json` failure is the same envelope with `ok: false`: `error` is the reason in words, `next` lists commands to run, and `error_type` and `exit_code` are what you branch on, since the reason is written for a person and may be reworded. Every failure answers this way, including one fmx did not expect.
+
+**`--json` implies `--non-interactive`**, the way `--events json` does. A command that would otherwise confirm refuses instead, naming the flag that answers it, rather than asking a question nobody is there to read. `--yes` still answers permission.
+
+### Reading a plan before running it
+
+Every command that plans before it acts returns that plan under `--dry-run --json`, changing nothing and exiting 0: `create`, `delete`, `update`, `prune`, `services prune`, `migrate`, `services migrate`, `self uninstall`, `ssl ca remove`.
+
+```bash
+fmx delete mybench --dry-run --json    # the sites, each schema, the backups, the images
+fmx prune mybench --dry-run --json     # each category, its paths, and the bytes it frees
+```
+
+Sizes are raw byte counts, not the strings the human view formats, because `9583128576` can be compared and `~9.0 GB` cannot.
+
+Each DRY-RUN document says which kind it is, so a reader branches on the answer rather than on knowing which command produced it. A real result carries no `kind`: `ok` already says the run finished, and the field exists only to separate the two things a dry run can return. `kind: "plan"` is a list of what would happen. `fmx create` answers `kind: "config"` instead: nothing exists yet, so there is no before-and-after to list, and what it returns is the bench_config your `--config` file and your flags resolved to.
+
+A failure carries its own facts the same way. `fmx switch` that cannot finish returns `details` beside `error_type` and `exit_code`: the outcome, whether the bench is parked, whether a maintenance page is still up, how far it got, and the image the bench is running NOW — which after a rollback is not the one you asked for.
 
 ### Help as data
 

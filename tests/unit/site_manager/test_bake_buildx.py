@@ -14,6 +14,7 @@ cannot load a multi-platform manifest list into a daemon.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -185,6 +186,33 @@ class TestNginxCompanionBuild:
 
         assert seen["is_dir"] is True
         assert seen["contents"] == []
+
+    def test_the_companion_carries_the_bench_it_was_built_for(self, tmp_path):
+        """`fm.baked` says an image is fmx's, not whose. The app image's `fm.nginx.image` is the
+        normal way back to the companion, and it disappears the moment someone removes the app
+        image by hand -- leaving a multi-gigabyte companion nothing can attribute or reclaim."""
+        frappe_bench_dir = tmp_path / "workspace" / "frappe-bench"
+        frappe_bench_dir.mkdir(parents=True)
+        mgr = self._mgr()
+        mgr.bench_config = SimpleNamespace(name="shop")
+
+        with patch(RUNNER) as runner:
+            mgr._build_nginx_image(frappe_bench_dir, "ghcr.io/acme/erp-nginx:v1")
+
+        argv = runner.call_args.args[0]
+        assert "fm.bench=shop" in argv
+
+    def test_a_standalone_companion_claims_no_bench(self, tmp_path):
+        """A standalone bake belongs to no bench, so an owner label there would be a lie that
+        some future delete acts on."""
+        frappe_bench_dir = tmp_path / "workspace" / "frappe-bench"
+        frappe_bench_dir.mkdir(parents=True)
+
+        with patch(RUNNER) as runner:
+            self._mgr()._build_nginx_image(frappe_bench_dir, "ghcr.io/acme/erp-nginx:v1")
+
+        argv = runner.call_args.args[0]
+        assert not any(str(arg).startswith("fm.bench=") for arg in argv)
 
     def test_a_bench_with_assets_still_materializes_them(self, tmp_path):
         """Regression guard: the always-build change must not skip materialization when

@@ -294,12 +294,12 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted
         bench_info,
         "check_leftovers",
         lambda info, lock_held_by_caller=False: BenchLeftovers(
-            jobs_paused=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
+            jobs_paused_untracked=True, maintenance_on=True, scheduler_paused=True, mismatched={"workers": ["long-worker"]}
         ),
     )
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {
-        "jobs_paused": True,
+        "jobs_paused_untracked": True,
         "maintenance_on": True,
         "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
@@ -314,7 +314,7 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
     monkeypatch.setattr(bench_info, "check_leftovers", lambda info, lock_held_by_caller=False: BenchLeftovers())
     data = _info(tmp_path).build_bench_info_data()
     assert data["leftovers"] == {
-        "jobs_paused": False,
+        "jobs_paused_untracked": False,
         "maintenance_on": False,
         "scheduler_paused": False,
         "mismatched_containers": [],

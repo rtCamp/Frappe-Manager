@@ -19,6 +19,13 @@ from frappe_manager.utils.site import resolve_known_name
 @example(
     "Remove an alias from a bench",
     "{benchname}/www.example.com",
+    detail="Drops the alias from the bench's served domains and from the proxy; the bench's own {benchname}.localhost is not an alias and cannot be removed this way.",
+    benchname="mybench",
+)
+@example(
+    "Name the domain, not just the bench",
+    "{benchname}/www.example.com --json",
+    detail="Naming the bench alone is refused with 'needs a domain: use BENCH/DOMAIN' -- the address has to say which alias to drop, the same shape fmx ssl remove takes.",
     benchname="mybench",
 )
 def remove_domain(

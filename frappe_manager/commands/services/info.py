@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import typer
+from typer_examples import example
 
 from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_DIR, CLI_LOG_DIRECTORY
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
@@ -108,6 +109,17 @@ def build_services_info_data(
         },
     }
 
+
+@example(
+    "Show this host's shared services",
+    "",
+    detail="The proxy and database every bench shares, fmx's own version, where its home and log live, and how many benches exist and are running.",
+)
+@example(
+    "Pull just the bench count, not the database password",
+    "--json --fields benches",
+    detail="Every other form of this card, plain or --json, prints the root database password in cleartext; naming only the fields you need is the one way to leave it off the screen or out of a log.",
+)
 def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
     Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them.

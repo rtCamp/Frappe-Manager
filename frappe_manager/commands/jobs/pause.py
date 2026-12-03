@@ -5,7 +5,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchNameArgument
+from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import JobsConfig
 from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
@@ -15,6 +15,24 @@ from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import format_short_timestamp, get_bench_connection_config, get_container_name_prefix
 from frappe_manager.utils.process_lock import bench_lock
 
+
+def _pause_result(bench: Bench, *, drained: bool) -> dict:
+    """What `fmx jobs resume` needs to know before acting: when the pause landed, whether
+    in-flight jobs were waited out, which worker services stopped taking new jobs, and -- only
+    when DRAINED guarantees it -- how many jobs were still running (0: `drained` means the queue
+    was confirmed idle, so this is read off that fact rather than re-probed)."""
+    result: dict = {
+        "paused_at": bench.bench_config.jobs.paused_at,
+        "drained": drained,
+        "workers": bench.workers.compose_file_manager.get_services_list()
+        if bench.workers.compose_file_manager.exists()
+        else [],
+    }
+    if drained:
+        result["in_flight"] = 0
+    return result
+
+
 _PANEL_CARE = "Care (what happens to in-flight work)"
 
 
@@ -22,6 +40,12 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
     "Pause background jobs",
     "{benchname}",
     detail="Waits for in-flight RQ jobs first; nothing new starts until 'fmx jobs resume'.",
+    benchname="mybench",
+)
+@example(
+    "Check whether the pause actually waited for in-flight jobs, as data",
+    "{benchname} --no-drain --json",
+    detail="drained comes back false and in_flight is left out entirely -- --no-drain never confirms the queue is idle, so the next command cannot assume zero.",
     benchname="mybench",
 )
 @example(
@@ -43,6 +67,8 @@ def pause(
             rich_help_panel=_PANEL_CARE,
         ),
     ] = True,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Suspend a bench's background job processing until 'fmx jobs resume' runs.
@@ -50,6 +76,9 @@ def pause(
     Nothing already running is interrupted -- suspending only blocks new jobs from starting. Frappe's scheduler, emails and backups all go through this same queue, so all of them stop too. The pause is recorded on the bench and survives 'fmx stop'/'fmx start'; every other bench-mutating command reports it as a leftover until 'fmx jobs resume' lifts it.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     check_bench_migration_required(benchname)
 
@@ -68,6 +97,11 @@ def pause(
             f"Background jobs on {benchname} are already paused ({format_short_timestamp(jobs_cfg.paused_at)}).",
             changed=False,
         )
+        # The no-op answers too: a caller that asked for a document and got empty stdout cannot
+        # tell "already paused" from a command that printed nothing, which is the state it is
+        # asking about. `drained` is absent because nothing was drained on this call.
+        if output.wants_structured_data:
+            output.print_data({"paused_at": jobs_cfg.paused_at, "already_paused": True})
         return
 
     if drain:
@@ -95,3 +129,5 @@ def pause(
     bench.save_bench_config(print_message=False)
 
     output.effect(f"Paused background jobs on {benchname}; nothing new starts until 'fmx jobs resume {benchname}'")
+    if output.wants_structured_data:
+        output.print_data(_pause_result(bench, drained=drain))

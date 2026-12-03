@@ -2227,6 +2227,37 @@ class DeployOrchestrator:
             lines.append(f"  Backups from before the migration: {ip.backup_dir}/")
         return "\n".join(lines), self.unfinished_switch_suggestions()
 
+    def _switch_failure_details(self, new_image: str, old_image: str | None) -> dict:
+        """Structured facts for a failed ``fmx switch --json``: ``DEPLOY_OUTCOME``, whether the
+        bench is PARKED, how far it got, and which image the web containers actually run NOW --
+        not ``current``, which keeps naming the pre-switch image until a park is finished (see
+        ``_begin_in_progress``). A parked failure's own next-step commands already ride the
+        envelope through ``_unfinished_switch_error``'s ``suggestions``, so none are repeated here.
+        """
+        outcome = self._deploy_outcome or "aborted"
+        ip = self._in_progress()
+        parked = self._schema_moved()
+        details: dict = {"outcome": outcome, "parked": parked, "maintenance": parked}
+        if ip is not None:
+            details["stage"] = ip.phase
+        if parked:
+            # The swap step (phase swap/health/finalize) already re-pinned the web containers to
+            # `new_image`; prepare/migrate never reached it, so the old containers are still live.
+            details["image"] = new_image if ip.phase in ("swap", "health", "finalize") else old_image
+            if ip.all_sites:
+                # B97: a custom [switch].migrate_command runs once for the whole bench, leaving no per-site record.
+                details["sites_migrated"] = "unknown: custom migrate_command has no per-site record (B97)"
+            else:
+                details["sites_migrated"] = {
+                    "done": sorted(s for s, m in ip.sites.items() if m.status == "done"),
+                    "in_progress": sorted(s for s, m in ip.sites.items() if m.status == "started"),
+                }
+        else:
+            # Not parked: `_record`/`rollback` (or neither, for an early abort) already committed
+            # whatever image is really live, so `current` is ground truth here.
+            details["image"] = self._current_deployed_image() or old_image
+        return details
+
     def _unfinished_switch_error(self, cause: BaseException | str | None = None) -> DeployError:
         text, suggestions = self._unfinished_switch_message(cause)
         return DeployError(text, suggestions=suggestions)
@@ -2345,7 +2376,10 @@ class DeployOrchestrator:
         Thin wrapper over ``_deploy_impl``: it captures the pre-deploy image and, whatever happens,
         fires ``after_switch`` exactly once with the classified ``DEPLOY_OUTCOME`` -- succeeded |
         rolled_back | halted | aborted. ``_deploy_impl`` sets the outcome at each terminal decision;
-        anything it raises without classifying is ``aborted`` (failed before any change).
+        anything it raises without classifying is ``aborted`` (failed before any change). On any
+        failure the propagating exception also gets a ``.details`` dict (see
+        ``_switch_failure_details``), which ``main.py``'s generic handler renders into a failed
+        ``--json`` run's envelope -- the one place a program can read outcome/parked/image/stage.
 
         ``nginx_image`` is the operator's explicit ``--nginx-image``, if any -- the first source in
         "Where the nginx reference comes from" (notes/image-pairing-design.md). Omitted, the
@@ -2369,9 +2403,18 @@ class DeployOrchestrator:
                 self._deploy_outcome = "succeeded"
         # BaseException: a Ctrl-C (KeyboardInterrupt) is not caught by `except Exception` and
         # must still classify as aborted and propagate, not be swallowed into a reported success.
-        except BaseException:
+        except BaseException as exc:
             if self._deploy_outcome is None:
                 self._deploy_outcome = "aborted"
+            # Attribute assignment, not a constructor kwarg: the exception already exists by the
+            # time outcome/park are classified, and `main.py`'s handler reads `.details` off
+            # whatever it catches regardless of type -- a bare KeyboardInterrupt gets one too,
+            # harmlessly (exit 130 never renders it).
+            with contextlib.suppress(Exception):
+                exc.details = {
+                    **(getattr(exc, "details", None) or {}),
+                    **self._switch_failure_details(new_image, old_image),
+                }
             raise
         finally:
             # Any exit where no schema moved has nothing left for a person to decide about:

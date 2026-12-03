@@ -54,9 +54,9 @@ class BenchLeftovers:
     :func:`check_leftovers`."""
 
     parked: bool = False
-    jobs_paused: bool = False
+    jobs_paused_untracked: bool = False
     maintenance_on: bool = False
-    # Frappe's `pause_scheduler` config key -- distinct from `jobs_paused` (RQ's own
+    # Frappe's `pause_scheduler` config key -- distinct from `jobs_paused_untracked` (RQ's own
     # `rq:suspended` redis key). A killed restart/update/apps-add/stop can leave this at 1 with
     # nothing holding the bench's lock to show for it: `maintenance_mode` alone already stops the
     # scheduler, so an operator checking only the maintenance page would see it clear and assume
@@ -75,7 +75,7 @@ class BenchLeftovers:
 
     @property
     def any(self) -> bool:
-        return self.jobs_paused or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
+        return self.jobs_paused_untracked or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
 
 
 def _bench_name(bench) -> str:
@@ -378,7 +378,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     mismatched = _drifted_services_by_project(bench)
 
-    jobs_paused = False
+    jobs_paused_untracked = False
     maintenance_on = False
     scheduler_paused = False
     python_split = None
@@ -387,7 +387,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         try:
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
                 if not recorded_pause:
-                    jobs_paused = _jobs_suspended(bench)
+                    jobs_paused_untracked = _jobs_suspended(bench)
                 common_config = _common_site_config(bench)
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
@@ -401,7 +401,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     return BenchLeftovers(
         parked=parked,
-        jobs_paused=jobs_paused,
+        jobs_paused_untracked=jobs_paused_untracked,
         maintenance_on=maintenance_on,
         scheduler_paused=scheduler_paused,
         mismatched=mismatched,
@@ -430,7 +430,7 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
     already says so, elsewhere.
     """
     bench_name = _bench_name(bench)
-    if leftovers.jobs_paused:
+    if leftovers.jobs_paused_untracked:
         output.warning(
             f"Background jobs on {bench_name} are paused, and no fmx command is running on it.\n"
             "  Nothing is being processed: emails, scheduled jobs, backups.\n"

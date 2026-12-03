@@ -24,6 +24,7 @@ import typer
 from typer_examples import example
 
 from frappe_manager import CLI_DIR, CLI_SERVICES_DIRECTORY
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.utils.prune import (
@@ -98,6 +99,8 @@ def prune_services(
         bool,
         typer.Option("--dry-run", help="Print the plan and exit without deleting anything; never prompts."),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs.
@@ -108,6 +111,9 @@ def prune_services(
         raise typer.BadParameter(f"Unknown category '{only}': expected backups or logs.")
 
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     fm_config: FMConfigManager = ctx.obj["fm_config_manager"]
     keep_sessions = keep_backups if keep_backups is not None else fm_config.prune.keep_backup_sessions
     keep_archives = keep_logs if keep_logs is not None else fm_config.prune.keep_log_archives
@@ -118,6 +124,7 @@ def prune_services(
     backups_root = CLI_DIR / "backups"
 
     total = 0
+    backups_bytes = 0
     plan = None
     legacy: list = []
     if only in (None, "backups"):
@@ -127,10 +134,11 @@ def prune_services(
         parts = []
         if plan.count:
             parts.append(f"migrations: {plan.count} session(s) beyond keep {plan.kept} ({format_size(plan.size)})")
-            total += plan.size
+            backups_bytes += plan.size
         if legacy:
             parts.append(f"services_*: {len(legacy)} old dir(s) ({format_size(legacy_size)})")
-            total += legacy_size
+            backups_bytes += legacy_size
+        total += backups_bytes
         if parts:
             output.print("Backups  : would remove " + " · ".join(parts), emoji_code="")
             for stale in plan.stale:
@@ -141,6 +149,7 @@ def prune_services(
             output.print("Backups  : nothing beyond retention", emoji_code="")
 
     log_plan = None
+    logs_bytes = 0
     if only in (None, "logs"):
         from frappe_manager.commands.prune import report_log_plan
 
@@ -149,17 +158,40 @@ def prune_services(
             CLI_SERVICES_DIRECTORY / "nginx-proxy" / "logs",
         ]
         log_plan = plan_log_prune(log_dirs, over_bytes, keep_archives)
-        total += report_log_plan(output, log_plan, dry_run=True)
+        logs_bytes = report_log_plan(output, log_plan, dry_run=True)
+        total += logs_bytes
 
     if total:
         output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
+
+    from frappe_manager.commands.prune import log_plan_payload, session_plan_rows
+
+    plan_payload: dict = {"kind": "plan", "categories": [], "total_bytes": total}
+    if only in (None, "backups"):
+        plan_payload["categories"].append(
+            {
+                "category": "backups",
+                "sessions": session_plan_rows([plan]) if plan is not None else [],
+                "legacy": [str(p) for p in legacy],
+                "legacy_bytes": legacy_size if legacy else 0,
+                "bytes": backups_bytes,
+            }
+        )
+    if only in (None, "logs"):
+        plan_payload["categories"].append({"category": "logs", **log_plan_payload(log_plan)})
 
     nothing_to_do = (
         (plan is None or not plan.count)
         and not legacy
         and (log_plan is None or (not log_plan.rotations and not log_plan.drop_count))
     )
-    if nothing_to_do or dry_run:
+    if dry_run:
+        if output.wants_structured_data:
+            output.print_data(plan_payload)
+        return
+    if nothing_to_do:
+        if output.wants_structured_data:
+            output.print_data({"reclaimed_bytes": 0, "failed_paths": []})
         return
 
     if not yes:
@@ -204,3 +236,6 @@ def prune_services(
         )
     else:
         output.effect(f"Done     : ~{format_size(reclaimed)} reclaimed", emoji_code="")
+
+    if output.wants_structured_data:
+        output.print_data({"reclaimed_bytes": reclaimed, "failed_paths": [str(p) for p in failed_paths]})

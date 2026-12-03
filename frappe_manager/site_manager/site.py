@@ -861,6 +861,35 @@ class Bench:
 
         self.output.effect(f"Removed {len(leftover)} container(s) that had no compose file")
 
+    def _sweep_leftover_volumes(self) -> None:
+        """Remove any volume still named after this bench, and NAME the ones that survive.
+
+        `compose down --volumes` removes a volume only while nothing holds it, and it reports a
+        refusal as an ordinary progress line ("Resource is still in use") that the command then
+        printed success over -- measured on a host where six of eight volume sets belonged to
+        benches that no longer existed. Docker's own list is the authority here, as it is for
+        containers, because a partly created bench may have no compose file to go through.
+
+        A warning, not a raise: the bench itself is gone by the time anyone can act on this, and
+        a leftover volume strands disk rather than a running container.
+        """
+        prefix = get_container_name_prefix(self.name)
+        leftover = [name for name in self.docker_client.volume_ls() if name.startswith(f"{prefix}__")]
+        if not leftover:
+            return
+
+        still_there = [name for name in leftover if not self.docker_client.volume_rm(name)]
+        if not still_there:
+            self.output.effect(f"Removed {len(leftover)} leftover volume(s)")
+            return
+
+        self.logger.warning(f"{self.name}: volumes left behind: {', '.join(still_there)}")
+        self.output.warning(
+            f"{len(still_there)} volume(s) could not be removed and are still using disk:\n"
+            + "\n".join(f"  {name}" for name in still_there)
+            + f"\n  Remove them once nothing holds them: docker volume rm {' '.join(still_there)}"
+        )
+
     def remove_containers_and_dirs(self):
         """Remove this bench's containers, then its directory.
 
@@ -910,6 +939,9 @@ class Bench:
                 )
 
         self._sweep_leftover_containers()
+        # After the containers: a volume docker refuses to drop while something holds it is the
+        # case this exists for, and the sweep above is what releases the holder.
+        self._sweep_leftover_volumes()
 
         self.output.change_head("Removing all bench files and directories")
         try:

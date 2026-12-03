@@ -418,6 +418,32 @@ def update(
     )
 
     if dry_run:
+        if output.wants_structured_data:
+            output.print_data(
+                {
+                    "kind": "plan",
+                    "bench": bench.name,
+                    "settings": _update_settings_report(
+                        plan,
+                        config_before,
+                        bench,
+                        environment=environment,
+                        developer_mode=developer_mode,
+                        restart_policy=restart_policy,
+                        upload_limit=upload_limit,
+                        upload_limit_site=site_arg,
+                        python_version=python_version,
+                        node_version=node_version,
+                        default_site_target=default_site_target,
+                        db_ca=db_ca,
+                        redis_cache=redis_cache,
+                        redis_queue=redis_queue,
+                        no_redis_cache=no_redis_cache,
+                        no_redis_queue=no_redis_queue,
+                        no_redis=no_redis,
+                    ),
+                }
+            )
         return
 
     if plan.is_empty:

@@ -305,7 +305,7 @@ def test_list_benches_data_marks_a_bench_with_leftovers(tmp_path, monkeypatch):
     bench = _listable_bench(path, "a.localhost")
     monkeypatch.setattr(
         "frappe_manager.site_manager.bench_service.check_leftovers",
-        lambda b, **kw: BenchLeftovers(jobs_paused=True),
+        lambda b, **kw: BenchLeftovers(jobs_paused_untracked=True),
     )
     with patch.object(BenchService, "get_bench", return_value=bench):
         (row,) = _service(tmp_path).list_benches_data()

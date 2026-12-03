@@ -661,7 +661,7 @@ class BenchInfo:
             },
             "disk": disk,
             "leftovers": {
-                "jobs_paused": leftovers.jobs_paused,
+                "jobs_paused_untracked": leftovers.jobs_paused_untracked,
                 "maintenance_on": leftovers.maintenance_on,
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
@@ -751,7 +751,7 @@ class BenchInfo:
 
         if leftovers.any:
             card.section("leftovers")
-            if leftovers.jobs_paused:
+            if leftovers.jobs_paused_untracked:
                 card.fact("jobs", "paused, no command running")
             if leftovers.maintenance_on:
                 card.fact("maintenance", "on (Frappe flag)")

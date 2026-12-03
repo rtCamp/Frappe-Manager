@@ -842,7 +842,7 @@ class BenchOrchestrator:
             host=database.host,
         )
         if decision.refused:
-            raise BenchOperationException(bench.name, decision.message)
+            raise BenchOperationException(bench.name, decision.message, suggestions=list(decision.suggestions))
 
         self._external_flow = decision.flow
         self.output.print(decision.message)

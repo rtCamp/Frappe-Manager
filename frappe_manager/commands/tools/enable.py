@@ -4,18 +4,24 @@ import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
-from frappe_manager.commands.arguments import BenchSiteAllArgument
+from frappe_manager.commands.arguments import BenchSiteAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME
 
-from ._helpers import route_sites
+from ._helpers import admin_tools_urls, route_sites
 
 
 @example(
     "Start the admin tools containers for a bench",
     "{benchname}",
     detail="Seeds the compose file on first use; routing only, it does not protect the tools.",
+    benchname="mybench",
+)
+@example(
+    "Read back the URL instead of curling it blind",
+    "{benchname} --json",
+    detail="Reports the services the compose file actually defines and the adminer/mailpit URLs on the bench's resolved domain, so there is no need to curl it to find out they are up.",
     benchname="mybench",
 )
 @example(
@@ -52,6 +58,8 @@ def enable(
             show_default=False,
         ),
     ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them.
@@ -61,6 +69,9 @@ def enable(
 
     services_manager = ctx.obj["services"]
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
     check_bench_migration_required(address)
 
     # The site half of the address, put there by `bench_site_all_callback`.
@@ -111,3 +122,13 @@ def enable(
         output.warning(
             f"Nothing protects the admin tools yet; run 'fmx auth enable {bench.name} --tools' to require a password"
         )
+
+    if output.wants_structured_data:
+        result: dict = {
+            "bench": bench.name,
+            "enabled": bench.admin_tools.compose_file_manager.get_services_list(),
+        }
+        urls = admin_tools_urls(bench)
+        if urls is not None:
+            result["urls"] = urls
+        output.print_data(result)

@@ -11,6 +11,7 @@ from frappe_manager import (
     CLI_BENCHES_DIRECTORY,
     STABLE_APP_BRANCH_MAPPING_LIST,
 )
+from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig, BenchRuntime, BuildConfig
 from frappe_manager.site_manager.deploy_config_overlay import (
@@ -71,6 +72,26 @@ def _mount_bench_bake_next_step(name: str, tag: str) -> str:
         f"'{name}' is mount runtime, so this image cannot be deployed to it. Run it as a new bench: "
         f"fmx create NAME --runtime image --app-image {tag}"
     )
+
+
+def _bake_result(built_tag: str, bake_manager: BakeManager, *, standalone: bool) -> dict:
+    """What the next command needs: the image just built, its nginx companion (bake's own choice,
+    never re-derived from the app tag), whether it reached the registry, and what to run on it.
+
+    The hint is always the create form. Bake REFUSES an image-runtime bench before building --
+    an image bench mounts no editable workspace, so there is nothing on disk to bake from -- so
+    every bake that gets this far came from a mount bench or a standalone build, and neither can
+    deploy its own image with `fmx switch`.
+    """
+    result: dict = {"image": built_tag, "nginx_image": bake_manager.nginx_tag}
+    if bake_manager.pushed:
+        digests = bake_manager.docker_client.image_repo_digests(built_tag)
+        if digests:
+            result["digest"] = digests[0]
+    result["pushed"] = bake_manager.pushed
+    result["runtime_hint"] = f"fmx create NAME --runtime image --app-image {built_tag}"
+    result["standalone"] = standalone
+    return result
 
 
 def _base_image_callback(value: str | None) -> str | None:
@@ -298,6 +319,8 @@ def bake(
             show_default=False,
         ),
     ] = [],
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
     Build a bench's apps (or --apps/--config) into an app image for fmx switch or fmx create --runtime image.
@@ -310,6 +333,9 @@ def bake(
     - With --apps or --config and no bench name: builds with no bench, compose project or site.
     """
     output = get_global_output_handler()
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
 
     apps_config = cast("list[AppConfig]", apps)
 
@@ -426,3 +452,6 @@ def bake(
     # the time the operator needs the command.
     if not standalone and bench_config.runtime != BenchRuntime.image:
         output.print(_mount_bench_bake_next_step(resolved_name, built_tag), emoji_code=":information:")
+
+    if output.wants_structured_data:
+        output.print_data(_bake_result(built_tag, bake_manager, standalone=standalone))

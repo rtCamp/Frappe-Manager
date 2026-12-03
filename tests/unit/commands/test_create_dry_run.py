@@ -13,6 +13,8 @@ Rendered through `export_to_toml` -- the same writer create uses -- so the previ
 with what lands on disk, and every field fm refuses to persist is absent here for free.
 """
 
+import json
+
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -97,3 +99,26 @@ def test_provisioning_credentials_are_absent_entirely(cli, benches):
 
     assert "hunter2" not in result.output
     assert "admin_pass" not in result.output
+
+
+def _json_result(output_text: str) -> dict:
+    """The one JSON document on stdout, after whatever prose the command also printed."""
+    start = output_text.index("{")
+    return json.JSONDecoder().raw_decode(output_text[start:])[0]["result"]
+
+
+@pytest.mark.timeout(20)
+def test_json_dry_run_reflects_the_flag_that_overrode_the_file(cli, benches):
+    """`--dry-run --json` must carry the SAME resolved value `--dry-run` alone prints as TOML: a
+    flag beating a `--config` key, and nothing recomputed separately."""
+    result, _ = _invoke(
+        cli,
+        ["new.localhost", "--config", 'environment="prod"', "-e", "dev", "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = _json_result(result.output)
+    # "config", not "plan": create builds nothing that exists yet, so there is no before-and-after
+    # to list, and a reader branches on this rather than on knowing which command it called.
+    assert payload["kind"] == "config"
+    assert payload["config"]["environment"] == "dev"

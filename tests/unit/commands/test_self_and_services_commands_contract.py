@@ -483,6 +483,40 @@ def test_local_trusts_the_address_a_same_machine_front_actually_arrives_from(tmp
     assert "set_real_ip_from 10.1.0.1/32;" in h.conf.read_text()
 
 
+def test_local_reports_the_resolved_cidr_not_the_flag(tmp_path, out, monkeypatch):
+    """--json must carry the CIDR fmx resolved and wrote, not the --local flag it was given."""
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.trusted_proxies.get_frontend_gateway",
+        lambda **_: "10.3.0.1",
+    )
+    h = TrustedProxiesHarness(tmp_path)
+
+    with patch.object(out.handler, "print_data") as print_data:
+        h.run(local=True, json_result=True)
+
+    print_data.assert_called_once_with(
+        {"trusted_ranges": ["10.3.0.1/32"], "client_ip_header": "X-Forwarded-For", "recursive": True}
+    )
+
+
+def test_cdn_cloudflare_reports_the_full_range_list_it_wrote(tmp_path, out, monkeypatch):
+    """--cdn resolves to many ranges; the payload must carry what was written, not the flag."""
+    ranges = ["173.245.48.0/20", "103.21.244.0/22"]
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.trusted_proxies._fetch_cloudflare_ranges",
+        lambda _output: ranges,
+    )
+    h = TrustedProxiesHarness(tmp_path)
+
+    with patch.object(out.handler, "print_data") as print_data:
+        h.run(cdn="cloudflare", json_result=True)
+
+    print_data.assert_called_once_with(
+        {"trusted_ranges": ranges, "client_ip_header": "CF-Connecting-IP", "recursive": True}
+    )
+
+
+
 def test_a_header_that_is_not_a_token_is_rejected_before_anything_is_written(tmp_path, out):
     """D62: --client-ip-header went verbatim into `real_ip_header <value>;`, so a ';' injected
     arbitrary directives into the live proxy's conf.d."""
@@ -558,7 +592,7 @@ def test_a_stopped_proxy_is_reported_as_pending_not_active(tmp_path, out):
     assert "applies on next start" in joined(out.print)
 
 
-def _ports_rig(tmp_path, monkeypatch, *, ports_changed=True):
+def _ports_rig(tmp_path, monkeypatch, *, ports_changed=True, stack_exists=True):
     config = SimpleNamespace(
         proxy=SimpleNamespace(http_port=80, https_port=443, bind=None),
         export_to_toml=MagicMock(),
@@ -569,7 +603,8 @@ def _ports_rig(tmp_path, monkeypatch, *, ports_changed=True):
     )
     services = MagicMock(name="services_manager")
     services.compose_path = tmp_path / "docker-compose.yml"
-    services.compose_path.write_text("services: {}\n")
+    if stack_exists:
+        services.compose_path.write_text("services: {}\n")
     services.apply_proxy_ports.return_value = ports_changed
     ctx = MagicMock(spec=typer.Context)
     ctx.obj = {"services": services}
@@ -611,6 +646,29 @@ def test_the_ports_asked_for_are_the_ports_compared_against(tmp_path, out, monke
         ports(ctx, http=8080, https=8443, bind=None, yes=False)
 
     services.apply_proxy_ports.assert_called_once_with(http=8080, https=8443, bind=None)
+
+
+def test_json_result_reports_the_written_only_state_when_nothing_is_running(tmp_path, out, monkeypatch):
+    """No stack yet: the setting is written and nothing is created, so `applied` must read False,
+    not be guessed from the absence of a container."""
+    ctx, _config, _services = _ports_rig(tmp_path, monkeypatch, stack_exists=False)
+    with patch.object(out.handler, "print_data") as print_data:
+        ports(ctx, http=8080, https=8443, bind=None, yes=False, json_result=True)
+
+    print_data.assert_called_once_with({"applied": False, "http": 8080, "https": 8443, "bind": None})
+
+
+def test_json_result_reports_applied_once_the_running_proxy_is_recreated(tmp_path, out, monkeypatch):
+    """A running proxy actually gets recreated: `applied` must read True, the one bit an exit
+    code cannot carry, and it must come from the branch that did the recreate, not re-derived."""
+    ctx, _config, services = _ports_rig(tmp_path, monkeypatch, ports_changed=True)
+    with patch.object(out.handler, "print_data") as print_data:
+        ports(ctx, http=8080, https=8443, bind=None, yes=True, json_result=True)
+
+    services.docker_client.compose.up.assert_called_once_with(
+        services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+    )
+    print_data.assert_called_once_with({"applied": True, "http": 8080, "https": 8443, "bind": None})
 
 
 
