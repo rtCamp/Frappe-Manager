@@ -47,16 +47,29 @@
 # this file's: a case here assumes fmx's home already IS the small filesystem, exactly as a
 # real operator's host would be, and asserts only on what fmx does with it.
 
-describe M8 "a host with room for an archive but not a full copy takes the compressed tier: migration succeeds, the archive lands in the session directory, and a rollback drill restores from it (KNOWN DEFECT: the drill fails today, see comment below)"
-# The dry-run assertion below is expected to be RED: `fmx services migrate --dry-run` renders
-# the same static migration list the real run shows before prompting (migration_executor.py's
-# `_build_plan`), built from migration IDs alone -- it never calls `_choose_disk_tier`, which
-# only runs once the real backup is about to be written. A comment at
-# migration_manager/migration_executor.py:208 claims "`fmx services migrate` pre-checks the
-# tier"; nothing in commands/services/migrate.py does. fmx has no plan-time way to tell an
-# operator which tier it will use or what a rollback would cost before committing to it.
+describe M8 "a host with room for an archive but not a full copy takes the compressed tier: migration succeeds, the archive lands in the session directory, and a rollback drill restores from it"
+# The dry-run assertion below was red for the whole of this cycle and is now the point of the
+# case: the plan builds its `database` block from the engine step's own declaration, which runs
+# the SAME `_choose_disk_tier` gate the real write uses, so the tier named here is the tier the
+# run takes. If the two ever disagree, this assertion is the one that catches it.
+# Both IDs here assert what fmx does when the disk is too small, so they are meaningless on a
+# host whose fmx home sits on a normal disk: the gate simply succeeds and every assertion
+# reads as a product failure. A plain `run.sh M` does NOT build the loopback -- that is the
+# root-run orchestration script's job -- so the guard below skips rather than judges. Measured
+# the hard way: a pass on a 241 GB disk reported both cases red for disk behaviour that could
+# not occur.
+_m_small_fs() {
+    local free
+    free="$(df -B1 --output=avail "$HOME/frappe" 2>/dev/null | tail -1 | tr -dc '0-9')"
+    if [[ -z "$free" || "$free" -gt 5000000000 ]]; then
+        skip_case "fmx's home is not the small filesystem these cases need; run them through the root orchestration script that mounts the loopback"
+        return 1
+    fi
+}
+
 case_M8() {
     _m_allowed || return 0
+    _m_small_fs || return 0
     local bench old archive marker
 
     bench="$(_m_source prod)" || return 1
@@ -66,10 +79,10 @@ case_M8() {
 
     fmx services migrate --dry-run
     expect_rc 0 "fmx services migrate --dry-run"
-    if ! grep -Eqi 'archive|compress|tier' <<<"$FM_OUT"; then
-        fail "KNOWN GAP: --dry-run names no disk tier at all (see comment above); an operator \
-cannot learn before running it that this host will take the archive tier, let alone what a \
-rollback would cost"
+    expect_out 'database'
+    if ! grep -Eqi 'archive|extraction|compress' <<<"$FM_OUT"; then
+        fail "the plan does not name the archive tier this host will take, nor what a rollback \
+from it costs: an operator cannot learn either before committing to the run"
     fi
 
     _m_migrate_tiers
@@ -137,6 +150,7 @@ rollback would cost"
 describe M9 "a host with room for neither tier refuses before touching anything: names the sizes, the free space and --skip-db-backup, exits non-zero, engine and data untouched"
 case_M9() {
     _m_allowed || return 0
+    _m_small_fs || return 0
     local bench old marker before_compose
 
     bench="$(_m_source prod)" || return 1
