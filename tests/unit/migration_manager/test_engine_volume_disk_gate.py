@@ -1,0 +1,118 @@
+"""The named-volume disk gate `_choose_volume_disk_tier` consults, and the real-daemon-name
+resolver `_global_db_volume` it (and the backup/rollback ladder) depend on. Mirrors
+`test_engine_disk_gate.py`'s bind-mount coverage, but every size comes from a volume, never a
+host path -- on macOS the volume lives inside the Docker Desktop VM, not on any disk this
+process can `shutil.disk_usage` its way into.
+"""
+
+import shutil
+from unittest.mock import MagicMock
+
+import pytest
+
+from frappe_manager.exceptions import FrappeManagerException
+from frappe_manager.migration_manager.migrations.migrate_1_0_0 import DISK_SAFETY_FLOOR_BYTES, MigrationV100
+
+
+@pytest.fixture
+def step():
+    migration = MigrationV100.__new__(MigrationV100)  # bypass __init__: no executor, no backups
+    migration.output = MagicMock()
+    return migration
+
+
+def test_ample_docker_storage_chooses_the_full_copy_tier(step, tmp_path, monkeypatch):
+    session_dir = tmp_path / "session"
+    monkeypatch.setattr(step, "_volume_total_bytes", lambda _v: 4096)
+    monkeypatch.setattr(step, "_volume_free_bytes", lambda: 10**12)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=10**12))
+
+    decision = step._choose_volume_disk_tier("mariadb-data", session_dir)
+
+    assert decision["tier"] == "copy"
+    assert decision["total_bytes"] == 4096
+
+
+def test_little_docker_storage_falls_back_to_the_archive_tier_on_the_host_disk(step, tmp_path, monkeypatch):
+    """Not enough room in docker's own storage for a full copy, but the archive's host
+    destination (session_dir, a real path this process can see) has room for the smaller,
+    sampled-through-gzip estimate."""
+    session_dir = tmp_path / "session"
+    monkeypatch.setattr(step, "_volume_total_bytes", lambda _v: 2 * 1024 * 1024)
+    monkeypatch.setattr(step, "_volume_free_bytes", lambda: 1024)  # docker storage is nearly full
+    monkeypatch.setattr(step, "_estimate_volume_archive_bytes", lambda *_a: 1024)
+    host_free = DISK_SAFETY_FLOOR_BYTES + 2048
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=host_free))
+
+    decision = step._choose_volume_disk_tier("mariadb-data", session_dir)
+
+    assert decision["tier"] == "archive"
+    assert decision["estimated_archive_bytes"] == 1024
+
+
+def test_too_little_space_anywhere_refuses_and_names_skip_db_backup(step, tmp_path, monkeypatch):
+    session_dir = tmp_path / "session"
+    monkeypatch.setattr(step, "_volume_total_bytes", lambda _v: 4096)
+    monkeypatch.setattr(step, "_volume_free_bytes", lambda: 1024)
+    monkeypatch.setattr(step, "_estimate_volume_archive_bytes", lambda *_a: 10**9)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=1024))
+
+    with pytest.raises(FrappeManagerException, match="--skip-db-backup"):
+        step._choose_volume_disk_tier("mariadb-data", session_dir)
+
+
+def test_verify_volume_copy_catches_a_short_copy(step, monkeypatch):
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 50))
+
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS", total_bytes=200)
+
+
+def _engine(volumes, top_level_volumes=None):
+    return {"image": "mariadb:10.6", "volumes": volumes}, {"services": {"global-db": {}}, "volumes": top_level_volumes or {}}
+
+
+def test_global_db_volume_uses_the_explicit_rename_name_over_the_compose_key(step, tmp_path):
+    """Post-rename (1.0.0+), the compose KEY (`mariadb-data`) is not what docker calls the
+    volume -- the rename gives it an explicit top-level `name:` (`fm-mariadb-data`) so the
+    object survives the key change; using the key directly would talk to the wrong volume."""
+    engine, top_level = _engine(["mariadb-data:/var/lib/mysql"], {"mariadb-data": {"name": "fm-mariadb-data"}})
+    compose_path = tmp_path / "services" / "docker-compose.yml"
+    compose_path.parent.mkdir(parents=True)
+    cfm = MagicMock()
+    cfm.compose_path = compose_path
+    cfm.yml = top_level
+    step.services_manager = MagicMock()
+    step.services_manager.compose_file_manager = cfm
+
+    assert step._global_db_volume(engine) == "fm-mariadb-data"
+
+
+def test_global_db_volume_probes_project_prefixed_candidates_on_a_legacy_install(step, tmp_path, monkeypatch):
+    """A legacy, pre-rename compose has no explicit `name:` at all; compose itself decided the
+    on-daemon name, project-prefixed by default -- the same ambiguity `OLD_VOLUME_CANDIDATES`
+    exists to cover."""
+    engine, top_level = _engine(["fm-global-db-data:/var/lib/mysql"], {"fm-global-db-data": {}})
+    compose_path = tmp_path / "services" / "docker-compose.yml"
+    compose_path.parent.mkdir(parents=True)
+    cfm = MagicMock()
+    cfm.compose_path = compose_path
+    cfm.yml = top_level
+    step.services_manager = MagicMock()
+    step.services_manager.compose_file_manager = cfm
+    monkeypatch.setattr(step, "_volume_exists", lambda name: name == "services_fm-global-db-data")
+
+    assert step._global_db_volume(engine) == "services_fm-global-db-data"
+
+
+def test_global_db_volume_is_none_for_a_bind_mount(step, tmp_path):
+    engine, top_level = _engine(["./mariadb/data:/var/lib/mysql"])
+    compose_path = tmp_path / "services" / "docker-compose.yml"
+    compose_path.parent.mkdir(parents=True)
+    cfm = MagicMock()
+    cfm.compose_path = compose_path
+    cfm.yml = top_level
+    step.services_manager = MagicMock()
+    step.services_manager.compose_file_manager = cfm
+
+    assert step._global_db_volume(engine) is None

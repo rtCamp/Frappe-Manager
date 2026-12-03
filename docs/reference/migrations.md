@@ -177,7 +177,7 @@ Rolls back without asking: backups are restored, the recorded version is rewound
 fmx migrate all --yes --on-failure=archive
 ```
 
-Each failed bench is rolled back to its last successfully completed migration version and its directory is moved from `~/frappe/sites/<bench>/` to `~/frappe/archived/<bench>/`. The benches that succeeded stay migrated. FM prints which benches it archived.
+Each failed bench is rolled back to its last successfully completed migration version and its directory is moved from `~/frappe/sites/<bench>/` to `~/frappe/archived/<bench>/`. The benches that succeeded stay migrated. FM prints which benches it archived. The run still exits non-zero: archiving decides what happens to the bench that failed, it does not turn the failure into a success, and a script has to be able to learn that a bench is behind.
 
 !!! warning "Not available for a single bench"
     On a single-bench run FM prints `--on-failure=archive not supported for single bench migrations. Using rollback.` and then falls through to the single-bench question above: roll the bench back, or leave it as it is. Archive only makes sense when there are other benches to keep migrated.

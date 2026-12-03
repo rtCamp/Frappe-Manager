@@ -201,16 +201,20 @@ def _major_minor(text: str) -> tuple[int, int] | None:
 
 @dataclass
 class _EngineUpgradeRollbackState:
-    """What `_upgrade_global_db_engine` captured before touching the live engine, read back by
-    the rollback ladder. `datadir_backup`/`dump_path` are None exactly when `--skip-db-backup`
-    was in effect, the one case the ladder has nothing to restore from.
+    """Captured before touching the live engine, read back by the rollback ladder. `datadir`/
+    `datadir_backup` is the bind-mount shape, `volume`/`volume_backup` the named-volume one
+    (macOS, or a legacy Linux install predating the bind mount); only one pair is ever set. A
+    backup field is None exactly when `--skip-db-backup` was in effect, the one case the
+    ladder has nothing to restore from.
     """
 
     datadir: Path | None
     datadir_backup: dict | None
-    pre_upgrade_record: dict | None
-    dump_path: Path | None
-    old_image: str
+    volume: str | None = None
+    volume_backup: dict | None = None
+    pre_upgrade_record: dict | None = None
+    dump_path: Path | None = None
+    old_image: str = ""
 
 
 # The label a certificate that names no `dns_provider` resolves to, at bench scope then global.
@@ -513,6 +517,7 @@ class MigrationV100(MigrationBase):
         # retry), and only the first call should touch the filesystem.
         self._pre_upgrade_backup_done = False
         self._pre_upgrade_datadir_backup: dict | None = None
+        self._pre_upgrade_volume_backup: dict | None = None
         # Set only once the engine step actually stops the live container; None means the
         # rollback has nothing of this migration's to undo at the datadir level.
         self._engine_rollback_state: _EngineUpgradeRollbackState | None = None
@@ -2345,14 +2350,38 @@ class MigrationV100(MigrationBase):
 
     def _global_db_datadir(self, engine: dict) -> Path | None:
         """Host path of global-db's datadir, when it is a bind mount. None for a named volume
-        (macOS, or a legacy Linux install predating the bind mount) -- there is no host path to
-        gate, copy or stamp-check, and the whole-engine SQL dump is that shape's only backup.
+        (macOS, or a legacy Linux install predating the bind mount) -- see `_global_db_volume`
+        for that shape's backup/gate/rollback target instead.
         """
         source = self._mariadb_volume_source(engine)
         if not source or not source.startswith((".", "/")):
             return None
         compose_dir = self.services_manager.compose_file_manager.compose_path.parent
         return (compose_dir / source).resolve()
+
+    def _global_db_volume(self, engine: dict) -> str | None:
+        """Real daemon volume name for global-db's datadir, when it is a named volume rather
+        than a bind mount. `_mariadb_volume_source` only ever returns the compose-file KEY,
+        which on a renamed (1.0.0+) install is NOT what docker calls the volume -- the rename
+        gives it an explicit top-level `name:` (NEW_VOLUME_NAME) precisely so the daemon object
+        survives the key change, so the key alone would silently talk to the wrong volume.
+        """
+        if self._global_db_datadir(engine) is not None:
+            return None
+        key = self._mariadb_volume_source(engine)
+        if key is None:
+            return None
+        top_level = (self.services_manager.compose_file_manager.yml.get("volumes") or {}).get(key) or {}
+        explicit_name = top_level.get("name") if isinstance(top_level, dict) else None
+        if explicit_name:
+            return explicit_name
+        # No explicit name: a legacy, pre-rename compose, where compose itself decides the
+        # on-daemon name -- project-prefixed unless the key already happens to be the bare
+        # daemon name (the same ambiguity `OLD_VOLUME_CANDIDATES` exists to cover).
+        for candidate in (f"services_{key}", key):
+            if self._volume_exists(candidate):
+                return candidate
+        return key
 
     def _datadir_version_stamp(self, engine: dict) -> tuple[int, int] | None:
         """Major/minor `mysql_upgrade_info` records in the datadir itself, never the compose
@@ -2367,13 +2396,11 @@ class MigrationV100(MigrationBase):
             except OSError:
                 return None
             return _major_minor(text)
-        return self._named_volume_version_stamp(engine)
+        volume = self._global_db_volume(engine)
+        return self._named_volume_version_stamp(volume) if volume else None
 
     @staticmethod
-    def _named_volume_version_stamp(engine: dict) -> tuple[int, int] | None:
-        volume = MigrationV100._mariadb_volume_source(engine)
-        if volume is None:
-            return None
+    def _named_volume_version_stamp(volume: str) -> tuple[int, int] | None:
         try:
             output = run_command_with_exit_code(
                 ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine", "cat", "/data/mysql_upgrade_info"],
@@ -2394,11 +2421,12 @@ class MigrationV100(MigrationBase):
         return stamp is not None and target_version is not None and stamp >= target_version
 
     def _backup_global_db_before_upgrade(self) -> None:
-        """The pre-upgrade datadir copy, taken before anything touches the live engine.
+        """The pre-upgrade datadir/volume copy, taken before anything touches the live engine.
 
         Idempotent per migration run: `migrate_services` calls this FIRST, ahead of
         `_admin_tools_and_config_services` -- so on a mac the rename step's own volume copy,
-        taken later, is no longer the only pre-upgrade state on disk. A direct call into
+        taken later, is no longer the only pre-upgrade state on disk; this one still holds
+        pre-upgrade data once the engine step has run. A direct call into
         `_upgrade_global_db_engine` (a retry, or a test) calls it again and gets the cached
         result instead of a second copy.
         """
@@ -2406,6 +2434,7 @@ class MigrationV100(MigrationBase):
             return
         self._pre_upgrade_backup_done = True
         self._pre_upgrade_datadir_backup = None
+        self._pre_upgrade_volume_backup = None
 
         engine = self._global_db_engine()
         if engine is None:
@@ -2421,10 +2450,14 @@ class MigrationV100(MigrationBase):
             return
 
         datadir = self._global_db_datadir(engine)
-        if datadir is None:
+        if datadir is not None:
+            self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir)
             return
 
-        self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir)
+        volume = self._global_db_volume(engine)
+        if volume is None:
+            return
+        self._pre_upgrade_volume_backup = self._copy_volume_with_disk_gate(volume)
 
     def _choose_disk_tier(self, datadir: Path, session_dir: Path) -> dict:
         """Three tiers, decided before anything is written: room for a full copy (reflink makes
@@ -2574,6 +2607,233 @@ class MigrationV100(MigrationBase):
                 "the source. Refusing to upgrade on an unverified backup."
             )
 
+    def _choose_volume_disk_tier(self, volume: str, session_dir: Path) -> dict:
+        """Named-volume counterpart of `_choose_disk_tier`: same two tiers and floor, but no
+        reflink discount -- a volume-to-volume `cp -a` crosses two separate mount points inside
+        the alpine helper container, never the same inode table a reflink needs.
+        """
+        total_bytes = self._volume_total_bytes(volume)
+        session_dir.mkdir(parents=True, exist_ok=True)
+        # The archive lands on session_dir, a REAL host path (fmx itself runs on the host, so
+        # shutil.disk_usage here sees the same disk the written bytes land on, including
+        # through virtiofs on macOS). The full copy lands in a brand new docker volume instead,
+        # which is NOT on that disk on a mac -- it is inside the Docker Desktop VM -- so its
+        # free space has to come from `_volume_free_bytes`, which asks a container, not the
+        # host, the same trap `_volume_total_bytes` already has to dodge.
+        archive_free_bytes = shutil.disk_usage(session_dir).free
+        copy_free_bytes = self._volume_free_bytes()
+
+        copy_floor = total_bytes + DISK_SAFETY_FLOOR_BYTES
+        if copy_free_bytes >= copy_floor:
+            return {"tier": "copy", "total_bytes": total_bytes, "free_bytes": copy_free_bytes}
+
+        estimated_archive_bytes = self._estimate_volume_archive_bytes(volume, total_bytes)
+        if archive_free_bytes >= estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES:
+            return {
+                "tier": "archive",
+                "total_bytes": total_bytes,
+                "free_bytes": archive_free_bytes,
+                "estimated_archive_bytes": estimated_archive_bytes,
+            }
+
+        raise FrappeManagerException(
+            "Not enough disk space to safely back up the global database before the engine "
+            f"upgrade: the volume {volume} holds {format_size(total_bytes)}, an archive would be "
+            f"about {format_size(estimated_archive_bytes)} at {session_dir} ({format_size(archive_free_bytes)} "
+            f"free there), and a full copy would need {format_size(copy_free_bytes)} free where docker "
+            "keeps its volumes. Free up space, or accept an upgrade with no way back by "
+            "re-running with --skip-db-backup."
+        )
+
+    @staticmethod
+    def _volume_total_bytes(volume: str) -> int:
+        """`du` run INSIDE a container against the volume: on macOS the volume lives in the
+        Docker Desktop VM, a disk this (host) process cannot `os.stat` its way into at all, so
+        there is no host path here the way there is for a bind-mounted datadir.
+        """
+        output = run_command_with_exit_code(
+            ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine:3", "du", "-sb", "/data"],
+            stream=False,
+        )
+        return int("".join(output.stdout).split()[0])  # type: ignore[union-attr]
+
+    @staticmethod
+    def _volume_free_bytes() -> int:
+        """Free space where a NEW docker volume would actually land, read from inside a
+        throwaway probe volume's own container rather than guessed from any host path -- the
+        same VM-disk trap `_volume_total_bytes` dodges, here for the copy tier's destination.
+        """
+        probe_volume = f"fm-volume-probe-{os.getpid()}"
+        try:
+            output = run_command_with_exit_code(
+                ["docker", "run", "--rm", "-v", f"{probe_volume}:/data", "alpine:3", "df", "-Pk", "/data"],
+                stream=False,
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                run_command_with_exit_code(["docker", "volume", "rm", probe_volume], stream=False)
+        available_kb = int("".join(output.stdout).strip().splitlines()[-1].split()[3])  # type: ignore[union-attr]
+        return available_kb * 1024
+
+    @staticmethod
+    def _estimate_volume_archive_bytes(volume: str, total_bytes: int) -> int:
+        """Same sampled-through-gzip approach as `_estimate_archive_bytes`, run inside a
+        container over a tar stream instead of python-side `rglob`, since the volume's files
+        are not reachable from the host process at all on a mac.
+        """
+        sample_cmd = f"tar -cf - -C /data . 2>/dev/null | head -c {ARCHIVE_SAMPLE_BYTES} | gzip -c | wc -c"
+        output = run_command_with_exit_code(
+            ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine:3", "sh", "-c", sample_cmd],
+            stream=False,
+        )
+        sampled_out = int("".join(output.stdout).strip() or "0")  # type: ignore[union-attr]
+        if sampled_out == 0 or total_bytes == 0:
+            return total_bytes
+        return int(total_bytes * (sampled_out / ARCHIVE_SAMPLE_BYTES))
+
+    def _run_container_with_disk_watch(self, *, volume: list[str], command: str, watch_free_bytes) -> None:
+        """Volume equivalent of `_run_with_disk_watch`: the write runs inside a NAMED container
+        so a floor breach can `docker kill` it directly. Killing the local `docker run` client
+        instead (as the bind-mount watch kills its local `cp`/`tar`) would not stop the write:
+        SIGKILL cannot be caught to relay to the container, which has no attached terminal to
+        forward a gentler signal through either.
+        """
+        name = f"fm-volume-backup-{os.getpid()}"
+        cmd = ["docker", "run", "--rm", "--name", name]
+        for mount in volume:
+            cmd += ["-v", mount]
+        cmd += ["alpine:3", "sh", "-c", command]
+        process = subprocess.Popen(cmd)  # noqa: S603
+        try:
+            while process.poll() is None:
+                if watch_free_bytes() < DISK_SAFETY_FLOOR_BYTES:
+                    run_command_with_exit_code(["docker", "kill", name], stream=False, expected_failure=True)
+                    process.wait()
+                    raise FrappeManagerException(
+                        "Aborted the pre-upgrade volume backup: free space dropped below the "
+                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. Nothing has "
+                        "touched the live database; free up space and re-run, or pass --skip-db-backup."
+                    )
+                time.sleep(2)
+        finally:
+            if process.poll() is None:
+                run_command_with_exit_code(["docker", "kill", name], stream=False, expected_failure=True)
+                process.wait()
+        if process.returncode != 0:
+            raise FrappeManagerException(f"Volume backup command failed (exit {process.returncode}): {command}")
+
+    def _copy_volume_with_disk_gate(self, volume: str) -> dict:
+        session_dir = self.backup_manager.backup_dir
+        session_dir.mkdir(parents=True, exist_ok=True)
+        decision = self._choose_volume_disk_tier(volume, session_dir)
+
+        if decision["tier"] == "copy":
+            backup_volume = f"{volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
+            self._run_container_with_disk_watch(
+                volume=[f"{volume}:/from:ro", f"{backup_volume}:/to"],
+                command="cp -a /from/. /to/",
+                watch_free_bytes=self._volume_free_bytes,
+            )
+            self._verify_volume_copy(volume, backup_volume, decision["total_bytes"])
+            return {"tier": "copy", "volume": backup_volume, "total_bytes": decision["total_bytes"]}
+
+        dest = session_dir / "mariadb-volume.tar.gz"
+        self._run_container_with_disk_watch(
+            volume=[f"{volume}:/data:ro", f"{session_dir}:/backup"],
+            command=f"tar -czf /backup/{dest.name} -C /data .",
+            watch_free_bytes=lambda: shutil.disk_usage(session_dir).free,
+        )
+        return {
+            "tier": "archive",
+            "path": dest,
+            "total_bytes": decision["total_bytes"],
+            "estimated_archive_bytes": decision["estimated_archive_bytes"],
+        }
+
+    @staticmethod
+    def _verify_volume_copy(src_volume: str, dest_volume: str, total_bytes: int) -> None:
+        dest_bytes = MigrationV100._volume_total_bytes(dest_volume)
+        if dest_bytes != total_bytes:
+            raise FrappeManagerException(
+                f"The pre-upgrade volume copy {dest_volume} does not match its source {src_volume}: "
+                f"{format_size(dest_bytes)}/{format_size(total_bytes)} bytes. Refusing to upgrade on "
+                "an unverified backup."
+            )
+
+    @staticmethod
+    def _volume_copy(source_volume: str, dest_volume: str, *, source_mode: str = "ro") -> None:
+        """`cp -a` between two docker volumes through a throwaway alpine container -- the same
+        primitive `_copy_data_volume` uses for the rename's own copy, reused here for the
+        rollback ladder's park/restore steps. The destination volume is created by the mount
+        itself if it does not already exist.
+        """
+        run_command_with_exit_code(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                f"{source_volume}:/from:{source_mode}",
+                "-v",
+                f"{dest_volume}:/to",
+                "alpine:3",
+                "sh",
+                "-c",
+                "cp -a /from/. /to/",
+            ],
+            stream=False,
+        )
+
+    @staticmethod
+    def _volume_clear(volume: str) -> None:
+        """Empties a volume's contents without removing the volume object: `docker volume rm`
+        refuses while the engine's (stopped but not removed) container still references it, and
+        clearing in place is what lets the compose service's existing mount keep working under
+        the same name with no file rewrite, exactly like `park_directory` leaving the bind-mount
+        path itself untouched for the next engine to write into.
+        """
+        run_command_with_exit_code(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                f"{volume}:/data",
+                "alpine:3",
+                "sh",
+                "-c",
+                "rm -rf /data/..?* /data/.[!.]* /data/* 2>/dev/null; true",
+            ],
+            stream=False,
+        )
+
+    @staticmethod
+    def _restore_volume_backup(backup: dict, volume: str) -> None:
+        """Puts the pre-upgrade copy/archive into the (already emptied) live volume. Always a
+        COPY out of the backup, mirroring `_restore_datadir_backup`: the session's own backup
+        volume/archive must survive in case this exact restore turns out wrong and the ladder
+        falls back further.
+        """
+        if backup["tier"] == "copy":
+            MigrationV100._volume_copy(backup["volume"], volume, source_mode="ro")
+        else:
+            run_command_with_exit_code(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-v",
+                    f"{backup['path'].parent}:/backup:ro",
+                    "-v",
+                    f"{volume}:/data",
+                    "alpine:3",
+                    "sh",
+                    "-c",
+                    f"tar -xzf /backup/{backup['path'].name} -C /data",
+                ],
+                stream=False,
+            )
+
     def _engine_state_snapshot(self, database_manager: MariaDBManager) -> dict:
         """Database list, and each one's tables and row counts: the rollback's health record.
         Excludes ENGINE_SYSTEM_SCHEMAS, which legitimately differ in content across a
@@ -2639,13 +2899,14 @@ class MigrationV100(MigrationBase):
         )
 
         datadir = self._global_db_datadir(engine)
+        volume = self._global_db_volume(engine) if datadir is None else None
 
         if skip_dump:
             dump_path = None
             pre_upgrade_record = None
             self.output.warning(
-                "Skipping the pre-upgrade datadir copy and whole-engine dump: the datadir upgrade is "
-                "one-way and these are the only route back. Proceeding WITHOUT a rollback path."
+                "Skipping the pre-upgrade datadir/volume copy and whole-engine dump: the datadir "
+                "upgrade is one-way and these are the only route back. Proceeding WITHOUT a rollback path."
             )
         else:
             self._backup_global_db_before_upgrade()
@@ -2655,6 +2916,8 @@ class MigrationV100(MigrationBase):
         self._engine_rollback_state = _EngineUpgradeRollbackState(
             datadir=datadir,
             datadir_backup=getattr(self, "_pre_upgrade_datadir_backup", None),
+            volume=volume,
+            volume_backup=getattr(self, "_pre_upgrade_volume_backup", None),
             pre_upgrade_record=pre_upgrade_record,
             dump_path=dump_path,
             old_image=current_image,
@@ -2684,6 +2947,10 @@ class MigrationV100(MigrationBase):
             self.output.effect(f"Pre-upgrade dump of every database kept at {dump_path}")
         if self._engine_rollback_state.datadir_backup is not None:
             self.output.effect(f"Pre-upgrade datadir backup kept at {self._engine_rollback_state.datadir_backup['path']}")
+        if self._engine_rollback_state.volume_backup is not None:
+            backup = self._engine_rollback_state.volume_backup
+            location = backup["volume"] if backup["tier"] == "copy" else backup["path"]
+            self.output.effect(f"Pre-upgrade volume backup kept at {location}")
         self.output.info(
             f"{target_image} is the engine frappe v16 tests against. Benches still on frappe v15 will print a "
             "MariaDB version warning when creating or restoring a site, because v15 is tested on 10.6 and warns from "
@@ -2744,6 +3011,19 @@ class MigrationV100(MigrationBase):
         self._rollback_engine_datadir()
 
     def _rollback_engine_datadir(self):
+        """Dispatches to whichever ladder this run's engine step actually touched -- bind-mount
+        or named volume -- or does nothing if it touched neither (no upgrade ran, or it never
+        got far enough to stop the live engine).
+        """
+        state = getattr(self, "_engine_rollback_state", None)
+        if state is None or (state.datadir is None and state.volume is None):
+            return
+        if state.datadir is not None:
+            self._rollback_datadir_bind_mount(state)
+        else:
+            self._rollback_engine_volume(state)
+
+    def _rollback_datadir_bind_mount(self, state: _EngineUpgradeRollbackState) -> None:
         """Unconditional, destroys nothing: move the upgraded directory aside, put the
         pre-upgrade copy/archive back, start the old engine and verify it against the
         pre-upgrade record (database list, tables, row counts). On a mismatch -- OR on a
@@ -2752,9 +3032,6 @@ class MigrationV100(MigrationBase):
         the dump, or starting the fresh engine to load it into) does this stop, exit 1, and
         name all three paths.
         """
-        state = getattr(self, "_engine_rollback_state", None)
-        if state is None or state.datadir is None:
-            return
 
         if state.datadir_backup is None and state.dump_path is None:
             self.output.warning(
@@ -2869,6 +3146,126 @@ class MigrationV100(MigrationBase):
             self.output.effect(
                 f"Rolled back the global database engine to {state.old_image} by loading the "
                 "pre-upgrade dump into a fresh datadir."
+            )
+        finally:
+            self._engine_rollback_state = None
+
+    def _rollback_engine_volume(self, state: _EngineUpgradeRollbackState) -> None:
+        """Named-volume counterpart of `_rollback_datadir_bind_mount`: same rungs (restore,
+        start, verify, fall back to the dump, never destroy), but nothing is MOVED -- a docker
+        volume cannot be renamed -- so every rung that would park a directory instead copies the
+        live volume's data into a NEW volume first and only then clears the live one, which
+        stays attached to the compose service under its original name throughout.
+        """
+        if state.volume_backup is None and state.dump_path is None:
+            self.output.warning(
+                "The global database volume was upgraded in place and there is no pre-upgrade "
+                "backup (--skip-db-backup was in effect). It is NOT rolled back."
+            )
+            return
+
+        compose_file_manager = self.services_manager.compose_file_manager
+        compose_file_manager.reload()
+        engine = (compose_file_manager.yml.get("services") or {}).get("global-db")
+        if engine is None:
+            self.output.warning(
+                f"Could not find global-db in the restored compose file; the volume {state.volume} "
+                "is left as upgraded."
+            )
+            return
+
+        session_dir = self.backup_manager.backup_dir
+        services_dir = compose_file_manager.compose_path.parent
+        timestamp = self.backup_manager.migration_timestamp
+        parked_upgraded_volume = f"{state.volume}-upgraded-{timestamp}"
+        parked_mismatch_volume: str | None = None
+
+        write_marker(services_dir, engine="mariadb", parked_to=Path(parked_upgraded_volume))
+        try:
+            with (
+                spinner(self.output, "Stopping the upgraded engine to roll back its volume"),  # type: ignore[arg-type]
+                contextlib.suppress(DockerException),
+            ):
+                self.services_manager.compose.stop(services=["global-db"], timeout=120)
+
+            # Preserve the upgraded data in a NEW volume before touching the live one -- the
+            # volume equivalent of `park_directory`'s move, done as copy-then-clear because a
+            # docker volume has no rename.
+            self._volume_copy(state.volume, parked_upgraded_volume)
+            self._volume_clear(state.volume)
+
+            if state.volume_backup is not None:
+                self._restore_volume_backup(state.volume_backup, state.volume)
+
+                try:
+                    with spinner(self.output, f"Starting the previous engine ({state.old_image}) on the restored volume"):  # type: ignore[arg-type]
+                        self.services_manager.compose.up(
+                            services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                        )
+                    restored_manager = MariaDBManager(
+                        DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+                        compose_file_manager,
+                        self.services_manager.docker,
+                        output_handler=self.output,
+                    )
+                    restored_manager.wait_till_db_start()
+                except (DockerException, DatabaseServiceStartTimeout):
+                    verified = False
+                else:
+                    verified = state.pre_upgrade_record is not None and (
+                        self._engine_state_snapshot(restored_manager) == state.pre_upgrade_record
+                    )
+                if verified:
+                    clear_marker(services_dir)
+                    self.output.effect(
+                        f"Rolled back the global database engine to {state.old_image}, verified "
+                        "against the pre-upgrade record."
+                    )
+                    return
+
+                parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
+                with contextlib.suppress(DockerException):
+                    self.services_manager.compose.stop(services=["global-db"], timeout=120)
+                self._volume_copy(state.volume, parked_mismatch_volume)
+                self._volume_clear(state.volume)
+
+            if state.dump_path is None:
+                self.output.display_error(
+                    "The restored volume did not verify, and there is no pre-upgrade dump to fall "
+                    f"back to. Nothing destroyed: the upgraded volume is {parked_upgraded_volume}"
+                    + (f", the restored-but-unverified one is {parked_mismatch_volume}" if parked_mismatch_volume else "")
+                    + f". Restore one by hand: docker run --rm -v <parked>:/from -v {state.volume}:/to "
+                    "alpine sh -c 'cp -a /from/. /to/'."
+                )
+                raise typer.Exit(1)
+
+            try:
+                with spinner(self.output, f"Starting a fresh {state.old_image} to load the pre-upgrade dump"):  # type: ignore[arg-type]
+                    self.services_manager.compose.up(
+                        services=["global-db"], force_recreate=True, detach=True, pull="missing"
+                    )
+                fresh_manager = MariaDBManager(
+                    DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+                    compose_file_manager,
+                    self.services_manager.docker,
+                    output_handler=self.output,
+                )
+                fresh_manager.wait_till_db_start()
+                self._restore_dump_into_server(fresh_manager, state.dump_path)
+            except Exception as e:
+                self.output.display_error(
+                    "Loading the pre-upgrade dump into a fresh volume ALSO failed "
+                    f"({e}). Nothing destroyed. Three paths to recover from by hand: the upgraded "
+                    f"volume {parked_upgraded_volume}, "
+                    + (f"the restored-but-unverified one {parked_mismatch_volume}, " if parked_mismatch_volume else "")
+                    + f"and the pre-upgrade dump at {state.dump_path}."
+                )
+                raise typer.Exit(1) from e
+
+            clear_marker(services_dir)
+            self.output.effect(
+                f"Rolled back the global database engine to {state.old_image} by loading the "
+                "pre-upgrade dump into a fresh volume."
             )
         finally:
             self._engine_rollback_state = None
