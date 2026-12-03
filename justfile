@@ -283,6 +283,10 @@ release-notes VERSION:
 docs-gen:
     uv run python scripts/update_cli_docs.py
 
+# Generate llms.txt / llms-full.txt from the nav; depends on docs-gen for docs/commands/*.md.
+llms-txt: docs-gen
+    uv run python scripts/generate_llms_txt.py
+
 # Generate the annotated example configs from the pydantic models
 config-example:
     uv run python scripts/gen_config_example.py
@@ -400,13 +404,13 @@ css-watch:
 # ── Docs versioning ───────────────────────────────────────────────────────────
 
 # Deploy current docs as a named version (e.g. just docs-deploy dev)
-docs-deploy alias="dev": css docs-gen
+docs-deploy alias="dev": css llms-txt
     #!/usr/bin/env bash
     version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
     mike deploy {{alias}} --title "$version" -F zensical.toml
 
 # Deploy and mark as latest (for release tags)
-docs-release: css docs-gen
+docs-release: css llms-txt
     #!/usr/bin/env bash
     version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
     slug=$(python -c "
@@ -422,7 +426,7 @@ docs-default version="latest":
     mike set-default --push {{version}} -F zensical.toml
 
 # Full build: compile CSS + generate docs + deploy as dev
-docs-build: css docs-gen
+docs-build: css llms-txt
     #!/usr/bin/env bash
     version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
     mike deploy dev --title "$version" -F zensical.toml

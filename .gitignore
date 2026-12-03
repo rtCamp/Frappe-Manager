@@ -7,6 +7,8 @@ tmp/*
 **/__pycache__/**
 readme.org
 docs/stylesheets/extra.css
+docs/llms.txt
+docs/llms-full.txt
 .env
 .coverage
 
