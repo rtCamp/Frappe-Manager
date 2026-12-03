@@ -272,6 +272,16 @@
 # default]
 # queue = ...
 
+# ---- [site_creation] -----------------------------------------------------------------------
+
+# An unfinished site create (`[site_creation]`); present means a kill or a failure around `new-
+# site` left the site half made. Cleared once the site exists, before apps install.
+# [site_creation]
+# The site this create is adding (or the bench's first site). [required]
+# site = ...
+# ISO 8601 UTC timestamp this create began recording. [required]
+# started_at = ...
+
 # ---- [telemetry] ---------------------------------------------------------------------------
 
 # Telemetry backends ([telemetry]).

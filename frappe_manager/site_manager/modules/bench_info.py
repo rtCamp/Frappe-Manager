@@ -658,6 +658,9 @@ class BenchInfo:
             "sites": site_rows,
             "unmanaged_site_dirs": self.unmanaged_site_dirs(),
             "missing_site_dirs": missing_site_dirs,
+            "unfinished_create": (
+                site_creation.model_dump() if (site_creation := getattr(config, "site_creation", None)) else None
+            ),
             "aliases": aliases,
             "claimed_domains": claimed_domains,
             "python_version": str(self.get_python_version()),
@@ -760,6 +763,7 @@ class BenchInfo:
                 config.restart_policy.value,
                 maintenance=bool(in_maintenance),
                 parked=bool(in_progress),
+                unfinished=bool(getattr(config, "site_creation", None)),
                 leftovers=leftovers.any,
             ),
             active,
@@ -900,6 +904,18 @@ class BenchInfo:
                     "",
                     f"[fm.muted]finish the removal:[/fm.muted] fmx delete {config.name}/{missing[0]}",
                 )
+
+        # A site whose create was killed or failed around `new-site`: `[site_creation]` outlives
+        # the process that left it, like an unfinished switch's `[deployments.in_progress]`, and is
+        # cleared once the site exists, so a surviving marker means the site may be half made.
+        site_creation = getattr(config, "site_creation", None)
+        if site_creation:
+            unfinished_site = site_creation.site
+            card.fact("unfinished", f"create for {unfinished_site} did not finish")
+            card.fact(
+                "",
+                f"[fm.muted]one way out:[/fm.muted] fmx delete {config.name}/{unfinished_site}",
+            )
         # One row per site that has aliases, because a flat list cannot say which hostname reaches
         # which schema. The site goes in the VALUE, not the label: the label column is 14 characters
         # and `aliases of <site>` overruns it, which knocks this card's alignment out. Continuation

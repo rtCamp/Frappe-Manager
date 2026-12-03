@@ -443,6 +443,9 @@ def test_a_mount_create_runs_the_phases_in_this_exact_order(tmp_path):
         "external_database_gate",
         "phase2_initialize_bench",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
+        # The B24 early record: `[sites]`/`[site_creation]` saved to disk before `new-site` runs,
+        # so a kill after it leaves fmx's own record behind instead of nothing.
+        "save_bench_config(migrate=None)",
         "phase4_create_site",
         "phase5_finalize",
         "phase6_install_apps",
@@ -1791,6 +1794,8 @@ def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_co
         "setup_supervisor",
         "external_database_gate",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
+        # Same B24 early record as the mount-runtime pipeline, before `new-site` runs.
+        "save_bench_config(migrate=None)",
         "phase4_create_site",
         "phase6_install_apps",
         "phase5_finalize",
@@ -1982,7 +1987,12 @@ def test_phase_five_verifies_the_bench_after_saving_its_config(tmp_path):
 
     orchestrator.create_bench()
 
-    harness.events.before("sync_workers_compose(start=True)", "save_bench_config(migrate=None)")
+    # Two `save_bench_config` calls now happen: the B24 early record before `new-site` (phase 4,
+    # mocked here) and phase 5's own schema-stamp save, which is the one this test defends the
+    # ordering of against `sync_workers_compose`.
+    saves = [i for i, event in enumerate(harness.events) if event.startswith("save_bench_config")]
+    assert len(saves) == 2
+    assert harness.events.at("sync_workers_compose(start=True)") < saves[-1]
     assert harness.events.has("phase6_install_apps") is False
     orchestrator._handle_creation_failure.assert_called_once()
     assert "inactive or unresponsive" in str(orchestrator._handle_creation_failure.call_args[0][0])

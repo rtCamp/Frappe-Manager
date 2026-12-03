@@ -187,6 +187,43 @@ def test_create_refuses_a_site_the_bench_already_serves(tmp_path):
     assert "already serves the site 'shop.localhost'" in _said(result)
 
 
+def test_create_refuses_an_unfinished_create_by_name(tmp_path):
+    """B24: a site a kill or a caught failure left half-made (`[site_creation]`) must not collide
+    silently with a rerun -- it is refused by name, naming the one way out."""
+    root = tmp_path / "sites"
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "bench_config.toml").write_text(
+        'name = "shop"\ndeveloper_mode = false\nadmin_tools = false\nenvironment = "prod"\n'
+        '\n[sites."b.example.com"]\n'
+        '\n[site_creation]\nsite = "b.example.com"\nstarted_at = "2026-01-01T00:00:00+00:00"\n'
+    )
+    with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
+        result = runner.invoke(_app("create", create), ["shop/b.example.com"])
+    assert result.exit_code == 2
+    assert "was interrupted, so the site is half made" in _said(result)
+    assert "fmx delete shop/b.example.com" in _said(result)
+    assert "fmx create shop/b.example.com" in _said(result)
+
+
+def test_create_refuses_a_second_site_while_one_is_unfinished(tmp_path):
+    """B24: the marker names ONE half-made site. A create for a DIFFERENT, unrecorded site must
+    still be refused -- otherwise it would overwrite the marker with its own before the first
+    site's record is ever cleaned up, losing the only trace of what `new-site` touched."""
+    root = tmp_path / "sites"
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "bench_config.toml").write_text(
+        'name = "shop"\ndeveloper_mode = false\nadmin_tools = false\nenvironment = "prod"\n'
+        '\n[sites."a.example.com"]\n'
+        '\n[site_creation]\nsite = "a.example.com"\nstarted_at = "2026-01-01T00:00:00+00:00"\n'
+    )
+    with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
+        result = runner.invoke(_app("create", create), ["shop/c.example.com"])
+    assert result.exit_code == 2
+    assert "was interrupted, so the site is half made" in _said(result)
+    assert "fmx delete shop/a.example.com" in _said(result)
+    assert "fmx create shop/a.example.com" in _said(result)
+
+
 def test_the_reserved_name_is_refused_before_the_localhost_suffix_is_added():
     """`validate_sitename` would turn `all` into `all.localhost` and the check would miss."""
     result = runner.invoke(_app("create", create), ["all"])

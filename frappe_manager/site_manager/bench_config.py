@@ -963,6 +963,23 @@ class InProgressDeploy(BaseModel):
         return any(site.status in ("started", "done") for site in self.sites.values())
 
 
+class SiteCreationRecord(BaseModel):
+    """Present means a site create began and has not finished (`[site_creation]`). Written to
+    disk BEFORE `new-site` runs -- `[sites."<site>"]` is saved at the same moment, already in its
+    real shape -- and cleared once that create's own final save lands, the same write-before/
+    clear-after shape as `[deployments.in_progress]`. A record surviving past that point is
+    exactly what a kill after `new-site`, or a caught failure, leaves behind: `fmx info` and
+    `fmx list` show it, and `fmx delete BENCH/SITE` (or `fmx delete BENCH` for a bench's first
+    site) is the one way out -- a rerun of `fmx create` refuses by name instead of colliding.
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    site: str = Field(..., description="The site this create is adding (or the bench's first site).")
+    started_at: str = Field(..., description="ISO 8601 UTC timestamp this create began recording.")
+
+
 class Deployment(BaseModel):
     """One recorded image deploy: the SAME record used three times by :class:`Deployments`
     (``current``, ``previous``, and each ``history[]`` row) instead of six flat keys saying two
@@ -2076,6 +2093,12 @@ class BenchConfig(BaseModel):
         description="Image deploy state tracking (managed by the deploy orchestrator)",
     )
 
+    site_creation: SiteCreationRecord | None = Field(
+        None,
+        description="An unfinished site create (`[site_creation]`); present means a kill or a "
+        "failure around `new-site` left the site half made. Cleared once the site exists, before apps install.",
+    )
+
     telemetry: TelemetryConfig | None = Field(None, description="Telemetry backends ([telemetry]).")
 
     @field_validator("restart_policy", mode="before")
@@ -2492,6 +2515,7 @@ class BenchConfig(BaseModel):
             if data.get("sites")
             else None,
             "redis": RedisConfig(**dict(data["redis"])) if data.get("redis") else None,
+            "site_creation": SiteCreationRecord(**dict(data["site_creation"])) if data.get("site_creation") else None,
         }
 
         input_data.update(retained_top_level)

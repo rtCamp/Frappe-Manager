@@ -92,6 +92,16 @@ def test_the_github_token_is_absent_entirely(cli, benches):
 
 
 @pytest.mark.timeout(20)
+def test_the_site_creation_marker_is_absent_entirely(cli, benches):
+    """B24: `[site_creation]` is a transient marker a successful create clears before it ever
+    finishes, so a dry-run preview showing it would promise a key the real write never leaves
+    behind. It is set AFTER this check returns, not before."""
+    result, _ = _invoke(cli, ["new.localhost"])
+
+    assert "site_creation" not in result.output
+
+
+@pytest.mark.timeout(20)
 def test_provisioning_credentials_are_absent_entirely(cli, benches):
     """`NOT_WRITTEN_TO_DISK` covers the admin credentials and the generated DB password, and the
     preview inherits that from the real writer rather than re-listing them."""

@@ -2472,7 +2472,14 @@ class DeployOrchestrator:
     def _check_sites_before_deploy(self) -> None:
         """Reconcile `[sites]` against the disk, before anything is fetched or stopped.
 
-        The two directions are not symmetric, which is why one warns and the other refuses.
+        Checked first, and refused outright: a half-made site (`[site_creation]`). A kill or a
+        caught failure during `fmx create` can leave `new-site` run but the bench's own record of
+        it unfinished; switching such a bench runs every per-site step -- dump, migrate, restore --
+        against a site fmx itself does not yet consider done, the same `fmx delete BENCH/SITE` gap
+        `create_command_sitename_callback` refuses a second `fmx create` for.
+
+        The remaining two directions are not symmetric, which is why one warns and the other
+        refuses.
 
         On disk but unrecorded: warned and left alone, the same rule `fm delete` follows, because
         migrating a schema fm disclaimed ownership of turns any breakage into damage fm caused.
@@ -2490,6 +2497,17 @@ class DeployOrchestrator:
         An empty `on_disk` means "cannot tell" (unreadable directory), never "nothing exists", so
         it refuses nothing -- the same rule `resolve_primary_site` follows.
         """
+        # getattr: a config double in tests, or a bench saved before this field existed, may not
+        # carry it -- same tolerance `bench_service.py`/`bench_info.py` use for the same field.
+        site_creation = getattr(self.config, "site_creation", None)
+        if site_creation is not None:
+            unfinished = site_creation.site
+            raise DeployError(
+                f"Creating {unfinished} on {self.bench.name} was interrupted, so the site is half "
+                f"made\n"
+                f"  Remove it:  fmx delete {self.bench.name}/{unfinished}"
+            )
+
         for site in self.bench.unmanaged_site_dirs():
             self.output.warning(
                 f"sites/{site}/ exists on disk but is not in bench_config.toml. This deploy will "

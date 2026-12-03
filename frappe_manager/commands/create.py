@@ -37,6 +37,7 @@ from frappe_manager.site_manager.bench_config import (
     RedisConfig,
     RestartPolicyEnum,
     SiteConfig,
+    SiteCreationRecord,
     requests_immutable_runtime_inputs,
 )
 from frappe_manager.site_manager.bench_service import BenchService
@@ -654,12 +655,16 @@ def _add_site_to_bench(
 
     database = database or DatabaseConfig()
 
-    # Recorded BEFORE `new-site`, because `get_site_config_data` and the TLS paths are keyed by site
-    # and are read during creation. Saved to disk only once the site works, below.
-    # `--alias-domains` names alternates for the site being ADDED, so they are recorded on its entry
-    # here just as the fresh-create path records them on the first site's. Missing this is invisible
-    # to a unit test of `record_site`: the flag simply never arrived, and the site was created with
-    # an empty alias list while fm reported success.
+    # `[sites]` is updated in memory now (not saved yet) so the external-DB preflight just below
+    # (`prepare_site_database` -> `_external_database_gate`) can read this site's `[database]`
+    # entry via `get_database_config`, which looks it up by site. `[site_creation]` and the save
+    # that puts both on disk wait until AFTER that preflight passes (see below): a preflight
+    # refusal creates nothing, so saving either one here first would strand a refused, never-begun
+    # create behind a marker only `fmx delete` could clear, when a plain retry should just work.
+    # `--alias-domains` names alternates for the site being ADDED, so they are recorded on its
+    # entry here just as the fresh-create path records them on the first site's. Missing this is
+    # invisible to a unit test of `record_site`: the flag simply never arrived, and the site was
+    # created with an empty alias list while fm reported success.
     bench.bench_config.sites = record_site(bench.bench_config.sites, site, database, alias_domains)
     if credentials is not None:
         # Runtime-only fields: excluded from export_to_toml, so none of this reaches disk.
@@ -693,6 +698,14 @@ def _add_site_to_bench(
         # fresh-create whose first site has no `[database]` entry.
         bench.orchestrator.prepare_site_database(site)
 
+        # Recorded and saved to disk only now that the preflight above has passed, so a kill or a
+        # caught failure from HERE on leaves a record fmx itself wrote, not nothing:
+        # `get_site_config_data` and the TLS paths are keyed by site and read during creation, and
+        # `[site_creation]` is the marker `fmx info`/`fmx list` show and the rerun refusal reads
+        # (see SiteCreationRecord). Cleared, with its own save, only once the site works, below.
+        bench.bench_config.site_creation = SiteCreationRecord(site=site, started_at=datetime.now(UTC).isoformat())
+        bench.save_bench_config(print_message=False)
+
         output.change_head(f"Creating site {site}")
         # Minted here, not inherited: an added site used to fall through to the bench's own
         # `admin_pass`, which is never persisted, so every site after the first was created with
@@ -706,6 +719,10 @@ def _add_site_to_bench(
             set_default=set_default_site,
         )
         bench.set_bench_site_config(site, {"admin_password": site_admin_pass})
+        # The site exists and serves from here on; an app-install failure below must not leave a
+        # marker that blocks every switch and offers only deleting a working site (as phase 5 does).
+        bench.bench_config.site_creation = None
+        bench.save_bench_config(print_message=False)
 
         if apps:
             output.change_head(f"Installing apps into {site}")
@@ -726,11 +743,19 @@ def _add_site_to_bench(
                 f"a schema named {schema} may exist on fmx's {database.type.value}; it is not "
                 "recorded in bench_config.toml, so nothing else refers to it."
             )
-        output.warning(
+        message = (
             f"Could not add {site}. The bench and its other sites are untouched. Any partial site "
             f"directory is at {bench.path / 'workspace' / 'frappe-bench' / 'sites' / site}, and "
-            f"{schema_note}",
+            f"{schema_note}"
         )
+        if bench.bench_config.site_creation is not None:
+            # None here means the preflight above never passed -- nothing was saved, so naming a
+            # delete would send the operator to remove a site bench_config.toml never recorded.
+            message += (
+                " It is still recorded in bench_config.toml as unfinished; remove it with: "
+                f"fmx delete {benchname}/{site}"
+            )
+        output.warning(message)
         raise
 
     # The bench's upload limit, HSTS override and upstream-retry fragment all have to reach the
@@ -753,7 +778,6 @@ def _add_site_to_bench(
     # Routing last: the new site is in `[sites]`, so the republished map now carries its domain in
     # VIRTUAL_HOST and points it at this site in SITE_MAPPINGS. Until this runs the site exists and
     # works but is not reachable from outside, which is the safe half of the ordering.
-    bench.save_bench_config(print_message=False)
     output.change_head("Publishing the new site's address")
     bench.republish_site_map()
 
@@ -1567,6 +1591,14 @@ def create(
             _print_resolved_config(output, address, bench_config)
         return
 
+    if not bench_only:
+        # Set only now, AFTER `--dry-run` has already returned: `[site_creation]` is a transient
+        # marker a successful create clears before it ever finishes, so a dry-run preview showing
+        # it would promise a key the real write never leaves behind. Saved to disk by
+        # `_run_creation`/`_create_image_bench` right before phase 4 (`new-site`) runs, so a kill
+        # or a caught failure after that point leaves `[sites]` AND this marker on disk; cleared,
+        # with the same save, in `_phase5_finalize`. See SiteCreationRecord.
+        bench_config.site_creation = SiteCreationRecord(site=sitename, started_at=datetime.now(UTC).isoformat())
     # The create path already ends by showing the bench's info card, which under `--json` is the
     # same document `fmx info --json` returns; printing it again here duplicated it.
     with spinner(output, "Creating bench"):

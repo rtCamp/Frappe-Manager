@@ -262,6 +262,15 @@ class BenchOrchestrator:
                 self._report_bench_only_created()
                 return None
 
+            # `bench_config.sites`/`site_creation` were set in memory by `commands/create.py`
+            # before this pipeline ever started; saved to disk HERE, before `new-site` runs, so a
+            # kill or a caught failure after this point leaves fmx's own record behind instead of
+            # nothing -- the first write of bench_config.toml for a fresh bench used to be phase
+            # 5's, below, which is AFTER the site already exists. The window this opens is also
+            # closed against `fmx switch`: `DeployOrchestrator._check_sites_before_deploy` refuses
+            # outright while `site_creation` is set, rather than migrating a site fmx itself does
+            # not yet consider done.
+            bench.save_bench_config(print_message=False)
             self._phase4_create_site()
             self._phase5_finalize()
 
@@ -411,6 +420,9 @@ class BenchOrchestrator:
 
         apps_installed: bool | None = None
         if not bench_only:
+            # Same early save as the mount-runtime pipeline's `_run_creation`: before `new-site`,
+            # not after, so a kill leaves fmx's own `[sites]`/`[site_creation]` record behind.
+            bench.save_bench_config(print_message=False)
             self._phase4_create_site()
             apps_installed = self._skip_phase6_for_attach() if self._attaching else self._phase6_install_apps()
 
@@ -1358,6 +1370,9 @@ class BenchOrchestrator:
                 last_migration_date=last_migration_date,
             )
 
+        # The site (if any) now exists and is recorded: the kill window `[site_creation]` exists
+        # for is closed, whether or not apps (phase 6, after this) finish installing.
+        bench.bench_config.site_creation = None
         bench.save_bench_config()
 
         self.output.change_head("Verifying bench infrastructure")

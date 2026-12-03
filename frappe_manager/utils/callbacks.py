@@ -411,6 +411,24 @@ def _recorded_sites(bench: str) -> list[str]:
     return list(recorded) if recorded else [bench]
 
 
+def _unfinished_create(bench: str) -> str | None:
+    """The site an interrupted `fmx create` left half-made (`[site_creation]`), or None.
+
+    Same read-tolerance as `_recorded_sites`: a config that is absent or will not load must not
+    turn this callback into a stack trace.
+    """
+    from frappe_manager.site_manager.bench_config import BenchConfig
+
+    config_path = CLI_BENCHES_DIRECTORY / bench / CLI_BENCH_CONFIG_FILE_NAME
+    if not config_path.is_file():
+        return None
+    try:
+        marker = BenchConfig.import_from_toml(config_path).site_creation
+    except Exception:
+        return None
+    return marker.site if marker else None
+
+
 def _alias_owner(bench: str, name: str) -> str | None:
     """The site recording `name` as one of its aliases, or None.
 
@@ -668,6 +686,17 @@ def create_command_sitename_callback(ctx: typer.Context, sitename: str):
             return address.bench
 
         recorded = _recorded_sites(bench)
+        unfinished = _unfinished_create(bench)
+        if unfinished is not None:
+            # Checked before the `site in recorded` branch below, and regardless of whether `site`
+            # is the half-made one or a third name entirely: a SECOND create -- for the same site
+            # or a different one -- would overwrite this marker with its own before the first is
+            # ever cleaned up, losing the only record of what `new-site` actually touched.
+            raise typer.BadParameter(
+                f"Creating {unfinished} on {bench} was interrupted, so the site is half made\n"
+                f"  Remove it:  fmx delete {bench}/{unfinished}\n"
+                f"  Then rerun: fmx create {bench}/{unfinished}"
+            )
         if site in recorded:
             raise typer.BadParameter(
                 f"bench '{bench}' already serves the site '{site}'. It serves "

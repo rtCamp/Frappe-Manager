@@ -1493,6 +1493,11 @@ class Bench:
             self.output.warning(f"Could not remove the database TLS material for {site}: {e}")
 
         self.bench_config.sites.pop(site, None)
+        # The one way out of an unfinished create (see SiteCreationRecord): removing the site it
+        # names closes the record too, so a rerun of `fmx create BENCH/SITE` is not refused for a
+        # site that no longer exists.
+        if self.bench_config.site_creation and self.bench_config.site_creation.site == site:
+            self.bench_config.site_creation = None
         # Its own domains, so a certificate covering another site's hostname survives. The bench's
         # aliases map to the primary site, so removing the primary takes its aliases with it.
         self.bench_config.ssl_certificates = [

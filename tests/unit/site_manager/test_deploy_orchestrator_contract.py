@@ -43,6 +43,7 @@ from frappe_manager.site_manager.bench_config import (
     InProgressDeploy,
     JobsConfig,
     RedisConfig,
+    SiteCreationRecord,
     SiteMigration,
     SwitchConfig,
     SwitchHooks,
@@ -185,6 +186,33 @@ def docker_error(msg="boom", stdout=None, stderr=None, exit_code=1):
     return DockerException(
         ["docker", "compose", "run"], SubprocessOutput(stdout or [msg], stderr or [], [msg], exit_code)
     )
+
+
+# ----------------------------------------------------- _check_sites_before_deploy: half-made site
+
+
+def test_a_switch_is_refused_while_a_site_creation_is_unfinished(tmp_path):
+    """B24: a kill or a caught failure during `fmx create` can leave `new-site` run but the
+    bench's own record of it unfinished (`[site_creation]`). Switching such a bench would migrate
+    a site fmx itself does not yet consider done, so it is refused outright, before anything is
+    fetched or stopped, naming the same repair a second `fmx create` is refused for."""
+    orch = make_orch(tmp_path)
+    orch.config.site_creation = SiteCreationRecord(site=SITE, started_at="2026-01-01T00:00:00+00:00")
+
+    with pytest.raises(DeployError) as excinfo:
+        orch._check_sites_before_deploy()
+
+    message = str(excinfo.value)
+    assert "was interrupted, so the site is half made" in message
+    assert f"fmx delete {orch.bench.name}/{SITE}" in message
+
+
+def test_a_switch_proceeds_once_the_site_creation_marker_is_absent(tmp_path):
+    """The common case -- no unfinished create -- must not be caught by the new guard."""
+    orch = make_orch(tmp_path)
+    orch.config.site_creation = None
+
+    orch._check_sites_before_deploy()
 
 
 # --------------------------------------------------------------- deploy rig

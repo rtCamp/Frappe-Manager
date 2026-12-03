@@ -1165,6 +1165,25 @@ status = "started"
 image = "local/mybench:20260728103100-abc123"
 ```
 
+#### An unfinished site create: `[site_creation]` {#site-creation}
+
+`fmx create BENCH/SITE` (and a bench's first site) records `[sites."<site>"]` and a `[site_creation]` marker to disk once the database preflight passes and before `new-site` runs, and clears the marker as soon as the site exists, before apps install. A marker that survives means the create was killed or failed around `new-site` itself, so the site may be half made. `fmx info` shows `· unfinished` plus a row naming the site, and `fmx list` shows it too.
+
+While it stands, every `fmx create` on that bench is refused, not only a rerun for the same site, and so is `fmx switch`; both name the way out.
+
+The one way out: `fmx delete BENCH/SITE` removes the site (its schema and its directory) and clears the marker; the create can then be rerun.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `site` | required | the site this create is adding, or the bench's first site |
+| `started_at` | required | ISO 8601 UTC timestamp this create began recording |
+
+```toml
+[site_creation]
+site = "b.example.com"
+started_at = "2026-07-28T10:31:05Z"
+```
+
 ---
 
 ### `[prune]` (bench) {#bench-prune}

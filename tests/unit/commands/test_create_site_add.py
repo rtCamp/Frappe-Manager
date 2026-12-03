@@ -38,6 +38,7 @@ def bench(events):
     b.path = MagicMock()
     b.bench_config = MagicMock()
     b.bench_config.sites = {FIRST: SiteConfig(database=None)}
+    b.bench_config.site_creation = None
     b.bench_config.environment_type = SimpleNamespace(value="prod")
     b.bench_config.export_to_compose_inputs.return_value = {}
     b.bench_config.site_names = [FIRST, SECOND]
@@ -129,6 +130,41 @@ def test_the_added_site_gets_a_schema_of_its_own(run, bench):
     assert schema.startswith("fm_b_example_com_")
 
 
+# ------------------------------------------------------ B24: record before the kill window
+
+
+def test_the_record_is_saved_before_new_site_runs(run, events):
+    """A kill or a caught failure after `new-site` must not lose fmx's own record of the site it
+    just started. The save that puts `[sites]`/`[site_creation]` on disk happens first."""
+    run()
+
+    assert events.index("save-config") < events.index(f"new-site:{SECOND}")
+
+
+def test_a_site_creation_marker_names_the_site_while_new_site_runs(run, bench):
+    """`[site_creation]` is set, and names this site, by the time `new-site` is called."""
+    captured = {}
+
+    def _new_site(**kw):
+        captured["marker"] = bench.bench_config.site_creation
+
+    bench.site_manager.create_bench_site.side_effect = _new_site
+
+    run()
+
+    assert captured["marker"] is not None
+    assert captured["marker"].site == SECOND
+
+
+def test_the_marker_is_cleared_once_the_site_works(run, bench):
+    """Cleared on the success path -- `fmx info` after a clean create must not show the site as
+    unfinished."""
+    run()
+
+    assert bench.bench_config.site_creation is None
+
+
+
 # --------------------------------------------------------------------- the failure path
 
 
@@ -155,15 +191,66 @@ def test_a_failed_site_is_never_published(run, bench, events):
     assert "publish" not in events
 
 
-def test_a_failed_site_is_not_recorded_on_disk(run, bench):
-    """The record is written to disk only after the site works, so a failed addition leaves nothing
-    in `bench_config.toml` pointing at a half-made site."""
+def test_a_failed_site_stays_recorded_as_unfinished(run, bench):
+    """B24: the record is saved to disk BEFORE `new-site` runs, not after the site works, so a
+    failure after that point leaves `[sites]` and `[site_creation]` behind -- visible to `fmx
+    info`/`fmx list`, with `fmx delete shop/b.example.com` as the one way out -- instead of
+    nothing."""
     bench.site_manager.create_bench_site.side_effect = RuntimeError("new-site exploded")
 
     with pytest.raises(RuntimeError):
         run()
 
+    assert SECOND in bench.bench_config.sites
+    assert bench.bench_config.site_creation is not None
+    assert bench.bench_config.site_creation.site == SECOND
+    bench.save_bench_config.assert_called_once()
+
+
+def test_a_preflight_refusal_leaves_no_marker_and_no_recorded_site(run, bench):
+    """B24: `prepare_site_database`'s external-DB preflight can refuse before `new-site` ever
+    runs. The marker (and the save that would put it and `[sites]` on disk) wait until AFTER that
+    preflight passes, so a refusal here leaves neither recorded: a plain retry is not blocked by a
+    stale `[site_creation]` or a `[sites]` entry for a site that was never actually started."""
+    bench.orchestrator.prepare_site_database.side_effect = RuntimeError("preflight refused")
+
+    with pytest.raises(RuntimeError):
+        run()
+
+    assert bench.bench_config.site_creation is None
     bench.save_bench_config.assert_not_called()
+
+
+def test_a_preflight_refusal_warns_without_naming_a_delete(monkeypatch):
+    """The generic failure warning names `fmx delete` only when something was actually recorded.
+    A preflight refusal recorded nothing, so sending the operator to delete a site that was never
+    saved would be a dead end."""
+    create_mod = importlib.import_module("frappe_manager.commands.create")
+
+    output = MagicMock()
+    refused_bench = MagicMock()
+    refused_bench.name = BENCH
+    refused_bench.path = MagicMock()
+    refused_bench.bench_config.sites = {FIRST: SiteConfig(database=None)}
+    refused_bench.bench_config.site_creation = None
+    refused_bench.orchestrator.prepare_site_database.side_effect = RuntimeError("preflight refused")
+
+    service = MagicMock()
+    service.get_bench.return_value = refused_bench
+    monkeypatch.setattr(create_mod, "BenchService", lambda *_a, **_kw: service)
+    monkeypatch.setattr(create_mod, "get_global_output_handler", lambda: output)
+
+    with pytest.raises(RuntimeError):
+        create_mod._add_site_to_bench(
+            benchname=BENCH,
+            site=SECOND,
+            services_manager=MagicMock(),
+            verbose=False,
+            apps=[],
+        )
+
+    warned = output.warning.call_args.args[0]
+    assert "fmx delete" not in warned
 
 
 def test_a_failed_app_install_also_leaves_the_bench_alone(run, bench, events):
@@ -176,6 +263,21 @@ def test_a_failed_app_install_also_leaves_the_bench_alone(run, bench, events):
 
     bench.remove_bench.assert_not_called()
     assert "publish" not in events
+
+
+def test_a_failed_app_install_still_clears_the_marker(run, bench):
+    """B24 follow-up: the site exists and is recorded by the time apps install, so the marker is
+    cleared right after `set_bench_site_config` -- BEFORE `install_apps_to_site`, which raises on
+    a failed app (unlike `_phase6_install_apps` on the fresh-bench path, which swallows and
+    returns False). Clearing only after it would leave `[site_creation]` on disk forever for a
+    site that works and serves, refusing a later `fmx create`/`fmx switch` on the bench with no
+    way out but `fmx delete`, which would drop a working site."""
+    bench.app_manager.install_apps_to_site.side_effect = RuntimeError("install exploded")
+
+    with pytest.raises(RuntimeError):
+        run()
+
+    assert bench.bench_config.site_creation is None
 
 
 # ------------------------------------------------------------------------ the admin password
