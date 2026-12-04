@@ -48,7 +48,7 @@ case_V2() {
 
     fmx auth enable e2ev2b --web --insecure --user v2u --password v2p
     expect_rc 0 "auth enable e2ev2b"
-    expect_http e2ev2b.localhost 401
+    expect_http_until e2ev2b.localhost 401
 
     fmx_t 30 ssl add e2ev2c/e2ev2c.localhost --dev
     expect_rc 0 "ssl add --dev e2ev2c"
@@ -181,20 +181,43 @@ case_V5() {
 
     fmx maintenance enable e2ev5 --yes
     expect_rc 0 "maintenance enable on the moved ports"
+    # The dev cert added above wrote this domain's https-redirect fragment (order 40, after
+    # maintenance's 20). Maintenance's own `if` block fires first and returns 503, but that
+    # `return` goes through nginx's error_page machinery, which re-runs this server's `if`
+    # directives on the internal redirect to the maintenance page -- unlike the /api/ path's
+    # `rewrite ... last`, which does not re-enter them (see
+    # frappe_manager/commands/maintenance/_helpers.py:_vhost_conf). On that second pass,
+    # https-redirect's unconditional "http -> 301 to https" wins, so a plain-HTTP site in
+    # maintenance with a cert installed always redirects, never serves 503 itself -- the 503
+    # only shows up once you follow the redirect. Probe the moved https port instead; -H Host
+    # alone won't pick the right vhost here (TLS server selection is SNI-based and the proxy's
+    # fallback cert-less vhost does `ssl_reject_handshake on`), so use --resolve the same way
+    # the ssl-add check above does.
     local waited=0 mcode=""
     while ((waited < 30)); do
-        mcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H 'Host: e2ev5.localhost' 'http://127.0.0.1:18180/')"
+        mcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "e2ev5.localhost:18543:127.0.0.1" \
+            --cacert "$G_CA_DIR/rootCA.pem" "https://e2ev5.localhost:18543/")"
         [[ "$mcode" == "503" ]] && break
         sleep 2
         waited=$((waited + 2))
     done
-    [[ "$mcode" == "503" ]] || fail "maintenance did not take effect on the moved http port, got $mcode"
+    [[ "$mcode" == "503" ]] || fail "maintenance did not take effect on the moved https port, got $mcode"
     fmx maintenance disable e2ev5
     expect_rc 0 "maintenance disable before restoring ports"
 
     fmx services ports --http "$orig_http" --https "$orig_https" --yes
     expect_rc 0 "restore the original ports"
-    expect_http_until e2ev5.localhost 200
+    # Same https-redirect fragment is still live after restoring the ports, so plain http here
+    # is a 301, not a 200; confirm the restore over https instead.
+    local restored=0 rcode=""
+    while ((restored < 30)); do
+        rcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "e2ev5.localhost:$orig_https:127.0.0.1" \
+            --cacert "$G_CA_DIR/rootCA.pem" "https://e2ev5.localhost:$orig_https/")"
+        [[ "$rcode" == "200" ]] && break
+        sleep 2
+        restored=$((restored + 2))
+    done
+    [[ "$rcode" == "200" ]] || fail "https://e2ev5.localhost:$orig_https/ was $rcode after 30s, wanted 200 (ports restored)"
 }
 
 describe V6 "a trusted X-Forwarded-For becomes the client IP the proxy's own access log records; an untrusted one is ignored"
