@@ -2,7 +2,7 @@
 """Generate `docs/llms.txt` and `docs/llms-full.txt` from the Fumadocs `meta.json` tree
 under `docs/`.
 
-Run via `just llms-txt` (depends on `docs-gen` so `docs/commands/` is up to date first).
+Run via `just llms-txt` (depends on `docs-gen` so `docs/lookup/commands/` is up to date first).
 Both outputs are gitignored (see `.gitignore`): generated build output, not hand-edited and
 not committed, regenerated before every docs build (`.github/workflows/docs-next.yml`) the
 same way `website/.next`/`website/out` are. They live under `docs/`, not `website/`, because
@@ -20,23 +20,23 @@ anywhere is not linked from anywhere and should not show up here either.
 
 Resolution mirrors what Fumadocs does when it reads the same files for the real sidebar: a
 non-root folder's own `index.mdx` is its landing page and is never listed in its own `pages`
-array (see `docs/getting-started/meta.json`, which lists `installation`/`quick-start` but not
-`index`); a bare name is a sibling `.mdx` file unless a same-named subfolder with its own
-`meta.json` exists (`docs/server/meta.json`'s `https` entry, `docs/reference/meta.json`'s
-`configuration` entry), in which case Fumadocs nests it as its own collapsible section in the
-sidebar. This script flattens that nesting into the parent's list instead of giving it a
-second heading, the same choice the old zensical-nav reader made for a nested `{title: [...]}`
-group -- the page order this produces still matches a top-to-bottom reading of the sidebar,
-it just does not redraw the sidebar's own group boundaries.
+array (see `docs/start/meta.json`, which lists `install-fmx`/`first-bench`/`deploy-to-a-server`
+but not `index`); a bare name is a sibling `.mdx` file unless a same-named subfolder with its
+own `meta.json` exists (`docs/lookup/meta.json`'s `commands` and `configuration` entries), in
+which case Fumadocs nests it as its own collapsible section in the sidebar. This script
+flattens that nesting into the parent's list instead of giving it a second heading, the same
+choice the old zensical-nav reader made for a nested `{title: [...]}` group -- the page order
+this produces still matches a top-to-bottom reading of the sidebar, it just does not redraw
+the sidebar's own group boundaries.
 
 Titles and descriptions are frontmatter now (`title:`/`description:`), not the mkdocs-era
 first-H1 / first-sentence-of-prose trick: the bake dropped the "# H1 as page title" convention
-entirely, so e.g. `docs/commands/create.mdx` has no heading in its body at all, only
+entirely, so e.g. `docs/lookup/commands/create.mdx` has no heading in its body at all, only
 frontmatter. Every page under `docs/` carries both fields and nothing else is authoritative,
 including the `llms.txt` header's own site name/description, which has no replacement for
-zensical.toml's `[project]` table and is instead read from `docs/index.mdx` -- the home page's
-own frontmatter `title` already matches `website/lib/shared.ts`'s `appName`, which is the
-signal that this, not a second hand-maintained string, is the right source.
+website/next.config.mjs's `siteUrl` + `basePath` and is instead read from `docs/index.mdx` --
+the home page's own frontmatter `title` already matches `website/lib/shared.ts`'s `appName`,
+which is the signal that this, not a second hand-maintained string, is the right source.
 
 MDX components in a page's body do not survive into `llms-full.txt` unflattened. A pure-layout
 wrapper (`Cards`, `Tabs`, `Steps`/`Step`, `OptionList`, `ArgList`, `PropertyFooter`) is just a
@@ -66,7 +66,7 @@ DOCS_DIR = ROOT / "docs"
 
 # Mirrors `website/next.config.mjs`'s defaults (`siteUrl` + `basePath`), the real deploy
 # target; `scripts/update_cli_docs.py`'s `DOCS_COMMAND_URL` is the same base with a
-# `/commands/` suffix.
+# `/lookup/commands/` suffix.
 SITE_URL = "https://opensource.rtcamp.com/Frappe-Manager"
 
 
@@ -124,17 +124,23 @@ def load_meta(dirpath: Path) -> dict:
     return json.loads(meta_path.read_text())
 
 
+_SEPARATOR = re.compile(r"^---(?:\[[^\]]+])?.+---$|^---$")
+
+
 def flatten_folder(dirpath: Path, meta: dict) -> list[Page]:
     """Every page under one `meta.json` folder, in sidebar order: the folder's own
     `index.mdx` first (every non-root folder in this tree has one), then each entry in its
     `pages` array -- a subfolder recurses straight into this same flat list, a bare name is a
-    sibling page.
+    sibling page. A `---Title---` (or bare `---`) entry is a Fumadocs separator, a sidebar
+    group heading with no page behind it, and is skipped: see docslint.py's identical regex.
     """
     pages: list[Page] = []
     index_path = dirpath / "index.mdx"
     if index_path.is_file():
         pages.append(Page(index_path.relative_to(DOCS_DIR).as_posix()))
     for name in meta.get("pages", []):
+        if _SEPARATOR.match(name):
+            continue
         sub_dir = dirpath / name
         sub_meta_path = sub_dir / "meta.json"
         if sub_dir.is_dir() and sub_meta_path.is_file():

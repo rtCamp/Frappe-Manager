@@ -25,18 +25,18 @@ Why each check exists, so nobody has to guess before deleting one:
   `check_message_commands` uses on fm's own source, so a chain and its flags are judged
   together, not against the flat union of everything fm accepts anywhere.
 - **Config keys, both directions.** Every field a `BenchConfig`/`FMConfigManager` model
-  actually writes to disk should have a documented key somewhere under `docs/reference/configuration/`,
+  actually writes to disk should have a documented key somewhere under `docs/lookup/configuration/`,
   and every key documented there should come from a real field. Neither direction is implied by the
   flag checks, which only look at `--cli-flags`, not TOML keys: `tools_user`, `tools_password`,
   `backend_subnet_cidr` and `startup_timeout` all went missing from the page at once with
   nothing here to notice until this check existed.
-- **The agent skill page.** `docs/reference/agent-skill.mdx` is generated from
+- **The agent skill page.** `docs/lookup/agent-skill.mdx` is generated from
   `frappe_manager/agent_skill/SKILL.md`, the file `fmx self skill` hands an agent with no
   human re-reading it afterwards. `check_skill_page` checks every flag it quotes against the
   live CLI even when it is not written as `fmx ...` on the same line (the `-c` warning in its
   own heredoc section), the one shape `check_doc_commands` cannot resolve.
 
-Generated pages (`docs/commands/` and `docs/reference/agent-skill.mdx`) are exempt from
+Generated pages (`docs/lookup/commands/` and `docs/lookup/agent-skill.mdx`) are exempt from
 *style* checks, because their content comes from help text or the skill file that this script
 cannot fix, but their *links* and the commands/flags they name are checked: that is where a
 removed command or a renamed flag shows up first.
@@ -62,8 +62,8 @@ SOURCE_FOREIGN = {
 
 FMX_SRC = ROOT / "Docker" / "frappe" / "fmx"
 
-# Generated from frappe_manager/agent_skill/SKILL.md; same exemption as docs/commands below.
-AGENT_SKILL_PAGE = Path("docs/reference/agent-skill.mdx")
+# Generated from frappe_manager/agent_skill/SKILL.md; same exemption as docs/lookup/commands below.
+AGENT_SKILL_PAGE = Path("docs/lookup/agent-skill.mdx")
 
 # Flags owned by other tools, legitimately named as theirs in our docs.
 FOREIGN = {
@@ -197,7 +197,7 @@ def hand_written() -> list[Path]:
     md = [
         p
         for p in md
-        if p.parts[:2] != ("docs", "commands") and p not in (Path("docs/changelog.mdx"), AGENT_SKILL_PAGE)
+        if p.parts[:3] != ("docs", "lookup", "commands") and p not in (Path("docs/changelog.mdx"), AGENT_SKILL_PAGE)
     ]
     return md + sorted(p for p in Path("Docker").rglob("*.md") if _ours(p))
 
@@ -358,9 +358,13 @@ def check_nav_coverage() -> list[str]:
     subfolder's index.mdx is what the entry actually reaches, and its meta.json is walked in
     turn. An entry matching neither still gets recorded, as the leaf-page path it would have
     been, so a typo'd entry shows up as a missing file instead of silently reaching nothing.
+    A `---Title---` (or bare `---`) entry is a Fumadocs separator, not a page: same regex
+    Fumadocs itself resolves it with (`fumadocs-core/dist/dynamic-*.js`), so it never gets
+    treated as a missing file.
     """
     docs_dir = Path("docs")
     referenced: set[str] = set()
+    separator = re.compile(r"^---(?:\[[^\]]+])?.+---$|^---$")
 
     def walk(folder: Path) -> None:
         meta_path = folder / "meta.json"
@@ -368,6 +372,8 @@ def check_nav_coverage() -> list[str]:
             return
         data = json.loads(meta_path.read_text(encoding="utf-8"))
         for entry in data.get("pages", []):
+            if separator.match(entry):
+                continue
             sub_folder = folder / entry
             if (sub_folder / "meta.json").exists():
                 referenced.add(str((sub_folder / "index.mdx").relative_to(docs_dir)).replace("\\", "/"))
@@ -477,8 +483,8 @@ def check_links() -> list[str]:
     """Links whose target file or anchor does not exist.
 
     docs/ has no relative links left: every internal cross-reference uses a root-absolute
-    path (`/deploy/pipeline`), matching Fumadocs' own routing and the identical convention
-    JSX hrefs use (`<Card href="/develop/app-management">`). That used to be flagged as a
+    path (`/understand/deploy-pipeline`), matching Fumadocs' own routing and the identical
+    convention JSX hrefs use (`<Card href="/tasks/installing-an-app">`). That used to be flagged as a
     style mistake, back when mkdocs-relative paths were the convention and an absolute one
     usually meant the author had assumed the site root was the repo root; it is the ONLY
     form the real docs use now, so a root-absolute target is resolved against the docs root
@@ -924,7 +930,7 @@ def check_stale_fm_docs(files: list[Path], spec: dict[tuple[str, ...], dict]) ->
 
 
 
-CONFIG_DOC_DIR = Path("docs/reference/configuration")
+CONFIG_DOC_DIR = Path("docs/lookup/configuration")
 
 # model_of/unwrap below stop recursing at these two files' boundary: a nested model defined
 # elsewhere (SSLCertificate, DNSProviderConfig) is out of scope for THIS check, which reads
@@ -969,6 +975,14 @@ GLOBAL_CONFIG_KEY_ALLOWLIST: dict[str, str] = {
     "last_migration_date": "named only in the `[schema]` toml example, never alone in text.",
     "version": "same `[schema]` toml example as last_migration_date, never alone in text.",
 }
+
+# Keys that live in Frappe's own `common_site_config.json`, not in any fmx model. fmx computes
+# and writes them (see `BenchSupervisor`), so the config reference is where an operator looks for
+# them, but no `BenchConfig` field will ever back them and this check would call every one a
+# documentation error.
+FRAPPE_OWNED_KEYS: frozenset[str] = frozenset(
+    {"gunicorn_workers", "gunicorn_threads", "gunicorn_max_requests", "http_timeout"}
+)
 
 
 def _unwrap_optional(ann):
@@ -1189,7 +1203,7 @@ def check_config_keys() -> tuple[list[str], list[str]]:
     not being documented, it is coincidence. `SITE_CONFIG_KEY_ALLOWLIST`/`GLOBAL_CONFIG_KEY_ALLOWLIST`
     name the keys that are genuinely documented but not through one of those four positions.
 
-    The reference split into one page per subject (`docs/reference/configuration/*.mdx`); every
+    The reference split into one page per subject (`docs/lookup/configuration/*.mdx`); every
     key lives on exactly one page, so concatenating all of them in a stable order reproduces the
     single page this check used to read, headings and all, with no change to the regexes below.
     """
@@ -1221,7 +1235,7 @@ def check_config_keys() -> tuple[list[str], list[str]]:
     model_keys = all_model_keys()
     unknown = [
         f"{CONFIG_DOC_DIR}: documents `{key}`, which no BenchConfig/FMConfigManager field produces"
-        for key in sorted(global_documented - model_keys)
+        for key in sorted(global_documented - model_keys - FRAPPE_OWNED_KEYS)
     ]
     return missing, unknown
 
@@ -1302,7 +1316,7 @@ def main() -> int:
         print(f"  {line}")
 
     missing_keys, unknown_keys = check_config_keys()
-    print(f"persisted config fields undocumented in docs/reference/configuration/: {len(missing_keys)}")
+    print(f"persisted config fields undocumented in docs/lookup/configuration/: {len(missing_keys)}")
     for line in missing_keys[:40]:
         print(f"  {line}")
     print(f"documented config keys with no backing model field: {len(unknown_keys)}")

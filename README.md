@@ -8,7 +8,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/frappe-manager.svg)](https://pypi.org/project/frappe-manager/) [![Python](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue.svg)](https://www.python.org/downloads/) [![Tests](../../actions/workflows/pytest.yml/badge.svg)](../../actions/workflows/pytest.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**[Documentation](https://opensource.rtcamp.com/Frappe-Manager/dev/)** · [Install](https://opensource.rtcamp.com/Frappe-Manager/dev/getting-started/installation/) · [First bench](https://opensource.rtcamp.com/Frappe-Manager/dev/getting-started/quick-start/) · [Commands](https://opensource.rtcamp.com/Frappe-Manager/dev/commands/) · [FAQ](https://opensource.rtcamp.com/Frappe-Manager/dev/faq/)
+**[Documentation](https://opensource.rtcamp.com/Frappe-Manager/dev/)** · [Install](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/) · [First bench](https://opensource.rtcamp.com/Frappe-Manager/dev/start/first-bench/) · [Commands](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/) · [Troubleshooting](https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/)
 
 </div>
 
@@ -31,7 +31,7 @@ fmx create mybench
 
 `fmx create` builds the bench, starts it, and prints the URL and login. A bare name becomes a `.localhost` domain, so nothing to add to `/etc/hosts`. The Administrator password is generated per site and printed when the bench is ready; `fmx info mybench` shows it again later.
 
-Prefer pipx, want to try it without installing, or need a dev build? See the [Installation guide](https://opensource.rtcamp.com/Frappe-Manager/dev/getting-started/installation/).
+Prefer pipx, want to try it without installing, or need a dev build? See the [Installation guide](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/).
 
 > [!IMPORTANT]
 > From v0.20.0 the CLI installs under two names, `fmx` and `fm`, which run the same program. These docs write `fmx`, and that is the name to put in scripts and cron jobs. `fm` still works, including in 1.0.0, but every run prints a deprecation warning and the name will be withdrawn in a later release, because macOS 27 ships Apple's own `/usr/bin/fm`.
@@ -64,18 +64,17 @@ fmx switch mybench local/mybench:TAG  # deploy onto it, rolling swap
 fmx switch mybench --previous         # roll back to the last image
 ```
 
-Run `fmx --help` for the grouped command list, or `fmx <command> --help` for a command's options and worked examples. The [command reference](https://opensource.rtcamp.com/Frappe-Manager/dev/commands/) documents all of them.
+Run `fmx --help` for the grouped command list, or `fmx <command> --help` for a command's options and worked examples. The [command reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/) documents all of them.
 
 ## Documentation
 
 | Section | What is in it |
 |---|---|
-| [Getting started](https://opensource.rtcamp.com/Frappe-Manager/dev/getting-started/installation/) | Install, prerequisites, and your first bench |
-| [On your machine](https://opensource.rtcamp.com/Frappe-Manager/dev/develop/) | Apps, Python and Node versions, VS Code, admin tools
-| [Running a server](https://opensource.rtcamp.com/Frappe-Manager/dev/server/) | Domains, HTTPS, external databases, hosting, backups |
-| [Command reference](https://opensource.rtcamp.com/Frappe-Manager/dev/commands/) | Every command, flag and example |
-| [Configuration](https://opensource.rtcamp.com/Frappe-Manager/dev/reference/configuration/) | Every key in `fm_config.toml` and `bench_config.toml` |
-| [FAQ](https://opensource.rtcamp.com/Frappe-Manager/dev/faq/) | Common failures and how to get out of them |
+| [Getting started](https://opensource.rtcamp.com/Frappe-Manager/dev/start/) | Install, prerequisites, and your first bench |
+| [Guides](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/) | Apps, Python/Node versions, VS Code, domains, HTTPS, external databases, backups, deploys |
+| [Troubleshooting](https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/) | Symptom first: the fix for what you are actually seeing |
+| [How fmx works](https://opensource.rtcamp.com/Frappe-Manager/dev/understand/) | The model behind the commands: runtimes, environments, deploys |
+| [Command & config reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/) | Every command, flag and config key, generated from the live CLI |
 
 Docs are versioned: [`/latest/`](https://opensource.rtcamp.com/Frappe-Manager/latest/) matches the released version you get from PyPI, [`/dev/`](https://opensource.rtcamp.com/Frappe-Manager/dev/) matches `develop`.
 

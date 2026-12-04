@@ -221,8 +221,8 @@ def fm_config_example() -> str:
 
 
 TARGETS = {
-    Path("docs/reference/bench_config.example.toml"): bench_config_example,
-    Path("docs/reference/fm_config.example.toml"): fm_config_example,
+    Path("docs/lookup/configuration/bench_config.example.toml"): bench_config_example,
+    Path("docs/lookup/configuration/fm_config.example.toml"): fm_config_example,
 }
 
 

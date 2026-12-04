@@ -26,23 +26,23 @@ PROG = "fmx"
 
 # Related-guide links appended to generated command pages. Keyed by the output file stem the
 # generator itself produces for a ROOT command or group (the only pages it writes: see the loop
-# in generate_all_docs); URLs are relative to docs/commands/. A key naming anything else, such
-# as a subcommand page the generator never emits, can never fire, and `_check_related_guides`
+# in generate_all_docs); URLs are relative to docs/lookup/commands/. A key naming anything else,
+# such as a subcommand page the generator never emits, can never fire, and `_check_related_guides`
 # below makes that an error instead of a silent no-op.
 RELATED_GUIDES: dict[str, list[tuple[str, str]]] = {
-    "switch": [("Deployment", "../deploy/index.md"), ("Rollback", "../deploy/rollback.md")],
-    "bake": [("Deployment", "../deploy/index.md")],
-    "prune": [("Deployment", "../deploy/index.md")],
-    "ssl": [("Issuing a certificate", "../server/https/ssl.md")],
-    "ngrok": [("Domains and remote access", "../server/domains.md")],
-    "create": [("Runtimes: mount vs image", "../concepts/runtimes.md")],
-    "restart": [("Inside the bench container", "../reference/bench-container.md")],
+    "switch": [("Deployment", "../configuration/deploy.md"), ("Rollback", "../../tasks/roll-back-a-release.md")],
+    "bake": [("Deployment", "../configuration/deploy.md")],
+    "prune": [("Deployment", "../configuration/deploy.md")],
+    "ssl": [("Issuing a certificate", "../../tasks/issue-https-certificate.md")],
+    "ngrok": [("Domains and remote access", "../../tasks/point-a-domain-at-a-bench.md")],
+    "create": [("Runtimes: mount vs image", "../../understand/runtimes.md")],
+    "restart": [("Inside the bench container", "../bench-container.md")],
     "update": [
-        ("App management", "../develop/app-management.md"),
-        ("Python and Node versions", "../develop/python-node-versions.md"),
+        ("App management", "../../tasks/installing-an-app.md"),
+        ("Python and Node versions", "../../tasks/changing-python-or-node-version.md"),
     ],
-    "migrate": [("Migrations", "../reference/migrations.md")],
-    "logs": [("Logs and debugging", "../reference/logs.md")],
+    "migrate": [("Migrations", "../migrations.md")],
+    "logs": [("Logs and debugging", "../logs.md")],
 }
 
 
@@ -59,8 +59,9 @@ def _check_related_guides(structure: dict) -> None:
 
 
 # The published, versioned command pages -- not the GitHub wiki, which is unversioned and has
-# drifted from the CLI these links are generated from. Same base as site_url in zensical.toml.
-DOCS_COMMAND_URL = "https://opensource.rtcamp.com/Frappe-Manager/commands/"
+# drifted from the CLI these links are generated from. Same base as website/next.config.mjs's
+# siteUrl + basePath.
+DOCS_COMMAND_URL = "https://opensource.rtcamp.com/Frappe-Manager/lookup/commands/"
 
 def append_related_section(md: str, name: str) -> str:
     links = RELATED_GUIDES.get(name)
@@ -569,13 +570,13 @@ def extract_frontmatter_description(description: str) -> str:
 
 
 def resolve_see_also_href(target: str) -> str:
-    """A RELATED_GUIDES target is a .md path relative to docs/commands/, written
+    """A RELATED_GUIDES target is a .md path relative to docs/lookup/commands/, written
     the way the pre-bake .md page links it; Fumadocs serves every page as its own
     pseudo-directory (trailingSlash routing), so the href one level up is
     '/deploy', not the naive relative 'deploy.md' or '../deploy'."""
     base, _, anchor = target.partition("#")
     stem = base[:-3] if base.endswith(".md") else base
-    resolved = posixpath.normpath(posixpath.join("commands", stem))
+    resolved = posixpath.normpath(posixpath.join("lookup/commands", stem))
     if resolved == "index":
         resolved = ""
     elif resolved.endswith("/index"):
@@ -927,7 +928,7 @@ def normalize_markdown(md: str) -> str:
 
 
 AGENT_SKILL_SOURCE = project_root / "frappe_manager" / "agent_skill" / "SKILL.md"
-AGENT_SKILL_DOC = project_root / "docs" / "reference" / "agent-skill.mdx"
+AGENT_SKILL_DOC = project_root / "docs" / "lookup" / "agent-skill.mdx"
 
 _SKILL_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
 
@@ -957,7 +958,7 @@ _AGENT_SKILL_PREAMBLE = (
     "\n"
     "The real file opens with a YAML header (`name`, `description`) a skill harness reads to decide when to load it. This page strips that header to render as a normal doc below, so pasting the body alone will not produce a file any harness recognizes: always get it from `fmx self skill`.\n"
     "\n"
-    "For driving fmx yourself from a script instead of handing it to an agent, see [Driving fmx from a script or an agent](/reference/scripting).\n"
+    "For driving fmx yourself from a script instead of handing it to an agent, see [Driving fmx from a script or an agent](/lookup/scripting).\n"
 )
 
 
@@ -1121,8 +1122,8 @@ def main():
                 output_dir = Path(wiki_dir_env)
                 console.print(f"[blue]Using WIKI_DIR environment variable: {output_dir}[/blue]")
             else:
-                # Default to repository docs/commands path
-                output_dir = project_root / "docs" / "commands"
+                # Default to repository docs/lookup/commands path
+                output_dir = project_root / "docs" / "lookup" / "commands"
                 console.print(f"[yellow]No WIKI_DIR/DOCS_COMMANDS_DIR found, using: {output_dir}[/yellow]")
 
     try:

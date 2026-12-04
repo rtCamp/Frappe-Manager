@@ -1,0 +1,22 @@
+{
+  "title": "Reference",
+  "pages": [
+    "commands",
+    "configuration",
+    "workspace",
+    "docker",
+    "services",
+    "processes",
+    "logs",
+    "migrations",
+    "migration-history",
+    "backups",
+    "locks",
+    "state-changes",
+    "bench-container",
+    "scripting",
+    "agent-skill",
+    "ssl-certificate-files",
+    "faq"
+  ]
+}

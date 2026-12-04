@@ -1,4 +1,4 @@
-"""The committed docs/commands/*.mdx pages must match what scripts/update_cli_docs.py
+"""The committed docs/lookup/commands/*.mdx pages must match what scripts/update_cli_docs.py
 would produce from the live CLI right now.
 
 Nothing before this diffed them: a flag or help string can change, nobody runs
@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from update_cli_docs import generate_all_docs
 
-COMMITTED = REPO_ROOT / "docs" / "commands"
+COMMITTED = REPO_ROOT / "docs" / "lookup" / "commands"
 
 # index.mdx is the one hand-written page in this directory; update_cli_docs.py never writes it.
 COMMITTED_PAGES = sorted(p.name for p in COMMITTED.glob("*.mdx") if p.name != "index.mdx")
@@ -38,7 +38,7 @@ def test_a_committed_command_page_matches_the_live_cli(generated: Path, name: st
     assert generated_file.exists(), f"{name} is committed but the live CLI no longer produces it. Run `just docs-gen`."
     actual = generated_file.read_text()
     expected = (COMMITTED / name).read_text()
-    assert actual == expected, f"docs/commands/{name} is stale. Regenerate it with `just docs-gen`."
+    assert actual == expected, f"docs/lookup/commands/{name} is stale. Regenerate it with `just docs-gen`."
 
 
 def test_the_live_cli_produces_no_page_missing_from_the_repo(generated: Path):

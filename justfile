@@ -283,7 +283,7 @@ release-notes VERSION:
 docs-gen:
     uv run python scripts/update_cli_docs.py
 
-# Generate llms.txt / llms-full.txt from the nav; depends on docs-gen for docs/commands/*.md.
+# Generate llms.txt / llms-full.txt from the nav; depends on docs-gen for docs/lookup/commands/*.mdx.
 llms-txt: docs-gen
     uv run python scripts/generate_llms_txt.py
 

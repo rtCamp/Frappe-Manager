@@ -1,15 +1,3 @@
 {
-  "pages": [
-    "index",
-    "getting-started",
-    "concepts",
-    "machine",
-    "develop",
-    "server",
-    "deploy",
-    "commands",
-    "reference",
-    "faq",
-    "changelog"
-  ]
+  "pages": ["index", "start", "tasks", "troubleshoot", "understand", "lookup", "changelog"]
 }

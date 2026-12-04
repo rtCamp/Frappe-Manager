@@ -1,0 +1,153 @@
+---
+title: "Migrations"
+description: "The two migration tiers, version tracking, the gate that refuses a stale bench, and what every --on-failure value does."
+---
+
+Two tiers, each version-tracked independently; see [Upgrades and migrations](/understand/upgrades-and-migrations) for why. For the upgrade sequence itself, see [Upgrading fmx with benches already running](/tasks/upgrade-fmx).
+
+## The two tiers [#the-two-tiers]
+
+| Tier | Covers | Migrated by |
+|---|---|---|
+| Global services & configuration | shared services (`mariadb`, `nginx-proxy`) and `~/frappe/fm_config.toml` | `fmx services migrate` |
+| Benches | each bench's `bench_config.toml`, compose files, generated nginx/supervisor config | `fmx migrate BENCH` or `fmx migrate all` |
+
+Both are version-aware: fmx records the version each is migrated to and runs only the migrations newer than that. Catalogue of what each shipped migration changed: [Migration history](/lookup/migration-history).
+
+<Callout type="warn" title="fmx migrate refuses while services are behind">
+
+Never migrates the global services as a side effect, because the services tier performs host-wide cutovers (v1.0.0 renames the addresses benches dial):
+
+```
+⛔ fmx's global services & configuration are behind (v0.19.0 < v1.0.0). Run 'fmx services migrate' first.
+```
+
+</Callout>
+
+## Every bench command requires a migrated bench [#migration-gate]
+
+| Gate | Behavior |
+|---|---|
+| Top-level callback, before any subcommand | if global config or the named bench is behind, warns and asks: **Update now** (runs inline, unattended, `--on-failure=rollback`) or **Update later** (exits 1) |
+| `check_bench_migration_required`, carried by every command touching a live bench | no prompt: prints `Run: fmx migrate <bench>`, exits 1. Catches benches the callback couldn't resolve from `sys.argv` |
+
+| Skips the callback gate entirely | `list`, `compose`, `self update-images`, `migrate`, `services migrate`, `bake`, `switch`, `prune`, `services prune`, `services ports` |
+| Skips the bench half only | `stop`, `delete`, `maintenance` (of these, only `stop`/`delete` carry no in-command check either: the two you can always run against a bench you cannot migrate; `maintenance` still refuses, without the inline offer) |
+
+The two prune commands skip the gate deliberately: why, at [Upgrades and migrations](/understand/upgrades-and-migrations#why-commands-refuse-on-a-behind-bench). `services ports` decides what creating the services will do on a host that may have none yet, so gating it on an unreachable migration would be a dead end.
+
+While a migration runs, every other fmx command on the host is refused, and a migration refuses to start while anything else runs; observers (`fmx list` etc.) stay usable throughout; see [Process locks](/lookup/locks).
+
+<Callout type="info" title="Non-interactive runs">
+
+A pending migration under `--non-interactive` fails the command, naming `fmx migrate`. `fmx migrate`/`fmx services migrate` themselves refuse under `--non-interactive` without `--yes`, naming it instead. `--dry-run` is the one form of either that never prompts and always exits 0.
+
+</Callout>
+
+## Version tracking [#version-tracking]
+
+| Scope | File | Key |
+|---|---|---|
+| Global services & configuration | `~/frappe/fm_config.toml` | `[schema].version` (older `[migration_state]` / `migrated_to` / `system_migrated_to` spellings still read, rewritten on next migration) |
+| Per bench | `~/frappe/sites/<bench>/bench_config.toml` | `[schema].version`, `[schema].last_migration_date` |
+
+### Unknown versions refuse [#unknown-version]
+
+| Fact | Detail |
+|---|---|
+| A missing `[schema]` or unparseable `version` | reads as *unknown* (`0.0.0`) |
+| Observation commands | still work |
+| Migrating it | refused, naming the file: fmx will not guess, since guessing wrong means replaying migrations against an already-current state |
+| Fix | write the real version back by hand (e.g. a bench restored from a partial backup) and re-run |
+
+### Minimum supported version [#minimum-supported-version]
+
+Migrations only reach back to **v0.19.0**. From anything older:
+
+```
+Cannot migrate from v0.18.0. Minimum supported version is v0.19.0.
+Migration path: v0.18.0 → v0.19.0 → v1.0.0
+```
+
+## Running migrations [#running-migrations]
+
+| Command | Does | `--dry-run` |
+|---|---|---|
+| `fmx services migrate` | migrates shared services + fmx's own config; drains every running bench first (`--no-drain` opts out), maintenance page during the run (`--no-maintenance` opts out); already-current says so, exits 0 | prints the plan (or "already at vX"), exits 0, never prompts; scriptable "is a migration pending?" probe: check the printed line, not the exit code |
+| `fmx migrate BENCH` / `fmx migrate all` | refused while services are behind. Drains the running target, maintenance page for the run (page drops once the bench answers, or stays with a notice if the run stops with the bench down). `--no-drain`/`--no-maintenance` opt out; `--yes` answers the confirmation; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target | same probe, per bench; empty output means "not migrated", not "exit code lies" |
+
+```
+Benches:
+  • mybench.localhost: v0.19.0 → v1.0.0
+  • prod.localhost: v0.19.0 → v1.0.0
+
+Migration versions:
+  • v1.0.0
+
+Do you want to proceed?
+  yes - Start migration
+  no - Abort and revert to previous fmx version
+```
+
+Answering `no` prints the `uv tool install frappe-manager==<previous>` command to get back to the CLI you came from.
+
+Full flag list: [`fmx migrate`](/lookup/commands/migrate), [`fmx services migrate`](/lookup/commands/services#fmx-services-migrate).
+
+## Backups [#backups]
+
+Every migration backs up what it is about to touch, per bench and per version, before that version's steps run; never deleted as a side effect. Layout, restoring by hand, troubleshooting: [fmx's own backups](/lookup/backups#before-a-migration). Version-specific extra artifacts: [Migration history](/lookup/migration-history#version-backups).
+
+### Skipping backups [#skip-backups]
+
+Skips are by KIND: config-file backups are near-free and restore a broken migration's file state; per-site database dumps are slow and large, and the route back when a migration damaged data.
+
+```bash
+fmx migrate all --skip-db-backup       # keep the cheap config backups, skip the dumps
+fmx migrate all --skip-config-backup   # the reverse
+fmx migrate all --skip-backup          # skip both kinds
+```
+
+`fmx services migrate` takes the same three flags; there `--skip-db-backup` covers both the pre-upgrade datadir copy and v1.0.0's whole-engine dump.
+
+<Callout type="error" title="No backups means no rollback">
+
+Use these only when taking a backup is genuinely impossible, when backup creation itself is what's failing, or on disposable benches. Prefer `--skip-db-backup` over `--skip-backup`.
+
+</Callout>
+
+<Callout type="info" title="Undeterminable database name">
+
+If fmx cannot work out a bench's database name from `site_config.json`, `bench_config.toml`, or the global service info, it asks whether to continue without a database backup. `--skip-backup`/`--skip-db-backup` answers that in advance.
+
+</Callout>
+
+## Failure handling: `--on-failure` [#on-failure]
+
+When a bench's migration raises, fmx restores that bench's backups for the failing version and undoes its bench-level changes before deciding what to do next.
+
+| Value | One bench | `all` |
+|---|---|---|
+| `prompt` (default) | asks: roll back to pre-migration state, or skip rollback for manual fixing + `fmx migrate <bench>` retry | asks: **archive** the failed benches and keep successful ones migrated, or **revert every bench** |
+| `rollback` | rolls back without asking, exits non-zero | reverts every bench, not just the failed one; prints the previous-CLI reinstall command |
+| `archive` | not supported: prints a notice and falls through to `prompt`'s single-bench question | each failed bench rolls back to its last successful version and moves to `~/frappe/archived/<bench>/`; successes stay migrated |
+
+```bash
+fmx migrate all --yes --on-failure=archive
+```
+
+`fmx services migrate --on-failure` defaults to `rollback` and adds `halt` (leave the wreckage exactly as the failure left it, report where the backups are) in place of `archive`; `prompt` asks between the two. There is no `archive` for the host-wide tier.
+
+<Callout type="idea" title="rollback is the automation default">
+
+It is what the inline migration gate uses: the safe default for unattended runs of a single production bench.
+
+</Callout>
+
+## How migrations are selected [#internals]
+
+1. Migration classes come from `migration_manager/migrations/`, filtered by `from_version < migration.version <= current_version`, sorted by version. `from_version` is the lower of the services ledger and the lowest version among targeted benches, so one run catches a bench several releases behind already-current services.
+2. For each selected version, ascending: if services are behind, back up then apply that version's service changes; then for each targeted bench in sequence, back up then apply that version's bench changes (skipped if already at or above the version, unless `--rerun`).
+
+Benches are never migrated in parallel. Once a bench has failed, later versions skip it rather than compounding the damage.
+
+**See also:** [Migration history](/lookup/migration-history), [Process locks](/lookup/locks), [fmx's own backups](/lookup/backups), [`fmx migrate`](/lookup/commands/migrate), [Upgrading fmx with benches already running](/tasks/upgrade-fmx)

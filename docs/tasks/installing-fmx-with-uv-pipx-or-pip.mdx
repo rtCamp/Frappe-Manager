@@ -1,0 +1,160 @@
+---
+title: "Installing fmx with uv, pipx, or pip"
+description: "Install fmx straight from PyPI when Docker is already set up, or pull a development branch instead of the latest release."
+---
+
+```bash
+uv tool install --python 3.13 frappe-manager
+```
+
+```bash
+pipx install --python 3.13 frappe-manager
+```
+
+```bash
+pip install frappe-manager
+```
+
+Any of these puts `fmx` on your `PATH`. Use these instead of the install script when Docker, Git and a Python 3.13/3.14 interpreter are already on the machine; the script's job is setting those up too.
+
+## How to tell it worked [#how-to-tell-it-worked]
+
+```bash
+fmx --version
+```
+
+If the command is not found, the tool's bin directory is not on `PATH`: run `uv tool update-shell` (uv) or `pipx ensurepath` (pipx), then open a new shell.
+
+```bash
+fmx --install-completion
+```
+
+Installs shell completion for every subcommand and flag, including bench names from the benches already on disk; open a new shell afterward. `fmx --show-completion` prints the script instead, if you'd rather add it yourself.
+
+## Before you start [#before-you-start]
+
+- Python 3.13 or 3.14, Docker, and Git already on the machine; fmx checks Git by running `git ls-remote` on the host, and checks the Docker daemon on every command.
+- Pick one of uv, pipx, or pip; all three install the same package.
+
+<Callout type="warn" title={<>Keep the <code>--python</code> pin</>}>
+
+Installing on an older interpreter does not fail. Every one of these installers resolves the newest fmx release whose `requires-python` that interpreter satisfies, so a 3.12 environment silently gets **fmx 0.18.0** instead of an error, and that build then crashes on import against current dependencies. Pin the interpreter (`--python 3.13`) and you get the current release or a clear resolution error instead.
+
+</Callout>
+
+## Choosing a method [#choosing-a-method]
+
+<Tabs items={["uv", "pipx", "pip"]}>
+
+<Tab value="uv">
+
+```bash
+uv tool install --python 3.13 frappe-manager
+```
+
+To try it without installing:
+
+```bash
+uvx --python 3.13 --from frappe-manager fmx --help
+```
+
+`--from` tells `uvx` which package provides the `fmx` executable. Upgrade later with `uv tool upgrade frappe-manager`.
+
+</Tab>
+
+<Tab value="pipx">
+
+```bash
+pipx install --python 3.13 frappe-manager
+```
+
+Unlike uv, pipx does not download interpreters: if 3.13 isn't already on the machine, install it yourself or add `--fetch-python missing`. Upgrade later with `pipx upgrade frappe-manager`.
+
+</Tab>
+
+<Tab value="pip">
+
+```bash
+pip install frappe-manager
+```
+
+Not recommended for a system install, and there's no development-branch path with plain pip; use uv or pipx for that. This uses whichever interpreter owns that `pip`, so it only gets you current fmx if that interpreter is 3.13 or 3.14.
+
+</Tab>
+
+</Tabs>
+
+## Installing a development branch instead [#installing-a-development-branch-instead]
+
+A dev build can break in ways a release will not: use it to test an unreleased feature, to contribute, or to chase a bug that may already be fixed. Replace `develop` below with any branch name.
+
+<Tabs items={["uv", "pipx", "script"]}>
+
+<Tab value="uv">
+
+```bash
+uv tool install --python 3.13 --force \
+  --reinstall git+https://github.com/rtcamp/frappe-manager@develop
+```
+
+`--force` overwrites an existing install; `--reinstall` refreshes uv's cache, which is what actually picks up later commits pushed to the branch. Drop both on a first install.
+
+</Tab>
+
+<Tab value="pipx">
+
+```bash
+pipx install --python 3.13 \
+  --force git+https://github.com/rtcamp/frappe-manager@develop
+```
+
+`--force` is what re-installs over an existing copy and picks up later commits; drop it on a first install.
+
+</Tab>
+
+<Tab value="script">
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
+  | bash -s -- --branch develop
+```
+
+`--branch NAME` installs from that branch and implies `--dev`; the branch also decides which copy of the script itself is fetched, which is why both halves of the command move together, change one and you'd fetch `develop`'s script to install a different branch. `--dev` alone is the same thing pinned to `develop`. Re-running replaces an existing stable install.
+
+</Tab>
+
+</Tabs>
+
+<Callout type="info" title={<><code>fmx self upgrade</code> will not move a dev build</>}>
+
+A dev build is ahead of the released version on PyPI, so `fmx self upgrade` reports it up to date and leaves it alone rather than downgrade the CLI under benches a newer fmx wrote. Re-run the install command above instead.
+
+</Callout>
+
+## Running the install script non-interactively [#running-the-install-script-non-interactively]
+
+The install script (the method that also sets up Docker) supports unattended runs for provisioning:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
+  | bash -s -- --non-interactive
+```
+
+Piped like this it's already non-interactive, since stdin isn't a terminal. Run as root it creates a user to own the benches (`--username`, default `frappe`); run as yourself it configures the account you're in.
+
+| Flag | Environment equivalent | What it does |
+| --- | --- | --- |
+| `--force` | `FM_FORCE` | Reinstalls every component regardless of version. |
+| `--non-interactive` | `FM_NON_INTERACTIVE` | Skips the prompts. |
+| `--username` | `FM_USERNAME` | User to create/configure when run as root. |
+| `--password` | `FM_PASSWORD` | Password for that created user. |
+| `--branch` | `FM_BRANCH` | Installs from that branch, implies `--dev`. |
+| `--dev` | `FM_DEV` | Pins to `develop`. |
+
+Use the environment variables in a provisioning tool instead of command-line flags; `--help` on the script prints the full list.
+
+## If something goes wrong [#if-something-goes-wrong]
+
+- **`fmx: command not found` after install**: the tool's bin directory isn't on `PATH`. Run `uv tool update-shell` or `pipx ensurepath`, then open a new shell.
+- **Got fmx 0.18.0 instead of current**: the interpreter used didn't satisfy current fmx's `requires-python`, so the installer silently resolved an old release that still supports it. Re-install with `--python 3.13` (or `3.14`) pinned.
+- **`fmx self upgrade` says up to date but you're still on an old dev build**: expected for dev builds; re-run the original install command instead of `fmx self upgrade`.

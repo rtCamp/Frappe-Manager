@@ -1,0 +1,52 @@
+---
+title: "Process locks"
+description: "Which fmx operations block each other on one host, and the exact refusal message each collision prints."
+---
+
+fmx processes on one host coordinate through lock files under `~/frappe/locks/`, using the OS's `flock`: a hold vanishes the instant its process exits, however it dies, so there are nothing to clean up and acquisition never waits. The losing side is refused instantly, never queued.
+
+## The host lock: `migration.lock` [#host]
+
+One file for the whole host.
+
+| Holder | Hold type | Meaning |
+|---|---|---|
+| any ordinary command | shared | don't migrate under me while I run |
+| `fmx migrate`, `fmx services migrate`, the gate's inline "Update now" | exclusive | rewriting fmx's state; everyone out |
+
+Shared holds never contend with each other. Refusal messages:
+
+```
+⛔ fmx is busy: bake (pid 4242) is running on this host. Let it finish, then re-run.        # migration started during an ordinary command
+⛔ migration (pid 4242) is in progress on this host; wait for it to finish and retry.      # any command started during a migration
+```
+
+## The bench lock: `bench-<name>.lock` [#bench]
+
+One file per bench; bench A's operations never contend with bench B's.
+
+| Holder | Hold type |
+|---|---|
+| `fmx bake BENCH` | shared |
+| `switch`, `restart`, `delete`, `reset`, `update`, `create`, `prune`, `start`, `stop`, `apps add`, `jobs pause`/`jobs resume`, `telemetry enable`/`disable`, `ssl add`/`remove` | exclusive |
+| `logs`, `info`, `shell`, other quick reads | none |
+
+```
+⛔ Bench mybench is busy: switch (pid 4242) is running on it. Let it finish, then re-run.
+```
+
+Two `fmx bake` runs on one bench may overlap (shared holds coexist); a standalone bake (`--apps`/`--config`, no bench) takes no bench lock at all.
+
+## Commands that never fence [#observers]
+
+`list`, `info`, `logs`, `services info`, `ssl list`, `apps list`, `domain list`, `tools status` hold no lock at either tier, including mid-migration. One exception: on a host with no services directory at all, any command, including an observer, creates the shared services, since there is nothing to observe until they exist.
+
+## Limits [#limits]
+
+| Limit | Detail |
+|---|---|
+| Scope | fmx-vs-fmx on this one host only; not other machines, not hand-run `docker` commands |
+| Diagnostic name | with several *shared* holders the printed name is the most recent one; the lock itself is still exact |
+| `fmx shell` / `fmx compose` | release their hold once they hand off to docker (the fmx process is replaced), so an idle shell left open overnight never blocks a migration, but the interactive session itself is unprotected |
+
+**See also:** [Migrations](/lookup/migrations), [What is on the machine](/understand), [What fmx writes](/lookup/state-changes)

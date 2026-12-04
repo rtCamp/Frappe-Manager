@@ -1,0 +1,49 @@
+---
+title: "Upgrading fmx with benches already running"
+description: "Three commands, run in order, bring the CLI, the shared services and every bench up to the same version."
+---
+
+```bash
+fmx self upgrade
+fmx services migrate
+fmx migrate all
+```
+
+Run them in this order, every time. After all three, the installed CLI, the shared services and every bench record the same schema version, and every fmx command works again.
+
+## How to tell it worked [#how-to-tell-it-worked]
+
+- `fmx --version` shows the version you just installed.
+- `fmx services migrate --dry-run` prints `already at vX.Y.Z` instead of a plan.
+- `fmx migrate all --dry-run` prints nothing and exits 0. Empty output means nothing is pending, not that the check failed.
+
+## Before you start [#before-you-start]
+
+- Crossing more than one version (say, skipping a few releases)? Read [Migration history](/lookup/migration-history) first. It lists what each version actually changed, including at least one case where an old install silently lost data (TLS configuration written where nothing read it) until the next migration ran.
+- Running a dev build, installed with `--branch` or `--dev`? It is already ahead of the latest release on PyPI, so `fmx self upgrade` reports it up to date and leaves it alone. Re-run the install command instead to move it.
+- Coming from older than v0.19.0? `fmx migrate` only reaches back that far; it refuses and names the required path (v0.19.0, then v1.0.0).
+
+## If something goes wrong [#if-something-goes-wrong]
+
+### A step refuses to run [#a-step-refuses-to-run]
+
+- `fmx migrate` refuses outright while the services tier is behind, naming `fmx services migrate` as the fix. It never migrates the services tier for you.
+- Most other bench commands refuse too, against a bench that is behind the installed fmx. The inline prompt offers **Update now** (migrates that one bench unattended, with `--on-failure=rollback`) or **Update later** (exits 1).
+- A handful of commands skip that gate and still run against a behind bench: `list`, `compose`, `self update-images`, `migrate`, `services migrate`, `bake`, `switch`, `prune`, `services prune`, `services ports`, plus `stop` and `delete`. `maintenance` skips the inline prompt but still refuses.
+- Under `--non-interactive`, a pending migration cannot be answered, so the command just fails naming `fmx migrate`. Migrate explicitly before the rest of a CI job.
+
+### A migration step itself fails [#a-migration-step-itself-fails]
+
+Before deciding what happens next, fmx has already restored that bench's config and database backups for the version that failed. Full layout and hand-restore steps: [fmx's own backups](/lookup/backups#before-a-migration).
+
+`--on-failure` picks what happens next:
+
+- `prompt` (default): on one bench, asks whether to roll it back or leave it for a manual fix and a retry with `fmx migrate BENCH`. On `all`, asks whether to archive the failed benches (move them to `~/frappe/archived/`) and keep the rest migrated, or revert everyone.
+- `rollback`: rolls back without asking, every time. The safe choice for an unattended run against a single production bench.
+- `archive`: only meaningful with `all`; rolls back the failed benches and parks them, keeps the rest migrated.
+
+Nothing is deleted as a side effect of any of this; trimming old backup sessions is the separate `fmx prune` / `fmx services prune` commands. Full flag reference: [Migrations](/lookup/migrations#on-failure).
+
+## What each command actually touches [#what-each-command-actually-touches]
+
+`fmx self upgrade` only replaces the CLI binary. `fmx services migrate` brings the shared MariaDB and nginx-proxy plus `fm_config.toml` up to the new schema. `fmx migrate all` then brings every bench's own config up to match. See [Migrations](/lookup/migrations) for how versions are selected and applied, and [Migration history](/lookup/migration-history) for what shipped in each one.

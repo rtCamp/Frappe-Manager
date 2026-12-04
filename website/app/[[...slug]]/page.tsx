@@ -25,15 +25,17 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
   // belongs to. Dropping depth > 3 keeps subcommands navigable and leaves the
   // example headings as real anchors (still linked, still deep-linkable) without
   // listing them in the rail. No other section nests this deep, so the cap is
-  // scoped to `/commands/*` rather than applied site-wide.
-  const toc = page.slugs[0] === 'commands' ? page.data.toc.filter((item) => item.depth <= 3) : page.data.toc;
+  // scoped to `/lookup/commands/*` rather than applied site-wide.
+  const inCommands = page.slugs[0] === 'lookup' && page.slugs[1] === 'commands';
+  const toc = inCommands ? page.data.toc.filter((item) => item.depth <= 3) : page.data.toc;
   // fumadocs-ui runs this through its own withBasePath, which reads import.meta.env.BASE_URL,
   // a Vite convention that is undefined under Next: it resolves to "/" and the copy-markdown
   // button fetches a path that does not exist once the site is served under a basePath.
   const markdownUrl = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/llms.mdx${page.url}.md`;
   // page.path is the GENERATED mdx under content/docs, which is gitignored: an edit link
-  // pointing there 404s on GitHub. Writers edit docs/**/*.md, which docs_to_mdx.py reads.
-  const sourcePath = `docs/${page.path.replace(/\.mdx$/, '.md')}`;
+  // pointing there 404s on GitHub. Writers edit docs/**/*.mdx directly, byte-for-byte what
+  // `website/scripts/sync-content.mjs` copies in, so the real source is the same path under docs/.
+  const sourcePath = `docs/${page.path}`;
 
   return (
     <DocsPage toc={toc} full={page.data.full}>

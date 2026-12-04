@@ -19,37 +19,37 @@ export interface FindTarget {
 export const FIND: Record<string, FindTarget> = {
   font: {
     selector: '#nd-page p',
-    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/server/hosting'],
+    pages: ['/lookup/configuration', '/troubleshoot', '/understand/deploy-pipeline', '/tasks/build-an-image'],
   },
   code: {
     selector: '#nd-page p code, #nd-page li code',
-    pages: ['/reference/configuration', '/commands/create', '/faq', '/deploy/pipeline'],
+    pages: ['/lookup/configuration', '/lookup/commands/create', '/troubleshoot', '/understand/deploy-pipeline'],
   },
   codeblock: {
     selector: '#nd-page figure.shiki',
-    pages: ['/getting-started/quick-start', '/server/hosting', '/deploy/bake', '/reference/scripting'],
+    pages: ['/start/install-fmx', '/tasks/build-an-image', '/lookup/scripting', '/tasks/browsing-a-sites-database'],
   },
   table: {
     selector: '#nd-page table',
-    pages: ['/deploy/pipeline', '/deploy/index', '/concepts/runtimes', '/getting-started/installation'],
+    pages: ['/understand/environments', '/understand/runtimes', '/understand', '/tasks/attach-an-external-database'],
   },
   callout: {
     selector: '#nd-page div[style*="--callout-color"]',
-    pages: ['/faq', '/reference/configuration', '/server/hosting', '/deploy/bake'],
+    pages: ['/lookup/backups', '/lookup/configuration/bench-basics', '/lookup/migrations', '/tasks/back-up-and-restore-site-data'],
   },
   heading: {
     selector: '#nd-page h2, #nd-page h3',
-    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/server/hosting'],
+    pages: ['/lookup/configuration', '/troubleshoot', '/understand/deploy-pipeline', '/tasks/build-an-image'],
   },
   toc: {
     selector: '#nd-toc',
-    pages: ['/deploy/pipeline', '/reference/configuration', '/faq', '/server/hosting'],
+    pages: ['/understand/deploy-pipeline', '/lookup/configuration', '/troubleshoot', '/tasks/build-an-image'],
   },
   cards: {
     selector: '#nd-page [data-card="true"]',
-    pages: ['/', '/getting-started/index', '/deploy/index', '/deploy/pipeline'],
+    pages: ['/', '/start', '/lookup', '/tasks/build-an-image'],
   },
-  propertymeta: { selector: '#nd-page .fd-property-meta', pages: ['/reference/configuration'] },
+  propertymeta: { selector: '#nd-page .fd-property-meta', pages: ['/lookup/configuration/bench-basics'] },
   // `<OptionList>` is built and registered but no page uses it yet: it arrives
   // with the CLI-docs generator rewrite, so the lab can offer its variants but
   // has no live instance to show. Measured: zero occurrences across
@@ -59,46 +59,46 @@ export const FIND: Record<string, FindTarget> = {
   // not the unused `.fd-property-footer` component -- see elements/chrome.ts.
   footer: {
     selector: '#nd-page a:has(> div.inline-flex)',
-    pages: ['/reference/configuration', '/deploy/pipeline', '/faq'],
+    pages: ['/lookup/configuration/bench-basics', '/understand/deploy-pipeline', '/troubleshoot'],
   },
   steps: {
     selector: '#nd-page .fd-steps',
-    pages: ['/server/hosting', '/server/https/ssl-dns', '/deploy/index'],
+    pages: ['/start/install-fmx', '/start/first-bench', '/start/deploy-to-a-server'],
   },
   links: {
     selector: '#nd-page p a:not([data-card])',
-    pages: ['/faq', '/deploy/index', '/reference/configuration', '/server/hosting'],
+    pages: ['/troubleshoot', '/lookup/faq', '/understand/draining-and-pausing-jobs', '/lookup/configuration/bench-basics'],
   },
   sidebar: {
     selector: '#nd-sidebar',
-    pages: ['/commands/create', '/reference/configuration', '/server/hosting', '/'],
+    pages: ['/lookup/commands/create', '/lookup/configuration', '/troubleshoot', '/'],
   },
   pageheader: {
     selector: '#nd-page h1',
-    pages: ['/server/https/ssl', '/reference/configuration', '/changelog', '/'],
+    pages: ['/lookup/configuration/security', '/changelog', '/', '/troubleshoot'],
   },
   blockquote: { selector: '#nd-page blockquote', pages: ['/changelog'] },
   listmarkers: {
     selector: '#nd-page ul > li, #nd-page ol > li',
-    pages: ['/faq', '/reference/configuration', '/server/hosting', '/concepts/runtimes'],
+    pages: ['/troubleshoot', '/lookup/configuration', '/understand/runtimes', '/tasks/build-an-image'],
   },
   search: {
     selector: '#nd-docs-search-trigger, button[data-search-full]',
-    pages: ['/', '/faq', '/reference/configuration'],
+    pages: ['/', '/troubleshoot', '/lookup/configuration'],
   },
   diagram: {
     selector: '#nd-page svg[id^="mermaid-"] .node',
-    pages: ['/deploy/pipeline', '/machine', '/deploy/bake', '/deploy/transports'],
+    pages: ['/understand/architecture', '/understand/bake-pipeline', '/understand/deploy-pipeline', '/tasks/move-an-image-to-another-host'],
   },
   mermaid: {
     // The diagram renders client-side into an svg whose id mermaid generates;
     // the wrapper carries no stable class, so the svg id is the only anchor.
     selector: '#nd-page svg[id^="mermaid-"]',
-    pages: ['/deploy/pipeline', '/deploy/index', '/deploy/transports', '/machine'],
+    pages: ['/understand/deploy-pipeline', '/understand/architecture', '/tasks/move-an-image-to-another-host', '/understand/bake-pipeline'],
   },
   hr: {
     selector: '#nd-page hr',
-    pages: ['/reference/configuration', '/deploy/pipeline', '/deploy/index', '/commands/create'],
+    pages: ['/tasks/attach-an-external-database', '/tasks/back-up-and-restore-site-data', '/tasks/customize-bench-nginx'],
   },
 };
 

@@ -55,7 +55,7 @@ def test_the_example_is_inert(relative):
 # ------------------------- the hand-written examples in configuration/index.mdx
 
 
-"""The TOML in `docs/reference/configuration/index.mdx` has to be loadable, and honoured.
+"""The TOML in `docs/lookup/configuration/index.mdx` has to be loadable, and honoured.
 
 `bench_config.example.toml` is generated from the models, so it cannot drift. The examples in
 the prose are hand-written and did: they showed `alias_domains` at the TOP LEVEL long after the
@@ -70,7 +70,7 @@ import tempfile
 
 from frappe_manager.site_manager.bench_config import BenchConfig
 
-DOC = Path(__file__).resolve().parents[3] / "docs" / "reference" / "configuration" / "index.mdx"
+DOC = Path(__file__).resolve().parents[3] / "docs" / "lookup" / "configuration" / "index.mdx"
 
 
 def _documented_bench_config() -> str:

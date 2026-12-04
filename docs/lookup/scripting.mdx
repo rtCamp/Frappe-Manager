@@ -1,0 +1,189 @@
+---
+title: "Driving fmx from a script or an agent"
+description: "How a program discovers what fmx can do, reads a command's answer, and tells success from failure."
+---
+
+Run against this repo's `fmx` (`uv run fmx ...`; a packaged install may be older). Flag-by-flag detail for one command: [Commands](/lookup/commands).
+
+## Discover the CLI: `--help --json` [#discover-the-cli-help-json]
+
+| Command | Answers |
+|---|---|
+| `fmx --help --json` | every command fmx has |
+| `fmx info --help --json` | one command's arguments/flags, as a JSON Schema |
+| `fmx ssl --help --json` | a group's own commands |
+
+```json
+{
+  "v": 1, "ok": true,
+  "result": {
+    "commands": [
+      {"name": "start", "summary": "Start what is stopped, from the files as they are, and nothing else.", "changes": true, "json": false},
+      {"name": "info", "summary": "Show a bench's URL, credentials, apps, deploy history and live service state.", "changes": false, "json": true}
+    ],
+    "global_options": { "verbose": {"type": "integer", "flag": "--verbose"}, "log-level": {"...": "..."} },
+    "concepts": { "addresses": "...", "flag_conventions": ["..."], "exit_codes": {"...": "..."} }
+  }
+}
+```
+
+**Ask for the index first.** Measured on this tree: the index is 16,148 bytes; every command's own `--help --json` separately totals 183,456 bytes, over 11× more. Ask for one command's schema only once you know the name.
+
+```bash
+$ fmx nosuchcmd --help --json
+{"v": 1, "ok": false, "result": null, "error": "No such command: nosuchcmd",
+ "next": ["Run 'fmx --help --json' for every command"], "error_type": "NoSuchCommand", "exit_code": 2}
+```
+
+`concepts` in the index carries `addresses`, `flag_conventions` and `exit_codes` as data, matching what the rest of this page states as prose. Under `--events json`, `--help` still prints on stderr, not into the event stream.
+
+## Which commands answer as data [#which-commands-answer-as-data]
+
+```bash
+fmx --help --json | jq '.result.commands[] | select(.json) | .name'
+```
+
+A command that supports it takes `--fields key,key` to trim the result; `--json` always wraps the answer the same way:
+
+```bash
+$ fmx list --json
+{"v": 1, "ok": true, "result": []}
+
+$ fmx info --json
+{"v": 1, "ok": false, "result": null, "error": "No benches exist yet on this host",
+ "next": ["Create one with 'fmx create <name>'"], "error_type": "MissingArgumentError",
+ "exit_code": 2, "details": {}}
+```
+
+`result` is `null` on failure; the envelope carries `error`, `error_type`, `exit_code`, `next` (commands to run). The shape is the same whether or not fmx expected the failure.
+
+## Addresses [#addresses-the-thing-an-agent-gets-wrong-first]
+
+Most commands take one address argument, not a bare name. The grammar is published in the catalogue's `concepts.addresses`.
+
+| Form | Means |
+|---|---|
+| `BENCH` | one bench, by name |
+| `BENCH(/SITE)` | bare bench = primary site; `BENCH/SITE` = one site |
+| `BENCH(/DOMAIN)` | bare bench = primary site; `BENCH/DOMAIN` = one hostname |
+| `BENCH(/SITE\|all)` | `BENCH/SITE` = one site; `BENCH/all` = every site |
+| `BENCH\|all` | a bench, or `all` for every bench fmx manages |
+| `BENCH(/DOMAIN)\|all` | one bench's domain, one bench, or every bench (`fmx ssl renew`) |
+
+`all` is an address value, never a flag.
+
+## Flag conventions [#flag-conventions]
+
+| Rule | Detail |
+|---|---|
+| `--yes` / `-y` | answers a confirmation prompt, nothing else: "do the thing I typed, don't ask." Every prompt defaults to No; `--non-interactive` refuses an unanswered one and names `--yes` |
+| A decision that changes WHAT happens | its own named flag, never `--yes` (`--restore-db`, `--delete-backups`, `--skip-db-backup`, `--on-failure`, ...) |
+| `--force` | selects a stronger action (recreate containers, interrupt jobs, renew early); never skips a question |
+
+## Reading a plan first: `--dry-run` [#reading-a-plan-first-dry-run]
+
+Prints the plan, changes nothing, exits 0, never prompts: safe without `--yes` or a real bench. Combine with `--json` for the plan as data:
+
+```bash
+$ fmx create demobench --dry-run --json 2>/dev/null
+{"v": 1, "ok": true, "result": {"kind": "config", "config": {
+  "name": "demobench", "environment": "dev", "runtime": "mount",
+  "sites": {"demobench.localhost": {"alias_domains": [], "database": {"type": "mariadb"}}}
+}}}
+
+$ fmx self uninstall --dry-run --json 2>/dev/null
+{"v": 1, "ok": true, "result": {"kind": "plan", "removed": {
+  "containers": ["fm_nginx-proxy"], "volumes": ["fm-mariadb-data"],
+  "paths": [{"path": "/Users/you/frappe/logs", "bytes": 602810, "privileged": false}],
+  "total_bytes": 677786, "images": ["mariadb:11.8", "..."]
+}}}
+```
+
+Every plan names its own `kind` so a reader branches on the answer: `"plan"` lists what would change, `fmx create` answers `"kind": "config"` since nothing exists yet for a before/after. A real (non-dry-run) result carries no `kind`; `ok` already says the run finished. Prose (✦/⚠ lines) goes to stderr; stdout is clean JSON.
+
+## Watching a run: `--events json` [#watching-a-run-events-json]
+
+`--json` is a command's *answer*; `--events json` is the *run*: one JSON object per line (JSONL), sealed by a final `run.finished`.
+
+```bash
+$ fmx --events json info 2>&1
+{"event": "run.started", "run": "cde22076", "v": 1, "fm": "1.0.0.dev0", "argv": "--events json info"}
+{"event": "step.started", "run": "cde22076", "step": "Working"}
+{"event": "command.started", "run": "cde22076", "cmd": "4e7a", "argv": "docker version --format json"}
+{"event": "command.finished", "run": "cde22076", "cmd": "4e7a", "exit": 0}
+{"event": "step.finished", "run": "cde22076", "step": "Working", "ok": false}
+{"event": "error", "run": "cde22076", "error": "No benches exist yet on this host", "exception": "MissingArgumentError", "next": ["Create one with 'fmx create <name>'"]}
+{"event": "run.finished", "run": "cde22076", "ok": false, "code": 2, "duration_ms": 420}
+```
+
+| Event | When | Carries |
+|---|---|---|
+| `run.started` | first line of every run | `v`, fmx version, `argv` |
+| `step.started` / `step.finished` | fmx opens/closes a unit of work | `step`, `ok` on finish |
+| `command.started` | fmx runs a child process | `cmd`, `argv` |
+| `command.output` | that process writes a line | `cmd`, `stream` (`out`/`err`), `text` |
+| `command.finished` | that process exits | `cmd`, `exit`, `expected` when fmx asked for a failure |
+| `effect` | fmx changed something | `text`, `changed` |
+| `result` | the command's own answer | `data` or `text` |
+| `warning`, `error` | as they occur | `text`, or `error` and `exception` |
+| `run.finished` | last line of every run | `ok`, `code` |
+
+| Field | Trap |
+|---|---|
+| Schema version | the first line declares it; fields may be added, none already emitted is renamed or re-meaning; event types are additive too: a reader must ignore an unrecognised type, never bump the version itself |
+| `expected: true` | fmx ran that child knowing it might fail and does not mind (a readiness poll's `curl` exiting 7, a database probe reading non-zero as the answer). A poll fmx has not marked still reads as a failure: the safe direction to be wrong in |
+| `changed: false` | on a deliberate non-change a program still needs (DB left in place, backup skipped because nothing changed, a `--test-ca` rehearsal). Absence can't say that, since absence is also what a crash looks like |
+| `level` | `info`/`warn`/`error` on every event |
+| `ts` | UTC, written moment; tells a live reader nothing their own clock doesn't, but is the only way to see where a saved multi-minute run spent its time |
+| `run`, `cmd` | same correlation id as `fm.log`'s `corr=`/`cmd=`, so a stream and the log file cross-reference |
+| a step | a unit of work opening, not a printed sentence: a polling command (`fmx update` draining) is one `step.started`/`step.finished` regardless of how long it narrates |
+
+```bash
+fmx --events json restart mybench.localhost > run.jsonl
+jq -r 'select(.event=="command.started") | "\(.cmd)  \(.argv)"' run.jsonl
+grep 'cmd=a3f1' ~/frappe/logs/fm.log     # the same command, in the log
+```
+
+A command line fmx refuses is an `error` event like any other (reason, click's exception class in `exception`, `--help` in `next`), sealed with exit 2.
+
+## Exit codes [#exit-codes]
+
+| Code | Means |
+|---|---|
+| `0` | done |
+| `1` | fmx tried and could not, including an interrupt, on most commands |
+| `2` | the command line was wrong |
+| `130` | interrupted, from a command that runs until stopped |
+
+| Fact | Detail |
+|---|---|
+| Declining a confirmation | exits non-zero: the command was asked to act and did not, same answer as a non-interactive run with no `--yes` |
+| Nothing to do | still exits 0 (e.g. `fmx migrate` with no stale benches) |
+| Measured | `fmx info` with no bench named and none on the host exits **2** (`MissingArgumentError`, caught by fmx itself) |
+| `--non-interactive` after the subcommand | exit 2 at the parser level: "goes before the command" |
+| **130 is honest about where it applies, not where the rule says it should** | only `fmx ngrok`'s own `SIGINT` handler exits 130 today (`frappe_manager/ngrok.py`), since its tunnel runs until stopped. Everywhere else Ctrl-C raises `typer.exceptions.Abort`, turned into plain exit **1** by `frappe_manager/main.py`: a script cannot yet tell a cancelled run from a broken one outside `ngrok`. Commit `f4df992b` corrected an earlier, false "130 means interrupted everywhere" claim |
+
+## Running without a human [#running-without-a-human]
+
+| Fact | Detail |
+|---|---|
+| CI detection | flips to `--non-interactive` and plain `--progress` automatically, no flag typed. Variables and the falsey-value exception: [Configuration → CI detection](/lookup/configuration/environment#env-ci-detection) |
+| A command's own `--json` | implies `--non-interactive`: a step that would confirm refuses instead, naming the flag that answers it |
+| Every prompt | defaults to No; bare Enter (or EOF under `--non-interactive`) is a decline |
+
+```bash
+$ fmx --non-interactive self uninstall 2>&1 | tail -3
+⛔ Cannot prompt in non-interactive mode: Type 'uninstall' to confirm (anything else aborts)
+   • Use: --yes or -y
+🔍 More info about error is logged in /Users/you/frappe/logs/fm.log
+```
+
+## What isn't machine-readable yet [#what-isnt-machine-readable-yet]
+
+```bash
+fmx --help --json | jq '.result.commands[] | select(.json | not) | .name'
+```
+
+Currently includes every command that streams or hands you a live session (`shell`, `code`, `compose`, `logs`, `ngrok`), plus several that haven't grown a `--json` yet, among them `start`, `stop`, `reset`, `self upgrade`, `ssl remove`, `auth enable`/`disable`. Check the index before depending on either parsing prose or avoiding the command.
+
+**See also:** [Commands → every command's own flags](/lookup/commands), [Configuration files](/lookup/configuration)
