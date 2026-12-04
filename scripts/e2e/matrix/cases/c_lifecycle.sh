@@ -90,13 +90,16 @@ case_C4() {
     local bench_notapp=e2ec4notapp
 
     # Caught by the repo-existence preflight before bench_service.create_bench ever runs.
-    # B158: GitHub answers an anonymous HTTPS probe of a missing OR private repo identically
-    # ("not found"), so fmx still cannot tell those two apart -- but it no longer tries SSH on
-    # that answer (SSH is only worth it after an auth/permission failure) and so no longer
-    # overwrites that answer with SSH's unrelated "Permission denied (publickey)".
+    # B158/B160: an anonymous HTTPS probe of a missing repo on GitHub now gets the same 401 a
+    # private repo would (git 2.53, measured), so fmx still cannot tell those two apart -- it
+    # tries SSH next (an HTTPS auth failure is the one case worth it), SSH refuses for its own
+    # unrelated reason (no key configured), and the final message is classified on HTTPS's auth
+    # failure rather than SSH's: the auth block, naming both attempts, with a hint that is
+    # honest about GitHub hiding which of the two this is.
     fmx create "$bench_missing" --apps e2ec4-missing-org/e2ec4-does-not-exist-xyz --remove-on-failure
     expect_rc 1 "nonexistent repo"
-    expect_out 'Repository not found'
+    expect_out 'Could not access repository'
+    expect_out 'GitHub answers the same for a missing and a private repository'
     expect_absent "$HOME/frappe/sites/$bench_missing"
     cleanup_bench "$bench_missing"
 
@@ -104,7 +107,7 @@ case_C4() {
     # passes, so this fails later than the first case, with a different cause.
     fmx create "$bench_notapp" --apps octocat/Hello-World --remove-on-failure
     expect_rc 1 "repo that is not a Frappe app"
-    expect_not_out 'not found'
+    expect_not_out 'Could not access repository'
     expect_absent "$HOME/frappe/sites/$bench_notapp"
     cleanup_bench "$bench_notapp"
 }

@@ -793,11 +793,24 @@ class AppConfig(BaseModel):
         elif "not found" in last_error.lower():
             suffix = " on GitHub" if self._is_github_repo() else ""
             error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found{suffix}"
-        elif _is_auth_clone_error(last_error):
+        elif _is_auth_clone_error(last_error) or _is_auth_clone_error(https_error):
+            # SSH tried after an HTTPS auth failure (line ~718) often fails for an unrelated,
+            # generic reason (no key configured, agent not running) rather than one of
+            # `_AUTH_CLONE_ERROR_PATTERNS` itself -- classifying on `last_error` alone then fell
+            # through to the catch-all "could not access <SSH url>" below, losing the
+            # token/SSH-key hint that an HTTPS auth failure earned (measured on git 2.53: a
+            # missing/private GitHub repo prints GitHub's 401, then a keyless SSH attempt's
+            # generic refusal, and the operator deserves the auth hint either way).
             logger.warning(f"Auth/permission failure validating {self.name}: {redact_credentials_in_text(last_error)}")
             lines = [f"{self.name} ({self.repo}{ref_info}): Could not access repository"]
             lines.extend(f"   • {attempt}" for attempt in attempted)
-            lines.append("   💡 If private repo: use --github-token or configure SSH keys")
+            if self._is_github_repo():
+                lines.append(
+                    "   💡 GitHub answers the same for a missing and a private repository: "
+                    "check the name, or use --github-token / an SSH key"
+                )
+            else:
+                lines.append("   💡 If private repo: use --github-token or configure SSH keys")
             error_msg = "\n".join(lines)
         elif _is_connect_clone_error(last_error) or _is_transient_clone_error(last_error):
             error_msg = (

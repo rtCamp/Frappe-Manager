@@ -537,8 +537,47 @@ class TestValidateRepoExistsAuthFailures:
             "erpnext (frappe/erpnext): Could not access repository\n"
             "   • HTTPS: refused (Authentication failed for 'https://github.com/frappe/erpnext.git/')\n"
             "   • SSH: refused (git@github.com: Permission denied (publickey).)\n"
-            "   💡 If private repo: use --github-token or configure SSH keys"
+            "   💡 GitHub answers the same for a missing and a private repository: "
+            "check the name, or use --github-token / an SSH key"
         )
+
+    def test_a_github_401_followed_by_a_generic_ssh_refusal_still_gets_the_auth_block(self, monkeypatch):
+        """B158/B160 regression (measured on git 2.53): an anonymous HTTPS probe of a repo that
+        is either missing or private gets GitHub's 401 either way, so SSH is tried; SSH then
+        refuses for its own generic reason (no key configured), which matches none of
+        `_AUTH_CLONE_ERROR_PATTERNS`. Classifying on SSH's error alone fell through to a flat
+        "could not access <SSH url>", naming the SSH URL and losing the auth hint HTTPS's 401
+        earned. The overall result must still be the auth block, named after the HTTPS attempt."""
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {
+                "https://github.com/frappe/this-repo-does-not-exist-xyz.git": [
+                    (128, "", "fatal: The requested URL returned error: 401"),
+                ],
+                "git@github.com:frappe/this-repo-does-not-exist-xyz.git": [
+                    (128, "", "fatal: Could not read from remote repository."),
+                ],
+            },
+        )
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/this-repo-does-not-exist-xyz")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == [
+            "https://github.com/frappe/this-repo-does-not-exist-xyz.git",
+            "git@github.com:frappe/this-repo-does-not-exist-xyz.git",
+        ]  # SSH still tried: HTTPS failed for an auth reason
+        assert result.error_message == (
+            "this-repo-does-not-exist-xyz (frappe/this-repo-does-not-exist-xyz): "
+            "Could not access repository\n"
+            "   • HTTPS: refused (The requested URL returned error: 401)\n"
+            "   • SSH: refused (Could not read from remote repository.)\n"
+            "   💡 GitHub answers the same for a missing and a private repository: "
+            "check the name, or use --github-token / an SSH key"
+        )
+        assert "could not access git@github.com" not in result.error_message.lower()
 
     def test_a_full_url_repo_never_names_a_method_it_never_tried(self, monkeypatch):
         """A repo given as a bare URL has no Token/SSH alternative at all (`get_auth_methods`
