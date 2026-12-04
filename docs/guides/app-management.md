@@ -40,7 +40,7 @@ fmx create mybench --apps org/private-app:main --github-token YOUR_TOKEN
 
 fmx uses the token for that one run only. It is never written to `bench_config.toml`, so a later `fmx apps add` for the same private app needs the token passed again.
 
-For an `org/repo` spec, fmx tries authentication in order: the token first, then plain HTTPS, then SSH with whatever keys the host has. A spec given as a full HTTPS or SSH URL is cloned from that URL only, no fallback.
+For an `org/repo` spec, fmx tries the token first (when one is given), then plain HTTPS, retrying a brief network error up to three times. It falls back to SSH with whatever keys the host has only when HTTPS was refused for an access reason; an unreachable or missing repository fails without trying SSH. A spec given as a full HTTPS or SSH URL is cloned from that URL only, no fallback. `fmx create`, `fmx apps add` and `fmx bake` all check every repository this way before they change or build anything.
 
 !!! tip "SSH instead of a token"
     Give the app as an SSH URL (`git@github.com:org/repo:main`) and fmx clones with the host's keys. Nothing to pass, nothing to type twice.
