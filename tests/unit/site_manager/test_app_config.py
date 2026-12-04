@@ -560,3 +560,20 @@ class TestValidateRepoExistsAuthFailures:
             "   • HTTPS: refused (remote: 403 Forbidden)\n"
             "   💡 If private repo: use --github-token or configure SSH keys"
         )
+
+    def test_a_github_token_never_reaches_the_error_message(self, monkeypatch):
+        """git echoes the URL it tried, and the GitHub Token method's URL carries the token."""
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.bench_config._ls_remote_with_retry",
+            lambda cmd, env: (
+                False,
+                "",
+                f"fatal: Authentication failed for '{next(a for a in cmd if 'github.com' in a)}/'",
+            ),
+        )
+        config = AppConfig.from_string("acme/private")
+
+        result = config.validate_repo_exists(github_token="ghp_SECRETTOKEN123")
+
+        assert not result.success
+        assert "ghp_SECRETTOKEN123" not in result.error_message

@@ -38,6 +38,7 @@ from frappe_manager.utils.helpers import (
     get_bench_connection_config,
     get_container_name_prefix,
     get_current_fm_version,
+    redact_credentials_in_text,
     strip_url_credentials,
 )
 from frappe_manager.utils.site import host_bench_dir
@@ -759,14 +760,16 @@ class AppConfig(BaseModel):
                     validated_url=url,
                 )
 
-            logger.debug(f"Validation failed for {self.name} using {method_name}: {error_text}")
+            logger.debug(f"Validation failed for {self.name} using {method_name}: {redact_credentials_in_text(error_text)}")
             if url.startswith(("git@", "ssh://")):
                 protocol = "SSH"
             elif method_name in ("Full URL", "Validated URL"):
                 protocol = "HTTPS"
             else:
                 protocol = method_name
-            attempted.append(f"{protocol}: refused ({_clone_error_reason(error_text)})")
+            # git echoes the attempted URL, which for the GitHub Token method carries the token.
+            reason = _clone_error_reason(redact_credentials_in_text(error_text))
+            attempted.append(f"{protocol}: refused ({reason})")
             last_error = error_text
             last_method = method_name
             last_url = url
@@ -786,7 +789,7 @@ class AppConfig(BaseModel):
             suffix = " on GitHub" if self._is_github_repo() else ""
             error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found{suffix}"
         elif _is_auth_clone_error(last_error):
-            logger.warning(f"Auth/permission failure validating {self.name}: {last_error}")
+            logger.warning(f"Auth/permission failure validating {self.name}: {redact_credentials_in_text(last_error)}")
             lines = [f"{self.name} ({self.repo}{ref_info}): Could not access repository"]
             lines.extend(f"   • {attempt}" for attempt in attempted)
             lines.append("   💡 If private repo: use --github-token or configure SSH keys")
@@ -802,7 +805,7 @@ class AppConfig(BaseModel):
                 f"{_clone_failure_detail(last_error)}"
             )
 
-        logger.error(f"Failed to validate {self.name}: {last_error}")
+        logger.error(f"Failed to validate {self.name}: {redact_credentials_in_text(last_error)}")
         return AppValidationResult(
             app_name=self.name,
             repo=self.repo,
