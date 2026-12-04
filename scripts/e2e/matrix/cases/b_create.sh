@@ -504,6 +504,15 @@ case_B17() {
 
 describe B18 "two creates racing a stopped shared mariadb serialize its start instead of conflicting"
 case_B18() {
+    # The race (both creates hitting the stopped shared mariadb at once) is the point of this
+    # case, so the pair must stay concurrent -- never routed through fmx()'s own per-call slot,
+    # which on this host's single slot would just run them back to back. --runtime image skips
+    # any asset build of its own (uses the already-baked fixture), so the PAIR is light enough
+    # for a 3 GB host to run both at once; one slot is still held around the whole pair so no
+    # OTHER lane's build lands on the host at the same moment (measured: this plus a mount-prod
+    # create together OOM-killed both on 2 December).
+    _ef_ensure_baked_image || return 1
+
     fmx services stop mariadb
     expect_rc 0 "stop the shared mariadb so both creates race its start"
 
@@ -511,15 +520,17 @@ case_B18() {
     out_a="$(mktemp)"
     out_b="$(mktemp)"
     log "  $(c_dim '$ two concurrent: fmx create e2eb18a / fmx create e2eb18b, both racing the stopped shared mariadb')"
-    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18a --environment dev >"$out_a" 2>&1 &
+    acquire_build_slot
+    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18a --runtime image --app-image "$EF_APP_IMAGE" >"$out_a" 2>&1 &
     local pid_a=$!
-    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18b --environment dev >"$out_b" 2>&1 &
+    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18b --runtime image --app-image "$EF_APP_IMAGE" >"$out_b" 2>&1 &
     local pid_b=$!
 
     wait "$pid_a"
     local rc_a=$?
     wait "$pid_b"
     local rc_b=$?
+    release_build_slot
     cat "$out_a" "$out_b" >>"$CURRENT_LOG"
     cleanup_bench e2eb18a
     cleanup_bench e2eb18b

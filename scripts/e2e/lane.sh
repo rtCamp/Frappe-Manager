@@ -5,7 +5,14 @@
 # lock holder tied to the claiming shell would free the lane the instant `claim` returned.
 # Leases end at `release` or `reap`. flock is used only where something really is held for the
 # duration of a command: shared while a lane runs, exclusive for the whole host, counted for builds.
-set -euo pipefail
+# matrix/lib.sh sources this file (for acquire_build_slot/release_build_slot/capped/
+# build_slot_held, so its fmx() wrapper and a few backgrounded $FM_BIN calls take the exact
+# slot `lane.sh run` does, not a second lock). A sourced copy must never hand its OWN set -e
+# to the sourcing script -- that would turn every failing assertion in a matrix case into an
+# instant script exit -- so only apply it when this file is actually executed.
+if ! (return 0 2>/dev/null); then
+    set -euo pipefail
+fi
 
 LANE_ROOT="${LANE_ROOT:-$HOME/fm-lanes}"
 LANE_MAX="${LANE_MAX:-8}"
@@ -307,12 +314,26 @@ build_heavy() {
     return 1
 }
 
+# A cap heavier than the host itself throttles nothing -- the kernel's own OOM killer still
+# gets there first, before MemoryHigh ever would. Reserve 1 GB for everything that is NOT
+# this one build (dockerd, the shared mariadb, the host's own init) and never offer more than
+# that, even when LANE_GB_PER_BUILD asks for more than the host actually has: the 3 GB test
+# host's default 4G cap was exactly this, measured 2 December.
+default_cap_gb() {
+    local host_gb cap
+    host_gb=$(( $(host_mem_kb) / 1048576 ))
+    cap=$(( host_gb - 1 ))
+    (( cap > LANE_GB_PER_BUILD )) && cap=$LANE_GB_PER_BUILD
+    (( cap < 1 )) && cap=1
+    printf '%s' "$cap"
+}
+
 # A slot is a count; the cap is what makes the count true. Without it the kernel's OOM killer
 # picks a victim anywhere on the host when a build overruns -- that is how H3 and H7 died
 # looking like fmx failures. MemoryHigh throttles the overrunning build instead of killing it,
 # and the pressure lands in its own scope, so a failure names itself.
 capped() {
-    local size="${LANE_CAP:-${LANE_GB_PER_BUILD}G}"
+    local size="${LANE_CAP:-$(default_cap_gb)G}"
     if [[ -n "$LANE_NO_CAP" || "$size" == none ]] || ! command -v systemd-run >/dev/null 2>&1; then
         "$@"
     elif ! systemd-run --user --scope -q --collect \
@@ -330,20 +351,51 @@ capped() {
     fi
 }
 
-with_build_slot() {
+# True once THIS shell -- or an ancestor that exported the marker, including a separate
+# process a case spawns (or a plain `lane.sh run fmx create` already wrapping the one calling
+# in) -- already holds a build slot. Taking a second one on the single slot a 3 GB host
+# actually has would wait forever: the holder it is waiting on is itself.
+build_slot_held() { [[ -n "${LANE_BUILD_SLOT_HELD:-}" ]]; }
+
+# acquire_build_slot: blocks until a free build slot's flock is held open on fd 8 in THIS
+# shell, unless build_slot_held already says one is. Sourced by matrix/lib.sh so its fmx()
+# wrapper, and the handful of places a case backgrounds $FM_BIN directly, take the exact lock
+# `lane.sh run`'s own with_build_slot does -- not a second one that would let two lanes build
+# at once (measured: B18 and a mount-prod create both Killed by the OOM killer together).
+acquire_build_slot() {
+    build_slot_held && return 0
     local slots i
     slots=$(build_slots)
     while :; do
         for (( i = 1; i <= slots; i++ )); do
             exec 8<>"$BUILD_DIR/$i.lock"
             if flock -n 8; then
-                capped "$@"
-                return $?
+                export LANE_BUILD_SLOT_HELD=1
+                return 0
             fi
             exec 8<&-
         done
         sleep 5
     done
+}
+
+# release_build_slot: drops fd 8 (and with it the flock) and clears the marker. Only the call
+# that actually opened fd 8 should reach this -- a nested acquire_build_slot that returned at
+# once because build_slot_held was already true must leave fd 8 and the marker alone; they
+# belong to whichever call opened them.
+release_build_slot() {
+    exec 8<&- 2>/dev/null || true
+    unset LANE_BUILD_SLOT_HELD
+}
+
+with_build_slot() {
+    local held=0
+    build_slot_held && held=1
+    acquire_build_slot
+    capped "$@"
+    local rc=$?
+    (( held )) || release_build_slot
+    return "$rc"
 }
 
 cmd_exclusive() {
@@ -786,6 +838,7 @@ cmd_hosts() {
     done
 }
 
+main() {
 case "${1:-}" in
     claim) shift; cmd_claim "$@" ;;
     run) shift; cmd_run "$@" ;;
@@ -806,7 +859,7 @@ lane.sh snapshot restore NAME BENCH  delete+replace BENCH from NAME, start, veri
 lane.sh snapshot rollback NAME BENCH reimport NAME's DB+site-files onto a live BENCH; bench stays up
 lane.sh snapshot list                snapshots this lane holds
 lane.sh snapshot drop NAME            delete one snapshot
-lane.sh run [--cap 8G|none] <cmd...>  run inside the lane; builds get a slot and a 4G cap
+lane.sh run [--cap 8G|none] <cmd...>  run inside the lane; builds get a slot and a host-bounded cap
 lane.sh status               who holds what
 lane.sh release [n]          delete the lane's benches and drop its lease
 lane.sh slots [n|auto]       show, pin or un-pin this host's build slots
@@ -819,3 +872,11 @@ USAGE
         exit 2
         ;;
 esac
+}
+
+# Only run the CLI when this file is actually executed; matrix/lib.sh sources it purely for
+# its build-slot functions and must not also trigger the dispatch above (which would read
+# lib.sh's own "${1:-}" and print the usage block into every matrix run).
+if ! (return 0 2>/dev/null); then
+    main "$@"
+fi

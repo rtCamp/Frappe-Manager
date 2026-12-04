@@ -432,8 +432,18 @@ DOCKERFILE
     log "  $(c_dim "\$ fmx switch $bench $second --migrate  (backgrounded, interrupted mid-migrate)")"
     # Own session, so the SIGINT below reaches fmx AND its migrate container's client together,
     # the way a terminal's Ctrl-C does, without also hitting this harness.
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$second" --migrate >"$out" 2>"$err" &
+    # The build slot is taken INSIDE this backgrounded subshell, right before it execs into
+    # setsid/fmx with no further fork in between -- $switch_pid below still names fmx's own
+    # process, not a wrapper's, so the kill -INT further down closes fd 8 with it and frees
+    # the slot the same way any other process exit would, instead of this case having to
+    # release it on every one of its own kill/timeout paths. The slotmark lets the parent wait
+    # out a contended slot (another lane's 5-10 minute bake) BEFORE the 120s migrate-detection
+    # deadline below starts counting, instead of that budget being eaten by the queue.
+    local slotmark; slotmark="$(mktemp -u)"
+    ( acquire_build_slot; : >"$slotmark"; COLUMNS=500 exec setsid "$FM_BIN" --non-interactive switch "$bench" "$second" --migrate ) >"$out" 2>"$err" &
     local switch_pid=$!
+    bg_slot_wait_ready "$slotmark"
+    rm -f "$slotmark"
 
     # The boot check is a one-shot frappe container too; only the one running migrate counts.
     local deadline=$((SECONDS + 120)) migrating=""
@@ -609,8 +619,15 @@ case_S7() {
     out="$(mktemp)"
     err="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $img --migrate  (backgrounded, killed outright mid-migrate)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$img" --migrate >"$out" 2>"$err" &
+    # Slot taken inside the subshell (see S5 above) so $switch_pid is still fmx's own pid and
+    # the kill -9 below frees the slot as a side effect of the process exiting. The slotmark
+    # lets the parent wait out a contended slot before the 120s migrate-detection deadline
+    # below starts counting (see S5).
+    local slotmark; slotmark="$(mktemp -u)"
+    ( acquire_build_slot; : >"$slotmark"; COLUMNS=500 exec setsid "$FM_BIN" --non-interactive switch "$bench" "$img" --migrate ) >"$out" 2>"$err" &
     local switch_pid=$!
+    bg_slot_wait_ready "$slotmark"
+    rm -f "$slotmark"
 
     if ! _s_wait_for_oneoff_migrate "$bench" 120; then
         fail "the one-shot migrate container never appeared within 120s"
@@ -750,9 +767,18 @@ case_S8() {
     local combined_a
     combined_a="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $retag_a --rolling --no-migrate  (backgrounded, pausing the proxy the instant it starts waiting on it)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_a" --rolling --no-migrate \
-        >"$combined_a" 2>&1 &
+    # Slot taken inside the subshell (see S5 above); this one just finishes on its own (no
+    # kill), so the slot frees the normal way once the `wait` below returns. The slotmark
+    # lets the parent wait out a contended slot before the 20s proxy-pause watch window below
+    # starts counting (see S5) -- that window is far too tight to also cover a queued build.
+    local slotmark; slotmark="$(mktemp -u)"
+    ( acquire_build_slot
+      : >"$slotmark"
+      COLUMNS=500 exec setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_a" --rolling --no-migrate
+    ) >"$combined_a" 2>&1 &
     local switch_pid_a=$!
+    bg_slot_wait_ready "$slotmark"
+    rm -f "$slotmark"
     timeout 20 tail -F -n0 "$combined_a" 2>/dev/null | grep -m1 'waiting for the front proxy to add' >/dev/null
     docker pause fm_nginx-proxy
     wait "$switch_pid_a"
@@ -788,9 +814,16 @@ case_S8() {
     local combined_b
     combined_b="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $retag_b --rolling --no-migrate  (backgrounded, pausing the proxy the instant the old replica starts retiring)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_b" --rolling --no-migrate \
-        >"$combined_b" 2>&1 &
+    # Slot taken inside the subshell (see S5 above). The slotmark lets the parent wait out a
+    # contended slot before the 20s watch window below starts counting (see S8a).
+    local slotmark; slotmark="$(mktemp -u)"
+    ( acquire_build_slot
+      : >"$slotmark"
+      COLUMNS=500 exec setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_b" --rolling --no-migrate
+    ) >"$combined_b" 2>&1 &
     local switch_pid_b=$!
+    bg_slot_wait_ready "$slotmark"
+    rm -f "$slotmark"
     local landed=""
     if timeout 20 tail -F -n0 "$combined_b" 2>/dev/null | grep -m1 'retiring old nginx replica' >/dev/null; then
         docker pause fm_nginx-proxy
@@ -950,8 +983,13 @@ case_S11() {
     out="$(mktemp)"
     err="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $img --migrate  (backgrounded, killed outright mid-migrate)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$img" --migrate >"$out" 2>"$err" &
+    # Slot taken inside the subshell (see S5 above). The slotmark lets the parent wait out a
+    # contended slot before the 120s migrate-detection deadline below starts counting.
+    local slotmark; slotmark="$(mktemp -u)"
+    ( acquire_build_slot; : >"$slotmark"; COLUMNS=500 exec setsid "$FM_BIN" --non-interactive switch "$bench" "$img" --migrate ) >"$out" 2>"$err" &
     local pid=$!
+    bg_slot_wait_ready "$slotmark"
+    rm -f "$slotmark"
 
     if ! _s_wait_for_oneoff_migrate "$bench" 120; then
         fail "the one-shot migrate container never appeared within 120s"

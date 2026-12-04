@@ -15,6 +15,14 @@ E2E_REPORT="${E2E_REPORT:-$E2E_RUN_DIR/report.tsv}"
 LANE_ROOT="${LANE_ROOT:-$HOME/fm-lanes}"
 LANE_RUN_BASE="${LANE_RUN_BASE:-$HOME/fm-e2e}"
 
+# Reuses lane.sh's OWN build-slot flock (acquire_build_slot/release_build_slot/capped/
+# build_slot_held) in THIS process, rather than a second lock -- sourced, not exec'd, so the
+# fd it opens stays live across every fmx() call in a run, and a case backgrounding $FM_BIN
+# directly can inherit it into the child. $HERE is run.sh's, set before it sources this file.
+# Harmless to source here: lane.sh's own CLI dispatch and `set -e` only run when it is
+# executed directly, never when sourced like this (see the guards at its head and foot).
+source "$HERE/../lane.sh"
+
 # E2E_FRESH=1 (the pre-release full run) skips every snapshot: each "start" case still asks
 # snapshot_bench for its kind, but gets a plain `fmx create`, every time, like its own bench.
 E2E_FRESH="${E2E_FRESH:-}"
@@ -71,9 +79,55 @@ _fmx_capture() {
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
 }
 
+# Mirrors lane.sh's own build_heavy, but narrower: an `update`/`restart` only rebuilds when
+# given --python/--node/--recreate-python-env (update) or --recreate (restart), so only THOSE
+# spellings take a slot -- every other restart, migrate, info, delete, etc. must not queue up
+# behind somebody else's build.
+_fmx_build_heavy() {
+    local sub="${1:-}" a
+    case "$sub" in
+        create | switch | bake) return 0 ;;
+        update | restart)
+            shift
+            for a in "$@"; do
+                case "$a" in
+                    --python | --node | --recreate | --recreate-python-env) return 0 ;;
+                esac
+            done
+            return 1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# bg_slot_wait_ready <mark-file> [budget-seconds=900] -- for the handful of cases that
+# background $FM_BIN directly (never through fmx()/fmx_t()) and take their OWN build slot
+# inside that subshell, right before it execs into fmx (see s_restart_deploy.sh): blocks
+# until the child's acquire_build_slot has actually succeeded and it has touched <mark-file>,
+# so a slot contended by another lane's 5-10 minute bake is waited out HERE, not against the
+# case's own "fmx did X within Ns" timeout -- that timeout is anchored to fmx actually
+# running, and must not start counting down while fmx is still queued for a slot. Returns
+# once the mark appears, or once budget-seconds pass with none at all, in which case the
+# case's own downstream watcher will correctly report fmx as never having started.
+bg_slot_wait_ready() {
+    local mark="$1" budget="${2:-900}" start
+    start=$(date +%s)
+    while [[ ! -f "$mark" ]]; do
+        (( $(date +%s) - start >= budget )) && return 1
+        sleep 0.2
+    done
+    return 0
+}
+
 fmx() {
     log "  $(c_dim "\$ fmx $*")"
-    _fmx_capture "$FM_BIN" --non-interactive "$@"
+    if _fmx_build_heavy "$@"; then
+        acquire_build_slot
+        _fmx_capture "$FM_BIN" --non-interactive "$@"
+        release_build_slot
+    else
+        _fmx_capture "$FM_BIN" --non-interactive "$@"
+    fi
     return 0
 }
 
@@ -82,7 +136,13 @@ fmx_t() {
     local secs="$1"
     shift
     log "  $(c_dim "\$ timeout ${secs}s fmx $*")"
-    _fmx_capture timeout "$secs" "$FM_BIN" --non-interactive "$@"
+    if _fmx_build_heavy "$@"; then
+        acquire_build_slot
+        _fmx_capture timeout "$secs" "$FM_BIN" --non-interactive "$@"
+        release_build_slot
+    else
+        _fmx_capture timeout "$secs" "$FM_BIN" --non-interactive "$@"
+    fi
     [[ $FM_RC -eq 124 ]] && fail "fmx $* blocked for ${secs}s (a prompt that should not exist?)"
     return 0
 }
@@ -91,6 +151,10 @@ fmx_t() {
 # A pty is required, not a pipe: fmx treats a non-tty (and CI) as non-interactive and refuses
 # a prompt instead of asking, so piping an answer would measure the refusal, not the answer.
 # `--non-interactive` is deliberately NOT passed here.
+# Every case that uses this today answers delete/reset prompts, never create/switch/bake/
+# a rebuilding update or restart -- none of lane.sh's build_heavy spellings. It carries no
+# acquire_build_slot of its own for that reason; a future caller that DOES prompt its way
+# through a build-heavy subcommand must take one itself, the way fmx()/fmx_t() do.
 fmx_answer() {
     local reply="$1"
     shift
@@ -400,9 +464,15 @@ free_gb() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
 # A bench "e2eb1" matching case B1 must NOT also match "e2eb10" (case B10's own bench) --
 # the suffix after a case's fixed prefix is always alphabetic (missing, notapp, pg, a, b,
 # nocleanup...), never another digit, so requiring that keeps B1 from catching B10's bench.
+# `benches` is append-only (cleanup_bench never truncates it, so a lane's own history of
+# every name it ever touched stays in the file after that bench is long gone) -- without the
+# directory check below, one lane running B18 once would block every OTHER lane from ever
+# running B18 again for the rest of that lane's lease, even seconds after cleanup deleted it
+# (measured: e2eb18a/b gone from disk, still "colliding" an hour later).
 # Prints "<other-lane> <bench>" and returns 0 on a real collision, 1 otherwise.
 _case_bench_collision() {
-    local id="$1" pat="e2e${id,,}" lease n other_run b
+    local id="$1" pat="e2e${id,,}" root lease n other_run b
+    root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
     shopt -s nullglob
     for lease in "$LANE_ROOT"/*.lease; do
         n="$(basename "$lease" .lease)"
@@ -410,7 +480,10 @@ _case_bench_collision() {
         other_run="${LANE_RUN_BASE}-l${n}"
         [[ -r "$other_run/benches" ]] || continue
         while IFS= read -r b; do
-            [[ "$b" =~ ^${pat}([^0-9].*)?$ ]] && { printf '%s %s\n' "$n" "$b"; return 0; }
+            [[ "$b" =~ ^${pat}([^0-9].*)?$ ]] || continue
+            [[ -d "$root/$b" ]] || continue
+            printf '%s %s\n' "$n" "$b"
+            return 0
         done <"$other_run/benches"
     done
     return 1
