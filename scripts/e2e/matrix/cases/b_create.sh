@@ -464,3 +464,73 @@ case_B16() {
         _b_not_running "fm__e2eb16__redis-queue"
     fi
 }
+
+describe B17 "an image-runtime bench recreated at a host uid other than 1000 still starts clean, joining the baked group instead of walking and chowning the whole tree (group-share)"
+case_B17() {
+    _ef_ensure_baked_image || return
+    local bench=e2eb17
+    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+    expect_rc 0 "create a group-share image bench"
+    cleanup_bench "$bench"
+    expect_http_until "${bench}.localhost" 200
+
+    local container="fm__${bench}__frappe"
+    docker exec "$container" test -f /etc/fm-group-shared ||
+        fail "the baked image carries no /etc/fm-group-shared marker; this fixture is not group-share at all"
+
+    local compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.yml"
+    cp "$compose" "$compose.b17.orig"
+    sed -i -E 's/^([[:space:]]*)USERID:.*/\1USERID: 1001/; s/^([[:space:]]*)USERGROUP:.*/\1USERGROUP: 1001/' "$compose"
+
+    fmx compose "$bench" up -d --force-recreate frappe
+    expect_rc 0 "recreate the frappe container at host uid 1001"
+
+    # `docker exec` alone would run as the image's configured user, not whatever PID 1 dropped
+    # to -- only `docker top` reads the real, host-visible uid of a running process.
+    local uids
+    uids="$(docker top "$container" | awk 'NR>1{print $1}' | sort -u | tr '\n' ' ')"
+    [[ "$uids" == *1001* ]] || fail "no process in $container runs as uid 1001 after the recreate (saw: $uids)"
+    [[ "$uids" == *1000* ]] && fail "a process in $container is still running as the old uid 1000"
+
+    # A failed join (walk-and-chown instead, or no write access) surfaces here as
+    # supervisord/gunicorn never coming up, not as a distinct error of its own.
+    expect_http_until "${bench}.localhost" 200
+
+    mv "$compose.b17.orig" "$compose"
+    fmx compose "$bench" up -d --force-recreate frappe
+    expect_rc 0 "restore the bench's original uid"
+    expect_http_until "${bench}.localhost" 200
+}
+
+describe B18 "two creates racing a stopped shared mariadb serialize its start instead of conflicting"
+case_B18() {
+    fmx services stop mariadb
+    expect_rc 0 "stop the shared mariadb so both creates race its start"
+
+    local out_a out_b
+    out_a="$(mktemp)"
+    out_b="$(mktemp)"
+    log "  $(c_dim '$ two concurrent: fmx create e2eb18a / fmx create e2eb18b, both racing the stopped shared mariadb')"
+    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18a --environment dev >"$out_a" 2>&1 &
+    local pid_a=$!
+    COLUMNS=500 "$FM_BIN" --non-interactive create e2eb18b --environment dev >"$out_b" 2>&1 &
+    local pid_b=$!
+
+    wait "$pid_a"
+    local rc_a=$?
+    wait "$pid_b"
+    local rc_b=$?
+    cat "$out_a" "$out_b" >>"$CURRENT_LOG"
+    cleanup_bench e2eb18a
+    cleanup_bench e2eb18b
+
+    [[ $rc_a -eq 0 ]] || fail "create e2eb18a (racing the shared mariadb start) exited $rc_a: $(cat "$out_a")"
+    [[ $rc_b -eq 0 ]] || fail "create e2eb18b (racing the shared mariadb start) exited $rc_b: $(cat "$out_b")"
+    grep -qi 'already in use' "$out_a" "$out_b" &&
+        fail "a container-name conflict starting the shared mariadb reached the operator instead of being absorbed"
+    rm -f "$out_a" "$out_b"
+
+    expect_container_running fm_mariadb
+    expect_http_until "e2eb18a.localhost" 200
+    expect_http_until "e2eb18b.localhost" 200
+}

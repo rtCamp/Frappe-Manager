@@ -364,3 +364,62 @@ case_G9() {
     fmx ssl acme-sh --info -d "nonexistent-e2eg9.example"
     expect_out "nonexistent-e2eg9\.example"
 }
+
+describe G10 "a kill right after ssl add --custom symlinks the certificate leaves it live and recorded unfinished; renew refuses it instead of silently skipping it, and remove undoes it"
+case_G10() {
+    fmx create e2eg10 --environment dev
+    expect_rc 0 "create e2eg10"
+    cleanup_bench e2eg10
+
+    local tmp
+    tmp="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+        -keyout "$tmp/a.key" -out "$tmp/a.crt" \
+        -subj "/CN=e2eg10.localhost" -addext "subjectAltName=DNS:e2eg10.localhost" >/dev/null 2>&1
+
+    local out_file
+    out_file="$(mktemp)"
+    log "  $(c_dim "\$ fmx ssl add e2eg10/e2eg10.localhost --custom  (backgrounded, killed right after the symlink, before the proxy restart)")"
+    "$FM_BIN" --non-interactive ssl add e2eg10/e2eg10.localhost --custom --cert "$tmp/a.crt" --key "$tmp/a.key" \
+        >"$out_file" 2>&1 &
+    local pid=$!
+
+    timeout 20 tail -F -n0 "$out_file" 2>/dev/null | grep -m1 'Created vhost.d redirect config for e2eg10.localhost' >/dev/null
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    cat "$out_file" >>"$CURRENT_LOG"
+    rm -f "$out_file"
+    rm -rf "$tmp"
+
+    expect_file "$G_SSL_DIR/custom/e2eg10.localhost/fullchain.pem"
+
+    fmx info e2eg10 --json
+    expect_rc 0 "fmx info after the kill"
+    "$(_ef_fm_py)" -c '
+import sys, json
+doc = json.loads(sys.argv[1])
+row = (doc["result"].get("unfinished_ssl") or {}).get("e2eg10.localhost")
+sys.exit(0 if row and row.get("action") == "add" else 1)
+' "$FM_STDOUT" || fail "unfinished_ssl does not show e2eg10.localhost as an unfinished add"
+
+    fmx info e2eg10
+    expect_out 'SSL add for e2eg10\.localhost did not finish'
+
+    fmx ssl list e2eg10
+    expect_out 'SSL add for e2eg10\.localhost did not finish'
+
+    fmx ssl renew e2eg10
+    expect_rc 1 "renew refuses the unfinished add instead of silently skipping it"
+    expect_out 'did not finish, so fmx is not renewing it'
+
+    fmx ssl remove e2eg10/e2eg10.localhost --yes
+    expect_rc 0 "remove undoes a kill mid-add with no certificate record to read the type from"
+    expect_absent "$G_SSL_DIR/custom/e2eg10.localhost"
+
+    fmx info e2eg10 --json
+    "$(_ef_fm_py)" -c '
+import sys, json
+doc = json.loads(sys.argv[1])
+sys.exit(0 if not (doc["result"].get("unfinished_ssl") or {}) else 1)
+' "$FM_STDOUT" || fail "unfinished_ssl was not cleared after fmx ssl remove"
+}

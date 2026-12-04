@@ -328,6 +328,123 @@ case_E7() {
     [[ -n "$img_b" ]] && docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1
 }
 
+describe E8 "bake reconstructs a detached-HEAD app's exact tagged commit, never falling back to its default branch"
+case_E8() {
+    local bench=e2ee8
+    fmx create "$bench" --environment dev --bench-only
+    expect_rc 0 "create a bench to detach frappe's HEAD in"
+    cleanup_bench "$bench"
+
+    local frappe_dir
+    frappe_dir="$(_b_workspace "$bench")/apps/frappe"
+    expect_dir "$frappe_dir"
+
+    # A real, already-pushed tag: bake re-clones from origin, so a tag that only existed in
+    # this local checkout would be invisible to it. v16.0.0 is the same major line the base
+    # image already targets, so this is a content difference (an old version string), not a
+    # python/node compatibility gamble the way an older major version would be.
+    if ! (cd "$frappe_dir" && git fetch --quiet --depth 1 origin tag v16.0.0 && git checkout --quiet --detach v16.0.0); then
+        fail "could not detach frappe's HEAD onto v16.0.0"
+        return
+    fi
+
+    local tag nginx_tag
+    tag="localhost/fm-e2e-matrix/e8-detached:$(date +%s)"
+    nginx_tag="${tag%:*}-nginx:${tag##*:}"
+    fmx_t 1800 bake "$bench" --app-image "$tag" --source provision
+    expect_rc 0 "bake from a detached-HEAD bench"
+    if [[ $FM_RC -ne 0 ]]; then
+        docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1
+        return
+    fi
+
+    docker run --rm --entrypoint bash "$tag" \
+        -c "grep -q \"__version__ = '16.0.0'\" /workspace/frappe-bench/apps/frappe/frappe/__init__.py"
+    [[ $? -eq 0 ]] ||
+        fail "baked image's frappe is not version 16.0.0 -- the detached tag was not what got cloned"
+
+    docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
+}
+
+describe E9 "a workspace-source bake never copies a site's own data, and leaves .uv/cache empty but writable"
+case_E9() {
+    local bench=e2ee9
+    fmx create "$bench" --environment dev
+    expect_rc 0 "create $bench"
+    cleanup_bench "$bench"
+    expect_http_until "${bench}.localhost" 200
+
+    local fb big_file uv_cache
+    fb="$(_b_workspace "$bench")"
+    big_file="$fb/sites/${bench}.localhost/private/files/e2e_b123_big.bin"
+    mkdir -p "$(dirname "$big_file")"
+    head -c 20M /dev/urandom >"$big_file"
+
+    uv_cache="$fb/.uv/cache"
+    mkdir -p "$uv_cache"
+    head -c 1M /dev/urandom >"$uv_cache/e2e_b124_wheel.whl"
+
+    local tag nginx_tag
+    tag="localhost/fm-e2e-matrix/e9-workspace:$(date +%s)"
+    nginx_tag="${tag%:*}-nginx:${tag##*:}"
+    fmx bake "$bench" --app-image "$tag" --source workspace
+    expect_rc 0 "workspace-source bake"
+    if [[ $FM_RC -ne 0 ]]; then
+        docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1
+        return
+    fi
+
+    docker run --rm --entrypoint bash "$tag" \
+        -c "test -f /workspace/frappe-bench/sites/${bench}.localhost/private/files/e2e_b123_big.bin" &&
+        fail "the baked image carries the site's own private file -- workspace bake copied site data"
+
+    docker run --rm --entrypoint bash "$tag" -c 'test -d /workspace/frappe-bench/.uv/cache' ||
+        fail "the baked image has no .uv/cache directory at all"
+    docker run --rm --entrypoint bash "$tag" \
+        -c 'test -f /workspace/frappe-bench/.uv/cache/e2e_b124_wheel.whl' &&
+        fail "the baked image's .uv/cache still carries the host's wheel cache"
+    docker run --rm --entrypoint bash "$tag" \
+        -c 'touch /workspace/frappe-bench/.uv/cache/e2e_b124_probe && rm /workspace/frappe-bench/.uv/cache/e2e_b124_probe' ||
+        fail ".uv/cache in the baked image is not writable"
+
+    docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
+}
+
+describe E10 "bake on a bench name locks the SAME resolved name every other bench-mutating command does, so a concurrent operation refuses it instead of racing it unprotected"
+case_E10() {
+    local short="e2ee10legacy"
+    local resolved="${short}.localhost"
+    local legacy_dir="$EF_FRAPPE_HOME/sites/$resolved"
+    local bare_dir="$EF_FRAPPE_HOME/sites/$short"
+
+    if [[ -e "$bare_dir" ]]; then
+        fail "a real bench already occupies $bare_dir; this fixture name collides with something else on the host"
+        return
+    fi
+    rm -rf "$legacy_dir"
+    mkdir -p "$legacy_dir"
+
+    # No bench_config.toml needed: the lock-contention refusal fires before bake ever tries to
+    # load one (see commands/bake.py -- `bench_lock_scope` wraps the body that reads it).
+    local lockfile="$EF_FRAPPE_HOME/locks/bench-$resolved.lock"
+    mkdir -p "$(dirname "$lockfile")"
+    (
+        exec 9>"$lockfile"
+        flock -x 9
+        printf 'restart (pid 99999)' >&9
+        sleep 8
+    ) &
+    local holder_pid=$!
+    sleep 1
+
+    fmx bake "$short" --app-image "localhost/fm-e2e-matrix/e10-should-not-build:1"
+    expect_rc 1 "bake on a bare (legacy-fallback) bench name while the RESOLVED name's lock is held"
+    expect_out "Bench $resolved is busy: restart \(pid 99999\) is running on it"
+
+    wait "$holder_pid" 2>/dev/null
+    rm -rf "$legacy_dir"
+}
+
 describe F1 "update --dry-run plans the same change --yes later applies: environment, restart-policy, upload-limit"
 case_F1() {
     fmx create e2ef1 --environment dev

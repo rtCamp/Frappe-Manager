@@ -919,3 +919,99 @@ case_S9() {
 
     docker rmi -f "$img" >/dev/null 2>&1 || true
 }
+
+describe S10 "fmx restart --rolling killed between the new replica going healthy and the old one retiring leaves a bench fmx can still read, and fmx start repairs it"
+case_S10() {
+    _ef_ensure_baked_image || return
+    local bench=e2es10
+    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+    cleanup_bench "$bench"
+    expect_rc 0 "create an image bench to kill mid-rolling-restart" || return
+    expect_http_until "${bench}.localhost" 200
+
+    local combined
+    combined="$(mktemp)"
+    log "  $(c_dim "\$ fmx restart $bench --rolling  (backgrounded, killed right after the new nginx replica goes healthy)")"
+    COLUMNS=500 setsid "$FM_BIN" --non-interactive restart "$bench" --rolling >"$combined" 2>&1 &
+    local pid=$!
+
+    timeout 90 tail -F -n0 "$combined" 2>/dev/null | grep -m1 'Rolling: new nginx replica .* healthy' >/dev/null
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    cat "$combined" >>"$CURRENT_LOG"
+    rm -f "$combined"
+
+    fmx info "$bench" --json
+    expect_rc 0 "fmx info right after the kill"
+    [[ "$FM_OUT" == *'KeyError'* ]] && fail "fmx info crashed with a KeyError on the scaled, container_name-less compose"
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start repairs the stranded bench"
+    [[ "$FM_OUT" == *'KeyError'* ]] && fail "fmx start crashed with a KeyError on the scaled, container_name-less compose"
+
+    _s8_assert_clean_bench "$bench" "after fmx start repaired a killed rolling restart"
+}
+
+describe S11 "a switch killed mid-migrate pins the workers compose, the deploy record and the running worker containers to the exact same image"
+case_S11() {
+    _ef_ensure_baked_image || return
+    local bench=e2es11
+    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+    cleanup_bench "$bench"
+    expect_rc 0 "create an image bench to kill mid-migrate" || return
+    expect_http_until "${bench}.localhost" 200
+
+    local img
+    img="$(_s_build_schema_diff_image "$EF_APP_IMAGE" e2e_s11_extra)"
+    [[ -n "$img" ]] || {
+        fail "could not build the schema-diff image for S11"
+        return
+    }
+
+    local out err
+    out="$(mktemp)"
+    err="$(mktemp)"
+    log "  $(c_dim "\$ fmx switch $bench $img --migrate  (backgrounded, killed outright mid-migrate)")"
+    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$img" --migrate >"$out" 2>"$err" &
+    local pid=$!
+
+    if ! _s_wait_for_oneoff_migrate "$bench" 120; then
+        fail "the one-shot migrate container never appeared within 120s"
+        kill -9 "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        rm -f "$out" "$err"
+        docker rmi -f "$img" >/dev/null 2>&1 || true
+        return
+    fi
+
+    kill -9 "$pid"
+    wait "$pid" 2>/dev/null
+    rm -f "$out" "$err"
+    _s_wait_for_no_oneoff_migrate "$bench" 120 ||
+        log "  $(c_dim "the orphaned migrate one-shot was still running after 120s; continuing anyway")"
+
+    fmx info "$bench" --json
+    local recorded pin_set
+    recorded="$(json_res 'unfinished_switch.worker_image')"
+    pin_set="$(json_res 'unfinished_switch.worker_pin_set')"
+    [[ "$recorded" == "$img" ]] || fail "the deploy record's worker_image is '$recorded', wanted $img"
+    [[ "$pin_set" == "true" ]] || fail "worker_pin_set is '$pin_set', wanted true after a switch that pinned workers before it was killed"
+
+    local workers_compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.workers.yml"
+    local file_images
+    file_images="$(sed -nE 's/^[[:space:]]*image: "(.*)"/\1/p' "$workers_compose" | sort -u)"
+    [[ "$file_images" == "$img" ]] ||
+        fail "docker-compose.workers.yml pins workers to: $file_images, wanted only $img"
+
+    local sched_image longw_image
+    sched_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__schedule" 2>/dev/null)"
+    longw_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__long-worker" 2>/dev/null)"
+    [[ "$sched_image" == "$img" ]] || fail "the running schedule container is on '$sched_image', wanted $img"
+    [[ "$longw_image" == "$img" ]] || fail "the running long-worker container is on '$longw_image', wanted $img"
+
+    fmx switch "$bench" --previous --restore-db --yes
+    expect_rc 0 "--previous --restore-db resolves the kill -9 park"
+    expect_http_until "${bench}.localhost" 200 / 120
+
+    docker rmi -f "$img" >/dev/null 2>&1 || true
+}

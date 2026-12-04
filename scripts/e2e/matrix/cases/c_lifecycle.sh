@@ -149,6 +149,45 @@ case_C6() {
     expect_out '\-\-db-ca'
 }
 
+describe C7 "a truly unreachable repo is one network-failure line, and a missing/private GitHub repo gets the same auth block, on create --apps, apps add and bake alike"
+case_C7() {
+    local unreachable='https://192.0.2.1/e2ec7/doesnotmatter.git'
+    local missing='e2ec7-missing-org/e2ec7-does-not-exist-xyz'
+
+    SECONDS=0
+    fmx_t 40 create e2ec7a --apps "$unreachable" --remove-on-failure
+    expect_rc 1 "create --apps against an unreachable host"
+    expect_out "could not reach $unreachable"
+    expect_not_out 'Traceback'
+    cleanup_bench e2ec7a
+    # Same bound as C2's TEST-NET refusal: the retry-then-give-up path must stay short.
+    (( SECONDS <= 35 )) || fail "the unreachable repo took ${SECONDS}s to refuse"
+
+    fmx create e2ec7b --environment dev
+    expect_rc 0 "create e2ec7b"
+    cleanup_bench e2ec7b
+
+    fmx apps add e2ec7b "$unreachable"
+    expect_rc 1 "apps add with an unreachable repo"
+    expect_out "could not reach $unreachable"
+    expect_not_out 'Traceback'
+
+    fmx apps add e2ec7b "$missing"
+    expect_rc 1 "apps add with a missing/private repo"
+    expect_out 'Could not access repository'
+    expect_out 'GitHub answers the same for a missing and a private repository'
+
+    fmx bake --apps "$unreachable" --app-image localhost/fm-e2e-matrix/c7-should-not-build:1
+    expect_rc 1 "bake --apps with an unreachable repo"
+    expect_out "could not reach $unreachable"
+    expect_not_out 'Traceback'
+
+    fmx bake --apps "$missing" --app-image localhost/fm-e2e-matrix/c7-should-not-build:2
+    expect_rc 1 "bake --apps with a missing/private repo"
+    expect_out 'Could not access repository'
+    expect_out 'GitHub answers the same for a missing and a private repository'
+}
+
 describe D1 "stop, start and restart survive a cycle on a mount bench"
 case_D1() {
     local bench=e2ed1

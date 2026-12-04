@@ -418,3 +418,58 @@ case_J5() {
 
     return 0
 }
+
+describe J6 "delete --dry-run's card and --json name the same facts: directory size and a schema's fate, bench-wide and per-site"
+case_J6() {
+    local bench=e2ej6
+    fmx create "$bench" --environment dev
+    expect_rc 0 "create $bench"
+    cleanup_bench "$bench"
+
+    fmx delete "$bench" --dry-run --delete-fm-managed-db
+    expect_rc 0 "bench-wide dry-run card"
+    local card_bench="$FM_OUT"
+
+    fmx delete "$bench" --dry-run --delete-fm-managed-db --json
+    expect_rc 0 "bench-wide dry-run json"
+    expect_json
+    local dir_bytes schema_name engine_name formatted_size
+    dir_bytes="$(json_res dir_bytes)"
+    schema_name="$(json_res database.0.schema)"
+    engine_name="$(json_res database.0.engine)"
+    formatted_size="$("$(_ef_fm_py)" -c '
+import sys
+from frappe_manager.utils.prune import format_size
+print(format_size(int(sys.argv[1])))
+' "$dir_bytes")"
+
+    [[ "$card_bench" == *"$formatted_size"* ]] ||
+        fail "the plain card's directory size does not carry --json's own dir_bytes ($dir_bytes -> $formatted_size not found)"
+    [[ "$card_bench" == *"$schema_name"* && "$card_bench" == *"$engine_name"* ]] ||
+        fail "the plain card does not name --json's own schema ($schema_name) / engine ($engine_name)"
+
+    local site2="second.${bench}.e2e"
+    fmx create "$bench/$site2"
+    expect_rc 0 "add a second site"
+
+    fmx delete "$bench/$site2" --dry-run --delete-fm-managed-db
+    expect_rc 0 "site-scoped dry-run card"
+    local card_site="$FM_OUT"
+
+    fmx delete "$bench/$site2" --dry-run --delete-fm-managed-db --json
+    expect_rc 0 "site-scoped dry-run json"
+    expect_json
+    local database_json schema_text
+    database_json="$(json_res database)"
+    schema_text="$("$(_ef_fm_py)" -c '
+import sys, json
+from frappe_manager.commands.delete import _schema_scope_text
+print(_schema_scope_text(json.loads(sys.argv[1])))
+' "$database_json")"
+    [[ -n "$schema_text" ]] || fail "could not compute the expected schema-fate text from --json's own database row"
+    [[ "$card_site" == *"$schema_text"* ]] ||
+        fail "the site-scoped card does not carry --json's own schema-fate text: '$schema_text'"
+
+    fmx delete "$bench" --all-sites --delete-fm-managed-db --delete-backups --yes
+    expect_rc 0 "clean up $bench"
+}
