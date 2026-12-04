@@ -69,7 +69,8 @@ fmx bake mybench --app-image ghcr.io/acme/mysite:v42 --push
 Omitted, the companion is &lt;app repository>-nginx carrying the app image's tag. Either way the pair is recorded onto the app image.
 
 ```bash
-fmx bake mybench --app-image ghcr.io/acme/mysite:v42 --nginx-image ghcr.io/acme/mysite-assets:v42
+fmx bake mybench --app-image ghcr.io/acme/mysite:v42 \
+    --nginx-image ghcr.io/acme/mysite-assets:v42
 ```
 
 ### Pin the base image the build starts FROM [#pin-the-base-image-the-build-starts-from]

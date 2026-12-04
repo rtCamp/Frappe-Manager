@@ -66,12 +66,18 @@ fmx shell mybench -c "bench set-admin-password 'a-better-password'"
 ## The commands you will use daily [#the-commands-you-will-use-daily]
 
 ```bash
-fmx list             # every bench, with status, runtime and installed apps
-fmx info mybench     # this bench's URL, credentials, apps and service state
-fmx stop mybench     # free the resources; fmx start mybench brings it back
-fmx logs mybench -f  # follow the web server log
-fmx shell mybench    # a shell inside the bench container
-fmx delete mybench   # remove it entirely: containers, workspace and (optionally) its database
+# every bench, with status, runtime and installed apps
+fmx list
+# this bench's URL, credentials, apps and service state
+fmx info mybench
+# free the resources; fmx start mybench brings it back
+fmx stop mybench
+# follow the web server log
+fmx logs mybench -f
+# a shell inside the bench container
+fmx shell mybench
+# remove it entirely: containers, workspace and (optionally) its database
+fmx delete mybench
 ```
 
 <Callout type="warn" title="A dev bench does not come back on its own after a reboot">

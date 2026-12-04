@@ -937,7 +937,7 @@ def _resolve_external_options(
 )
 @example(
     "Create a bench on an external database",
-    "{benchname} --db-host db.example.com --db-name app_prod --db-password - --db-ca /etc/ssl/rds-bundle.pem",
+    "{benchname} --db-host db.example.com --db-name app_prod \\\n    --db-password - --db-ca /etc/ssl/rds-bundle.pem",
     detail="Pass --db-admin-user with --db-admin-password instead of --db-password to have fmx create the schema, the user and the grant.",
     benchname="mybench",
 )

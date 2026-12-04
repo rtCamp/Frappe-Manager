@@ -6,8 +6,10 @@ description: "The deploy went bad."
 The deploy went bad. Here's the way back:
 
 ```bash
-fmx switch mybench --previous                 # code rollback; migrate disabled automatically
-fmx switch mybench --previous --restore-db    # code AND database back together
+# code rollback; migrate disabled automatically
+fmx switch mybench --previous
+# code AND database back together
+fmx switch mybench --previous --restore-db
 ```
 
 Need to go further back than one release?

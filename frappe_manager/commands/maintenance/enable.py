@@ -35,7 +35,7 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
 )
 @example(
     "Let the office and a payment webhook through",
-    "{benchname} --allow-ip 203.0.113.7 --allow-path '/api/method/payment_webhook*'",
+    "{benchname} --allow-ip 203.0.113.7 \\\n    --allow-path '/api/method/payment_webhook*'",
     benchname="mybench",
 )
 @example(

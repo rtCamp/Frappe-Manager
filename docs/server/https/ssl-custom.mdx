@@ -8,7 +8,8 @@ This page is the non-ACME half of [Issuing a certificate](/server/https/ssl): im
 ## Bring your own certificate (`--custom`) [#custom-certificates]
 
 ```bash
-fmx ssl add mybench/example.com --custom --cert ./example.com.crt --key ./example.com.key
+fmx ssl add mybench/example.com --custom --cert ./example.com.crt \
+  --key ./example.com.key
 ```
 
 `--custom` imports a certificate you already have instead of issuing one: no ACME account, no challenge, no call to Let's Encrypt.
@@ -50,7 +51,7 @@ The import rewrites the bench's compose files on the spot and tells you to run `
 ## Local development certificates (`--dev`) [#local-development-certificates-dev]
 
 ```bash
-fmx ssl add mybench/mybench.local --dev
+fmx ssl add mybench/shop.local --dev
 ```
 
 `--dev` skips Let's Encrypt entirely: no internet, public DNS, or open ports. On first use fmx generates a CA under `~/frappe/services/nginx-proxy/ssl/dev/ca/` and installs it into the host trust store (macOS login keychain, the Linux system CA store, plus Firefox and Chrome NSS databases when `certutil` is present) so browsers accept the leaf certificate.
@@ -62,7 +63,7 @@ Adding `--dev` onto a domain that already holds a certificate of a different typ
 Leaf certificates are valid for 397 days, so they never fall inside the 30-day renewal window during normal use. To re-issue one from the same CA, force it:
 
 ```bash
-fmx ssl renew mybench/mybench.local --force
+fmx ssl renew mybench/shop.local --force
 ```
 
 `--dev` is bench mode only and cannot be combined with `--standalone`.

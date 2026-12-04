@@ -71,7 +71,8 @@ fmx maintenance enable mybench/shop.example.com
 #### Let the office and a payment webhook through [#let-the-office-and-a-payment-webhook-through]
 
 ```bash
-fmx maintenance enable mybench --allow-ip 203.0.113.7 --allow-path '/api/method/payment_webhook*'
+fmx maintenance enable mybench --allow-ip 203.0.113.7 \
+    --allow-path '/api/method/payment_webhook*'
 ```
 
 #### Say when you will be back [#say-when-you-will-be-back]

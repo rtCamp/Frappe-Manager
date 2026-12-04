@@ -38,8 +38,10 @@ Both report exactly what left the disk. Failed or rolled-back migration runs nev
 Skipping the backup is possible and rarely wise:
 
 ```bash
-fmx migrate all --skip-db-backup                 # keep the cheap config backups, skip the dumps
-fmx migrate all --skip-backup                    # skip both kinds
+# keep the cheap config backups, skip the dumps
+fmx migrate all --skip-db-backup
+# skip both kinds
+fmx migrate all --skip-backup
 ```
 
 <Callout type="error">

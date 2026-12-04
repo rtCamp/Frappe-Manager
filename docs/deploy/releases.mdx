@@ -12,10 +12,14 @@ The dumps themselves, one directory per release under `backups/deploy-<timestamp
 See [every deploy key](/reference/configuration/state#deployments) for the full shape. `fmx info <bench>` shows the whole history in its **deploys** section.
 
 ```bash
-fmx info mybench                                       # deploys section: every release, newest first, with migrate status
-fmx prune mybench --only releases --dry-run            # plan only, never prompts
-fmx prune mybench --only releases --keep 3             # prints the plan, then asks (default: no) before deleting; --yes skips the question
-fmx switch mybench local/mybench:<tag> --keep 7        # prune inline after a successful switch, prompt-free: the flag is the consent
+# deploys section: every release, newest first, with migrate status
+fmx info mybench
+# plan only, never prompts
+fmx prune mybench --only releases --dry-run
+# prints the plan, then asks (default: no) before deleting; --yes skips the question
+fmx prune mybench --only releases --keep 3
+# prune inline after a successful switch, prompt-free: the flag is the consent
+fmx switch mybench local/mybench:<tag> --keep 7
 ```
 
 `fmx prune` with no `--only` runs all three categories in one pass: releases, backup sessions and log rotation. `--only releases` narrows it to the one this page covers; see [`commands/prune`](/commands/prune) and [the `[prune]` table](/reference/configuration/deploy#deploy-tables) for the other two.

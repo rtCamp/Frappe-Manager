@@ -125,7 +125,8 @@ The `background_workers` setting in `common_site_config.json` (defaults to `1`) 
 
 ```bash
 fmx shell mybench -c "bench set-config -g background_workers 2"
-fmx update mybench --reconfigure-workers --yes   # regenerates the supervisor confs from the new value and recreates the workers
+# regenerates the supervisor confs from the new value and recreates the workers
+fmx update mybench --reconfigure-workers --yes
 ```
 
 A plain `fmx restart` is not enough on its own: it restarts the supervisor programs inside the running containers, and supervisord keeps the process count it booted with.

@@ -14,8 +14,10 @@ Runtime decides where a bench's code lives, and it is locked in at `fmx create`.
 ## Mount: the editable workspace [#mount-the-editable-workspace]
 
 ```bash
-fmx create mybench                          # clone + install apps into a workspace
-fmx create mybench --apps-from repo:tag    # or seed the workspace from a baked image (near-instant)
+# clone + install apps into a workspace
+fmx create mybench
+# or seed the workspace from a baked image (near-instant)
+fmx create mybench --apps-from repo:tag
 ```
 
 Your apps live at `~/frappe/sites/<bench>/workspace/frappe-bench/apps/`, a normal bench directory you can edit, commit from, and debug against. Everything code-related works here:
@@ -27,8 +29,10 @@ Your apps live at `~/frappe/sites/<bench>/workspace/frappe-bench/apps/`, a norma
 ## Image: the immutable release [#image-the-immutable-release]
 
 ```bash
-fmx bake mybench                                             # build the image pair from a bench (prints both tags)
-fmx create prodbench --runtime image --app-image repo:tag   # or create a bench directly on a pre-built image
+# build the image pair from a bench (prints both tags)
+fmx bake mybench
+# or create a bench directly on a pre-built image
+fmx create prodbench --runtime image --app-image repo:tag
 ```
 
 In that second form, `--app-image` names the release the bench is *born* on, not a permanent pin: fmx persists only the repository half, in the bench's top-level `image` key, while the full reference lives in `[deployments].current.app_image`, rewritten by `fmx switch` on every deploy.

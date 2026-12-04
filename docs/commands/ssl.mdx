@@ -228,7 +228,8 @@ fmx ssl add example.com --standalone
 No issuance: fmx copies the files in, links them into the global proxy, and restarts it. Add --ca to also trust a private CA for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose.
 
 ```bash
-fmx ssl add mybench/example.com --custom --cert ./example.com.crt --key ./example.com.key
+fmx ssl add mybench/example.com --custom \
+    --cert ./example.com.crt --key ./example.com.key
 ```
 
 #### Validate through a delegated zone [#validate-through-a-delegated-zone]

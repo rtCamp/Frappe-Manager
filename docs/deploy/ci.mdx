@@ -9,7 +9,8 @@ The shape is the same two commands, split across two machines. Bake and push on 
 
 ```bash
 # on the runner: no bench needed, just the app list and a ref you chose
-fmx bake --apps frappe --apps erpnext:version-16 --app-image ghcr.io/acme/mybench:$GIT_SHA --push
+fmx bake --apps frappe --apps erpnext:version-16 \
+  --app-image ghcr.io/acme/mybench:$GIT_SHA --push
 
 # on the server that owns the bench
 ssh prod "fmx switch mybench ghcr.io/acme/mybench:$GIT_SHA"

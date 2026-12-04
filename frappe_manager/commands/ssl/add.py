@@ -78,7 +78,7 @@ def _refuse_http01_on_a_moved_proxy(ctx, challenge, dev: bool, custom: bool) -> 
 )
 @example(
     "Import an operator-issued certificate",
-    "{benchname}/example.com --custom --cert ./example.com.crt --key ./example.com.key",
+    "{benchname}/example.com --custom \\\n    --cert ./example.com.crt --key ./example.com.key",
     detail="No issuance: fmx copies the files in, links them into the global proxy, and restarts it. Add --ca to also trust a private CA for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose.",
     benchname="mybench",
 )

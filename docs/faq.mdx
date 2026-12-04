@@ -138,9 +138,12 @@ Where the files land, scheduled backups, and restoring: [Backup and restore](/se
 `fmx shell` puts you in the bench container, where the `bench` CLI lives. fmx never wraps `bench` subcommands; you call them yourself.
 
 ```bash
-fmx shell mybench                      # interactive shell
-fmx shell mybench -c "bench migrate"   # one command, its exit code becomes fmx's
-fmx shell mybench -- bench build       # same thing, everything after -- is the command
+# interactive shell
+fmx shell mybench
+# one command, its exit code becomes fmx's
+fmx shell mybench -c "bench migrate"
+# same thing, everything after -- is the command
+fmx shell mybench -- bench build
 ```
 
 `fmx shell mybench --bench-console` gets you a Frappe console with `frappe` already initialised and connected.

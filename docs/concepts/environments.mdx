@@ -86,7 +86,8 @@ Accepted values and defaults: [`restart_policy` reference](/reference/configurat
 Change it any time, independently of the environment:
 
 ```bash
-fmx update mybench --restart-policy unless-stopped   # no | always | on-failure | unless-stopped
+# no | always | on-failure | unless-stopped
+fmx update mybench --restart-policy unless-stopped
 ```
 
 <Callout type="warn" title="Switching environments does not change the restart policy">

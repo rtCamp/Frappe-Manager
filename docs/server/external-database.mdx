@@ -190,7 +190,8 @@ Three details worth knowing:
 The same flag family covers redis, per bench rather than per site:
 
 ```bash
-fmx create mybench --redis-cache redis://r.example:6379/0 --redis-queue redis://r.example:6379/1
+fmx create mybench --redis-cache redis://r.example:6379/0 \
+  --redis-queue redis://r.example:6379/1
 ```
 
 The two sides are independent: naming only `--redis-queue` moves the queue out and leaves the cache on fmx's own container, or the other way round.

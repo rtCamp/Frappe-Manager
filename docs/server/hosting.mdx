@@ -19,7 +19,7 @@ On a fresh Ubuntu server:
 - **Let your user run Docker without root**: `sudo usermod -aG docker $USER`, then log out and back in. Verify with `docker ps`.
 - **Never run fmx with sudo**: fmx refuses to run as root and exits without doing anything. Frappe's own bench refuses root too, and fmx's service containers are shared per host rather than per user, so a root run would fight the benches your own user owns. Adding your user to the `docker` group above is what removes the temptation.
 - **Open ports 80 and 443** in your firewall or cloud security group; the global nginx proxy listens on them, and Let's Encrypt HTTP-01 validation needs port 80.
-- **Point DNS at the server**: create an `A` (or `AAAA`) record for each client domain, e.g. `clientone.example.com -> your.server.ip`. See [Domains](/server/domains).
+- **Point DNS at the server**: create an `A` (or `AAAA`) record for each client domain, e.g. `shop.example.com -> your.server.ip`. See [Domains](/server/domains).
 
 </Step>
 
@@ -35,11 +35,12 @@ Docker is already installed from step 1, so skip the install script, which insta
 
 ## Create the production bench [#3-create-the-production-bench]
 
-Name the bench after the domain it will serve; the bench name is the primary domain. Build the image first, then create the bench onto it:
+A bench name is a name, not a domain: name it after the client, and give the site the domain. Build the image first, then create the bench on it:
 
 ```bash
 fmx bake --apps frappe --apps erpnext:version-16 --app-image local/clientone:v1
-fmx create clientone.example.com -e prod --runtime image --app-image local/clientone:v1
+fmx create clientone/shop.example.com -e prod --runtime image \
+  --app-image local/clientone:v1
 ```
 
 `prod` gives you Gunicorn, restart-on-crash defaults, and no admin tools, the right defaults for a public server. See [Environments](/concepts/environments) for exactly what changes, and [How a bake works](/deploy/bake) for what goes into the image.
@@ -48,7 +49,7 @@ Every release after this is a bake and a switch, with a rollback that is one com
 
 <Callout type="info" title={<>When <code>mount</code> is the honest choice</>}>
 
-A bench you will edit on the server itself, a staging box, or a one-off demo: `fmx create clientone.example.com -e prod` with no `--runtime` gives you an editable workspace under Gunicorn. The cost is that the server's code becomes the only copy of what is running, and `fmx switch` refuses a mount bench, so there is no rollback to reach for. The way out is `fmx bake clientone.example.com`, which builds an image FROM that workspace; a new image bench created on it runs the same code with releases you can switch between.
+A bench you will edit on the server itself, a staging box, or a one-off demo: `fmx create clientone/shop.example.com -e prod` with no `--runtime` gives you an editable workspace under Gunicorn. The cost is that the server's code becomes the only copy of what is running, and `fmx switch` refuses a mount bench, so there is no rollback to reach for. The way out is `fmx bake clientone`, which builds an image FROM that workspace; a new image bench created on it runs the same code with releases you can switch between.
 
 </Callout>
 
@@ -59,8 +60,8 @@ A bench you will edit on the server itself, a staging box, or a one-off demo: `f
 ## Add HTTPS [#4-add-https]
 
 ```bash
-fmx ssl add clientone.example.com/clientone.example.com --test-ca   # validate first
-fmx ssl add clientone.example.com/clientone.example.com             # then issue
+fmx ssl add clientone/shop.example.com --test-ca   # validate first
+fmx ssl add clientone/shop.example.com             # then issue
 ```
 
 fmx installs no renewal timer: add one daily cron job per server that runs `fmx ssl renew all`, using the absolute path to `fmx`, since cron's minimal `PATH` otherwise fails the job silently. See [Renewals](/server/https/ssl-renewals#renewals) for the exact crontab entry and the PATH trap.
@@ -74,8 +75,8 @@ The [DNS-01 and wildcard certificates](/server/https/ssl-dns) guide covers the C
 ## Verify [#5-verify]
 
 ```bash
-fmx info clientone.example.com
-curl -I https://clientone.example.com
+fmx info clientone
+curl -I https://shop.example.com
 ```
 
 A `200` over HTTPS means DNS, the proxy, the certificate and the bench are all in place. `fmx info` shows the environment, the domains, the credentials and the live state of every service.
@@ -89,8 +90,9 @@ A `200` over HTTPS means DNS, the proxy, the certificate and the bench are all i
 One machine runs many benches behind the same nginx proxy; each new client is a repeat of steps 3-5 with its own domain:
 
 ```bash
-fmx create clienttwo.example.com -e prod --runtime image --app-image local/clienttwo:v1
-fmx ssl add clienttwo.example.com/clienttwo.example.com
+fmx create clienttwo/store.example.com -e prod --runtime image \
+  --app-image local/clienttwo:v1
+fmx ssl add clienttwo/store.example.com
 ```
 
 - Point the new domain's DNS record at the same server first.
@@ -113,8 +115,10 @@ fmx ssl add clienttwo.example.com/clienttwo.example.com
 Every bench reaches the outside world through the shared `nginx-proxy`, and most keep their data in the shared `mariadb` (or `postgres`): one host, one point of failure for either. Stopping one of them does not stop a bench's containers:
 
 ```bash
-fmx services stop mariadb   # bench containers stay up, but unreachable and without a database
-fmx services stop all       # every bench on the host loses its route in and its database at once
+# bench containers stay up, but unreachable and without a database
+fmx services stop mariadb
+# every bench on the host loses its route in and its database at once
+fmx services stop all
 ```
 
 Check what is actually running before you debug a bench that answers nothing:

@@ -191,7 +191,7 @@ def _build_standalone_config(
 )
 @example(
     "Name the companion assets image too",
-    "{benchname} --app-image ghcr.io/acme/mysite:v42 --nginx-image ghcr.io/acme/mysite-assets:v42",
+    "{benchname} --app-image ghcr.io/acme/mysite:v42 \\\n    --nginx-image ghcr.io/acme/mysite-assets:v42",
     benchname="mybench",
     detail="Omitted, the companion is <app repository>-nginx carrying the app image's tag. Either way the pair is recorded onto the app image.",
 )

@@ -114,7 +114,8 @@ fmx create mybench --apps-from ghcr.io/acme/mybench:v15-20260822
 Pass --db-admin-user with --db-admin-password instead of --db-password to have fmx create the schema, the user and the grant.
 
 ```bash
-fmx create mybench --db-host db.example.com --db-name app_prod --db-password - --db-ca /etc/ssl/rds-bundle.pem
+fmx create mybench --db-host db.example.com --db-name app_prod \
+    --db-password - --db-ca /etc/ssl/rds-bundle.pem
 ```
 
 ### Clean up automatically in CI [#clean-up-automatically-in-ci]
