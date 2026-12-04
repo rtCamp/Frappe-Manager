@@ -37,6 +37,9 @@ uv tool install --python 3.13 frappe-manager
 
 # or run it once, installing nothing
 uvx --python 3.13 --from frappe-manager fmx --help
+
+# straight from source, add @develop or @v1.0.0 to pin
+uv tool install --python 3.13 git+https://github.com/rtCamp/Frappe-Manager
 ```
 
 [Installing fmx](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/) covers pip, WSL 2, dev builds and upgrades.

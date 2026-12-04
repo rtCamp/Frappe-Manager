@@ -60,6 +60,15 @@ uvx --python 3.13 --from frappe-manager fmx --help
 
 `--from` tells `uvx` which package provides the `fmx` executable. Upgrade later with `uv tool upgrade frappe-manager`.
 
+Both forms take a GitHub URL instead of the PyPI name, which installs the source rather than a release:
+
+```bash
+uv tool install --python 3.13 git+https://github.com/rtCamp/Frappe-Manager
+uvx --python 3.13 --from git+https://github.com/rtCamp/Frappe-Manager fmx --help
+```
+
+Add `@develop` or `@v1.0.0` to the URL to pin a branch or a tag.
+
 </Tab>
 
 <Tab value="pipx">
