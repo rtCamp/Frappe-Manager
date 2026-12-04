@@ -3,16 +3,30 @@
 # bench, a legacy named-volume database, a baked image, a certificate, a second database
 # engine. Reuses every helper m_migrate.sh defines (_m_allowed, _m_source, _m_old_bin,
 # _m_old_run, _m_migrate_tiers, _m_wipe_docker, _m_snapshot, _m_restore, _m_containers_gone,
-# _m_py, _m_migrations_dir) -- this file never redefines them.
+# _m_py, _m_migrations_dir, _mb_allowed) -- this file never redefines them.
 #
 # Postgres, --db-host, a baked image and a dev-CA certificate all postdate every release this
 # group migrates FROM (0.19.0/0.20.0 ship none of them: no bake.py at all, no --db-type, and
 # `ssl add --dev` is "No such option" there), so there is no cross-version upgrade to prove for
 # any of them -- the only thing checkable is that a SECOND migration pass (--rerun) tolerates a
-# bench built in that shape right after the first one. M16-M18 cover image/ssl/postgres this
-# way. A true external-database bench is not here at all: beyond postdating every old release,
-# it needs a second reachable database server, which this host does not have -- the same gate
-# b_create.sh's B4/B5 use (FM_E2E_EXT_MARIADB_HOST/_POSTGRES_HOST), both unset here.
+# bench built in that shape right after the first one. A true external-database bench is not
+# here at all: beyond postdating every old release, it needs a second reachable database
+# server, which this host does not have -- the same gate b_create.sh's B4/B5 use
+# (FM_E2E_EXT_MARIADB_HOST/_POSTGRES_HOST), both unset here.
+#
+# M16 and M17 (image, certificate) are MB: nothing here postdates a pre-1.0.0 release, so
+# there is no OLD fixture to restore at all -- both build their shape fresh on the current
+# fmx and only prove a scoped `fmx migrate BENCH --rerun` leaves it untouched. M18 stays MS
+# despite the same --rerun shape: fm's own postgres is `fm_postgres`, a SHARED singleton in
+# the global services compose (same category as `fm_mariadb`/`fm_nginx-proxy`), so switching
+# it on writes the shared services stack and cannot run from a lane. M13 stays MS: `fmx
+# migrate` only ever addresses one bench or `all` (every bench on the host), and this case's
+# whole point is cross-bench --on-failure behaviour in ONE run -- `all` would reach every
+# other lane's benches too, and a single bench can't exhibit the cross-bench case at all.
+# M14 and M15 stay MS: M14 is the shared engine's own volume-backup naming and rollback, and
+# M15 needs a SECOND, independently-named old site, a fixture shape MB's single-site cache
+# does not build and which isn't worth a second, riskier shape for one case.
+
 
 # Like _m_allowed, but also clears a stale bench-failure drill a killed run of THIS file left
 # behind; _m_allowed only knows m_migrate.sh's own rollback_drill filename.
@@ -354,20 +368,16 @@ case_M15() {
 
 describe M16 "a baked image-runtime bench survives a second migration pass: deploy record intact, own image untouched"
 case_M16() {
-    _ms_allowed || return 0
+    _mb_allowed || return 0
     # Bake/image-runtime postdate every release this group migrates FROM (no bake.py at all in
-    # 0.19.0/0.20.0), so there is no old install to restore here -- the host is migrated first,
-    # then the shape is built on the NEW fmx, then migrated again (--rerun) the way a services
-    # update later in this host's life would.
-    local bench
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
-
+    # 0.19.0/0.20.0), so there is no old install to restore here at all -- the shape is built
+    # straight on the current fmx, migrated once by its own creation, and this only proves a
+    # SECOND, scoped bench-tier pass (--rerun) leaves it untouched.
+    local img="${LANE_PREFIX:-}msimage.localhost"
     local tag="localhost/fm-e2e-shapes/msimage:$(date +%s)"
     fmx_t 600 bake --apps frappe --app-image "$tag"
     expect_rc 0 "bake a plain frappe fixture image on the migrated host" || return 1
 
-    local img="${LANE_PREFIX:-}msimage.localhost"
     cleanup_bench "$img"
     fmx create "$img" --runtime image --app-image "$tag" --environment dev
     expect_rc 0 "create an image-runtime bench on the migrated host" || return 1
@@ -380,8 +390,8 @@ case_M16() {
     [[ "$before" == "$tag" ]] || fail "the image bench's frappe service is not on its baked image before the rerun (got $before)"
     grep -q '^\[deployments\]' "$bench_toml" || fail "the freshly baked bench carries no [deployments] record"
 
-    fmx migrate all --yes --rerun
-    expect_rc 0 "fmx migrate all --rerun with an image-runtime bench present"
+    fmx migrate "$img" --yes --rerun
+    expect_rc 0 "fmx migrate $img --rerun with an image-runtime bench"
 
     after="$(_m_py -c "from ruamel.yaml import YAML; print(YAML().load(open('$compose'))['services']['frappe']['image'])")"
     [[ "$after" == "$tag" ]] ||
@@ -395,15 +405,12 @@ case_M16() {
 
 describe M17 "a bench with a dev-CA certificate survives a second migration pass: certificate intact, still serving https"
 case_M17() {
-    _ms_allowed || return 0
+    _mb_allowed || return 0
     # A dev certificate also postdates every release this group migrates FROM: 0.20.0's `ssl
     # add` offers only real ACME (http01/dns01) or --standalone, nothing that mints one without
-    # a resolvable domain (measured: `--dev` is "No such option" there). Same shape as M16/M18:
-    # migrate first, add the certificate on the NEW fmx, then migrate again.
-    local bench sslb ca
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
-
+    # a resolvable domain (measured: `--dev` is "No such option" there). No old fixture to
+    # restore, same as M16: built fresh, then a second scoped bench-tier pass.
+    local sslb ca
     sslb="${LANE_PREFIX:-}msssl.localhost"
     cleanup_bench "$sslb"
     fmx create "$sslb" --environment dev
@@ -415,8 +422,8 @@ case_M17() {
     expect_file "$ca"
     expect_file "$HOME/frappe/services/nginx-proxy/ssl/dev/$sslb/fullchain.pem"
 
-    fmx migrate all --yes --rerun
-    expect_rc 0 "fmx migrate all --rerun with a certificated bench present"
+    fmx migrate "$sslb" --yes --rerun
+    expect_rc 0 "fmx migrate $sslb --rerun with a certificated bench"
 
     expect_file "$HOME/frappe/services/nginx-proxy/ssl/dev/$sslb/fullchain.pem"
     expect_file "$HOME/frappe/services/nginx-proxy/ssl/dev/$sslb/key.pem"

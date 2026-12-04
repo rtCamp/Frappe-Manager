@@ -17,6 +17,7 @@ Defended decisions:
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -238,12 +239,56 @@ class TestPidIsDead:
         assert process_lock._pid_is_dead(dead.pid, None) is True
 
 
+class TestAcquireWithWait:
+    """The SERVICES tier's only caller of `acquire_with_wait`: bounded polling, not a
+    blocking `flock()` -- a holder that never releases is still refused, just later."""
+
+    def test_returns_immediately_when_uncontended(self, lock_path):
+        start = time.monotonic()
+        handle = process_lock.acquire_with_wait(lock_path, exclusive=True, holder="migration", timeout=5.0)
+        elapsed = time.monotonic() - start
+        assert handle is not None
+        assert elapsed < 1.0
+        handle.close()
+
+    def test_gives_up_after_the_timeout_while_the_holder_stays(self, lock_path):
+        holder = _Holder(lock_path, exclusive=True)
+        try:
+            start = time.monotonic()
+            handle = process_lock.acquire_with_wait(
+                lock_path, exclusive=True, holder="migration", timeout=0.3, poll_interval=0.05
+            )
+            elapsed = time.monotonic() - start
+        finally:
+            holder.release()
+        assert handle is None
+        assert elapsed >= 0.3
+
+    def test_succeeds_once_the_holder_releases_within_the_window(self, lock_path):
+        holder = _Holder(lock_path, exclusive=True)
+        timer = threading.Timer(0.1, holder.release)
+        timer.start()
+        try:
+            handle = process_lock.acquire_with_wait(
+                lock_path, exclusive=True, holder="migration", timeout=2.0, poll_interval=0.05
+            )
+        finally:
+            timer.join()
+        assert handle is not None
+        handle.close()
+
+
 class TestExecutorHostGrip:
+    """Which host grip `MigrationExecutor.execute` takes depends on the TIER: the services
+    tier rewrites shared state and takes the host lock EXCLUSIVE (waiting briefly, see
+    TestAcquireWithWait); the bench tier only ever touches its own targets and is covered
+    separately in TestExecutorBenchGrip."""
+
     @pytest.fixture
     def mock_fm_config(self):
         return MagicMock()
 
-    def _executor(self, mock_fm_config, mock_output):
+    def _executor(self, mock_fm_config, mock_output, *, migrate_global_services=True, target_benches=None):
         from frappe_manager.migration_manager.migration_executor import MigrationExecutor
         from frappe_manager.migration_manager.version import Version
 
@@ -252,16 +297,27 @@ class TestExecutorHostGrip:
             patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
             patch("frappe_manager.migration_manager.migration_executor.get_logger"),
         ):
-            return MigrationExecutor(mock_fm_config, output_handler=mock_output)
+            return MigrationExecutor(
+                mock_fm_config,
+                output_handler=mock_output,
+                migrate_global_services=migrate_global_services,
+                target_benches=target_benches,
+            )
 
-    def test_a_busy_host_refuses_the_migration_before_anything_runs(self, mock_fm_config):
+    def test_a_busy_host_refuses_the_services_migration_after_waiting(self, mock_fm_config):
         output = Mock()
         executor = self._executor(mock_fm_config, output)
         holder = _Holder(process_lock.migration_lock_path(), exclusive=False)
         process_lock.migration_lock_path().write_text("bake (pid 7)")
 
         try:
-            with patch.object(executor, "_execute") as run:
+            with (
+                patch.object(executor, "_execute") as run,
+                # Real _HOST_LOCK_WAIT_SECONDS would make this test wait 5s for a holder
+                # that this test never releases; the bound itself is covered directly by
+                # TestAcquireWithWait above.
+                patch("frappe_manager.migration_manager.migration_executor._HOST_LOCK_WAIT_SECONDS", 0.05),
+            ):
                 assert executor.execute() is False
         finally:
             holder.release()
@@ -280,3 +336,118 @@ class TestExecutorHostGrip:
         handle = acquire(process_lock.migration_lock_path(), exclusive=True)
         assert handle is not None
         handle.close()
+
+    def test_services_tier_still_excludes_every_ordinary_command(self, mock_fm_config):
+        """Unlike the bench tier (TestExecutorBenchGrip), the services tier's exclusive grip
+        refuses an ordinary command's own SHARED acquire for the run's whole duration."""
+        executor = self._executor(mock_fm_config, Mock())
+
+        def _mid_run():
+            assert process_lock.acquire(process_lock.migration_lock_path(), exclusive=False, holder="shell") is None
+            return True
+
+        with patch.object(executor, "_execute", side_effect=_mid_run):
+            assert executor.execute() is True
+
+
+class TestExecutorBenchGrip:
+    """The bench tier takes the host lock SHARED (an ordinary command's own grip) plus each
+    target bench's own lock EXCLUSIVE, so a bench migration never fences an unrelated bench
+    or an unrelated command -- only the SAME bench, and only for mutators of it."""
+
+    @pytest.fixture
+    def mock_fm_config(self):
+        from frappe_manager.migration_manager.version import Version
+
+        config = MagicMock()
+        config.get_system_migration_version.return_value = Version("0.19.0")
+        return config
+
+    def _executor(self, mock_fm_config, mock_output, *, target_benches):
+        from frappe_manager.migration_manager.migration_executor import MigrationExecutor
+
+        with (
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.19.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_logger"),
+        ):
+            return MigrationExecutor(mock_fm_config, output_handler=mock_output, target_benches=target_benches)
+
+    def test_an_ordinary_command_is_not_refused_while_a_bench_migrates(self, mock_fm_config):
+        executor = self._executor(mock_fm_config, Mock(), target_benches=["shop"])
+
+        def _mid_run():
+            ordinary = process_lock.acquire(process_lock.migration_lock_path(), exclusive=False, holder="shell")
+            assert ordinary is not None
+            ordinary.close()
+            return True
+
+        with patch.object(executor, "_execute", side_effect=_mid_run):
+            assert executor.execute() is True
+
+    def test_two_bench_migrations_of_different_benches_both_proceed(self, mock_fm_config):
+        executor = self._executor(mock_fm_config, Mock(), target_benches=["a.localhost"])
+
+        def _mid_run():
+            other = process_lock.acquire(process_lock.bench_lock_path("b.localhost"), exclusive=True, holder="migration")
+            assert other is not None
+            other.close()
+            return True
+
+        with patch.object(executor, "_execute", side_effect=_mid_run):
+            assert executor.execute() is True
+        assert executor.locked_out_benches == {}
+
+    def test_two_bench_migrations_of_the_same_bench_do_not_both_proceed(self, mock_fm_config):
+        executor_a = self._executor(mock_fm_config, Mock(), target_benches=["shop"])
+        executor_b = self._executor(mock_fm_config, Mock(), target_benches=["shop"])
+
+        def _mid_run():
+            # Real `execute()`/`_execute()` on B, not a mock: proves B's run is a genuine
+            # no-op (nothing discovered or touched), not just an assertion about the lock.
+            with patch(
+                "frappe_manager.migration_manager.migration_validator.MigrationBenches"
+            ) as benches_cls:
+                benches_cls.return_value.get_all_benches.return_value = {}
+                assert executor_b.execute() is True
+            assert "shop" in executor_b.locked_out_benches
+            assert executor_b.migrations == []
+            return True
+
+        with patch.object(executor_a, "_execute", side_effect=_mid_run):
+            assert executor_a.execute() is True
+        assert executor_a.locked_out_benches == {}
+
+    def test_a_busy_bench_is_dropped_from_the_run_not_the_whole_batch(self, mock_fm_config):
+        """'migrate all' with one bench already busy still migrates every OTHER bench --
+        refusing the batch would make one stuck bench hold the rest hostage."""
+        output = Mock()
+        executor = self._executor(mock_fm_config, output, target_benches=["a.localhost", "b.localhost"])
+        holder = _Holder(process_lock.bench_lock_path("a.localhost"), exclusive=True)
+
+        try:
+            with patch.object(executor, "_execute", return_value=True) as run:
+                assert executor.execute() is True
+        finally:
+            holder.release()
+
+        run.assert_called_once()
+        assert "a.localhost" in executor.locked_out_benches
+        assert executor.target_benches == ["b.localhost"]
+        assert "Bench a.localhost is busy" in output.display_error.call_args.args[0]
+
+    def test_a_busy_services_migration_refuses_the_whole_bench_run(self, mock_fm_config):
+        """The bench tier's SHARED host-lock acquire fails only while the host-wide
+        exclusive grip is held -- i.e. a services migration, never an ordinary command."""
+        output = Mock()
+        executor = self._executor(mock_fm_config, output, target_benches=["shop"])
+        holder = _Holder(process_lock.migration_lock_path(), exclusive=True)
+        process_lock.migration_lock_path().write_text("services migrate (pid 9)")
+
+        try:
+            with patch.object(executor, "_execute") as run:
+                assert executor.execute() is False
+        finally:
+            holder.release()
+
+        run.assert_not_called()
+        assert "services migrate (pid 9)" in output.display_error.call_args.args[0]

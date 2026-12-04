@@ -661,6 +661,9 @@ class TestDryRunJsonPlan:
 
         migration = Mock()
         migration.version = Version("1.0.0")
+        # Not exercising per-step declarations here -- the Mock must read as a migration
+        # that declares none, same as a real MigrationBase subclass's default.
+        migration.declares_every_step = False
 
         mock_output = Mock()
         mock_output.wants_structured_data = True
@@ -700,6 +703,7 @@ class TestDryRunJsonPlan:
 
         migration = Mock()
         migration.version = Version("0.20.0")
+        migration.declares_every_step = False
 
         mock_output = Mock()
         mock_output.wants_structured_data = True

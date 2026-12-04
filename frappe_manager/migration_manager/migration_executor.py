@@ -4,7 +4,12 @@ from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.logger import get_logger
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
-from frappe_manager.migration_manager.migration_base import PLAN_AREAS, StepDeclaration, declared_steps
+from frappe_manager.migration_manager.migration_base import (
+    PLAN_AREAS,
+    StepDeclaration,
+    declared_steps,
+    migration_plan_steps,
+)
 from frappe_manager.migration_manager.migration_constants import MIGRATION_DOCS_URL, MINIMUM_SUPPORTED_VERSION
 from frappe_manager.migration_manager.migration_discovery import MigrationDiscovery
 from frappe_manager.migration_manager.migration_error_handler import MigrationErrorHandler
@@ -28,6 +33,13 @@ _ON_FAILURE_OUTCOMES = {
     "archive": "set failed benches aside and keep the rest migrated",
     "halt": "leave everything exactly as it stopped and report",
 }
+
+# A services migration that is refused only because another migration finished moments ago
+# is a false negative the operator just has to retype; this bounds how long the exclusive
+# host grab waits for that case before giving up like everything else in `process_lock`
+# does -- a holder that is genuinely still running is still refused, just a few seconds
+# later rather than instantly.
+_HOST_LOCK_WAIT_SECONDS = 5.0
 
 
 class MigrationExecutor:
@@ -80,6 +92,10 @@ class MigrationExecutor:
         self.migrate_global_services = migrate_global_services
         self.global_services_need_migration = False
         self.output = output_handler or get_global_output_handler()
+        # Per-bench grips this run could not take, filled by `execute()`'s bench-tier path.
+        # Read back by `commands/migrate.py` to report "busy" -- never "already up to date"
+        # -- for a bench this run skipped rather than touched.
+        self.locked_out_benches: dict[str, str] = {}
 
         bench_filter = BenchFilter(target_benches=target_benches, exclude_benches=self.exclude_benches)
         self.validator = MigrationValidator(
@@ -110,29 +126,98 @@ class MigrationExecutor:
         return self.validator.check_benches_need_migration()
 
     def execute(self):
-        """Take the EXCLUSIVE host grip, run the migration, release the grip.
+        """Take the grip this run's tier needs, run the migration, release it.
 
-        The grip means "I am rewriting fm's state on this host": it is refused instantly
-        while ANY other fm process runs (they all hold `locks/migration.lock` shared), and
-        while held it keeps every other fm process out. Released in `finally`, explicitly,
-        because the command that triggered an inline gate migration goes on to take its own
-        SHARED grip afterwards -- and a process conflicts with its own holds.
+        The SERVICES tier rewrites shared state -- the ledger, the shared compose, the
+        shared database -- so everything else on the host must stay out: it takes the host
+        lock EXCLUSIVE, waiting up to `_HOST_LOCK_WAIT_SECONDS` rather than refusing
+        outright, since the common loser is a migration that finished moments ago.
+
+        The BENCH tier only ever touches the benches named in `target_benches`: its own
+        directory, its own ledger entry, its own backups. It takes the host lock SHARED --
+        an ordinary command's own grip, so neither refuses the other -- plus each target
+        bench's OWN lock EXCLUSIVE, non-blocking: a bench already busy is dropped from THIS
+        run rather than refusing the whole batch, so 'migrate all' still migrates every
+        bench that isn't.
         """
+        if self.migrate_global_services:
+            return self._execute_with_exclusive_host_grip()
+        return self._execute_with_bench_grips()
+
+    def _execute_with_exclusive_host_grip(self) -> bool:
         from frappe_manager.utils import process_lock
 
         lock_path = process_lock.migration_lock_path()
-        host_lock = process_lock.acquire(lock_path, exclusive=True, holder="migration")
+        host_lock = process_lock.acquire_with_wait(
+            lock_path, exclusive=True, holder="migration", timeout=_HOST_LOCK_WAIT_SECONDS
+        )
         if host_lock is None:
             self.output.display_error(
                 "fmx is busy: "
                 + process_lock.busy_reason(
-                    lock_path, default="another fmx command", alive_suffix="is running on this host. Let it finish, then re-run."
+                    lock_path,
+                    default="another fmx command",
+                    alive_suffix=(
+                        f"is running on this host. Waited {_HOST_LOCK_WAIT_SECONDS:.0f}s for it to finish; "
+                        "let it finish, then re-run."
+                    ),
                 )
             )
             return False
         try:
             return self._execute()
         finally:
+            host_lock.close()
+
+    def _execute_with_bench_grips(self) -> bool:
+        from frappe_manager.utils import process_lock
+
+        host_lock_path = process_lock.migration_lock_path()
+        host_lock = process_lock.acquire(host_lock_path, exclusive=False, holder="migration")
+        if host_lock is None:
+            self.output.display_error(
+                "fmx is busy: "
+                + process_lock.busy_reason(
+                    host_lock_path,
+                    default="a services migration",
+                    alive_suffix="is migrating fmx's global services & configuration on this host. Let it finish, then re-run.",
+                )
+            )
+            return False
+
+        bench_locks = []
+        try:
+            if self.target_benches:
+                still_targeted = []
+                for bench_name in self.target_benches:
+                    bench_path = process_lock.bench_lock_path(bench_name)
+                    handle = process_lock.acquire(bench_path, exclusive=True, holder="migration")
+                    if handle is None:
+                        reason = process_lock.busy_reason(
+                            bench_path,
+                            default="another fmx operation",
+                            alive_suffix="is running on it. Skipping it this run.",
+                        )
+                        self.locked_out_benches[bench_name] = reason
+                        self.output.display_error(f"Bench {bench_name} is busy: {reason}")
+                        continue
+                    bench_locks.append(handle)
+                    still_targeted.append(bench_name)
+
+                # Rebinds, never mutates, the list `BenchFilter` was built from: a bench this
+                # run could not lock must vanish from validation and the plan too, not only
+                # from the per-step loop that reads `target_benches` directly -- mutating the
+                # original list in place would also shrink `commands/migrate.py`'s own copy,
+                # which still needs every requested name to report the busy ones by.
+                self.target_benches = still_targeted
+                self.validator.bench_filter = BenchFilter(
+                    target_benches=self.target_benches, exclude_benches=self.exclude_benches
+                )
+
+            return self._execute()
+        finally:
+            for handle in bench_locks:
+                handle.close()
             host_lock.close()
 
     def _running_target_benches(self) -> list[str]:
@@ -196,7 +281,8 @@ class MigrationExecutor:
             labelled = True
 
         for migration in self.migrations:
-            plan.step(str(migration.version))
+            for description, cost in migration_plan_steps(migration):
+                plan.step(description, cost)
 
         if running:
             warning = plan.section("warning")
@@ -271,10 +357,11 @@ class MigrationExecutor:
     def _add_untouched_section(self, plan: Plan, declared_areas: set[str]) -> None:
         """Only ever rendered by a migration that says it declared ALL of its steps.
 
-        The complement is only checkable when the declarations are complete: 1.0.0 rewrites every
-        bench's compose files from steps that carry no declaration, so listing `benches` here
-        because nothing declared it would tell an operator their benches are safe while the run
-        is about to rewrite them. An absent section says nothing; a wrong one is worse.
+        The complement is only checkable when the declarations are complete: a migration
+        that does not declare every step may still rewrite benches or services from one that
+        carries no declaration at all, so listing `benches` here because nothing declared it
+        would tell an operator their benches are safe while the run is about to rewrite them
+        anyway. An absent section says nothing; a wrong one is worse.
         """
         if not all(getattr(migration, "declares_every_step", False) for migration in self.migrations):
             return

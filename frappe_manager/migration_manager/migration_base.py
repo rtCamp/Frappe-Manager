@@ -37,7 +37,7 @@ from frappe_manager.utils.site import host_bench_dir
 # `untouched` in a migration plan is checked against this closed set. Adding an area here
 # that no step ever declares is a true, checkable "nothing here changed" -- the alternative,
 # a step asserting it left an area alone, is unverifiable boilerplate (see StepDeclaration).
-PLAN_AREAS: tuple[str, ...] = ("database", "compose", "ssl", "proxy", "benches")
+PLAN_AREAS: tuple[str, ...] = ("database", "compose", "ssl", "proxy", "benches", "config")
 
 
 @dataclass(frozen=True)
@@ -115,6 +115,17 @@ def declared_steps(migration: "MigrationBase") -> list[tuple[StepDeclaration, Ca
         facts_fn = getattr(migration, declaration.facts) if declaration.facts else None
         found.append((declaration, facts_fn))
     return sorted(found, key=lambda pair: pair[0].order)
+
+
+def migration_plan_steps(migration: "MigrationBase") -> list[tuple[str, str | None]]:
+    """(description, cost) rows for the plan's numbered steps list: one per declared step when
+    the migration declares every one of them, else a single row naming just the version -- a
+    partial per-step list would read as the whole plan, the same reasoning `declares_every_step`
+    already applies to `untouched`.
+    """
+    if not getattr(migration, "declares_every_step", False):
+        return [(str(migration.version), None)]
+    return [(declaration.does, declaration.cost) for declaration, _ in declared_steps(migration)]
 
 
 FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?")

@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# Group M -- upgrading an install that already exists.
+# Group M -- upgrading an install that already exists, split into two groups on different terms.
 #
-# Every case REPLACES ~/frappe and restarts the shared services, so the group takes the whole
-# host instead of a lane:
-#   scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M
+# MS is the services tier: the engine, the rename, disk tiers, the rollback ladder, every
+# interrupt, and the gate's own refusal before the services tier is done. It still REPLACES
+# ~/frappe and restarts the shared services, so it still takes the whole host instead of a lane:
+#   scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh MS
+#
+# MB is the bench tier: it only ever rewrites one bench's own directory, compose files and
+# database schema against services already at MS's version, so it runs in a lane instead (see
+# _mb_source below). Its fixture cache is built OUTSIDE a lane -- an MS run builds the 'prod'
+# cache as a side effect of _m_source; any other env (M2 needs 'dev') needs one throwaway
+# solo/exclusive run of its own case before the first lane run can use it, the same one-time
+# cost _m_old_bin's own venv already has. `run.sh M` is kept as the union of both, unchanged.
 #
 # The install to migrate FROM is built once by the old fmx and kept under $M_STATE as ~/frappe
 # PLUS every fm docker volume. The volumes are not an optimisation: a bench's database lives in
@@ -274,6 +282,180 @@ _m_source() {
     printf '%s' "$bench"
 }
 
+# A site's own [db_name, db_user, db_password] off site_config.json, one per line; db_user
+# falls back to db_name, the same convention fmx's own site creation uses.
+_mb_site_creds() {
+    _m_py - "$1" <<'PYEOF'
+import json, sys
+
+cfg = json.load(open(sys.argv[1]))
+print(cfg["db_name"])
+print(cfg.get("db_user") or cfg["db_name"])
+print(cfg["db_password"])
+PYEOF
+}
+
+# Every real site directory under a bench, not common_site_config.json.
+_mb_bench_sites() {
+    local bench="$1" d
+    for d in "$HOME/frappe/sites/$bench"/workspace/frappe-bench/sites/*/; do
+        [[ -f "${d}site_config.json" ]] || continue
+        basename "${d%/}"
+    done
+}
+
+_mb_key() { printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+
+# Captures one bench's own directory tree and a per-site dump of its own database -- never the
+# engine's mysql/information_schema tables, never a volume: a dump restores onto ANY
+# already-migrated engine, a datadir tar only onto the exact MariaDB version that wrote it
+# (_m_restore's own invariant, applied here at one schema instead of the whole engine).
+_mb_snapshot() {
+    local bench="$1" dir="$2" site creds name user pass pw
+    rm -rf "$dir"
+    mkdir -p "$dir/db"
+    if ! docker run --rm -v "$HOME/frappe/sites/$bench:/d:ro" -v "$dir:/snap" busybox:latest \
+        tar -czf /snap/bench.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
+        fail "could not snapshot the bench directory for $bench"
+        return 1
+    fi
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
+    [[ -n "$pw" ]] || { fail "no mariadb root secret to dump $bench's own database"; return 1; }
+    : >"$dir/sites.tsv"
+    while read -r site; do
+        [[ -n "$site" ]] || continue
+        creds="$(_mb_site_creds "$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")" ||
+            { fail "could not read $site's db credentials"; return 1; }
+        name="$(sed -n 1p <<<"$creds")"
+        user="$(sed -n 2p <<<"$creds")"
+        pass="$(sed -n 3p <<<"$creds")"
+        if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb-dump -uroot -p"$pw" --single-transaction --quick --routines --events --triggers "$name") \
+            >"$dir/db/$site.sql" 2>>"$CURRENT_LOG"; then
+            fail "could not dump $site's database ($name)"
+            return 1
+        fi
+        [[ -s "$dir/db/$site.sql" ]] || { fail "the dump of $site's database is empty"; return 1; }
+        printf '%s\t%s\t%s\t%s\n' "$site" "$name" "$user" "$pass" >>"$dir/sites.tsv"
+    done < <(_mb_bench_sites "$bench")
+    [[ -s "$dir/sites.tsv" ]] || { fail "$bench carries no site to dump"; return 1; }
+}
+
+# Rewrites one hostname throughout a restored bench directory: the raw name (the site
+# directory, bench_config.toml's own keys) and get_container_name_prefix's dot-to-underscore
+# form (every container, volume and network name a compose file carries literally, baked in at
+# CREATE time and never re-derived). Without this, two lanes restoring the SAME cached
+# snapshot would fight over one container set and one site directory.
+_mb_rename_site() {
+    local path="$1" old="$2" new="$3" old_u="${2//./_}" new_u="${3//./_}" f
+    [[ "$old" == "$new" ]] && return 0
+    while IFS= read -r -d '' f; do
+        sed -i "s/${old//./\\.}/${new}/g; s/${old_u}/${new_u}/g" "$f"
+    done < <(find "$path" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.json' -o -name '*.conf' \) -print0)
+    [[ -d "$path/workspace/frappe-bench/sites/$old" ]] &&
+        mv "$path/workspace/frappe-bench/sites/$old" "$path/workspace/frappe-bench/sites/$new"
+}
+
+_mb_set_site_db() {
+    _m_py - "$1" "$2" "$3" <<'PYEOF'
+import json, sys
+
+path, name, user = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as f:
+    cfg = json.load(f)
+cfg["db_name"] = name
+cfg["db_user"] = user
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=1)
+PYEOF
+}
+
+# Restores the bench directory under THIS lane's own name and recreates each site's database
+# AND its own login on the CURRENT engine, both lane-suffixed: a schema-only dump carries
+# neither CREATE USER nor CREATE DATABASE, and the cached name is shared by every lane.
+_mb_restore() {
+    local old_bench="$1" dir="$2" new_bench="$3"
+    local pw site name user pass new_site new_name new_user suffix sql
+    rm -rf "$HOME/frappe/sites/$new_bench"
+    mkdir -p "$HOME/frappe/sites/$new_bench"
+    if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$dir:/snap:ro" busybox:latest \
+        tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
+        fail "could not restore the bench directory for $old_bench"
+        return 1
+    fi
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
+    [[ -n "$pw" ]] || { fail "no mariadb root secret to restore $old_bench's own database"; return 1; }
+    suffix="${LANE:-0}"
+    while IFS=$'\t' read -r site name user pass; do
+        [[ -n "$name" ]] || continue
+        if [[ "$site" == "$old_bench" ]]; then
+            new_site="$new_bench"
+        else
+            new_site="${LANE_PREFIX:-}${site}"
+        fi
+        _mb_rename_site "$HOME/frappe/sites/$new_bench" "$site" "$new_site"
+        new_name="${name}_l${suffix}"
+        new_user="${user}_l${suffix}"
+        _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
+            "$new_name" "$new_user" || { fail "could not rewrite $new_site's db_name/db_user"; return 1; }
+        sql="CREATE DATABASE IF NOT EXISTS \`$new_name\`;
+CREATE USER IF NOT EXISTS '$new_user'@'%' IDENTIFIED BY '$pass';
+GRANT ALL PRIVILEGES ON \`$new_name\`.* TO '$new_user'@'%';
+FLUSH PRIVILEGES;"
+        if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb -uroot -p"$pw") \
+            >>"$CURRENT_LOG" 2>&1; then
+            fail "could not provision the database/login for $new_site ($new_name)"
+            return 1
+        fi
+        if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb -uroot -p"$pw" "$new_name") <"$dir/db/$site.sql" >>"$CURRENT_LOG" 2>&1; then
+            fail "could not import $new_site's database dump"
+            return 1
+        fi
+    done <"$dir/sites.tsv"
+}
+
+# MB's own gate: fmx migrate itself refuses until the services tier is current (M1's own
+# assertion), so a host still behind is a reason to skip a scoped bench migrate, not to fail it.
+_mb_allowed() {
+    local current
+    current="$(_m_py -c 'from frappe_manager.utils.helpers import get_current_fm_version; print(get_current_fm_version())' 2>/dev/null)"
+    if [[ -z "$current" || "$(_m_ledger)" != "$current" ]]; then
+        skip_case "the host's services tier is not migrated yet; run MS first: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh MS"
+        return 1
+    fi
+    return 0
+}
+
+# MB's analogue of _m_source: a single-site bench at $M_OLD_SPEC, restored under this lane's
+# own name onto the host's already-current services. The cache is built (via _m_source itself)
+# only outside a lane, since that still needs the old fmx and sole use of the host -- an
+# exclusive run, or the one-time solo seed the file banner describes; inside a lane a missing
+# cache is a skip, naming MS.
+_mb_source() {
+    local env_name="$1" old_bench new_bench dir src
+    old_bench="mig${env_name}.localhost"
+    new_bench="${LANE_PREFIX:-}${old_bench}"
+    dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
+    cleanup_bench "$new_bench"
+
+    if [[ ! -s "$dir/sites.tsv" ]]; then
+        if [[ -n "${LANE:-}" ]]; then
+            skip_case "no per-bench fixture cached for '$env_name' yet -- run MS first (it builds this the same way _m_source builds its own snapshot)"
+            return 1
+        fi
+        src="$(_m_source "$env_name")" || return 1
+        _mb_snapshot "$src" "$dir" || return 1
+    fi
+
+    if ! _mb_restore "$old_bench" "$dir" "$new_bench"; then
+        rm -rf "$dir"
+        skip_case "the cached per-bench fixture for '$env_name' failed to restore and has been cleared -- run MS again to rebuild it"
+        return 1
+    fi
+    printf '%s' "$new_bench"
+}
+
 # The services-tier ledger. Current spelling first, then the two a pre-1.0.0 release writes --
 # 0.20.0 keeps a bare top-level `version`. Only lines BEFORE the first table count: `[schema]`
 # also holds a `version`, rewritten on every read by the new CLI, and falling back to that one
@@ -388,11 +570,12 @@ case_M1() {
 
 describe M2 "a dev bench upgrades and serves"
 case_M2() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench
-    bench="$(_m_source dev)" || return 1
+    bench="$(_mb_source dev)" || return 1
 
-    _m_migrate_tiers
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating a dev bench"
@@ -440,10 +623,11 @@ case_M3() {
 
 describe M4 "a migrated bench declares every named volume a bench created today declares"
 case_M4() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench fresh migrated_shape fresh_shape
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
+    bench="$(_mb_source prod)" || return 1
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
     fresh="${LANE_PREFIX:-}migfresh.localhost"
     cleanup_bench "$fresh"
@@ -481,13 +665,14 @@ case_M5() {
 
 describe M6 "migrating a second time is clean and the bench still serves"
 case_M6() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
+    bench="$(_mb_source prod)" || return 1
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
-    fmx migrate all --yes --rerun
-    expect_rc 0 "fmx migrate all --rerun on an up-to-date bench"
+    fmx migrate "$bench" --yes --rerun
+    expect_rc 0 "fmx migrate $bench --rerun on an up-to-date bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after the second migration"

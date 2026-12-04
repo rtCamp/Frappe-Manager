@@ -61,6 +61,7 @@ def run_migrate(ctx, benches_dir: Path, migrate_benches: dict, **overrides):
     executor = Mock()
     executor.execute.return_value = True
     executor.migrate_benches = migrate_benches
+    executor.locked_out_benches = {}
 
     with (
         patch("frappe_manager.commands.migrate.CLI_BENCHES_DIRECTORY", benches_dir),

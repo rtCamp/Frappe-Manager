@@ -595,6 +595,10 @@ def rewrite_compose_for_rename(compose_data: dict) -> bool:
 
 class MigrationV100(MigrationBase):
     version = Version("1.0.0")
+    # Every step below carries a `@step` declaration -- see migration_base.declares_every_step --
+    # which is what lets the plan's steps list name what each step does, and the `untouched`
+    # section claim an area nothing here touches.
+    declares_every_step = True
 
     def init(self):
         super().init()
@@ -640,6 +644,11 @@ class MigrationV100(MigrationBase):
         if getattr(self, "_newly_recorded_sites", {}).get(bench.name) and bench.running:
             self._republish_site_map(bench)
 
+    @step(
+        area="benches",
+        order=33,
+        does="re-publish a bench's nginx site map for a site just recorded but not yet routed",
+    )
     def _republish_site_map(self, bench: MigrationBench) -> None:
         """Re-render nginx's SITE_MAPPINGS and recreate it so a site `_write_sites_table` just
         discovered is actually reachable, not only recorded.
@@ -680,6 +689,11 @@ class MigrationV100(MigrationBase):
         self._cap_container_logs(CLI_SERVICES_DIRECTORY)
         self._apply_services_compose_drift()
 
+    @step(
+        area="compose",
+        order=12,
+        does="apply the services compose rewrite so no container drifts from it",
+    )
     def _apply_services_compose_drift(self):
         """`_cap_container_logs` just rewrote the services compose WITHOUT applying it: a service
         whose logging config changed now has config-hash drift against the container docker
@@ -704,6 +718,11 @@ class MigrationV100(MigrationBase):
         services_manager.init()
         services_manager.wait_for_database_services()
 
+    @step(
+        area="compose",
+        order=11,
+        does="cap container log size on every bench and the shared services",
+    )
     def _cap_container_logs(self, directory: Path) -> None:
         """Docker's json-file driver never rotates, and a compose file written before 1.0.0 carries
         no `logging` block, so its containers grow on disk for the life of the container. A service
@@ -731,6 +750,11 @@ class MigrationV100(MigrationBase):
                 compose_path.write_text(_dump_yaml(doc))
                 self.logger.info(f"Capped container logs in {compose_path}")
 
+    @step(
+        area="proxy",
+        order=4,
+        does="bring the proxy's access-log format up to date",
+    )
     def _refresh_proxy_log_format(self):
         """Bring an existing install's access-log format up to the one this fm ships.
 
@@ -770,6 +794,11 @@ class MigrationV100(MigrationBase):
         compose_path.write_text(_dump_yaml(doc))
         self.output.info("Updated the global proxy's access-log format")
 
+    @step(
+        area="proxy",
+        order=5,
+        does="give the proxy the webroot mount and forwarded-proto default new installs get",
+    )
     def _backfill_proxy_defaults(self) -> None:
         """Give an existing proxy the webroot mount and the forwarded-proto default a NEW install
         gets at create time.
@@ -814,6 +843,11 @@ class MigrationV100(MigrationBase):
             compose_path.write_text(_dump_yaml(doc))
             self.output.info("Added the proxy's webroot mount and forwarded-proto default")
 
+    @step(
+        area="config",
+        order=10,
+        does="record the shared networks' subnet and the proxy's address in fmx's own config file",
+    )
     def _seed_network_config(self) -> None:
         """Record the shared networks' subnet and the proxy's address in fm_config.
 
@@ -894,6 +928,11 @@ class MigrationV100(MigrationBase):
         self.output.info("Added the fm.d fragment mount to the global proxy")
         return True
 
+    @step(
+        area="proxy",
+        order=6,
+        does="convert each domain's shared vhost.d file into ProxyDropins fragments",
+    )
     def _convert_proxy_vhostd_to_fragments(self):
         """Add the `fm.d` mount, then convert every domain's shared `vhostd/<domain>` file from
         `# fm:<name> BEGIN/END` marked blocks (plus the legacy unmarked upload-limit directive
@@ -1092,6 +1131,11 @@ class MigrationV100(MigrationBase):
                 self.output.effect("Recreated the global proxy")
                 return
 
+    @step(
+        area="compose",
+        order=9,
+        does="add the postgres service to the services compose, switched off",
+    )
     def _add_postgres_service(self):
         """Give an existing services compose the `postgres` service, switched off.
 
@@ -1255,6 +1299,14 @@ class MigrationV100(MigrationBase):
         # writes after `migrate_bench` returns, which only mutates an existing [schema] table.
         self._rename_schema_table(bench)
 
+        self._bump_admin_tools_adminer(bench)
+
+    @step(
+        area="benches",
+        order=31,
+        does="bump the admin-tools Adminer image to 5 with the login plugin",
+    )
+    def _bump_admin_tools_adminer(self, bench: MigrationBench):
         compose_path = bench.path / "docker-compose.admin-tools.yml"
         if not compose_path.exists():
             return
@@ -1287,6 +1339,11 @@ class MigrationV100(MigrationBase):
         self._heal_adminer_mount(bench, compose_path)
         self.output.effect(f"Updated admin tools (Adminer 5 + login plugin) for {bench.name}")
 
+    @step(
+        area="benches",
+        order=16,
+        does="order bench nginx after the frappe and socketio services it depends on",
+    )
     def _add_nginx_depends_on(self, bench: MigrationBench):
         """Order bench nginx after the two services it names as upstreams.
 
@@ -1321,6 +1378,11 @@ class MigrationV100(MigrationBase):
             yaml.dump(compose_data, f)
         self.output.info(f"Ordered nginx after {', '.join(wanted)} for {bench.name}")
 
+    @step(
+        area="benches",
+        order=17,
+        does="add the shared /fm-sockets volume to benches that predate it",
+    )
     def _add_fm_sockets_volume(self, bench: MigrationBench):
         """A bench created before 0.19.0.dev0 never gained the shared `/fm-sockets` volume, so
         the workers compose's `external: true` reference to it (docker-compose.workers.tmpl)
@@ -1441,6 +1503,11 @@ class MigrationV100(MigrationBase):
                 f"(`docker compose -f {compose_path} up -d --force-recreate adminer`)."
             )
 
+    @step(
+        area="benches",
+        order=13,
+        does="write the bench's nginx real-IP config",
+    )
     def _place_realip_conf(self, bench: MigrationBench):
         from frappe_manager import CLI_SERVICES_DIRECTORY
         from frappe_manager.site_manager.modules.realip import build_bench_realip_conf
@@ -1474,6 +1541,11 @@ class MigrationV100(MigrationBase):
         (conf_dir / "real-ip.conf").write_text(build_bench_realip_conf(str(subnet)))
         self.output.info(f"Placed bench nginx real-ip conf for {bench.name}")
 
+    @step(
+        area="benches",
+        order=14,
+        does="move the upload-size limit to the per-site nginx conf layout",
+    )
     def _migrate_upload_limit_layout(self, bench: MigrationBench) -> None:
         """Move `client_max_body_size` from the flat `custom/upload-limit.conf` to one file per
         site once this bench's nginx conf can serve them, mirroring `Bench.ensure_fm_nginx_confs()`
@@ -1563,6 +1635,11 @@ class MigrationV100(MigrationBase):
                 f"{'per-site' if per_site else 'flat'} conf layout"
             )
 
+    @step(
+        area="benches",
+        order=15,
+        does="drop the generated nginx default.conf so it re-renders with the JSON access log",
+    )
     def _refresh_nginx_default_conf(self, bench: MigrationBench):
         """Drop the generated default.conf so the entrypoint re-renders it from
         the new image template (JSON access log). Regenerating it is routine in
@@ -1583,6 +1660,11 @@ class MigrationV100(MigrationBase):
 
         self.output.info(f"Removed generated nginx default.conf for {bench.name} (re-rendered on start)")
 
+    @step(
+        area="benches",
+        order=18,
+        does="move admin-tools credentials into the bench's \\[auth] table",
+    )
     def _move_admin_tools_credentials(self, bench: MigrationBench):
         """Move the old top-level admin tools credentials into the [auth] table.
 
@@ -1623,6 +1705,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.effect(f"Moved admin tools credentials into \\[auth] for {bench.name}")
 
+    @step(
+        area="benches",
+        order=29,
+        does="strip keys and tables retired from bench_config.toml",
+    )
     def _drop_removed_config_keys(self, bench: MigrationBench):
         """Strip keys and whole tables that no longer exist from bench_config.toml.
 
@@ -1666,6 +1753,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Dropped removed config {', '.join(dropped)} for {bench.name}")
 
+    @step(
+        area="benches",
+        order=30,
+        does="rename \\[migration_state] to \\[schema] in bench_config.toml",
+    )
     def _rename_schema_table(self, bench: MigrationBench):
         """Rename `[migration_state]` to `[schema]`, and its `migrated_to` key to `version`,
         in bench_config.toml.
@@ -1699,6 +1791,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Renamed \\[migration_state] to \\[schema] for {bench.name}")
 
+    @step(
+        area="benches",
+        order=20,
+        does="give every site on disk a \\[sites] entry and nest its database table under it",
+    )
     def _write_sites_table(self, bench: MigrationBench):
         """Give every site ON DISK a `[sites."<site>"]` entry, and move `[database."<site>"]`
         under the one it already names.
@@ -1827,6 +1924,11 @@ class MigrationV100(MigrationBase):
         if moved_aliases:
             self.output.info(f'Moved alias_domains under \\[sites."{primary_name}"]')
 
+    @step(
+        area="benches",
+        order=21,
+        does="remove \\[sites] entries for sites that no longer exist on disk",
+    )
     def _drop_phantom_sites(self, bench: MigrationBench):
         """Remove `[sites."<name>"]` entries for sites that do not exist, left by this migration.
 
@@ -1872,6 +1974,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Dropped \\[sites] entries for {', '.join(phantoms)} (no such site on disk)")
 
+    @step(
+        area="benches",
+        order=22,
+        does="give every site's \\[sites] entry a database table naming its engine",
+    )
     def _write_database_records(self, bench: MigrationBench):
         """Give every `[sites."<site>"]` entry a `[...database]` table naming its engine.
 
@@ -1915,6 +2022,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Recorded the database engine for {', '.join(typed)}")
 
+    @step(
+        area="benches",
+        order=28,
+        does="write default_site in common_site_config.json when the bench has none",
+    )
     def _backfill_default_site(self, bench: MigrationBench):
         """Write `default_site` when the bench has none, so the answer stops being a guess.
 
@@ -1967,6 +2079,11 @@ class MigrationV100(MigrationBase):
         write_text_atomic(common, json.dumps(data, indent=1))
         self.output.effect(f"Recorded default_site = {resolved} for {bench.name}")
 
+    @step(
+        area="benches",
+        order=26,
+        does='turn a surviving \\[switch].migrate = "auto" into true',
+    )
     def _rewrite_switch_migrate(self, bench: MigrationBench):
         """Turn a surviving `[switch].migrate = "auto"` into `true`.
 
@@ -1993,6 +2110,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f'Rewrote \\[switch].migrate from "auto" to true for {bench.name}')
 
+    @step(
+        area="benches",
+        order=27,
+        does="fold the retired maintenance_mode keys into a single \\[switch].maintenance key",
+    )
     def _rewrite_switch_maintenance(self, bench: MigrationBench):
         """Translate the retired `[switch].maintenance_mode`/`maintenance_mode_phases` (never
         released -- added and removed within this cycle, absent from 0.19.0/0.20.0) into the
@@ -2029,6 +2151,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Translated \\[switch] maintenance_mode/maintenance_mode_phases for {bench.name}")
 
+    @step(
+        area="benches",
+        order=23,
+        does="rename tag-era \\[deploy_state] keys to the image spelling the loader reads",
+    )
     def _rename_deploy_tag_keys(self, bench: MigrationBench):
         """Rename tag-era ``[deploy_state]`` keys to the image spelling the loader reads.
 
@@ -2072,6 +2199,11 @@ class MigrationV100(MigrationBase):
             toml_document.save(config_path, doc)
             self.output.info(f"Renamed {renamed} tag-era deploy_state key(s) to the image spelling for {bench.name}")
 
+    @step(
+        area="benches",
+        order=24,
+        does="file each recorded deploy's database dump under the site it was taken from",
+    )
     def _rewrite_deploy_history(self, bench: MigrationBench):
         """File each recorded deploy's DB dump under the SITE it was taken from.
 
@@ -2164,6 +2296,11 @@ class MigrationV100(MigrationBase):
         full_name = f"{domain}/{path}" if domain else path
         return f"{full_name}-nginx:{tag}"
 
+    @step(
+        area="benches",
+        order=25,
+        does="reshape \\[deploy_state] into \\[deployments] records",
+    )
     def _reshape_deploy_state_to_deployments(self, bench: MigrationBench):
         """``[deploy_state]`` becomes ``[deployments]``: one ``Deployment`` record (``app_image``,
         ``nginx_image``, ``deployed_at``, ``migrate_status``, ``backups``) used three times
@@ -2293,6 +2430,11 @@ class MigrationV100(MigrationBase):
         toml_document.save(config_path, doc)
         self.output.info(f"Reshaped \\[deploy_state] into \\[deployments] for {bench.name}")
 
+    @step(
+        area="benches",
+        order=19,
+        does="bring the bench's TLS config into the \\[ssl] table shape the loader reads",
+    )
     def _rewrite_ssl_table(self, bench: MigrationBench):
         """Bring a bench's TLS configuration into the one shape the loader reads: an [ssl]
         table holding a certificate array and labelled DNS-01 credential sets.
@@ -2500,6 +2642,13 @@ class MigrationV100(MigrationBase):
 
         toml_document.save(config_path, doc)
 
+    @step(
+        area="config",
+        order=2,
+        does="rename \\[migration_state] to \\[schema] in fmx's own config file",
+        changes="fmx's own config file",
+        undo="restore the backed-up config file",
+    )
     def _rename_global_schema_table(self):
         """Rename `[migration_state]` to `[schema]` in fm_config.toml, folding the pre-rename
         `migrated_to` then `system_migrated_to` keys into `version`.
@@ -3246,7 +3395,7 @@ class MigrationV100(MigrationBase):
 
     @step(
         area="database",
-        order=1,
+        order=3,
         does="back up the shared database, then move its engine to the pinned tag",
         cost="one-way",
         changes="the shared database engine",
@@ -4465,6 +4614,11 @@ class MigrationV100(MigrationBase):
         finally:
             host_plain_path.unlink(missing_ok=True)
 
+    @step(
+        area="benches",
+        order=32,
+        does="retag and rewrite this bench's compose onto the renamed services",
+    )
     def _service_rename_bench(self, bench: MigrationBench):
         # Idempotent re-application: normally `migrate_services` already rewrote this
         # bench; this run covers a bench restored from backup or migrated later through
@@ -4507,6 +4661,17 @@ class MigrationV100(MigrationBase):
                 ) from e
 
     def _service_rename_services(self):
+        self._rename_global_services()
+        self._migrate_all_benches_files()
+
+    @step(
+        area="compose",
+        order=7,
+        does="rename the shared services to their engine names (mariadb, nginx-proxy)",
+        changes="the shared services compose, containers, networks and volume",
+        stops_benches=True,
+    )
+    def _rename_global_services(self):
         compose_file_manager = self.services_manager.compose_file_manager
         if not compose_file_manager.exists():
             self.logger.debug("[rename] services compose not found, skipping")
@@ -4521,13 +4686,11 @@ class MigrationV100(MigrationBase):
         services = compose_file_manager.yml.get("services") or {}
         if "mariadb" in services and "global-db" not in services:
             # Dev builds re-run this migration (1.0.0.dev0 sorts below 1.0.0); an
-            # already-renamed install has nothing to cut over. `_migrate_all_benches_files`
-            # below still rewrites and restarts every bench, so a later failure still owes
-            # this host the same stack bring-up a completed rename would -- set here, not left
-            # for the main branch's teardown loop below, which this path never reaches.
+            # already-renamed install has nothing to cut over here. `_service_rename_services`
+            # still calls `_migrate_all_benches_files` unconditionally after this returns, so a
+            # later failure still owes this host the same stack bring-up a completed rename would.
             self.logger.debug("[rename] services already on engine names, skipping")
             self._rename_started = True
-            self._migrate_all_benches_files()
             return
 
         self.output.debug("Renaming the global services to their engine names (mariadb, nginx-proxy)")
@@ -4625,11 +4788,6 @@ class MigrationV100(MigrationBase):
                 self.services_manager.docker,
                 output_handler=self.output,
             ).wait_till_db_start()
-
-        # 6. Every bench, targeted or not: composes and site configs, then back up if it
-        #    was running. A bench left half-cut here would be down until someone migrated
-        #    it by hand, which is exactly the partial state this migration must not leave.
-        self._migrate_all_benches_files()
 
         self.output.effect("Global services renamed: mariadb, nginx-proxy")
 
@@ -4768,6 +4926,11 @@ class MigrationV100(MigrationBase):
             return None
         return subnet or None
 
+    @step(
+        area="benches",
+        order=8,
+        does="retag and rewrite every bench onto the renamed services, starting ones that were running",
+    )
     def _migrate_all_benches_files(self):
         for bench_name, compose_path in self.benches_manager.get_all_benches().items():
             bench = MigrationBench(bench_name, compose_path.parent, output=self.output)

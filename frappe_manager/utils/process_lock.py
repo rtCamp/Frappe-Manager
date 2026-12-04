@@ -10,16 +10,21 @@ is non-blocking, so a loser is refused instantly with a sentence instead of sile
 
 Two tiers, same mechanism:
 
-- ``locks/migration.lock`` (host): every ordinary command holds it SHARED ("don't migrate
-  under me"), a migration holds it EXCLUSIVE ("I am rewriting fm's state"). Wired inline in
-  ``app_callback`` (shared, AFTER the migration gate -- a process conflicts with its own
-  grips, and the gate can launch the inline migration) and ``MigrationExecutor.execute``
-  (exclusive, released in ``finally`` so the triggering command can then take its shared
-  grip).
-- ``locks/bench-<name>.lock`` (per bench): the bench mutators hold it EXCLUSIVE, a bench
-  bake holds it SHARED (a long read the mutators must not rewrite from under). Applied with
-  the :func:`bench_lock` decorator at each command's definition site. Quick readers (logs,
-  info, shell) deliberately hold nothing.
+- ``locks/migration.lock`` (host): every ordinary command holds it SHARED ("don't rewrite
+  shared state under me"). A SERVICES migration holds it EXCLUSIVE ("I am rewriting shared
+  state"), waiting briefly (`acquire_with_wait`) rather than refusing outright, since its
+  usual loser just missed another migration finishing. A BENCH migration only ever touches
+  the benches it targets, so it holds the host lock SHARED too -- same as an ordinary
+  command, so neither refuses the other -- plus each target bench's OWN lock EXCLUSIVE
+  (below), non-blocking: a bench already busy is dropped from that run rather than refusing
+  the whole batch. Wired inline in ``app_callback`` (shared, AFTER the migration gate -- a
+  process conflicts with its own grips, and the gate can launch the inline migration) and
+  ``MigrationExecutor.execute`` (both tiers, released in ``finally`` so the triggering
+  command can then take its own shared grip).
+- ``locks/bench-<name>.lock`` (per bench): the bench mutators -- and a bench migration --
+  hold it EXCLUSIVE, a bench bake holds it SHARED (a long read the mutators must not rewrite
+  from under). Applied with the :func:`bench_lock` decorator at each command's definition
+  site. Quick readers (logs, info, shell) deliberately hold nothing.
 
 The holder writes ``operation (pid N)`` plus the epoch it claimed the grip at into the file,
 so a refusal can name the culprit. That name is diagnostic only, never proof: with several
@@ -88,6 +93,25 @@ def acquire(path: Path, exclusive: bool, holder: str | None = None) -> "IO[str] 
         except OSError:
             pass  # the grip is what matters; the name in the file is diagnostic only
     return handle
+
+
+def acquire_with_wait(path: Path, exclusive: bool, holder: str | None, timeout: float, poll_interval: float = 0.2) -> "IO[str] | None":
+    """`acquire`, retried by polling for up to `timeout` seconds before giving up.
+
+    Still bounded: each attempt stays LOCK_NB (see `acquire`), so a holder that never
+    releases is refused after `timeout` seconds, never hung waiting on the kernel. For the
+    one caller where "someone just finished a moment ago" is common enough that an instant
+    refusal is a false negative the operator only has to retype -- a few seconds of polling
+    turns that into a silent success instead of a second invocation.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        handle = acquire(path, exclusive=exclusive, holder=holder)
+        if handle is not None:
+            return handle
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_interval)
 
 
 def read_holder(path: Path) -> str | None:

@@ -3,6 +3,8 @@
 #
 #   ./run.sh                 every case, in declaration order
 #   ./run.sh B               every case in group B
+#   ./run.sh MS              group M's services-tier cases (needs lane.sh exclusive)
+#   ./run.sh MB              group M's bench-tier cases (lane-safe; needs MS run first)
 #   ./run.sh B8 C1 G2        those cases
 #   ./run.sh --list          ids and descriptions, run nothing
 #   ./run.sh --clean-images  delete the kept fixture images (~7 GB), run nothing
@@ -46,10 +48,20 @@ if [[ "${1:-}" == "--clean-images" ]]; then
 fi
 
 selected=()
+
+# MS and MB are not letter-prefix groups like the rest (both share the M in their id), so
+# their membership is this explicit list rather than a glob; M is kept as their union so a
+# bare `run.sh M` or `run.sh M3` still means exactly what it always has.
+MS_CASES=(M1 M3 M5 M7 M8 M9 M10 M11 M12 M13 M14 M15 M18)
+MB_CASES=(M2 M4 M6 M16 M17)
 if [[ $# -eq 0 ]]; then
     selected=("${CASE_IDS[@]}")
 else
     for want in "$@"; do
+        case "$want" in
+            MS) selected+=("${MS_CASES[@]}"); continue ;;
+            MB) selected+=("${MB_CASES[@]}"); continue ;;
+        esac
         for id in "${CASE_IDS[@]}"; do
             # A bare group letter selects the whole group; an id selects one case.
             if [[ "$id" == "$want" || ( ${#want} -eq 1 && "$id" == "$want"* ) ]]; then
