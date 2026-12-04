@@ -3,6 +3,12 @@ title: "fmx compose"
 description: "Run docker compose against a bench with all of its compose files already wired up."
 ---
 
+## Usage [#usage]
+
+```console
+$ fmx compose BENCH
+```
+
 Run docker compose against a bench with all of its compose files already wired up.
 
 Everything after the bench name is handed to docker compose untouched, so any subcommand and flag it accepts works here.
@@ -10,18 +16,6 @@ Everything after the bench name is handed to docker compose untouched, so any su
 Put '--' in the bench position to pick the bench interactively instead of naming it: fmx compose -- ps. This is also the only way to hand docker compose a flag fmx would otherwise claim for itself, such as --help.
 
 docker compose runs with the bench directory as its working directory, so a relative path in the arguments resolves there and not against the directory you called fmx from.
-
-**Usage**:
-
-```console
-$ fmx compose BENCH
-```
-
-**Arguments**:
-
-<ArgList>
-<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have; 'fmx compose -- ARGS' also picks, passing ARGS to docker compose.</Arg>
-</ArgList>
 
 ## Examples [#examples]
 
@@ -56,3 +50,9 @@ fmx compose mybench exec frappe bash
 ```bash
 fmx compose mybench restart frappe
 ```
+
+## Arguments [#arguments]
+
+<ArgList>
+<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have; 'fmx compose -- ARGS' also picks, passing ARGS to docker compose.</Arg>
+</ArgList>

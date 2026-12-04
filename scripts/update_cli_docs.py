@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any, get_args, get_origin
 
 import typer
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from rich.console import Console
 
 project_root = Path(__file__).parent.parent
+TEMPLATES_DIR = Path(__file__).parent / "templates"
 sys.path.insert(0, str(project_root))
 
 console = Console()
@@ -582,16 +584,19 @@ def resolve_see_also_href(target: str) -> str:
     return href + (f"#{anchor}" if anchor else "")
 
 
-def format_examples_mdx(
+def _build_examples_mdx_data(
     examples: list[dict], command_path: list[str], level: int, heading_ids: set[str], benchname: str = "mybench"
-) -> list[str]:
+) -> dict | None:
+    """Plain data for templates/_macros.j2's command_body macro. Example variable
+    substitution (desc/code/detail .format(**template_vars)) stays here: those are CLI
+    data values, not markup, and belong next to STABLE_APP_BRANCH_MAPPING_LIST."""
     if not examples:
-        return []
+        return None
 
     from frappe_manager import STABLE_APP_BRANCH_MAPPING_LIST
 
-    out = [f"{'#' * level} Examples [#{_unique_heading_id('examples', heading_ids)}]", ""]
-
+    anchor = _unique_heading_id("examples", heading_ids)
+    items = []
     for example in examples:
         desc = example.get("desc", "")
         code = example.get("code", "")
@@ -603,69 +608,48 @@ def format_examples_mdx(
         }
 
         desc_formatted = desc.format(**template_vars)
-        anchor = _unique_heading_id(_mkdocs_slugify(_plaintext(desc_formatted)), heading_ids)
-        out.append(f"{'#' * (level + 1)} {escape_mdx_text(desc_formatted)} [#{anchor}]")
-        out.append("")
-
-        if detail:
-            out.append(escape_mdx_text(detail.format(**template_vars)))
-            out.append("")
+        item_anchor = _unique_heading_id(_mkdocs_slugify(_plaintext(desc_formatted)), heading_ids)
 
         cmd = f"{PROG} {' '.join(command_path)}"
         if code and code.strip():
             cmd += f" {code.format(**template_vars)}"
-        out.extend(["```bash", cmd, "```", ""])
 
-    while out and out[-1] == "":
-        out.pop()
-    return out
+        items.append(
+            {
+                "anchor": item_anchor,
+                "heading": escape_mdx_text(desc_formatted),
+                "detail": escape_mdx_text(detail.format(**template_vars)) if detail else None,
+                "cmd": cmd,
+            }
+        )
+    return {"level": level, "anchor": anchor, "entries": items}
 
 
-def generate_command_mdx(
+def build_command_mdx_data(
     cmd_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
-) -> list[str]:
+) -> dict:
+    """Plain data for command.mdx.j2 / group.mdx.j2's shared command_body macro: anchor
+    uniqueness (_unique_heading_id) and MDX escaping happen here so the template only
+    arranges markup, never computes an id or escapes text."""
     command_path = cmd_info["path"]
     full_command = PROG + " " + " ".join(command_path)
-    out: list[str] = []
 
+    heading = None
     if emit_heading:
         anchor = _unique_heading_id(full_command.replace(" ", "-"), heading_ids)
-        out.extend([f"{'#' * level} `{full_command}` [#{anchor}]", ""])
+        heading = {"level": level, "text": full_command, "anchor": anchor}
 
-    description = cmd_info["description"].strip() if cmd_info["description"] else ""
-    if description:
-        out.extend([escape_mdx_text(description), ""])
-
+    sec_level = level + 1
     arguments = [p for p in cmd_info["params"] if p["is_argument"]]
     usage = full_command
     for arg in arguments:
         usage += f" {arg.get('metavar') or arg['name'].upper()}"
     if any(p["is_option"] for p in cmd_info["params"]):
         usage += " [OPTIONS]"
-    out.extend(["**Usage**:", "", "```console", f"$ {usage}", "```", ""])
+    usage_section = {"level": sec_level, "anchor": _unique_heading_id("usage", heading_ids), "line": usage}
 
-    if arguments:
-        out.extend(["**Arguments**:", "", "<ArgList>"])
-        for arg in arguments:
-            attrs = f"name={jsx_attr(arg.get('metavar') or arg['name'].upper())}"
-            if arg["required"]:
-                attrs += " required"
-            out.append(f"<Arg {attrs}>{escape_mdx_text(arg['help'])}</Arg>" if arg["help"] else f"<Arg {attrs} />")
-        out.extend(["</ArgList>", ""])
-
-    options = [p for p in cmd_info["params"] if p["is_option"]]
-    if options:
-        out.extend(["**Options**:", "", "<OptionList>"])
-        for opt in options:
-            opt_names = opt.get("option_names", [f"--{opt['name'].replace('_', '-')}"])
-            attrs = f"flag={jsx_attr(', '.join(opt_names))}"
-            if opt.get("value_metavar"):
-                attrs += f" placeholder={jsx_attr(opt['value_metavar'])}"
-            default = opt["default"]
-            if default and default not in ("None", "[]", "()", "{}"):
-                attrs += f" default={jsx_attr(default)}"
-            out.append(f"<Option {attrs}>{escape_mdx_text(opt['help'])}</Option>" if opt["help"] else f"<Option {attrs} />")
-        out.extend(["</OptionList>", ""])
+    description = cmd_info["description"].strip() if cmd_info["description"] else ""
+    description = escape_mdx_text(description) if description else None
 
     examples = None
     callback = cmd_info.get("callback")
@@ -678,49 +662,114 @@ def generate_command_mdx(
             ]
     if not examples:
         examples = get_examples_for_command(examples_data, command_path)
-    if examples:
-        out.extend(format_examples_mdx(examples, command_path, level + 1, heading_ids))
+    examples_section = _build_examples_mdx_data(examples, command_path, sec_level, heading_ids) if examples else None
 
-    while out and out[-1] == "":
-        out.pop()
-    return out
+    arguments_section = None
+    if arguments:
+        items = []
+        for arg in arguments:
+            attrs = f"name={jsx_attr(arg.get('metavar') or arg['name'].upper())}"
+            if arg["required"]:
+                attrs += " required"
+            items.append({"attrs": attrs, "help": escape_mdx_text(arg["help"]) if arg["help"] else None})
+        arguments_section = {
+            "level": sec_level,
+            "anchor": _unique_heading_id("arguments", heading_ids),
+            "entries": items,
+        }
+
+    options = [p for p in cmd_info["params"] if p["is_option"]]
+    options_section = None
+    if options:
+        items = []
+        for opt in options:
+            opt_names = opt.get("option_names", [f"--{opt['name'].replace('_', '-')}"])
+            attrs = f"flag={jsx_attr(', '.join(opt_names))}"
+            if opt.get("value_metavar"):
+                attrs += f" placeholder={jsx_attr(opt['value_metavar'])}"
+            default = opt["default"]
+            if default and default not in ("None", "[]", "()", "{}"):
+                attrs += f" default={jsx_attr(default)}"
+            items.append({"attrs": attrs, "help": escape_mdx_text(opt["help"]) if opt["help"] else None})
+        options_section = {"level": sec_level, "anchor": _unique_heading_id("options", heading_ids), "entries": items}
+
+    return {
+        "heading": heading,
+        "usage": usage_section,
+        "description": description,
+        "examples": examples_section,
+        "arguments": arguments_section,
+        "options": options_section,
+    }
+
+
+def build_group_mdx_data(
+    group_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
+) -> dict:
+    """Plain data for group.mdx.j2. A group's own shape (title, help, usage, subcommand
+    table) is unaffected by the per-command reorder; each child carries its own shape."""
+    group_path = group_info["path"]
+    full_command = PROG + " " + " ".join(group_path)
+
+    heading = None
+    if emit_heading:
+        anchor = _unique_heading_id(full_command.replace(" ", "-"), heading_ids)
+        heading = {"level": level, "text": full_command, "anchor": anchor}
+
+    group_help = group_info.get("help", "").strip()
+    group_help = escape_mdx_text(group_help) if group_help else None
+
+    sec_level = level + 1
+    usage_section = {
+        "level": sec_level,
+        "anchor": _unique_heading_id("usage", heading_ids),
+        "line": f"{full_command} COMMAND [ARGS]...",
+    }
+
+    structure = group_info["structure"]
+    rows = _subcommand_rows(structure, full_command)
+    table = None
+    if rows:
+        table = [
+            {"command": command, "anchor": _anchor(command), "description": escape_mdx_text(desc)}
+            for command, desc in rows
+        ]
+
+    children = [
+        {"kind": "command", "data": build_command_mdx_data(cmd, examples_data, sec_level, heading_ids)}
+        for cmd in structure["commands"]
+    ]
+    children.extend(
+        {"kind": "group", "data": build_group_mdx_data(sub_group, examples_data, sec_level, heading_ids)}
+        for sub_group in structure["groups"]
+    )
+
+    return {"heading": heading, "help": group_help, "usage": usage_section, "table": table, "children": children}
+
+
+# HTML autoescape would double-escape the MDX this renders (escape_mdx_text/jsx_attr already
+# handle '<' and quotes for that output); these templates emit Markdown, not HTML.
+_jinja_env = Environment(  # noqa: S701
+    loader=FileSystemLoader(TEMPLATES_DIR),
+    trim_blocks=True,
+    lstrip_blocks=True,
+    keep_trailing_newline=True,
+    undefined=StrictUndefined,
+)
+
+
+def generate_command_mdx(
+    cmd_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
+) -> list[str]:
+    data = build_command_mdx_data(cmd_info, examples_data, level, heading_ids, emit_heading)
+    return _jinja_env.get_template("command.mdx.j2").render(command=data).split("\n")
 
 
 def generate_group_mdx(
     group_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
 ) -> list[str]:
-    group_path = group_info["path"]
-    full_command = PROG + " " + " ".join(group_path)
-    out: list[str] = []
-
-    if emit_heading:
-        anchor = _unique_heading_id(full_command.replace(" ", "-"), heading_ids)
-        out.extend([f"{'#' * level} `{full_command}` [#{anchor}]", ""])
-
-    group_help = group_info.get("help", "").strip()
-    if group_help:
-        out.extend([escape_mdx_text(group_help), ""])
-
-    out.extend(["**Usage**:", "", "```console", f"$ {full_command} COMMAND [ARGS]...", "```", ""])
-
-    structure = group_info["structure"]
-    rows = _subcommand_rows(structure, full_command)
-    if rows:
-        out.extend(["| Command | Description |", "|---|---|"])
-        out.extend(f"| [`{command}`]({_anchor(command)}) | {escape_mdx_text(desc)} |" for command, desc in rows)
-        out.append("")
-
-    for cmd in structure["commands"]:
-        out.extend(generate_command_mdx(cmd, examples_data, level + 1, heading_ids))
-        out.append("")
-
-    for sub_group in structure["groups"]:
-        out.extend(generate_group_mdx(sub_group, examples_data, level + 1, heading_ids))
-        out.append("")
-
-    while out and out[-1] == "":
-        out.pop()
-    return out
+    data = build_group_mdx_data(group_info, examples_data, level, heading_ids, emit_heading)
+    return _jinja_env.get_template("group.mdx.j2").render(group=data).split("\n")
 
 
 def append_related_section_mdx(lines: list[str], name: str, heading_ids: set[str]) -> list[str]:

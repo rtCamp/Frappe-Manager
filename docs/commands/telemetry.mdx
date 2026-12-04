@@ -5,7 +5,7 @@ description: "Manage a bench's telemetry (APM) backends."
 
 Manage a bench's telemetry (APM) backends.
 
-**Usage**:
+## Usage [#usage]
 
 ```console
 $ fmx telemetry COMMAND [ARGS]...
@@ -19,33 +19,17 @@ $ fmx telemetry COMMAND [ARGS]...
 
 ## `fmx telemetry enable` [#fmx-telemetry-enable]
 
-Turn on APM reporting for a bench.
-
-The license key is recorded in bench_config.toml and passed to the agent through the container environment, so a key rotation is just this command again with the new key.
-
-The agent's own config file (config/newrelic.ini) is seeded once and then yours: fmx never rewrites it, so a disable/enable cycle keeps your tuning. Use --force-config to take fmx's generated version back.
-
-**Usage**:
+### Usage [#usage_1]
 
 ```console
 $ fmx telemetry enable BENCH PROVIDER [OPTIONS]
 ```
 
-**Arguments**:
+Turn on APM reporting for a bench.
 
-<ArgList>
-<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
-<Arg name="PROVIDER">APM backend to enable.</Arg>
-</ArgList>
+The license key is recorded in bench_config.toml and passed to the agent through the container environment, so a key rotation is just this command again with the new key.
 
-**Options**:
-
-<OptionList>
-<Option flag="--license-key" placeholder="TEXT">Ingest license key for the provider. Required the first time; reused from bench_config.toml afterwards.</Option>
-<Option flag="--force-config" default="false">Overwrite the provider's on-disk agent config with fmx's generated one, discarding local edits.</Option>
-<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
-</OptionList>
+The agent's own config file (config/newrelic.ini) is seeded once and then yours: fmx never rewrites it, so a disable/enable cycle keeps your tuning. Use --force-config to take fmx's generated version back.
 
 ### Examples [#examples]
 
@@ -85,31 +69,33 @@ fmx telemetry enable mybench newrelic --license-key NEW_KEY
 fmx telemetry enable mybench newrelic --force-config
 ```
 
+### Arguments [#arguments]
+
+<ArgList>
+<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
+<Arg name="PROVIDER">APM backend to enable.</Arg>
+</ArgList>
+
+### Options [#options]
+
+<OptionList>
+<Option flag="--license-key" placeholder="TEXT">Ingest license key for the provider. Required the first time; reused from bench_config.toml afterwards.</Option>
+<Option flag="--force-config" default="false">Overwrite the provider's on-disk agent config with fmx's generated one, discarding local edits.</Option>
+<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+</OptionList>
+
 ## `fmx telemetry disable` [#fmx-telemetry-disable]
 
-Turn off APM reporting for a bench.
-
-The web process is recreated without the agent, and the provider's license key is removed from the compose file. Nothing on disk is deleted: the recorded key stays in bench_config.toml and the agent's config file keeps your tuning, so re-enabling needs no arguments. Sweep an orphaned agent config with fmx prune.
-
-**Usage**:
+### Usage [#usage_2]
 
 ```console
 $ fmx telemetry disable BENCH PROVIDER [OPTIONS]
 ```
 
-**Arguments**:
+Turn off APM reporting for a bench.
 
-<ArgList>
-<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
-<Arg name="PROVIDER">APM backend to disable.</Arg>
-</ArgList>
-
-**Options**:
-
-<OptionList>
-<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
-</OptionList>
+The web process is recreated without the agent, and the provider's license key is removed from the compose file. Nothing on disk is deleted: the recorded key stays in bench_config.toml and the agent's config file keeps your tuning, so re-enabling needs no arguments. Sweep an orphaned agent config with fmx prune.
 
 ### Examples [#examples_1]
 
@@ -137,30 +123,31 @@ Disabling is per bench, not host-wide: a second bench with NewRelic enabled keep
 fmx telemetry disable otherbench newrelic
 ```
 
-## `fmx telemetry status` [#fmx-telemetry-status]
-
-Report which APM providers are configured on a bench and whether they are reporting.
-
-A provider needs both a stored license key and the enabled flag to report; either alone is shown as not reporting, because the web process falls back to plain Gunicorn.
-
-**Usage**:
-
-```console
-$ fmx telemetry status BENCH [OPTIONS]
-```
-
-**Arguments**:
+### Arguments [#arguments_1]
 
 <ArgList>
 <Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
+<Arg name="PROVIDER">APM backend to disable.</Arg>
 </ArgList>
 
-**Options**:
+### Options [#options_1]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
 <Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
+
+## `fmx telemetry status` [#fmx-telemetry-status]
+
+### Usage [#usage_3]
+
+```console
+$ fmx telemetry status BENCH [OPTIONS]
+```
+
+Report which APM providers are configured on a bench and whether they are reporting.
+
+A provider needs both a stored license key and the enabled flag to report; either alone is shown as not reporting, because the web process falls back to plain Gunicorn.
 
 ### Examples [#examples_2]
 
@@ -179,3 +166,16 @@ There is no host-wide APM switch: every bench records and reports its own newrel
 ```bash
 fmx telemetry status otherbench --json
 ```
+
+### Arguments [#arguments_2]
+
+<ArgList>
+<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
+</ArgList>
+
+### Options [#options_2]
+
+<OptionList>
+<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+</OptionList>

@@ -5,7 +5,7 @@ description: "Manage the fmx installation itself: upgrade it, pull images, stop 
 
 Manage the fmx installation itself: upgrade it, pull images, stop everything, uninstall.
 
-**Usage**:
+## Usage [#usage]
 
 ```console
 $ fmx self COMMAND [ARGS]...
@@ -20,21 +20,15 @@ $ fmx self COMMAND [ARGS]...
 
 ## `fmx self upgrade` [#fmx-self-upgrade]
 
-Upgrade fmx to the latest release published on PyPI.
-
-An install already ahead of PyPI, such as a dev or pre-release build, is reported as up to date and left alone: fmx is never downgraded under benches whose on-disk state a newer fmx wrote.
-
-**Usage**:
+### Usage [#usage_1]
 
 ```console
 $ fmx self upgrade [OPTIONS]
 ```
 
-**Options**:
+Upgrade fmx to the latest release published on PyPI.
 
-<OptionList>
-<Option flag="-y, --yes" default="false">Upgrade without asking for confirmation.</Option>
-</OptionList>
+An install already ahead of PyPI, such as a dev or pre-release build, is reported as up to date and left alone: fmx is never downgraded under benches whose on-disk state a newer fmx wrote.
 
 ### Examples [#examples]
 
@@ -50,7 +44,19 @@ fmx self upgrade
 fmx self upgrade --yes
 ```
 
+### Options [#options]
+
+<OptionList>
+<Option flag="-y, --yes" default="false">Upgrade without asking for confirmation.</Option>
+</OptionList>
+
 ## `fmx self update-images` [#fmx-self-update-images]
+
+### Usage [#usage_2]
+
+```console
+$ fmx self update-images [OPTIONS]
+```
 
 Pull the docker images fmx's stack runs on.
 
@@ -59,18 +65,6 @@ Running containers keep the image they started with until they are recreated.
 Which tags get pulled is fixed by the installed fmx version, so a newer stack starts with fmx self upgrade.
 
 fmx republishes a release's image tags when their base picks up fixes, and a pull is skipped while the tag is already on disk, so --check is how a host learns it is behind.
-
-**Usage**:
-
-```console
-$ fmx self update-images [OPTIONS]
-```
-
-**Options**:
-
-<OptionList>
-<Option flag="--check" default="false">Report which images have moved in the registry and pull nothing.</Option>
-</OptionList>
 
 ### Examples [#examples_1]
 
@@ -90,26 +84,25 @@ fmx republishes a release's tags when their base picks up fixes, and a pull is s
 fmx self update-images --check
 ```
 
+### Options [#options_1]
+
+<OptionList>
+<Option flag="--check" default="false">Report which images have moved in the registry and pull nothing.</Option>
+</OptionList>
+
 ## `fmx self stop` [#fmx-self-stop]
+
+### Usage [#usage_3]
+
+```console
+$ fmx self stop [OPTIONS]
+```
 
 Stop every bench on this host, then the global services (nginx-proxy, mariadb).
 
 Nothing fmx manages is left running unless you narrow the blast radius with --benches-only or --global-only.
 
 A bench that fails to stop does not abort the run: the remaining benches and the global services are still stopped, and fmx ends by naming what is still up and exiting non-zero.
-
-**Usage**:
-
-```console
-$ fmx self stop [OPTIONS]
-```
-
-**Options**:
-
-<OptionList>
-<Option flag="--global-only" default="false">Stop the global services only, leaving every bench running.</Option>
-<Option flag="--benches-only" default="false">Stop every bench only, leaving the global services running.</Option>
-</OptionList>
 
 ### Examples [#examples_2]
 
@@ -137,7 +130,20 @@ Every bench container stops but nginx-proxy and mariadb are left running, so ngi
 fmx self stop --benches-only
 ```
 
+### Options [#options_2]
+
+<OptionList>
+<Option flag="--global-only" default="false">Stop the global services only, leaving every bench running.</Option>
+<Option flag="--benches-only" default="false">Stop every bench only, leaving the global services running.</Option>
+</OptionList>
+
 ## `fmx self uninstall` [#fmx-self-uninstall]
+
+### Usage [#usage_4]
+
+```console
+$ fmx self uninstall [OPTIONS]
+```
 
 Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA.
 
@@ -156,24 +162,6 @@ So 'host' is fmx's own files (fm_config.toml, logs, locks, backups) plus the cac
 Plan-first: every object in scope is listed with its size before anything happens, then one typed confirmation covers all of it, and --dry-run stops after the plan. Everything fmx made is included by default, its images with it; --keep-images and --keep-backups opt back out. The image set is read from fmx's own compose templates and from the containers being removed, not guessed from a name, so mariadb, redis, nginx-proxy, mailpit, adminer and postgres go too -- except any image some other container on this host still runs, which is kept and named in the plan.
 
 fmx's own package is not uninstalled here: the command to do that is printed at the end, because a running process cannot reliably delete the environment it is executing from.
-
-**Usage**:
-
-```console
-$ fmx self uninstall [OPTIONS]
-```
-
-**Options**:
-
-<OptionList>
-<Option flag="--only" placeholder="[benches|services|host|trust]">Act on these tiers only (repeatable): benches, services, host, trust. Default: all four.</Option>
-<Option flag="--keep-images" default="false">Leave every docker image fmx pulled or built on disk (fmx's own and the stock mariadb/postgres/redis/nginx-proxy/mailpit/adminer set).</Option>
-<Option flag="--keep-backups" default="false">Leave the backups directory in fmx's home (~/frappe/backups by default) on disk.</Option>
-<Option flag="-y, --yes" default="false">Uninstall without asking, including the typed confirmation.</Option>
-<Option flag="--dry-run" default="false">Print the plan and exit without removing anything; never prompts.</Option>
-<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
-</OptionList>
 
 ### Examples [#examples_3]
 
@@ -216,3 +204,15 @@ A root CA outlives the directory its key lived in: deleting ~/frappe leaves your
 ```bash
 fmx self uninstall --only trust
 ```
+
+### Options [#options_3]
+
+<OptionList>
+<Option flag="--only" placeholder="[benches|services|host|trust]">Act on these tiers only (repeatable): benches, services, host, trust. Default: all four.</Option>
+<Option flag="--keep-images" default="false">Leave every docker image fmx pulled or built on disk (fmx's own and the stock mariadb/postgres/redis/nginx-proxy/mailpit/adminer set).</Option>
+<Option flag="--keep-backups" default="false">Leave the backups directory in fmx's home (~/frappe/backups by default) on disk.</Option>
+<Option flag="-y, --yes" default="false">Uninstall without asking, including the typed confirmation.</Option>
+<Option flag="--dry-run" default="false">Print the plan and exit without removing anything; never prompts.</Option>
+<Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+</OptionList>

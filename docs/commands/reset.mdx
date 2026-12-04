@@ -3,30 +3,17 @@ title: "fmx reset"
 description: "Destroy one site: drop its database and reinstall every app, losing all site data."
 ---
 
-Destroy one site: drop its database and reinstall every app, losing all site data.
-
-The address picks the site. fmx reset BENCH resets the bench's own site; fmx reset BENCH/SITE resets exactly SITE and leaves the bench's other sites alone.
-
-Only a site whose database is on the server fmx owns can be reset. A site with its own \[database] entry is refused, because that schema is not fmx's to drop.
-
-**Usage**:
+## Usage [#usage]
 
 ```console
 $ fmx reset BENCH(/SITE) [OPTIONS]
 ```
 
-**Arguments**:
+Destroy one site: drop its database and reinstall every app, losing all site data.
 
-<ArgList>
-<Arg name="BENCH(/SITE)">Bench, or BENCH/SITE to act on one of its sites. Without a site part, the bench's primary site is used.</Arg>
-</ArgList>
+The address picks the site. fmx reset BENCH resets the bench's own site; fmx reset BENCH/SITE resets exactly SITE and leaves the bench's other sites alone.
 
-**Options**:
-
-<OptionList>
-<Option flag="-y, --yes" default="false">Reset without the confirmation. The site data is gone either way.</Option>
-<Option flag="--admin-pass" placeholder="TEXT">Administrator password for the reinstalled site. Taken from site_config.json, then common_site_config.json, or prompted for, when omitted.</Option>
-</OptionList>
+Only a site whose database is on the server fmx owns can be reset. A site with its own \[database] entry is refused, because that schema is not fmx's to drop.
 
 ## Examples [#examples]
 
@@ -57,3 +44,16 @@ Skips the confirmation. Nothing else about the reset changes.
 ```bash
 fmx reset mybench --yes
 ```
+
+## Arguments [#arguments]
+
+<ArgList>
+<Arg name="BENCH(/SITE)">Bench, or BENCH/SITE to act on one of its sites. Without a site part, the bench's primary site is used.</Arg>
+</ArgList>
+
+## Options [#options]
+
+<OptionList>
+<Option flag="-y, --yes" default="false">Reset without the confirmation. The site data is gone either way.</Option>
+<Option flag="--admin-pass" placeholder="TEXT">Administrator password for the reinstalled site. Taken from site_config.json, then common_site_config.json, or prompted for, when omitted.</Option>
+</OptionList>

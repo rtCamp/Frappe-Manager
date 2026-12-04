@@ -3,29 +3,17 @@ title: "fmx stop"
 description: "Stop a bench's containers, admin tools and workers."
 ---
 
-Stop a bench's containers, admin tools and workers.
-
-In-flight background jobs are waited for first: a container stop gives a running job ten seconds and then kills it, which leaves the job recorded as still running with nothing to finish it. If they outlast \[workers].drain_timeout the bench is left running and nothing is stopped, so the stop can be retried; --no-drain stops immediately and interrupts them.
-
-Nothing is deleted; fmx start brings the bench back.
-
-**Usage**:
+## Usage [#usage]
 
 ```console
 $ fmx stop BENCH [OPTIONS]
 ```
 
-**Arguments**:
+Stop a bench's containers, admin tools and workers.
 
-<ArgList>
-<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
-</ArgList>
+In-flight background jobs are waited for first: a container stop gives a running job ten seconds and then kills it, which leaves the job recorded as still running with nothing to finish it. If they outlast \[workers].drain_timeout the bench is left running and nothing is stopped, so the stop can be retried; --no-drain stops immediately and interrupts them.
 
-**Options**:
-
-<OptionList>
-<Option flag="--drain/--no-drain" default="true">Wait for in-flight RQ jobs before stopping the workers, and abort the stop if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
-</OptionList>
+Nothing is deleted; fmx start brings the bench back.
 
 ## Examples [#examples]
 
@@ -42,3 +30,15 @@ fmx stop mybench
 ```bash
 fmx stop mybench --no-drain
 ```
+
+## Arguments [#arguments]
+
+<ArgList>
+<Arg name="BENCH">Bench to act on. Omit to pick from the benches you have.</Arg>
+</ArgList>
+
+## Options [#options]
+
+<OptionList>
+<Option flag="--drain/--no-drain" default="true">Wait for in-flight RQ jobs before stopping the workers, and abort the stop if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
+</OptionList>

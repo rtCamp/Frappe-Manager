@@ -3,30 +3,17 @@ title: "fmx ngrok"
 description: "Expose a running bench on a public ngrok URL."
 ---
 
-Expose a running bench on a public ngrok URL.
-
-The tunnel rewrites the Host header on every request, so it reaches exactly one of the bench's hostnames: fmx ngrok BENCH/DOMAIN reaches that one, and a bare fmx ngrok BENCH reaches the bench's primary site. A bench serving several sites needs the domain named, because one tunnel cannot answer for all of them.
-
-Needs an ngrok auth token: pass --auth-token, set NGROK_AUTHTOKEN, or save one in fmx's config.
-
-**Usage**:
+## Usage [#usage]
 
 ```console
 $ fmx ngrok BENCH(/DOMAIN) [OPTIONS]
 ```
 
-**Arguments**:
+Expose a running bench on a public ngrok URL.
 
-<ArgList>
-<Arg name="BENCH(/DOMAIN)">Bench, or BENCH/DOMAIN to reach one hostname it serves. Without a domain part, the bench's primary site is used.</Arg>
-</ArgList>
+The tunnel rewrites the Host header on every request, so it reaches exactly one of the bench's hostnames: fmx ngrok BENCH/DOMAIN reaches that one, and a bare fmx ngrok BENCH reaches the bench's primary site. A bench serving several sites needs the domain named, because one tunnel cannot answer for all of them.
 
-**Options**:
-
-<OptionList>
-<Option flag="-t, --auth-token" placeholder="TEXT">ngrok auth token. Falls back to the one saved in fmx's config.</Option>
-<Option flag="--save-token/--no-save-token">Save this token to fmx's config for later runs, or leave the config alone. fmx asks when a new token arrives and neither flag is passed.</Option>
-</OptionList>
+Needs an ngrok auth token: pass --auth-token, set NGROK_AUTHTOKEN, or save one in fmx's config.
 
 ## Examples [#examples]
 
@@ -53,6 +40,19 @@ Forwards a public ngrok URL straight to shop.example.com with no authentication 
 ```bash
 fmx ngrok mybench/shop.example.com
 ```
+
+## Arguments [#arguments]
+
+<ArgList>
+<Arg name="BENCH(/DOMAIN)">Bench, or BENCH/DOMAIN to reach one hostname it serves. Without a domain part, the bench's primary site is used.</Arg>
+</ArgList>
+
+## Options [#options]
+
+<OptionList>
+<Option flag="-t, --auth-token" placeholder="TEXT">ngrok auth token. Falls back to the one saved in fmx's config.</Option>
+<Option flag="--save-token/--no-save-token">Save this token to fmx's config for later runs, or leave the config alone. fmx asks when a new token arrives and neither flag is passed.</Option>
+</OptionList>
 
 ## See also [#see-also]
 
