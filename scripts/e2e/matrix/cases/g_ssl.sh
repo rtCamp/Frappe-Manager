@@ -201,7 +201,9 @@ case_G5() {
     # A rehearsal persists nothing: no symlinks, no vhost, no entry to renew or remove later.
     fmx ssl list e2eg5 --json
     expect_rc 0 "ssl list e2eg5 after rehearsal"
-    expect_jv 'result.0.status' 'not_issued'
+    # none, not not_issued: a rehearsal records nothing, and not_issued is only for a
+    # recorded cert whose files are missing.
+    expect_jv 'result.0.status' 'none'
 
     # The leak this case exists to catch: the NEXT issuance in a fresh fmx process must not see
     # staging mode, which it only could if some earlier run's env mutation ever escaped that run.

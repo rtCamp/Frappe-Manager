@@ -557,6 +557,7 @@ def probe_stage_one(
 
     grants = invoke(show_grants_sql(login_site_user), user=login_user, password=login_password)
     user_exists = grants.ok
+    login_known_missing = not grants.ok and grants.code == ER_NO_SUCH_GRANT
     checks.append(
         _db_user_check(
             grants,
@@ -568,7 +569,21 @@ def probe_stage_one(
         )
     )
 
-    if site_password is not None:
+    if site_password is not None and use_admin and login_known_missing:
+        # Frappe's create_user runs CREATE USER IF NOT EXISTS with this very --db-password, so
+        # the login does not exist yet to authenticate against: every clean provision probed it
+        # anyway and read back 1045 (wrong password, same code MySQL gives for no such account)
+        # and refused a create that would have succeeded (measured: e2e case B7, "the supplied
+        # --db-password was rejected for 'e2eb7' (1045)" on a schema that had never existed).
+        checks.append(
+            ProbeCheck(
+                CHECK_SITE_CREDENTIALS,
+                CheckStatus.ok,
+                f"login {login_site_user!r} does not exist yet, so --db-password cannot be"
+                " checked against it: Frappe's CREATE USER will set it to this value",
+            )
+        )
+    elif site_password is not None:
         auth = invoke("SELECT 1", user=login_site_user, password=site_password)
         checks.append(_site_credentials_check(auth, user=login_site_user, secrets=secrets))
         if auth.ok:

@@ -315,26 +315,23 @@ class BenchOperationRequiredDockerImagesNotAvailable(BenchException):
         super().__init__(self.bench_name, self.message)
 
 
-class BenchOperationBenchInstallAppInPythonEnvFailed(BenchOperationException):
-    """Raised when installing an app in the Python environment fails."""
+class BenchOperationAppCloneFailed(BenchException):
+    """Raised when cloning app(s) fails, before any Python-env install work starts.
+
+    `detail` is the AppClonerError message as-is: it already names the app, the repository
+    URL, and the real clone error (HTTPS, not whichever auth method was tried last).
+    """
 
     def __init__(
         self,
         bench_name,
-        app_name: str,
-        message: str = "Failed to install app {} in python env.",
-        print_combined: bool = True,
-        print_stdout: bool = False,
-        print_stderr: bool = False,
+        detail: str,
+        message: str = "{}",
     ):
         self.bench_name = bench_name
-        self.app_name = app_name
-        self.message = message.format(app_name)
-        self.print_stdout = print_stdout
-        self.print_stderr = print_stderr
-        self.print_combined = print_combined
-
-        super().__init__(self.bench_name, self.message, self.print_combined, self.print_stdout, self.print_stderr)
+        self.detail = detail
+        self.message = message.format(detail)
+        super().__init__(self.bench_name, self.message)
 
 
 class BenchOperationWaitForRequiredServiceFailed(BenchOperationException):

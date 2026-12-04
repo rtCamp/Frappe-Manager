@@ -11,9 +11,9 @@ from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig
 from frappe_manager.site_manager.exceptions import (
+    BenchOperationAppCloneFailed,
     BenchOperationBenchAppInSiteFailed,
     BenchOperationBenchBuildFailed,
-    BenchOperationBenchInstallAppInPythonEnvFailed,
     BenchOperationException,
 )
 from frappe_manager.site_manager.modules import db_tls
@@ -587,10 +587,7 @@ fi
                 self._update_apps_txt(apps_config)
                 self._update_apps_list_with_corrected_names(apps_config)
             except AppClonerError as e:
-                raise BenchOperationBenchInstallAppInPythonEnvFailed(
-                    bench_name=self.bench_name,
-                    app_name="multiple apps",
-                ) from e
+                raise BenchOperationAppCloneFailed(bench_name=self.bench_name, detail=str(e)) from e
 
         if clone_only:
             return apps_config

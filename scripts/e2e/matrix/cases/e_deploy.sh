@@ -387,7 +387,7 @@ case_F3() {
         return
     fi
 
-    fmx update e2ef3 --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1"
+    fmx update e2ef3 --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1" --yes
     expect_rc 0 "point both sides at the external redis"
     grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/e2ef3/bench_config.toml" || fail "[redis] table not written"
 

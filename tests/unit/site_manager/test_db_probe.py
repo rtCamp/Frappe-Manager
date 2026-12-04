@@ -162,7 +162,9 @@ def test_no_password_reaches_a_command_argument():
 
 
 def test_password_travels_as_a_mysql_pwd_environment_prefix():
-    server = FakeServer(schema="1\t0")
+    # Login already exists, so --db-password still gets probed (the admin+not-yet-created-login
+    # case that skips this probe is covered separately below).
+    server = FakeServer(schema="1\t0", grants="GRANT USAGE ON *.* TO `app_prod`@`%`")
     stage_one(server, site_password=SITE_PASSWORD)
 
     prefixes = server.env_prefixes()
@@ -487,6 +489,52 @@ def test_a_rejected_site_password_fails_separately_from_existence():
     )
     assert not result.ok
     assert SITE_PASSWORD not in result.check(CHECK_SITE_CREDENTIALS).detail
+
+
+def test_admin_credentials_with_a_not_yet_created_login_skips_the_password_probe():
+    # Frappe's CREATE USER IF NOT EXISTS is about to set this very --db-password, so there is no
+    # login yet to authenticate against: probing it read back 1045 (wrong password, same code
+    # MySQL gives for no such account at all) and refused every clean provision (measured: e2e
+    # case B7, "the supplied --db-password was rejected for 'e2eb7' (1045)"). `site_auth` below
+    # is deliberately a rejection: if the probe ran anyway, the test would fail for that reason.
+    result = stage_one(
+        FakeServer(grants=ERROR_NO_SUCH_GRANT, site_auth=ERROR_ACCESS_DENIED),
+        site_password=SITE_PASSWORD,
+    )
+    assert result.user_exists is False
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.ok
+    assert "does not exist yet" in check.detail
+    assert result.ok, [c.detail for c in result.failures]
+
+
+def test_admin_credentials_with_an_existing_login_still_catches_a_wrong_password():
+    # The login is already there, so it is not Frappe's CREATE USER that will set its password:
+    # a wrong --db-password here is a real refusal, same as without admin credentials.
+    result = stage_one(
+        FakeServer(grants="GRANT USAGE ON *.* TO `app_prod`@`%`", site_auth=ERROR_ACCESS_DENIED),
+        site_password=SITE_PASSWORD,
+    )
+    assert result.user_exists is True
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.fail
+    assert not result.ok
+
+
+def test_attach_without_admin_credentials_still_verifies_the_password():
+    # The attach path never supplies --db-admin-password, so the skip above can never trigger
+    # here: a wrong --db-password against an existing site login must still be caught.
+    result = stage_one(
+        FakeServer(schema="1\t137", grants="GRANT USAGE ON *.* TO `app_prod`@`%`", site_auth=ERROR_ACCESS_DENIED),
+        admin_user=None,
+        admin_password=None,
+        site_password=SITE_PASSWORD,
+        attach=True,
+    )
+    assert not result.ok
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.fail
+    assert "1045" in check.detail
 
 
 # ------------------------------------------------------------ the admin account's grants

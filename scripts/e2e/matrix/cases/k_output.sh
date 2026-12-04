@@ -10,8 +10,10 @@ K_JSON_BENCH=("info" "ssl list" "apps list" "domain list" "tools status" "teleme
 _k_pick_bench() {
     [[ -n "$K_BENCH" ]] && return 0
     fmx list --json
-    K_BENCH="$(json_get 'result.0.name' <<<"$FM_STDOUT")"
-    [[ -n "$K_BENCH" && "$K_BENCH" != "<missing>" ]]
+    local bench
+    bench="$(json_get 'result.0.name' <<<"$FM_STDOUT")"
+    [[ -n "$bench" && "$bench" != "<missing>" ]] || return 1
+    K_BENCH="$bench"
 }
 
 describe K1 "every --json command answers one parseable envelope"
