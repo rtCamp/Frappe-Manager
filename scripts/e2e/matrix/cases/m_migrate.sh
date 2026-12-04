@@ -212,6 +212,33 @@ _m_pull_restored_images() {
         sed -E "s/^[[:space:]]*image:[[:space:]]*['\"]?//" | sort -u)
 }
 
+# A restored snapshot can be structurally complete and hold a database nobody can read: a
+# datadir tarred at kill-point carries unapplied redo, and the damage only surfaces later as
+# `mariadb-dump` refusing with "Table ... doesn't exist in engine (1932)" -- measured twice, and
+# blamed on fmx both times, because every case restores the same cached fixture. So the engine
+# itself is asked, with the cheapest question that reads every table's definition: a schema-only
+# dump. A snapshot that cannot answer it is deleted and rebuilt rather than handed to a case.
+_m_snapshot_sound() {
+    local compose="$HOME/frappe/services/docker-compose.yml" pw out
+    [[ -f "$compose" ]] || return 1
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)" || return 1
+    [[ -n "$pw" ]] || return 1
+    (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1 || return 1
+    local i
+    for ((i = 0; i < 60; i++)); do
+        out="$(cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb-admin -uroot -p"$pw" ping 2>&1)" && break
+        sleep 2
+    done
+    [[ "$out" == *"alive"* ]] || { log "  $(c_dim "snapshot engine never answered: $out")"; return 1; }
+    if ! out="$(cd "$HOME/frappe/services" && docker compose exec -T global-db \
+        mariadb-dump -uroot -p"$pw" --all-databases --no-data 2>&1 >/dev/null)"; then
+        log "  $(c_dim "snapshot database is unreadable: ${out##*$'\n'}")"
+        return 1
+    fi
+    return 0
+}
+
 # Prints the bench name of an install sitting at $M_OLD_SPEC, restored from the snapshot when
 # there is one. $M_FRESH=1 rebuilds it from the old fmx instead.
 _m_source() {
@@ -223,11 +250,12 @@ _m_source() {
 
     if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
         _m_restore "$snap" || return 1
-        if [[ -d "$HOME/frappe/sites/$bench" ]]; then
+        if [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
             printf '%s' "$bench"
             return 0
         fi
-        log "  $(c_dim "the snapshot holds no $bench; rebuilding it")"
+        log "  $(c_dim "the snapshot holds no usable $bench; rebuilding it")"
+        rm -rf "$snap"
     fi
 
     old="$(_m_old_bin)" || return 1
