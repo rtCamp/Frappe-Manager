@@ -3,11 +3,10 @@
 // Bun/Node scripts) can import this module directly with no JSX runtime.
 //
 // Add a variant: push an object into the right element's `variants` array.
-// Add an element: push an object into `ELEMENTS` and add a matching preview
-// to `previews.tsx` (keyed by `previewId`). Nothing else needs to change —
-// the picker (page.tsx), the lab stylesheet (lab-css.ts / theme-lab.css) and
-// the bake script (../../scripts/bake-variants.ts) all derive from this file
-// alone.
+// Add an element: push an object into `ELEMENTS`. Nothing else needs to
+// change -- the drawer (lab-panel.tsx), the lab stylesheet (lab-css.ts /
+// theme-lab.css) and the bake script (../../scripts/bake-variants.ts) all
+// derive from this file alone.
 //
 // Variant "a" is always "what the site does today" and carries no `rules` —
 // it is whatever app/global.css already does unconditionally.
@@ -58,7 +57,8 @@ export interface ElementConfig {
   label: string;
   /** One-line "why it matters", built from the measured corpus counts. */
   why: string;
-  /** Looked up in previews.tsx's `PREVIEWS` map. */
+  /** Groups elements that share a sample; kept for the bake script's output
+   *  comments and for grouping rows that style the same thing. */
   previewId: string;
   variants: Variant[];
 }

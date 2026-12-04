@@ -3,7 +3,7 @@
   "version": "0.0.71",
   "private": true,
   "scripts": {
-    "build": "bun run lab:css && node scripts/build.mjs",
+    "build": "bun run lab:css && next build",
     "dev": "bun run lab:css && next dev",
     "start": "serve out",
     "lab:css": "bun run app/variants/generate-css.ts",

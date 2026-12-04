@@ -1,8 +1,11 @@
-// TEMPORARY — the floating theme lab. A dev-only drawer that applies variants
-// to the page you are already reading, so a pick is judged on real content
-// instead of a preview. Mounted from app/layout.tsx inside the
-// `theme-lab:start/end` sentinels, which scripts/build.mjs strips before
-// `next build`, so none of this reaches website/out.
+// The floating theme lab: a drawer that applies variants to the page you are
+// already reading, so a pick is judged on real content instead of a preview.
+//
+// It SHIPS, but stays hidden until someone finds it, so a reader never meets a
+// control meant for whoever is designing the site. Three ways in, all of them
+// things a developer tries and a reader does not: the Konami code, the
+// `?lab` query string, and the shortcut the console hint names. The unlock is
+// remembered, so it only has to be found once per browser.
 //
 // Adding a row means adding ONE object to ELEMENTS in config.ts; nothing here
 // changes.
@@ -17,7 +20,15 @@ import { applyPicks, parseSummary, readPicks, summarize, type Picks } from './la
 
 
 
+const UNLOCK_KEY = 'fm-theme-lab-unlocked';
+const KONAMI = [
+  'ArrowUp','ArrowUp','ArrowDown','ArrowDown',
+  'ArrowLeft','ArrowRight','ArrowLeft','ArrowRight',
+  'b','a',
+];
+
 export default function LabPanel() {
+  const [unlocked, setUnlocked] = useState(false);
   const [open, setOpen] = useState(false);
   const [picks, setPicks] = useState<Picks>({});
   const [filter, setFilter] = useState('');
@@ -48,13 +59,52 @@ export default function LabPanel() {
     else applyPicks(picks);
   }, [hover, picks, loaded]);
 
+  // The three ways in, plus the hint. The console line is the one a developer
+  // actually finds: it is printed on every page, and nobody else opens devtools.
   useEffect(() => {
+    const already =
+      localStorage.getItem(UNLOCK_KEY) === '1' ||
+      new URLSearchParams(window.location.search).has('lab');
+    if (already) {
+      setUnlocked(true);
+      localStorage.setItem(UNLOCK_KEY, '1');
+      return;
+    }
+    console.log('%cfmx docs%c  theme lab: press \u2318\u21e7L, or the Konami code', 'font-weight:700', 'color:#999');
+  }, []);
+
+  const progress = useRef(0);
+
+  useEffect(() => {
+    function unlock() {
+      setUnlocked(true);
+      setOpen(true);
+      try {
+        localStorage.setItem(UNLOCK_KEY, '1');
+      } catch {
+        // storage unavailable: the lab still opens for this tab.
+      }
+    }
+
     function onKey(e: KeyboardEvent) {
       if (e.key.toLowerCase() === 'l' && e.shiftKey && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
+        unlock();
         setOpen((v) => !v);
+        return;
       }
       if (e.key === 'Escape') setOpen(false);
+
+      // Typing in the search box or the branch field must not count toward the
+      // sequence, or `a` and `b` in a branch name would arm it.
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      const want = KONAMI[progress.current];
+      progress.current = e.key === want || e.key.toLowerCase() === want ? progress.current + 1 : 0;
+      if (progress.current === KONAMI.length) {
+        progress.current = 0;
+        unlock();
+      }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -135,6 +185,10 @@ export default function LabPanel() {
     const q = filter.trim().toLowerCase();
     return !q || el.key.includes(q) || el.label.toLowerCase().includes(q);
   });
+
+  // Nothing renders for a reader who has not found it: no pill, no drawer, no
+  // attribute on <html> beyond whatever they picked (which they cannot have).
+  if (!unlocked) return null;
 
   return (
     <>

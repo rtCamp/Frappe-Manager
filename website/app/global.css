@@ -2,12 +2,7 @@
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
 
-/* theme-lab:start — stripped out of production builds by scripts/build.mjs.
- * Delete this block (and the whole app/variants/ directory) once the
- * operator's picks have been baked into plain rules below via
- * scripts/bake-variants.ts. */
 @import './variants/theme-lab.css';
-/* theme-lab:end */
 
 html {
   scrollbar-gutter: stable;
