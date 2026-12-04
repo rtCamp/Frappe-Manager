@@ -123,9 +123,11 @@ class MigrationExecutor:
         lock_path = process_lock.migration_lock_path()
         host_lock = process_lock.acquire(lock_path, exclusive=True, holder="migration")
         if host_lock is None:
-            culprit = process_lock.read_holder(lock_path) or "another fmx command"
             self.output.display_error(
-                f"fmx is busy: {culprit} is running on this host. Let it finish, then re-run."
+                "fmx is busy: "
+                + process_lock.busy_reason(
+                    lock_path, default="another fmx command", alive_suffix="is running on this host. Let it finish, then re-run."
+                )
             )
             return False
         try:

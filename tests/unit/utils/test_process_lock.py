@@ -14,8 +14,10 @@ Defended decisions:
   command that triggered an inline gate migration takes its own shared grip afterwards
 """
 
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
@@ -100,6 +102,24 @@ class TestGripSemantics:
         assert read_holder(lock_path).startswith("migration (pid ")
         handle.close()
 
+    def test_the_grip_fd_is_not_inheritable(self, lock_path):
+        """A child an fmx process execs or forks must never be able to keep this grip held
+        past the parent's own death -- see the module docstring."""
+        handle = acquire(lock_path, exclusive=True)
+        assert handle is not None
+        assert os.get_inheritable(handle.fileno()) is False
+        handle.close()
+
+    def test_a_sigkilled_holder_frees_the_lock_too(self, lock_path):
+        """Not just a cooperative release (test_a_released_grip_frees_the_lock_instantly):
+        the kernel drops the flock on SIGKILL precisely because nothing inherited its fd."""
+        holder = _Holder(lock_path, exclusive=True)
+        holder.proc.kill()
+        holder.proc.wait(timeout=10)
+        handle = acquire(lock_path, exclusive=True)
+        assert handle is not None
+        handle.close()
+
 
 class TestBenchLockDecorator:
     def _decorated(self, calls, **deco_kwargs):
@@ -164,6 +184,58 @@ class TestBenchLockDecorator:
             assert command(MagicMock(), benchname="shop") == "ran"
         finally:
             holder.release()
+
+
+class TestBusyReason:
+    """A refusal names what it actually knows (see the module docstring): a live holder gets
+    told to wait, a holder whose recorded pid is gone gets told that name may be stale,
+    naming the lock file -- never a claim that clearing it is automatic or safe."""
+
+    def test_names_a_live_holder_and_the_wait_advice(self, lock_path):
+        lock_path.write_text(f"switch (pid {os.getpid()})\nepoch={time.time()}\n")
+        reason = process_lock.busy_reason(lock_path, default="x", alive_suffix="is running. Let it finish, then re-run.")
+        assert reason == f"switch (pid {os.getpid()}) is running. Let it finish, then re-run."
+
+    def test_names_a_dead_holder_and_the_lock_file_instead_of_wait_advice(self, lock_path):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait(timeout=10)
+        lock_path.write_text(f"switch (pid {dead.pid})\nepoch={time.time()}\n")
+
+        reason = process_lock.busy_reason(lock_path, default="x", alive_suffix="is running. Let it finish, then re-run.")
+
+        assert f"switch (pid {dead.pid})" in reason
+        assert "is recorded as the holder, but that process is not running" in reason
+        assert str(lock_path) in reason
+        assert "Let it finish" not in reason
+
+    def test_a_holder_with_no_recorded_pid_is_never_called_dead(self, lock_path):
+        """An older or hand-written lock file (no epoch, no parseable pid) cannot be checked
+        at all -- treated as alive rather than guessed at."""
+        lock_path.write_text("another fmx operation")
+        reason = process_lock.busy_reason(lock_path, default="x", alive_suffix="is running. Let it finish, then re-run.")
+        assert reason == "another fmx operation is running. Let it finish, then re-run."
+
+
+class TestPidIsDead:
+    """A pid alone is not proof of identity on a long-lived host; the epoch recorded
+    alongside it is what tells a reused pid apart from the same long-running process."""
+
+    def test_a_live_pid_claimed_before_it_started_is_a_different_process(self):
+        import psutil
+
+        my_create_time = psutil.Process(os.getpid()).create_time()
+        assert process_lock._pid_is_dead(os.getpid(), my_create_time - 1000) is True
+
+    def test_a_live_pid_claimed_after_it_started_is_the_same_process(self):
+        import psutil
+
+        my_create_time = psutil.Process(os.getpid()).create_time()
+        assert process_lock._pid_is_dead(os.getpid(), my_create_time + 1) is False
+
+    def test_a_gone_pid_is_dead_regardless_of_epoch(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait(timeout=10)
+        assert process_lock._pid_is_dead(dead.pid, None) is True
 
 
 class TestExecutorHostGrip:

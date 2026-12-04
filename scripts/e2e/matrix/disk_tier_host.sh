@@ -49,13 +49,33 @@ build() {
 }
 
 free_now() { df -B1 --output=avail "$FM_HOME" | tail -1 | tr -dc '0-9'; }
+used_now() { df -B1 --output=used "$FM_HOME" | tail -1 | tr -dc '0-9'; }
 
-size=$((TARGET_FREE + 40000000))
+# TARGET_FREE is what must be left once the FIXTURE IS ALREADY IN PLACE -- the gate measures a
+# host carrying a 0.20 install, not an empty disk. Sizing the filesystem to the target directly
+# leaves no room for the install itself and the case dies restoring it ("tar: write error: No
+# space left on device"), testing nothing. So: build generously, restore the fixture, measure
+# what it actually occupies, then rebuild at that plus the target and restore once more. The
+# fixture is restored twice, which costs a minute and removes the guess.
+SNAP="$(ls -d "$HOME_DIR"/fm-migsnap/snap-*0.20.0*prod 2>/dev/null | head -1)"
+[[ -n "$SNAP" && -f "$SNAP/home.tgz" ]] || { echo "no 0.20 fixture snapshot under $HOME_DIR/fm-migsnap" >&2; exit 2; }
+
+restore_fixture() {
+    sudo -u "$RUN_USER" tar -xzf "$SNAP/home.tgz" -C "$FM_HOME"
+}
+
+build 12000000000
+restore_fixture
+fixture_bytes="$(used_now)"
+
+size=$((fixture_bytes + TARGET_FREE + 40000000))
 build "$size"
-overhead=$((size - $(free_now)))
-build $((TARGET_FREE + overhead))
+restore_fixture
+overhead=$((TARGET_FREE - $(free_now)))
+build $((size + overhead))
+restore_fixture
 
-printf 'fmx home is a %s filesystem, %s bytes free, running %s\n' \
+printf 'fmx home is a %s filesystem carrying the fixture, %s bytes free, running %s\n' \
     "$(numfmt --to=iec "$(stat -f -c '%b*%S' "$FM_HOME" | bc)")" "$(free_now)" "$CASE" >&2
 
 sudo -u "$RUN_USER" env \

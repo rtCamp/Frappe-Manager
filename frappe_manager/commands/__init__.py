@@ -713,8 +713,13 @@ def app_callback(
                     process_lock.migration_lock_path(), exclusive=False, holder=full_command
                 )
                 if host_lock is None:
-                    culprit = process_lock.read_holder(process_lock.migration_lock_path()) or "a migration"
-                    output.display_error(f"{culprit} is in progress on this host; wait for it to finish and retry.")
+                    output.display_error(
+                        process_lock.busy_reason(
+                            process_lock.migration_lock_path(),
+                            default="a migration",
+                            alive_suffix="is in progress on this host; wait for it to finish and retry.",
+                        )
+                    )
                     raise typer.Exit(1)
                 # Referenced for the command's whole lifetime; the grip dies with the process.
                 ctx.obj["host_lock"] = host_lock
