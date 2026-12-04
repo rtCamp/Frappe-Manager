@@ -274,7 +274,14 @@ case_M14() {
 
     # --- half 2: a rollback drill restores the engine from that backup, site still serving ---
     _m_restore "$snap" || return 1
-    _m_migrate_tiers
+    # NOT `_m_migrate_tiers` here: the drill needs the host still BEHIND (v0.20.0, as the
+    # restore just left it) so the injected migration -- stamped at fmx's own current version,
+    # sorting after the real one -- is actually discovered and run alongside the real v1.0.0
+    # migration, letting the real work complete and THEN fail, the "deepest rung" case
+    # `_m_inject_failure`'s own docstring describes. Migrating cleanly first (as a stray copy
+    # of half 1's call once did here) left the ledger already AT that version, so discovery
+    # found nothing to do and the injected migration never ran at all -- `fmx services migrate`
+    # returned 0, and the refusal assertions below failed on a host that was never rolled back.
     injected="$(_m_inject_failure)" || return 1
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"

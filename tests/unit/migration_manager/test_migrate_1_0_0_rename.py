@@ -826,6 +826,42 @@ class TestCopyDataVolumePrimitive:
 
         m.services_manager.docker.run.assert_not_called()
 
+    def test_the_old_volume_is_not_called_a_rollback_path(self):
+        """The engine upgrade already ran in place on this volume before this copy runs (see
+        `migrate_services`'s ordering comment), so by the time this prints, the old volume
+        holds the SAME upgraded data as the new one -- not pre-upgrade data. Calling it "kept
+        as the rollback path" told an operator keeping it for that reason to keep the wrong
+        artifact; the message must name the REAL pre-upgrade backup instead."""
+        m = self._migration()
+        m._engine_rollback_state = migrate_mod._EngineUpgradeRollbackState(
+            datadir=None,
+            datadir_backup=None,
+            volume="services_fm-global-db-data",
+            volume_backup={"tier": "copy", "volume": "services_fm-global-db-data-pre-upgrade-20260101", "total_bytes": 0},
+        )
+
+        with patch.object(MigrationV100, "_volume_exists", side_effect=lambda name: name == "services_fm-global-db-data"):
+            m._copy_data_volume()
+
+        printed = " ".join(str(c.args[0]) for c in m.output.effect.call_args_list if c.args)
+        assert "rollback path" not in printed
+        assert "safe to remove" in printed
+        assert "services_fm-global-db-data-pre-upgrade-20260101" in printed
+
+    def test_no_pre_upgrade_backup_this_run_is_said_plainly(self):
+        """`--skip-db-backup` (or a prior run that already upgraded the engine) leaves no
+        `_engine_rollback_state` to name a real backup from. The message must say so, not
+        silently fall back to calling the old volume a rollback path again."""
+        m = self._migration()
+        # No `_engine_rollback_state` set at all -- the plain `--skip-db-backup` shape.
+
+        with patch.object(MigrationV100, "_volume_exists", side_effect=lambda name: name == "services_fm-global-db-data"):
+            m._copy_data_volume()
+
+        printed = " ".join(str(c.args[0]) for c in m.output.effect.call_args_list if c.args)
+        assert "rollback path" not in printed
+        assert "No pre-upgrade backup was taken this run" in printed
+
 
 def _write_bench_config(bench, text: str):
     bench.path.mkdir(parents=True, exist_ok=True)

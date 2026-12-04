@@ -107,7 +107,16 @@ _m_old_run() {
     "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
 }
 
-_m_volumes() { docker volume ls -q | grep -E '^fm' || true; }
+# `services_fm-global-db-data` (and any future services_* volume) is fm's own too: docker
+# compose prefixes an UNNAMED volume with its project name, and the global services stack's
+# project is always `services` (the directory name, singular and shared). Missing that prefix
+# here left a pre-rename named-volume datadir surviving `_m_wipe_docker`/`_m_restore`
+# untouched across runs -- carrying whatever engine version a PRIOR run last upgraded it to
+# into a fixture that assumes a clean pre-upgrade datadir, and a snapshot/restore that silently
+# never captured or replaced it at all. Measured live: a restored (pre-upgrade, 10.6) compose
+# booting against a volume an earlier run had already upgraded to 11.8, crashing with
+# "Unsupported redo log format" exactly like a halted real migration would.
+_m_volumes() { docker volume ls -q | grep -E '^(fm|services_)' || true; }
 
 _m_containers_gone() {
     docker ps -aq --filter 'name=^fm' | xargs -r docker rm -f >/dev/null 2>&1
@@ -163,6 +172,13 @@ _m_restore() {
         [[ -e "$tarball" ]] || continue
         v="$(basename "$tarball" .tgz)"
         v="${v#vol-}"
+        # REPLACE the volume, never extract over it: `docker volume create` is a no-op when the
+        # volume already exists, so a snapshot taken at 10.6 and restored after a run that
+        # upgraded to 11.8 left the newer engine's redo logs in place, and the old engine then
+        # refused to start at all -- "Unsupported redo log format. The redo log was created with
+        # MariaDB 11.8.10". Measured live; it also produced the torn-tablespace 1932 errors,
+        # since which files survived depended on what the extract happened to overwrite.
+        docker volume rm -f "$v" >/dev/null 2>&1
         docker volume create "$v" >/dev/null
         if ! docker run --rm -v "$v:/d" -v "$dir:/snap:ro" busybox:latest \
             tar -xzf "/snap/$(basename "$tarball")" -C /d >>"$CURRENT_LOG" 2>&1; then

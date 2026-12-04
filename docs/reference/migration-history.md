@@ -39,7 +39,7 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
 - the shared services are renamed to their engine names, atomically with everything that carries the old names:
     - compose service `global-db` becomes `mariadb`, `global-nginx-proxy` becomes `nginx-proxy` (containers `fm_mariadb`, `fm_nginx-proxy`)
     - the shared networks become `fm-frontend-network` / `fm-backend-network`, with their subnets carried over unchanged
-    - if the datadir is a named volume rather than a bind mount (new macOS installs by default, or a legacy install predating the bind mount, on either OS), its data is copied to `fm-mariadb-data`; the old volume is kept in place as the rollback path and reported for manual removal
+    - if the datadir is a named volume rather than a bind mount (new macOS installs by default, or a legacy install predating the bind mount, on either OS), its data is copied to `fm-mariadb-data`. The old volume already carries the upgraded engine's data by this point, so it is kept only as a convenience and reported safe to remove: the real route back is the pre-upgrade backup the engine upgrade captured before it touched anything
 
 **Per bench**
 

@@ -33,6 +33,7 @@ import pytest
 import tomlkit
 
 from frappe_manager.docker import DockerException
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _major_minor
@@ -1550,6 +1551,55 @@ def test_the_operator_is_told_where_the_dump_is(step, tmp_path, monkeypatch):
 
     printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
     assert "dump.sql.gz" in printed
+
+
+def test_a_datadir_already_ahead_of_its_own_image_refuses_to_start_it(step, tmp_path, monkeypatch):
+    """The opposite mismatch from the already-upgraded skip above: the compose image still
+    names 10.6, but the datadir's own stamp is already on 11.8 (a halted upgrade that advanced
+    the data but not the compose file, or a restore that replaced the files but not the
+    volume). Starting 10.6 against 11.8-formatted InnoDB crashes with "Unsupported redo log
+    format" and never recovers; this must be refused before anything touches the live engine,
+    not discovered by a doomed start attempt."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, image="mariadb:10.6", datadir_stamp="11.8.9-MariaDB\n")
+
+    with pytest.raises(FrappeManagerException, match="already on MariaDB 11.8"):
+        step._upgrade_global_db_engine()
+
+    assert events == []
+    cfm.write_to_file.assert_not_called()
+
+
+def test_the_datadir_stamp_is_read_from_the_renamed_upgrade_info_file(step, tmp_path):
+    """MariaDB 11.0 renamed `mysql_upgrade_info` to `mariadb_upgrade_info`; fm's own target
+    engine is 11.8, so any datadir this migration (or a halted prior run of it) already
+    upgraded carries ONLY the new name. A reader that looks solely for the old one reads
+    every such datadir as having no stamp at all -- exactly the datadir `_engine_already_
+    upgraded`'s B131 guard, and the mismatch guard above, both exist to recognise."""
+    cfm = MagicMock()
+    cfm.compose_path = tmp_path / "docker-compose.yml"
+    step.services_manager = MagicMock()
+    step.services_manager.compose_file_manager = cfm
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "mariadb_upgrade_info").write_text("11.8.10-MariaDB\n")
+    engine = {"volumes": ["./mariadb/data:/var/lib/mysql"]}
+
+    assert step._datadir_version_stamp(engine) == (11, 8)
+
+
+def test_the_named_volume_stamp_is_read_from_the_renamed_upgrade_info_file(monkeypatch):
+    """Named-volume twin of the datadir test above: `_named_volume_version_stamp` must try
+    `mariadb_upgrade_info` (MariaDB 11.0+) before falling back to the pre-11.0 name, or every
+    already-upgraded named volume reads as unstamped too."""
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[-1] == "/data/mariadb_upgrade_info":
+            return MagicMock(stdout=["11.8.10-MariaDB\n"])
+        raise RuntimeError("cat: No such file or directory")
+
+    monkeypatch.setattr(migrate_mod, "run_command_with_exit_code", fake_run)
+
+    assert MigrationV100._named_volume_version_stamp("fm-mariadb-data") == (11, 8)
 
 
 # --------------------------------------------------------- the site that never existed

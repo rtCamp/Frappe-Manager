@@ -85,8 +85,11 @@ What has to move together, and why the order is what it is:
 - If the datadir is a named volume rather than a bind mount (new macOS installs by
   default, or a legacy pre-bind-mount install on either OS) it lives in the
   `services_fm-global-db-data` volume; its content is copied into `fm-mariadb-data` while
-  everything is stopped. The old volume is left in place as the rollback path and
-  reported, never deleted here.
+  everything is stopped. The engine upgrade already ran in place on that old volume by this
+  point (see `migrate_services`), so the copy carries forward ALREADY-upgraded data -- the
+  old volume is kept as a convenience, not a rollback path, and reported as safe to remove;
+  the real way back is whatever `_backup_global_db_before_upgrade` captured before the
+  upgrade touched anything.
 - Every bench's compose files reference the shared networks as `external`, so they are
   rewritten in the same window; benches that were running are brought back up on the
   new names.
@@ -272,6 +275,14 @@ GLOBAL_DB_READ_LOCK_RELEASE_TIMEOUT_SECONDS = 30
 # length that is not a multiple of this is a file the copy caught mid page-write, not a
 # complete one.
 INNODB_PAGE_SIZE_BYTES = 16384
+
+# mariadb-upgrade's own version-stamp file, renamed `mysql_upgrade_info` -> `mariadb_upgrade_info`
+# in MariaDB 11.0. fm's target engine is 11.8, so any datadir/volume THIS migration (or a prior,
+# halted run of it) already upgraded carries the NEW name only -- checked first -- while one
+# still on 10.6 carries the old name. Checking a single hardcoded name silently read as "no
+# stamp, not upgraded" on every 11.x datadir, which is exactly the datadir this check exists to
+# recognise as already-moved.
+UPGRADE_INFO_FILENAMES = ("mariadb_upgrade_info", "mysql_upgrade_info")
 
 
 def _major_minor(text: str) -> tuple[int, int] | None:
@@ -2581,31 +2592,35 @@ class MigrationV100(MigrationBase):
         return key
 
     def _datadir_version_stamp(self, engine: dict) -> tuple[int, int] | None:
-        """Major/minor `mysql_upgrade_info` records in the datadir itself, never the compose
-        image: a halted half-migration can rewrite the compose image before the engine ever
-        boots on it, which is what let the image lie "already upgraded" (B131). Missing or
+        """Major/minor `UPGRADE_INFO_FILENAMES` records in the datadir itself, never the
+        compose image: a halted half-migration can rewrite the compose image before the engine
+        ever boots on it, which is what let the image lie "already upgraded" (B131). Missing or
         unreadable counts as NOT upgraded, so the backup below is taken rather than skipped.
         """
         datadir = self._global_db_datadir(engine)
         if datadir is not None:
-            try:
-                text = (datadir / "mysql_upgrade_info").read_text()
-            except OSError:
-                return None
-            return _major_minor(text)
+            for filename in UPGRADE_INFO_FILENAMES:
+                try:
+                    text = (datadir / filename).read_text()
+                except OSError:
+                    continue
+                return _major_minor(text)
+            return None
         volume = self._global_db_volume(engine)
         return self._named_volume_version_stamp(volume) if volume else None
 
     @staticmethod
     def _named_volume_version_stamp(volume: str) -> tuple[int, int] | None:
-        try:
-            output = run_command_with_exit_code(
-                ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine", "cat", "/data/mysql_upgrade_info"],
-                stream=False,
-            )
-        except Exception:
-            return None
-        return _major_minor("".join(output.stdout))  # type: ignore[union-attr]
+        for filename in UPGRADE_INFO_FILENAMES:
+            try:
+                output = run_command_with_exit_code(
+                    ["docker", "run", "--rm", "-v", f"{volume}:/data:ro", "alpine", "cat", f"/data/{filename}"],
+                    stream=False,
+                )
+            except Exception:
+                continue
+            return _major_minor("".join(output.stdout))  # type: ignore[union-attr]
+        return None
 
     def _engine_already_upgraded(self, engine: dict, target_image: str) -> bool:
         # Cheap first check, kept -- but no longer the only one (B131): a compose image that
@@ -2965,9 +2980,10 @@ class MigrationV100(MigrationBase):
                 f"{dest_files}/{src_files} files, {format_size(dest_bytes)}/{format_size(total_bytes)} bytes. "
                 "Refusing to upgrade on an unverified backup."
             )
-        if (src / "mysql_upgrade_info").is_file() and not (dest / "mysql_upgrade_info").is_file():
+        src_stamp = next((name for name in UPGRADE_INFO_FILENAMES if (src / name).is_file()), None)
+        if src_stamp is not None and not (dest / src_stamp).is_file():
             raise FrappeManagerException(
-                f"The pre-upgrade datadir copy at {dest} is missing mysql_upgrade_info, present in "
+                f"The pre-upgrade datadir copy at {dest} is missing {src_stamp}, present in "
                 "the source. Refusing to upgrade on an unverified backup."
             )
 
@@ -3327,6 +3343,28 @@ class MigrationV100(MigrationBase):
         if self._engine_already_upgraded(engine, target_image):
             self.logger.debug(f"[_upgrade_global_db_engine] already on {target_image}")
             return
+
+        # `_engine_already_upgraded` above only matches when the IMAGE already names the
+        # target too, so it says nothing about the opposite, more dangerous mismatch: the
+        # datadir/volume's own stamp already AHEAD of whatever image is currently configured
+        # (a halted upgrade that advanced the data but not the compose file, a restore that
+        # replaced the files but not the volume, external interference). Starting the
+        # currently-configured (older) image against that data is not a retryable hiccup --
+        # the engine's storage format genuinely cannot read it ("Unsupported redo log
+        # format") and it will crash-loop forever, surfacing later as an opaque "Failed to
+        # get list of all databases" instead of the real cause. Caught here, before anything
+        # touches the live engine, rather than discovered by a doomed start attempt.
+        current_version = _major_minor(current_image.split("@", 1)[0])
+        data_version = self._datadir_version_stamp(engine)
+        if current_version is not None and data_version is not None and data_version > current_version:
+            where = self._global_db_datadir(engine) or self._global_db_volume(engine)
+            raise FrappeManagerException(
+                f"global-db's data is already on MariaDB {data_version[0]}.{data_version[1]}, newer than "
+                f"its currently configured image ({current_image}). Starting that image against this "
+                f"data will crash with \"Unsupported redo log format\", not merely fail to upgrade. "
+                f"{where} needs to be restored from a pre-upgrade backup, or the compose image needs "
+                "to be advanced to match, before this engine can run. Refusing to start it."
+            )
 
         self.output.info(f"Upgrading global database engine: {current_image} -> {target_image}")
 
@@ -4346,10 +4384,30 @@ class MigrationV100(MigrationBase):
                 command="sh -c 'cp -a /from/. /to/'",
                 stream=False,
             )
-        self.output.effect(
-            f"Databases copied to {NEW_VOLUME_NAME}. The old volume {old_volume} was kept as the "
-            f"rollback path; once satisfied, remove it with: docker volume rm {old_volume}"
-        )
+        # `old_volume` holds the SAME data as NEW_VOLUME_NAME, not pre-upgrade data: the
+        # engine upgrade (migrate_services runs it before this rename step -- see
+        # `migrate_services`'s own comment) already rewrote it in place, so this copy is
+        # forward, not a backup. Calling it "the rollback path" told an operator keeping it
+        # for that reason to keep the WRONG artifact. The real way back is whatever
+        # `_backup_global_db_before_upgrade` captured before the upgrade touched anything,
+        # which `_engine_rollback_state.volume_backup` still names on this same run.
+        rollback_state = getattr(self, "_engine_rollback_state", None)
+        volume_backup = rollback_state.volume_backup if rollback_state else None
+        if volume_backup is not None:
+            backup_location = volume_backup["volume"] if volume_backup["tier"] == "copy" else volume_backup["path"]
+            self.output.effect(
+                f"Databases copied to {NEW_VOLUME_NAME}. The old volume {old_volume} holds the SAME "
+                f"(already-upgraded) data and is safe to remove: docker volume rm {old_volume}. The real "
+                f"way back is the pre-upgrade backup kept at {backup_location}."
+            )
+        else:
+            self.output.effect(
+                f"Databases copied to {NEW_VOLUME_NAME}. The old volume {old_volume} holds the SAME "
+                f"(already-upgraded) data and is safe to remove: docker volume rm {old_volume}. No "
+                "pre-upgrade backup was taken this run (--skip-db-backup, or the engine was already "
+                "upgraded before this migration started), so there is no way back to the data as it "
+                "was before the upgrade."
+            )
 
     @staticmethod
     def _volume_exists(name: str) -> bool:
