@@ -165,4 +165,4 @@ When `enabled` is `false`, `NEWRELIC_ENABLED` is written as an explicit `false` 
 
 **Set via:** `fmx telemetry enable BENCH newrelic --license-key KEY` / `fmx telemetry disable BENCH newrelic`, which recreate the frappe container to apply the change. At create time the table can be supplied through `fmx create --config`; there are no monitoring flags on `fmx create`.
 
-**See also:** [Monitoring with New Relic](../../guides/telemetry.md)
+**See also:** [Monitoring with New Relic](../../server/telemetry.md)

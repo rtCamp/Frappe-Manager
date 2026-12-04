@@ -69,5 +69,5 @@ The one asymmetry: developer mode is refused on an image bench even in a `dev` e
 
 ## Where to next
 
-- Daily work on a mount bench → [Guides](../guides/index.md)
+- Daily work on a mount bench → [On your machine](../develop/index.md)
 - Shipping an image bench → [Deployment](../deploy/index.md)

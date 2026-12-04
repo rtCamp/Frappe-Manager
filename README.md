@@ -71,7 +71,8 @@ Run `fmx --help` for the grouped command list, or `fmx <command> --help` for a c
 | Section | What is in it |
 |---|---|
 | [Getting started](https://opensource.rtcamp.com/Frappe-Manager/dev/getting-started/installation/) | Install, prerequisites, and your first bench |
-| [Guides](https://opensource.rtcamp.com/Frappe-Manager/dev/guides/) | SSL, apps, domains, external databases, VS Code, hosting |
+| [On your machine](https://opensource.rtcamp.com/Frappe-Manager/dev/develop/) | Apps, Python and Node versions, VS Code, admin tools
+| [Running a server](https://opensource.rtcamp.com/Frappe-Manager/dev/server/) | Domains, HTTPS, external databases, hosting, backups |
 | [Command reference](https://opensource.rtcamp.com/Frappe-Manager/dev/commands/) | Every command, flag and example |
 | [Configuration](https://opensource.rtcamp.com/Frappe-Manager/dev/reference/configuration/) | Every key in `fm_config.toml` and `bench_config.toml` |
 | [FAQ](https://opensource.rtcamp.com/Frappe-Manager/dev/faq/) | Common failures and how to get out of them |

@@ -41,9 +41,9 @@ fmx ssl add clientone.example.com/clientone.example.com --test-ca   # validate f
 fmx ssl add clientone.example.com/clientone.example.com             # then issue
 ```
 
-fmx installs no renewal timer: add one daily cron job per server that runs `fmx ssl renew all`, using the absolute path to `fmx`, since cron's minimal `PATH` otherwise fails the job silently. See [Renewals](ssl-renewals.md#renewals) for the exact crontab entry and the PATH trap.
+fmx installs no renewal timer: add one daily cron job per server that runs `fmx ssl renew all`, using the absolute path to `fmx`, since cron's minimal `PATH` otherwise fails the job silently. See [Renewals](https/ssl-renewals.md#renewals) for the exact crontab entry and the PATH trap.
 
-The [DNS-01 and wildcard certificates](ssl-dns.md) guide covers the Cloudflare challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
+The [DNS-01 and wildcard certificates](https/ssl-dns.md) guide covers the Cloudflare challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
 
 ## 5. Verify
 
@@ -136,9 +136,9 @@ fmx services trusted-proxies set --cdn cloudflare
 `fmx services trusted-proxies status` prints the trusted set actually in force, so you can check it without re-reading the command that set it. See [fmx services](../commands/services.md) for `--client-ip-header` and every other flag.
 
 !!! warning "Moving off port 80 breaks Let's Encrypt HTTP-01"
-    `fmx ssl add --challenge http01` is refused once `fmx services ports` has moved off port 80; see the [HTTP-01 checklist](ssl.md#http-01-checklist) for why and the alternatives.
+    `fmx ssl add --challenge http01` is refused once `fmx services ports` has moved off port 80; see the [HTTP-01 checklist](https/ssl.md#http-01-checklist) for why and the alternatives.
 
-A fronted bench still needs its own certificate for its self-calls, and trusting the front has a residual gap of its own against a forged header: see [Behind an external TLS terminator](ssl-topology.md#behind-proxy) and [HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for both.
+A fronted bench still needs its own certificate for its self-calls, and trusting the front has a residual gap of its own against a forged header: see [Behind an external TLS terminator](https/ssl-topology.md#behind-proxy) and [HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for both.
 
 ## Prefer an editable server instead?
 

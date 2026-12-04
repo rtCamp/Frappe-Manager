@@ -19,7 +19,7 @@ export interface FindTarget {
 export const FIND: Record<string, FindTarget> = {
   font: {
     selector: '#nd-page p',
-    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/guides/hosting'],
+    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/server/hosting'],
   },
   code: {
     selector: '#nd-page p code, #nd-page li code',
@@ -27,7 +27,7 @@ export const FIND: Record<string, FindTarget> = {
   },
   codeblock: {
     selector: '#nd-page figure.shiki',
-    pages: ['/getting-started/quick-start', '/guides/hosting', '/deploy/bake', '/reference/scripting'],
+    pages: ['/getting-started/quick-start', '/server/hosting', '/deploy/bake', '/reference/scripting'],
   },
   table: {
     selector: '#nd-page table',
@@ -35,15 +35,15 @@ export const FIND: Record<string, FindTarget> = {
   },
   callout: {
     selector: '#nd-page div[style*="--callout-color"]',
-    pages: ['/faq', '/reference/configuration', '/guides/hosting', '/deploy/bake'],
+    pages: ['/faq', '/reference/configuration', '/server/hosting', '/deploy/bake'],
   },
   heading: {
     selector: '#nd-page h2, #nd-page h3',
-    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/guides/hosting'],
+    pages: ['/reference/configuration', '/faq', '/deploy/pipeline', '/server/hosting'],
   },
   toc: {
     selector: '#nd-toc',
-    pages: ['/deploy/pipeline', '/reference/configuration', '/faq', '/guides/hosting'],
+    pages: ['/deploy/pipeline', '/reference/configuration', '/faq', '/server/hosting'],
   },
   cards: {
     selector: '#nd-page [data-card="true"]',
@@ -63,24 +63,24 @@ export const FIND: Record<string, FindTarget> = {
   },
   steps: {
     selector: '#nd-page .fd-steps',
-    pages: ['/guides/hosting', '/guides/ssl-dns', '/deploy/index'],
+    pages: ['/server/hosting', '/server/https/ssl-dns', '/deploy/index'],
   },
   links: {
     selector: '#nd-page p a:not([data-card])',
-    pages: ['/faq', '/deploy/index', '/reference/configuration', '/guides/hosting'],
+    pages: ['/faq', '/deploy/index', '/reference/configuration', '/server/hosting'],
   },
   sidebar: {
     selector: '#nd-sidebar',
-    pages: ['/commands/create', '/reference/configuration', '/guides/hosting', '/'],
+    pages: ['/commands/create', '/reference/configuration', '/server/hosting', '/'],
   },
   pageheader: {
     selector: '#nd-page h1',
-    pages: ['/guides/ssl', '/reference/configuration', '/changelog', '/'],
+    pages: ['/server/https/ssl', '/reference/configuration', '/changelog', '/'],
   },
   blockquote: { selector: '#nd-page blockquote', pages: ['/changelog'] },
   listmarkers: {
     selector: '#nd-page ul > li, #nd-page ol > li',
-    pages: ['/faq', '/reference/configuration', '/guides/hosting', '/concepts/runtimes'],
+    pages: ['/faq', '/reference/configuration', '/server/hosting', '/concepts/runtimes'],
   },
   search: {
     selector: '#nd-docs-search-trigger, button[data-search-full]',

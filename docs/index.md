@@ -23,7 +23,7 @@ It is for Frappe developers who would otherwise hand-roll the same stack again: 
 
     A bench is its runtime (editable workspace or immutable image) and its environment (dev or prod). Those two choices explain everything else fmx does, and benches of every combination run side by side on one host.
 
--   :lucide-shield-check:{ .lg .middle } &nbsp; **[A real domain, with HTTPS](guides/ssl.md)**
+-   :lucide-shield-check:{ .lg .middle } &nbsp; **[A real domain, with HTTPS](server/https/ssl.md)**
 
     ---
 
@@ -58,6 +58,6 @@ The bench answers on `http://mybench.localhost`, and fmx prints the administrato
 
 !!! example "Already running one"
 
-    [How fmx works](concepts/index.md) for the model, the [Guides](guides/index.md) for the daily loop, [Deployment](deploy/index.md) to ship it.
+    [How fmx works](concepts/index.md) for the model, [On your machine](develop/index.md) for the daily loop, [Running a server](server/index.md) for hosting one, [Deployment](deploy/index.md) to ship it.
 
 </div>

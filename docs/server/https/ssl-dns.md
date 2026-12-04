@@ -1,6 +1,6 @@
 # DNS-01 and wildcard certificates
 
-This page is the DNS-01 half of [HTTPS certificates](ssl.md): issuing through Cloudflare, covering a wildcard domain, and delegating the challenge record when your zone lives elsewhere. Start on the main page first if you have not issued a certificate yet; HTTP-01 is the default and needs no DNS setup at all.
+This page is the DNS-01 half of [Issuing a certificate](ssl.md): issuing through Cloudflare, covering a wildcard domain, and delegating the challenge record when your zone lives elsewhere. Start on the main page first if you have not issued a certificate yet; HTTP-01 is the default and needs no DNS setup at all.
 
 ## DNS-01 setup (Cloudflare)
 
@@ -36,7 +36,7 @@ Without `--name`, the credentials land under the label `cloudflare`: in `[ssl.dn
 
 With `--name`, the credentials land in `[ssl.dns_providers.<label>]` instead, at the global scope or the bench scope depending on whether you passed a bench name, and only a certificate that names that label uses them. Both scopes take the identical table, so a label means the same thing in either file.
 
-Labels are how one bench holds certificates for two separate Cloudflare accounts, or for two least-privilege tokens of the same account. Full field list and resolution order: [DNS providers](../reference/configuration/security.md#dns-providers).
+Labels are how one bench holds certificates for two separate Cloudflare accounts, or for two least-privilege tokens of the same account. Full field list and resolution order: [DNS providers](../../reference/configuration/security.md#dns-providers).
 
 `--remove` deletes a stored set, and refuses to guess which one when a scope holds more than one:
 

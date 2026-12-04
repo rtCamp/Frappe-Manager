@@ -41,7 +41,7 @@ fmx auth status mybench/b.example.com
 
 A site with no auth of its own follows the bench's, so `fmx auth enable mybench --web` still covers every site. Giving a site its own is a clean break: it stops following the bench, including the bench's password, and `fmx auth disable mybench/b.example.com --web` turns that one site's prompt off while its neighbours keep theirs.
 
-`--tools` takes no site part: all the bench's hostnames share one Adminer and one Mailpit, so a per-site password there would be a bypass rather than a scope limit (see [why](admin-tools.md#why-this-and-not-a-per-site-password)). fmx refuses rather than applying it bench-wide behind your back.
+`--tools` takes no site part: all the bench's hostnames share one Adminer and one Mailpit, so a per-site password there would be a bypass rather than a scope limit (see [why](../develop/admin-tools.md#why-this-and-not-a-per-site-password)). fmx refuses rather than applying it bench-wide behind your back.
 
 Per-site auth also needs two things in place already: a recorded entry for that site under `[sites]` in `bench_config.toml`, and an nginx conf with one server block per site. `fmx auth enable BENCH/SITE` refuses a site missing either.
 
@@ -93,7 +93,7 @@ Each flag **replaces** its stored list rather than appending, and omitting the f
 ## Two things that catch people out
 
 - `fmx auth enable --tools` on a bench whose admin tools are **disabled** stores the intent and warns: there are no `/adminer/` and `/mailpit/` locations to gate yet. It starts applying once you run `fmx tools enable mybench`.
-- `fmx tools enable` on a bench whose `[auth]` does not protect `tools` warns the mirror way, routing Adminer and Mailpit without protecting them; see [Neither is password-protected by default](admin-tools.md#neither-is-password-protected-by-default) for what the warning says and how to fix it.
+- `fmx tools enable` on a bench whose `[auth]` does not protect `tools` warns the mirror way, routing Adminer and Mailpit without protecting them; see [Neither is password-protected by default](../develop/admin-tools.md#neither-is-password-protected-by-default) for what the warning says and how to fix it.
 - Protecting `web` is refused on a bench whose nginx conf predates the `Authorization`-header fix, because nginx would forward the credentials it just checked and frappe would answer 401 to every authenticated request. `fmx migrate` re-renders the conf on a mount bench; an image bench needs `fmx bake` then `fmx switch`. The `tools` surface is unaffected either way.
 
-See also: [Admin tools](admin-tools.md) for Mailpit and Adminer themselves, [Environments](../concepts/environments.md) for the dev/prod defaults behind these tools, [`[auth]`](../reference/configuration/security.md#auth) for the config keys `fmx auth` writes, and [Architecture](../reference/architecture/index.md) for how the tools are routed inside the bench.
+See also: [Admin tools](../develop/admin-tools.md) for Mailpit and Adminer themselves, [Environments](../concepts/environments.md) for the dev/prod defaults behind these tools, [`[auth]`](../reference/configuration/security.md#auth) for the config keys `fmx auth` writes, and [Architecture](../reference/architecture/index.md) for how the tools are routed inside the bench.

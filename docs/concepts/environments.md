@@ -52,7 +52,7 @@ bench watch                            # asset rebuild watcher
 
 **Production (`prod`):** supervisord runs a generated wrapper, `workspace/frappe-bench/config/fm-web-server.sh`, which execs Gunicorn with worker and thread counts fmx sizes from the host's CPU and RAM. See [Web serving and concurrency](web-serving.md) for the sizing formula and the `common_site_config.json` keys that override each value.
 
-This same wrapper is also where New Relic APM gets wired in, when enabled; see [Monitoring with New Relic](../guides/telemetry.md).
+This same wrapper is also where New Relic APM gets wired in, when enabled; see [Monitoring with New Relic](../server/telemetry.md).
 
 !!! warning "`--preload` rules out an in-place code reload"
     fmx always passes `--preload`, so Gunicorn imports `frappe.app` in the master process before forking workers.
@@ -135,7 +135,7 @@ fmx tools enable mybench
 fmx tools disable mybench
 ```
 
-See [Admin tools](../guides/admin-tools.md) for details.
+See [Admin tools](../develop/admin-tools.md) for details.
 
 ---
 
@@ -164,11 +164,11 @@ Use `dev` on your own machine, while you're editing app code and want the asset 
 ---
 
 !!! info "See also"
-    - [VS Code integration](../guides/vscode.md): attach debugger to dev benches
-    - [Hosting on a server](../guides/hosting.md): the full dev-to-prod go-live sequence
+    - [VS Code integration](../develop/vscode.md): attach debugger to dev benches
+    - [Hosting on a server](../server/hosting.md): the full dev-to-prod go-live sequence
     - [Deployment](../deploy/index.md): ship production code as immutable images
-    - [Admin tools](../guides/admin-tools.md): Mailpit and Adminer details
+    - [Admin tools](../develop/admin-tools.md): Mailpit and Adminer details
     - [Logs and debugging](../reference/logs.md): file layout and `fmx logs` usage in each environment
     - [Web serving and concurrency](web-serving.md): Gunicorn workers and threads
-    - [Monitoring with New Relic](../guides/telemetry.md): APM instrumentation for a prod bench
-    - [HTTPS certificates](../guides/ssl.md): secure production benches with HTTPS
+    - [Monitoring with New Relic](../server/telemetry.md): APM instrumentation for a prod bench
+    - [Issuing a certificate](../server/https/ssl.md): secure production benches with HTTPS

@@ -14,7 +14,7 @@ export FRAPPE_MANAGER_HOME=/srv/frappe
 fmx create mybench
 ```
 
-Everything moves with it; [Where the files live](directory-layout.md#directory-layout) shows the tree it produces. Export it from your shell profile to make it stick across sessions.
+Everything moves with it; [Workspace layout](../architecture/workspace.md) shows the tree it produces. Export it from your shell profile to make it stick across sessions.
 
 ---
 
@@ -38,7 +38,7 @@ fmx ssl add mybench/example.com
 - 50 certificates per registered domain per week
 - 5 duplicate certificates per week (same set of names)
 
-**See also:** [SSL guide: Before you start](../../guides/ssl.md#before-you-start)
+**See also:** [SSL guide: Before you start](../../server/https/ssl.md#before-you-start)
 
 ---
 

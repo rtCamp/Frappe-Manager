@@ -57,7 +57,7 @@ Two Docker networks underlie all of this, shared across every bench rather than 
 
 A bench can skip the shared database at create time by pointing at an external server; after that, only the CA is editable, with `fmx update --db-ca`.
 
-Redis is more flexible: either side, cache or queue, can move to an external server at create time or later, and back again. See [External redis](../guides/external-database.md#external-redis) for the commands.
+Redis is more flexible: either side, cache or queue, can move to an external server at create time or later, and back again. See [External redis](../server/external-database.md#external-redis) for the commands.
 
 ## How a bench actually runs
 

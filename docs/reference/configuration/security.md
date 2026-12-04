@@ -156,7 +156,7 @@ ssl_type = "custom"
 
 A `custom` entry records only the domain, the type and the shared flags above: the imported bytes live under `~/frappe/services/nginx-proxy/ssl/custom/<domain>/`, and fmx keeps no record of the original `--cert`/`--key`/`--ca` paths.
 
-`fmx ssl renew` never renews one, because fmx does not rotate a certificate it did not issue; re-run `fmx ssl add BENCH/DOMAIN --custom` with the replacement files instead. The [HTTPS certificates](../../guides/ssl-custom.md#custom-certificates) covers the import and its validation.
+`fmx ssl renew` never renews one, because fmx does not rotate a certificate it did not issue; re-run `fmx ssl add BENCH/DOMAIN --custom` with the replacement files instead. The [HTTPS certificates](../../server/https/ssl-custom.md#custom-certificates) covers the import and its validation.
 
 That is the whole entry, and an unrecognised key in one is an error. A certificate never holds a credential: DNS-01 credentials are resolved from [`[ssl.dns_providers]`](#dns-providers) at issuance and again at every renewal.
 
@@ -164,7 +164,7 @@ Earlier releases copied the global token onto every certificate, which put a sec
 
 **Managed by:** `fmx ssl add`, `fmx ssl remove`, `fmx ssl renew`, `fmx ssl list`
 
-**See also:** [HTTPS certificates](../../guides/ssl.md), [fmx ssl commands](../../commands/ssl.md)
+**See also:** [Issuing a certificate](../../server/https/ssl.md), [fmx ssl commands](../../commands/ssl.md)
 
 ---
 
@@ -227,4 +227,4 @@ A named label is never quietly substituted. If a certificate sets `dns_provider 
 
 **Set via:** `fmx ssl dns-config cloudflare BENCH --name client-zones --api-token TOKEN`, or the same command without `BENCH` to store the label globally. Drop `--name` to write the `cloudflare` label instead. The [command reference](../../commands/ssl.md#fmx-ssl-dns-config-cloudflare) has the full scope matrix.
 
-**See also:** [`ssl.dns_providers` in the global file](global.md#global-dns-providers), [HTTPS certificates](../../guides/ssl.md)
+**See also:** [`ssl.dns_providers` in the global file](global.md#global-dns-providers), [Issuing a certificate](../../server/https/ssl.md)

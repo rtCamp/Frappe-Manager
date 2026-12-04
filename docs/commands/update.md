@@ -108,5 +108,5 @@ fmx update mybench --sync-dev-packages
 
 ## See also
 
-- [App management](../guides/app-management.md)
-- [Python and Node versions](../guides/python-node-versions.md)
+- [App management](../develop/app-management.md)
+- [Python and Node versions](../develop/python-node-versions.md)

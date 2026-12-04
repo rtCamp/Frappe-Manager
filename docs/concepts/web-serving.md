@@ -107,7 +107,7 @@ TLS terminates at the global proxy, so the bench's nginx and Frappe both speak p
 
 ## Customizing the bench's nginx yourself
 
-fmx renders one file in a bench's nginx config and leaves everything else alone. To add your own directives or take over a domain, see [Customizing the bench's nginx](../guides/nginx-customization.md).
+fmx renders one file in a bench's nginx config and leaves everything else alone. To add your own directives or take over a domain, see [Customizing the bench's nginx](../server/nginx-customization.md).
 
 ## See also
 

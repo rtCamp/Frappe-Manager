@@ -1,141 +1,87 @@
 # Workspace layout
 
-Every file fmx owns on disk, and which of them are yours to edit.
+Every file fmx owns on disk, which of them are yours to edit, and which it rewrites under you.
 
+Everything lives under one root, `~/frappe/` by default. Set `FRAPPE_MANAGER_HOME` before any fmx command to put it somewhere else, and everything below moves with it:
 
-fmx keeps everything under a single root directory (default `~/frappe/`).
-
-!!! info "Relocate with an environment variable"
-    Set `FRAPPE_MANAGER_HOME` before any fmx command to use a custom location:
-    ```bash
-    export FRAPPE_MANAGER_HOME=/srv/frappe
-    ```
-
-<div class="annotate" markdown>
-
-```tree title="~/frappe/ (Frappe Manager root)"
-~/frappe/
-│
-├── 📄 fm_config.toml                    # (1)
-│
-├── 📁 logs/
-│   └── fm.log                           # (2)
-│
-├── 📁 backups/
-│   └── migrations/
-│       └── 12-Apr-26--14-30-45/         # (3)
-│
-├── 📁 archived/                         # (4)
-│
-├── 📁 locks/                            # (5)
-│
-├── 📁 cache/                            # (6)
-│   └── bake/
-│
-├── 📁 services/                         # (7)
-│   ├── docker-compose.yml
-│   ├── secrets/                         # (8)
-│   ├── mariadb/
-│   │   ├── conf/
-│   │   └── data/                        # (9)
-│   ├── postgres/
-│   │   └── data/                        # (10)
-│   └── nginx-proxy/
-│       ├── ssl/
-│       │   ├── acmesh/
-│       │   │   ├── .acme.sh/            # (11)
-│       │   │   └── example.com/
-│       │   │       ├── fullchain.pem
-│       │   │       └── key.pem
-│       │   └── custom/
-│       │       └── byo.example.com/     # key.pem, fullchain.pem, ca.pem
-│       ├── certs/                       # (12)
-│       │   ├── example.com.crt → /usr/share/nginx/ssl/acmesh/example.com/fullchain.pem
-│       │   └── example.com.key → /usr/share/nginx/ssl/acmesh/example.com/key.pem
-│       ├── vhostd/                      # (13)
-│       │   └── example.com
-│       └── confd/                       # (14)
-│
-└── 📁 sites/                            # (15)
-    ├── mybench.localhost/
-    │   ├── 📄 bench_config.toml         # (16)
-    │   ├── docker-compose.yml           # (17)
-    │   ├── docker-compose.workers.yml
-    │   ├── docker-compose.admin-tools.yml
-    │   ├── backups/
-    │   │   └── migrations/              # (18)
-    │   ├── configs/                     # (19)
-    │   │   ├── adminer/
-    │   │   └── nginx/
-    │   │       ├── conf/
-    │   │       │   ├── conf.d/default.conf     # (20)
-    │   │       │   ├── custom/real-ip.conf     # (21)
-    │   │       │   └── http_auth/              # (22)
-    │   │       └── logs/                # (23)
-    │   └── workspace/
-    │       └── frappe-bench/            # (24)
-    │           ├── apps/                # (25)
-    │           │   ├── frappe/
-    │           │   ├── erpnext/
-    │           │   └── custom_app/
-    │           ├── sites/               # (26)
-    │           │   ├── apps.txt
-    │           │   ├── assets → /workspace/frappe-bench/assets
-    │           │   ├── common_site_config.json
-    │           │   ├── currentsite.txt
-    │           │   └── mybench.localhost/
-    │           │       └── site_config.json
-    │           ├── logs/                # (27)
-    │           │   ├── web.log
-    │           │   ├── web.error.log
-    │           │   ├── web.dev.log
-    │           │   ├── worker.log
-    │           │   └── schedule.log
-    │           ├── config/              # (28)
-    │           └── env/                 # (29)
-    │
-    └── prod.example.com/
-        └── ... (same structure)
+```bash
+export FRAPPE_MANAGER_HOME=/srv/frappe
 ```
 
-</div>
+One file ignores that variable: `~/.cache/fm/recent_sites.json`, which tracks recently used benches for shell completion and prompts, and is always under your real home directory.
 
-1. **Global configuration**: machine-wide fmx settings (ngrok token, DNS credentials, log level, frontend network addressing).
-2. **CLI operation log**: everything every `fmx` command did; see [Logs and debugging](../logs.md#fm-log-rotation) for its rotation and level.
-3. **Migration backups**: one directory per migration session, named `%d-%b-%y--%H-%M-%S`, with a per-bench subdirectory inside.
-4. **Archived benches**: benches moved aside by `fmx migrate --on-failure=archive`.
-5. **Host and bench locks**: the flock files behind [Process locks](../locks.md), `migration.lock` and one `bench-<name>.lock` per bench.
-6. **Bake's build context**: where `fmx bake` stages the multi-GB provisioned tree, unless [`TMPDIR`](../configuration/environment.md#env-other) is set, since `/tmp` is often a small RAM-backed tmpfs.
-7. **Global services**: the `mariadb`, `postgres` and `nginx-proxy` stack.
-8. **Database secrets**: `db_password.txt` and `db_root_password.txt` for MariaDB, `postgres_root_password.txt` for Postgres, mounted into their containers as Docker secrets.
-9. **MariaDB data**: Linux only. macOS uses the named volume `fm-mariadb-data` to avoid bind-mount slowness.
-10. **Postgres data**: bind-mounted on every platform; see [`postgres`](services.md#postgres) below.
-11. **acme.sh installation**: the certificate automation tool and its state.
-12. **Certificate symlinks**: what `nginx-proxy` actually reads. Each link's target is a container path (the proxy mounts `ssl/` at `/usr/share/nginx/ssl`), pointing at the real files in `ssl/acmesh/<domain>/`, `ssl/dev/<domain>/` or `ssl/custom/<domain>/`.
-13. **Per-domain vhost snippets**: the HTTP-to-HTTPS redirects written by `fmx ssl add`.
-14. **Global nginx `conf.d`**: fmx's own snippets (the `fmx services trusted-proxies` config, `fm_headers.conf`, and `fm-forwarded-trust.conf`, always present, defining `$fm_client_scheme` and `$fm_https_suffix`, regenerated by fmx) plus custom server blocks for non-fmx Docker projects.
-15. **All benches**: one subdirectory per bench.
-16. **Bench configuration**: environment, runtime, SSL, upload limit, restart policy, auth, worker care.
-17. **Compose files**: the layered core, workers and admin-tools stacks.
-18. **Bench migration backups**: `bench_config.toml`, compose files and a gzipped DB dump per migration session.
-19. **fmx-managed container config**: bind-mounted into the bench's nginx and adminer containers.
-20. **Bench nginx server block**: rendered from the site map; do not hand-edit, `fmx` regenerates it.
-21. **Real client IP restoration**: generated by fmx, refreshed on every `fmx start`.
-22. **Basic auth**: the htpasswd file backing `fmx auth`.
-23. **Bench nginx logs**: the structured JSON access log and the error log.
-24. **Frappe workspace**: the standard bench directory layout.
-25. **Installed apps**: frappe, erpnext and your own. Live-mounted in `mount` runtime, baked into the image in `image` runtime.
-26. **Site files and assets**: frappe site configuration and data; `assets` is a real built directory in `mount` runtime, a symlink to the image's own `/workspace/frappe-bench/assets` in `image` runtime.
-27. **Application logs**: web, worker and scheduler output. See [Logs and debugging](../logs.md).
-28. **Process config**: the split `*.fm.supervisor.conf` files fmx generates, plus the `fm-web-server.sh` gunicorn wrapper.
-29. **Python virtualenv**: this bench's packages.
+## The root
 
-!!! info "One cache file lives outside this tree"
-    `~/.cache/fm/recent_sites.json` tracks recently used benches for shell completion and prompts. It ignores `FRAPPE_MANAGER_HOME`: it is always under the real home directory, never under a relocated fmx root.
+```
+~/frappe/
+├── fm_config.toml      global config: ngrok token, DNS credentials, log level, network addressing
+├── logs/fm.log         what every fmx command did
+├── backups/migrations/ one directory per migration session, named 12-Apr-26--14-30-45
+├── archived/           benches set aside by fmx migrate --on-failure=archive
+├── locks/              migration.lock and one bench-<name>.lock per bench
+├── cache/bake/         where fmx bake stages its build context
+├── services/           the shared mariadb, postgres and nginx-proxy stack
+└── sites/              one directory per bench
+```
 
-!!! warning "Do not edit workspace files directly"
-    Files under `workspace/frappe-bench/` belong to frappe and bench. Use `fmx shell` and `bench` commands instead.
+`fm.log`'s rotation and level are in [Logs and debugging](../logs.md#fm-log-rotation), the lock files behind [Process locks](../locks.md). `cache/bake/` holds a multi-gigabyte provisioned tree during a bake, which is why it sits here rather than in `/tmp`: that is often a small RAM-backed tmpfs. [`TMPDIR`](../configuration/environment.md#env-other) overrides it.
+
+## Shared services
+
+```
+~/frappe/services/
+├── docker-compose.yml
+├── secrets/                     db_password.txt, db_root_password.txt, postgres_root_password.txt
+├── mariadb/{conf,data}/         data/ is Linux only; macOS uses the fm-mariadb-data volume
+├── postgres/data/               bind-mounted on every platform
+└── nginx-proxy/
+    ├── ssl/acmesh/              acme.sh itself, and one directory per issued domain
+    ├── ssl/custom/              certificates imported with fmx ssl add --custom
+    ├── certs/                   symlinks: what nginx-proxy actually reads
+    ├── vhostd/<domain>          the HTTP-to-HTTPS redirect fmx ssl add writes
+    └── confd/                   fmx's own snippets, plus server blocks for non-fmx projects
+```
+
+The secrets are mounted into their containers as Docker secrets rather than passed as environment variables. The `certs/` symlinks point at **container** paths, because the proxy mounts `ssl/` at `/usr/share/nginx/ssl`; they resolve to the real files under `ssl/acmesh/`, `ssl/dev/` or `ssl/custom/`. In `confd/`, `fm_headers.conf` and `fm-forwarded-trust.conf` are always present and define `$fm_client_scheme` and `$fm_https_suffix`; fmx regenerates both, along with whatever [`fmx services trusted-proxies`](../../server/domains.md) writes.
+
+## One bench
+
+```
+~/frappe/sites/mybench.localhost/
+├── bench_config.toml                   environment, runtime, SSL, upload limit, restart policy, auth
+├── docker-compose.yml                  core stack, layered with the two below
+├── docker-compose.workers.yml
+├── docker-compose.admin-tools.yml
+├── backups/migrations/                 bench_config.toml, compose files and a gzipped dump per session
+├── configs/adminer/
+├── configs/nginx/conf/conf.d/          the bench's server block, rendered from the site map
+├── configs/nginx/conf/custom/          drop-ins: yours, except the files named below
+├── configs/nginx/conf/http_auth/       the htpasswd file behind fmx auth
+├── configs/nginx/logs/                 the JSON access log and the error log
+└── workspace/frappe-bench/             the bench itself
+```
+
+**fmx owns three files under `custom/` and rewrites them on every `fmx start`**: `real-ip.conf`, derived from the frontend network's subnet, and the two basic-auth files it builds from [`[auth]`](../configuration/security.md#auth). Editing those is pointless. Anything else you put in `custom/` is left alone, including `upload-limit.conf`, which is why an `upload_limit` change goes through `fmx update` rather than the file. [Customizing the bench's nginx](../../server/nginx-customization.md) covers the drop-ins.
+
+The server block under `conf.d/` is generated too; hand edits there are lost on the next start.
+
+## Inside the bench
+
+```
+~/frappe/sites/mybench.localhost/workspace/frappe-bench/
+├── apps/                   frappe, erpnext and your own
+├── sites/                  apps.txt, common_site_config.json, and one directory per site
+├── logs/                   web, worker and scheduler output
+├── config/                 the split *.fm.supervisor.conf files and the gunicorn wrapper
+└── env/                    this bench's virtualenv
+```
+
+This is the standard Frappe bench directory, and it is the one part of the tree that belongs to frappe and bench rather than to fmx. Use `fmx shell` and `bench` commands rather than editing it by hand.
+
+Two things here depend on the runtime. In `mount`, `apps/` is live-mounted from this directory and `sites/assets` is a real built directory; in `image`, the apps are baked into the image and `assets` is a symlink to the image's own copy. [Runtimes](../../concepts/runtimes.md) has the rest of the difference.
+
+Per-site database settings live in `sites/<site>/site_config.json`, Redis and anything a `--site`-less command needs in `sites/common_site_config.json`. [Configuration files](../configuration/index.md) covers which key belongs in which.
 
 ---
 
-**See also:** [Configuration files](../configuration/index.md), [When fmx writes to your files](../state-changes.md)
+**See also:** [Configuration files](../configuration/index.md), [When fmx writes to your files](../state-changes.md), [Logs and debugging](../logs.md)

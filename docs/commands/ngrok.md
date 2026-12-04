@@ -49,4 +49,4 @@ fmx ngrok mybench/shop.example.com
 
 ## See also
 
-- [Domains and remote access](../guides/domains.md)
+- [Domains and remote access](../server/domains.md)

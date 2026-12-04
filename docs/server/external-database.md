@@ -121,7 +121,7 @@ Hostname verification is on unless you pass `--db-no-verify-hostname`, which req
 !!! note "The Adminer one-click login card does not apply this CA"
     `--db-ca` reaches Frappe's Python driver and the `mariadb` CLI, both running inside the bench container where the CA is mounted.
 
-    Adminer runs in its own container, mounted only with the sites directory, and its one-click login cards ([Admin tools](admin-tools.md)) have no way to reach the CA or apply it.
+    Adminer runs in its own container, mounted only with the sites directory, and its one-click login cards ([Admin tools](../develop/admin-tools.md)) have no way to reach the CA or apply it.
 
     A site with a CA pinned still gets a card, subtitled `· TLS not applied by Adminer`, and clicking it connects without the CA: unencrypted and unverified where TLS is optional, refused outright where the server enforces it.
 

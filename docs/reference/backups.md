@@ -1,6 +1,6 @@
 # fmx's own backups
 
-Before `fmx migrate`, `fmx services migrate`, or a deploy/switch that can change the schema, fmx takes its own backup of the bench's configuration and database, so a failed run has something to undo back onto. These exist so fmx can undo fmx: neither backup contains your uploaded files, so neither replaces a `bench backup`. See [Backup and restore](../guides/backup-restore.md) for your own site data.
+Before `fmx migrate`, `fmx services migrate`, or a deploy/switch that can change the schema, fmx takes its own backup of the bench's configuration and database, so a failed run has something to undo back onto. These exist so fmx can undo fmx: neither backup contains your uploaded files, so neither replaces a `bench backup`. See [Backup and restore](../server/backup-restore.md) for your own site data.
 
 ## Before a migration
 
@@ -108,7 +108,7 @@ Whether a missing dump refuses the switch, and whether fmx restores a dump autom
 ---
 
 !!! info "See also"
-    - [Backup and restore](../guides/backup-restore.md): your own site data with `bench backup`/`bench restore`
+    - [Backup and restore](../server/backup-restore.md): your own site data with `bench backup`/`bench restore`
     - [Releases, history and pruning](../deploy/releases.md): release history, the per-release dump, and what `fmx prune` keeps
     - [Migrations reference](migrations.md): how fmx migrations work and how rollbacks are triggered
     - [fmx migrate command](../commands/migrate.md): all bench-tier migration flags

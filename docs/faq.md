@@ -73,7 +73,7 @@ A command that names a bench without naming a site acts on the bench's primary, 
 
 ### How do I update fmx itself?
 
-Run `fmx self upgrade`, `fmx services migrate`, and `fmx migrate all`, in that order. See [Upgrading fmx](getting-started/installation.md#upgrading-fmx) for why the order matters.
+Run `fmx self upgrade`, `fmx services migrate`, and `fmx migrate all`, in that order. See [Migrations](reference/migrations.md#the-two-tiers) for why the order matters.
 
 ### How do I remove fmx completely from a host?
 
@@ -107,7 +107,7 @@ Pass `--github-token YOUR_TOKEN`, or export `GITHUB_TOKEN` before running the co
 
 Either way, fmx checks the repo and ref with `git ls-remote` before it starts building, so a bad token fails early.
 
-See [App management](guides/app-management.md).
+See [App management](develop/app-management.md).
 
 ### How do I change the Administrator password?
 
@@ -127,7 +127,7 @@ Backups are Frappe's job; fmx just runs the command for you. `bench backup --wit
 fmx shell mybench -c "bench backup --with-files"
 ```
 
-Where the files land, scheduled backups, and restoring: [Backup and restore](guides/backup-restore.md).
+Where the files land, scheduled backups, and restoring: [Backup and restore](server/backup-restore.md).
 
 ### How do I run bench commands like migrate or build?
 
@@ -143,4 +143,4 @@ fmx shell mybench -- bench build       # same thing, everything after -- is the 
 
 ### How do I share my bench for testing?
 
-Create a temporary public URL with ngrok: `fmx ngrok mybench --auth-token YOUR_TOKEN` (sign up at [ngrok.com](https://ngrok.com) if you need a token). See [Domains](guides/domains.md#exposing-a-local-bench-to-the-internet) for saving the token so later runs reuse it, and for a stable custom domain instead of a temporary URL.
+Create a temporary public URL with ngrok: `fmx ngrok mybench --auth-token YOUR_TOKEN` (sign up at [ngrok.com](https://ngrok.com) if you need a token). See [Domains](server/domains.md#exposing-a-local-bench-to-the-internet) for saving the token so later runs reuse it, and for a stable custom domain instead of a temporary URL.

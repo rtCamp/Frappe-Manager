@@ -126,11 +126,11 @@ version = "1.0.0"
 
     `FRAPPE_MANAGER_HOME`, `FM_LETSENCRYPT_STAGING`, `DOCKER_HOST`, CI detection, and every other variable fmx reads.
 
--   **[Where the files live](directory-layout.md)**
+-   **[Workspace layout](../architecture/workspace.md)**
 
     ---
 
-    The on-disk tree under `~/frappe/`: which paths hold configuration or credentials.
+    The on-disk tree under `~/frappe/`: where each config file sits, and which files fmx rewrites under you.
 
 </div>
 

@@ -18,4 +18,4 @@ Two pages from nothing to a running Frappe bench on your machine. Install fmx, t
 
 </div>
 
-After that, read [How fmx works](../concepts/index.md): five minutes on the two choices, runtime and environment, that every later decision depends on. The [Guides](../guides/index.md) cover the daily loop, and [Deployment](../deploy/index.md) covers shipping a bench to a server.
+After that, read [How fmx works](../concepts/index.md): five minutes on the two choices, runtime and environment, that every later decision depends on. [On your machine](../develop/index.md) covers the daily loop, [Running a server](../server/index.md) covers hosting one, and [Deployment](../deploy/index.md) covers shipping a bench to it.

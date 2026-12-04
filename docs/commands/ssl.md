@@ -529,4 +529,4 @@ fmx ssl ca remove --dry-run
 
 ## See also
 
-- [HTTPS certificates](../guides/ssl.md)
+- [Issuing a certificate](../server/https/ssl.md)

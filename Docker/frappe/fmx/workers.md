@@ -6,7 +6,7 @@ There are two `fmx` binaries: a host CLI that runs on your machine and restarts 
 *containers*, and this package, installed inside a bench container at `.venv/bin/fmx`, which
 restarts the *supervisor programs* running in one container. They share a name but not a
 binary. The host-side view, including the `[workers]` config keys that drive it, lives in
-`docs/guides/fmx.md` and `docs/reference/configuration/deploy.md#workers`. Everything below is the
+`docs/reference/bench-container.md` and `docs/reference/configuration/deploy.md#workers`. Everything below is the
 in-container surface.
 
 ## Check what is running first

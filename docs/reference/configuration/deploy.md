@@ -175,7 +175,7 @@ Passwords never live here: the site's database password goes into `site_config.j
 
 **Set via:** `fmx create BENCH --db-host ... --db-name ...`; `fmx update BENCH --db-ca` reinstalls the CA after a rotation.
 
-**See also:** [External database guide](../../guides/external-database.md)
+**See also:** [External database guide](../../server/external-database.md)
 
 ---
 

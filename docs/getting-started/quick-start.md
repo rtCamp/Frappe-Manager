@@ -23,7 +23,7 @@ With no `--environment`, this builds a **dev** bench: auto-reloading, and its co
     ```
 
 !!! note "Names with a dot in them"
-    `fmx create mybench.test` is used verbatim rather than getting `.localhost` appended, and nothing resolves it for you. Add a `hosts` file entry pointing the name at `127.0.0.1`, or use a real domain with [HTTPS](../guides/ssl.md).
+    `fmx create mybench.test` is used verbatim rather than getting `.localhost` appended, and nothing resolves it for you. Add a `hosts` file entry pointing the name at `127.0.0.1`, or use a real domain with [HTTPS](../server/https/ssl.md).
 
 ## If creation fails
 

@@ -125,7 +125,7 @@ api_token = "token-for-the-client-account"
 
 **Set via:** `fmx ssl dns-config cloudflare --api-token TOKEN` writes the `cloudflare` label; `fmx ssl dns-config cloudflare --name client-zones --api-token TOKEN` writes any other.
 
-**See also:** [DNS providers](security.md#dns-providers), [SSL guide: DNS-01 setup](../../guides/ssl-dns.md#dns-01-cloudflare-api-token), [fmx ssl dns-config cloudflare](../../commands/ssl.md#fmx-ssl-dns-config-cloudflare)
+**See also:** [DNS providers](security.md#dns-providers), [SSL guide: DNS-01 setup](../../server/https/ssl-dns.md#dns-01-cloudflare-api-token), [fmx ssl dns-config cloudflare](../../commands/ssl.md#fmx-ssl-dns-config-cloudflare)
 
 ---
 

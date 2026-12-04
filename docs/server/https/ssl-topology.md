@@ -46,7 +46,7 @@ Whether something in front of fmx terminates TLS (Cloudflare's proxied orange-cl
 fmx services trusted-proxies set --cdn cloudflare
 ```
 
-See [Running fmx behind something else](hosting.md#running-fmx-behind-something-else) for every deployment shape and the full command reference. The rest of this section is what the setting fixes on a certificate and what it does not.
+See [Running fmx behind something else](../hosting.md#running-fmx-behind-something-else) for every deployment shape and the full command reference. The rest of this section is what the setting fixes on a certificate and what it does not.
 
 Without a trusted set, fmx's HTTP to HTTPS redirect keys on its own connection scheme. Behind a Flexible-style edge that connection is always plain HTTP, so every request answers 301 and the browser reports a redirect loop.
 
@@ -74,4 +74,4 @@ Remove it first: `fmx ssl remove BENCH/DOMAIN`, then add `--dev`. The gap is har
 
 fmx checks where the domain resolves when you run `fmx ssl add`. A domain inside Cloudflare's published ranges with no trusted proxies configured gets a hint that `fmx services trusted-proxies set --cdn cloudflare` may be wanted. It is advisory: nothing blocks, and when DNS cannot answer within a few seconds fmx says nothing rather than guessing.
 
-Real client IPs are the other half of sitting behind an edge, and the same command supplies them: run `fmx services trusted-proxies set` so logs, `fmx auth enable --allow-ip` and frappe's rate limiting see the visitor rather than the edge ([Hosting guide](hosting.md#running-fmx-behind-something-else)).
+Real client IPs are the other half of sitting behind an edge, and the same command supplies them: run `fmx services trusted-proxies set` so logs, `fmx auth enable --allow-ip` and frappe's rate limiting see the visitor rather than the edge ([Hosting guide](../hosting.md#running-fmx-behind-something-else)).

@@ -27,7 +27,7 @@ Adminer opens on one-click login cards rather than a blank login form: one per s
 ![Adminer's login page: one card per site database, one for each Redis, and the manual login form below](../assets/admin-tools-adminer.png)
 
 !!! warning "The one-click card does not apply a pinned CA"
-    A site whose external database has a CA pinned with `--db-ca` (see [External database](external-database.md#tls)) gets a card whose subtitle ends in `· TLS not applied by Adminer`.
+    A site whose external database has a CA pinned with `--db-ca` (see [External database](../server/external-database.md#tls)) gets a card whose subtitle ends in `· TLS not applied by Adminer`.
 
     The CA lives under the bench's `config/tls/<site>/` directory, outside the one directory the Adminer container mounts, and this plugin has no `connectSsl()` override to apply it even where it could reach the file.
 
@@ -121,6 +121,6 @@ If you need the SMTP endpoint manually (inside the Docker network): host `fm__<b
 
 `fmx tools enable` only routes `/adminer/` and `/mailpit/`; putting a password in front of them is `fmx auth enable mybench --tools`, a separate call. The tools can share the bench's own site password, or carry a credential pair of their own (`fmx auth enable mybench --tools --user dba --password -` without `--web`), so handing Adminer access to a DBA never also hands them the site's password.
 
-See [Password-protecting a bench](auth.md) for the rest of `fmx auth`: protecting the whole site, per-site prompts, TLS requirements and exemptions.
+See [Password-protecting a bench](../server/auth.md) for the rest of `fmx auth`: protecting the whole site, per-site prompts, TLS requirements and exemptions.
 
 See also: [Environments](../concepts/environments.md) for the dev/prod defaults behind these tools, [`[auth]`](../reference/configuration/security.md#auth) for the config keys `fmx auth` writes, and [Architecture](../reference/architecture/index.md) for how the tools are routed inside the bench.

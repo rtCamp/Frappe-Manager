@@ -92,7 +92,7 @@ No single command does this: it is a backup, a copy, and a restore, same as movi
 1. On the old host, take a full dump: `bench backup --with-files` (see above), then copy the backup directory to the new host with `scp`, `rsync` or your backup agent.
 2. On the new host, create a bench with the same name and apps: `fmx list` or `fmx info` on the old host names them. Match the environment too (`-e prod` for a production bench).
 3. Copy the dump's `site_config_backup.json` encryption_key into the new site's `site_config.json` (see above), then `bench restore` the dump (see above).
-4. Point DNS at the new host and issue fresh certificates with `fmx ssl add`: a certificate's private key never leaves the host it was issued on, so none carries over. See [Domains](domains.md) and [HTTPS certificates](ssl.md).
+4. Point DNS at the new host and issue fresh certificates with `fmx ssl add`: a certificate's private key never leaves the host it was issued on, so none carries over. See [Domains](domains.md) and [HTTPS certificates](https/ssl.md).
 
 Moving only the database server, with the bench staying where it is, is the narrower job in [Moving an existing bench](external-database.md#moving-an-existing-bench).
 

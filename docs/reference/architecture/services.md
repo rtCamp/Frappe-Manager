@@ -25,7 +25,7 @@ fmx services shell mariadb
 fmx shell mybench -c "bench mariadb"
 ```
 
-A bench can be pointed at an external server instead; see the [external database guide](../../guides/external-database.md).
+A bench can be pointed at an external server instead; see the [external database guide](../../server/external-database.md).
 
 ### `postgres` {#postgres}
 
@@ -38,7 +38,7 @@ Each bench on Postgres gets its own database and role in this one server. Storag
 fmx services shell postgres
 ```
 
-A bench can be pointed at an external server instead; see the [external database guide](../../guides/external-database.md).
+A bench can be pointed at an external server instead; see the [external database guide](../../server/external-database.md).
 
 ### `nginx-proxy` {#nginx-proxy}
 
@@ -46,7 +46,7 @@ A bench can be pointed at an external server instead; see the [external database
 
 Access logs use the same JSON format as bench nginx, so both hops feed one ingestion pipeline.
 
-**See also:** [HTTPS certificates](../../guides/ssl.md), [Domains guide](../../guides/domains.md), [`fmx ssl`](../../commands/ssl.md).
+**See also:** [HTTPS certificates](../../server/https/ssl.md), [Domains guide](../../server/domains.md), [`fmx ssl`](../../commands/ssl.md).
 
 ---
 
@@ -60,7 +60,7 @@ Container names are prefixed `fm__<benchname>__`, with dots in the bench name re
 
 Extra queues come from the `workers` key of `common_site_config.json`, each getting its own container. Each container runs `background_workers` RQ processes (default 1, also from `common_site_config.json`); see [Background jobs and workers](../../concepts/background-jobs.md).
 
-**Admin tools** (`docker-compose.admin-tools.yml`, only when [`admin_tools`](../configuration/bench-basics.md#admin-tools) is true, off by default on every environment): mailpit at `/mailpit/` catching all outgoing mail, adminer at `/adminer/` for the database. Toggle with `fmx tools enable|disable <bench>`; see the [Admin Tools guide](../../guides/admin-tools.md).
+**Admin tools** (`docker-compose.admin-tools.yml`, only when [`admin_tools`](../configuration/bench-basics.md#admin-tools) is true, off by default on every environment): mailpit at `/mailpit/` catching all outgoing mail, adminer at `/adminer/` for the database. Toggle with `fmx tools enable|disable <bench>`; see the [Admin Tools guide](../../develop/admin-tools.md).
 
 All of a bench's services start and stop together with `fmx start` and `fmx stop`. Auto-recovery after a daemon or host restart is governed by [`restart_policy`](../configuration/bench-basics.md#restart-policy).
 

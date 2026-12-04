@@ -1,6 +1,6 @@
 # Bringing your own certificate
 
-This page is the non-ACME half of [HTTPS certificates](ssl.md): importing a certificate you already hold with `--custom`, trusting a private CA, and issuing locally-trusted certificates for development with `--dev`. Issuing from Let's Encrypt itself is covered on the main page and its [DNS-01 sibling](ssl-dns.md).
+This page is the non-ACME half of [Issuing a certificate](ssl.md): importing a certificate you already hold with `--custom`, trusting a private CA, and issuing locally-trusted certificates for development with `--dev`. Issuing from Let's Encrypt itself is covered on the main page and its [DNS-01 sibling](ssl-dns.md).
 
 ## Bring your own certificate (`--custom`) {#custom-certificates}
 
@@ -65,4 +65,4 @@ To untrust it again, `fmx ssl ca remove` pulls the CA out of every store that ha
 
 `fmx ssl ca remove --delete-ca` goes further: it deletes the CA key and certificate from disk as well as untrusting it everywhere. The next `--dev` certificate then generates a brand new CA, which every client that trusted the old one has to trust again from scratch.
 
-Removal rebuilds the Debian and Ubuntu system bundle as part of clearing the CA, so no dangling link to the deleted anchor is left behind in `/etc/ssl/certs`. See [`fmx ssl ca`](../commands/ssl.md#fmx-ssl-ca) for the full command.
+Removal rebuilds the Debian and Ubuntu system bundle as part of clearing the CA, so no dangling link to the deleted anchor is left behind in `/etc/ssl/certs`. See [`fmx ssl ca`](../../commands/ssl.md#fmx-ssl-ca) for the full command.

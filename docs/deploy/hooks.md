@@ -37,7 +37,7 @@ esac
 '''
 ```
 
-`after_switch` is also where an **external database** fmx doesn't own gets reconciled after a rollback: fmx restores only its own logical dumps, so a managed-DB snapshot restore belongs here. See [Snapshots around a deploy](../guides/external-database.md#snapshots-around-a-deploy).
+`after_switch` is also where an **external database** fmx doesn't own gets reconciled after a rollback: fmx restores only its own logical dumps, so a managed-DB snapshot restore belongs here. See [Snapshots around a deploy](../server/external-database.md#snapshots-around-a-deploy).
 
 ## Go deeper
 

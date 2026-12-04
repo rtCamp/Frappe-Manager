@@ -1,6 +1,6 @@
 # Reference
 
-Lookup, not learning. These pages are written to be searched and deep-linked rather than read front to back. For the mental model start at [How fmx works](../concepts/index.md); for workflows see the [Guides](../guides/index.md) and [Deployment](../deploy/index.md).
+Lookup, not learning. These pages are written to be searched and deep-linked rather than read front to back. For the mental model start at [How fmx works](../concepts/index.md); for workflows see [On your machine](../develop/index.md), [Running a server](../server/index.md) and [Deployment](../deploy/index.md).
 
 <div class="grid cards" markdown>
 
