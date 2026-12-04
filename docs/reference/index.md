@@ -46,12 +46,6 @@ Lookup, not learning. These pages are written to be searched and deep-linked rat
 
     Which files fmx regenerates without asking, which ones it shares with you through markers, and which are yours. Also when a write actually takes effect, since a reload, a restart and a recreate apply different things.
 
--   :material-sitemap:{ .lg .middle } **[Architecture](architecture/index.md)**
-
-    ---
-
-    The runtime topology: which containers exist in each tier, the shared networks and volumes, the on-disk layout of a bench, and which process serves what inside the bench container.
-
 -   :lucide-cpu:{ .lg .middle } **[Inside the bench container](bench-container.md)**
 
     ---

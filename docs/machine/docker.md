@@ -19,7 +19,7 @@ The Docker objects fmx creates, who may reach whom, and where the state lives.
 ## Docker volumes {#volumes}
 
 - `fm-mariadb-data`: MariaDB data on macOS. Linux bind-mounts `services/mariadb/data/` instead.
-- `fm__<bench>__fm-sockets`: the supervisorctl unix socket, shared by every process container in the bench. This is what lets [`fmx`](../bench-container.md) drive supervisor from any of them.
+- `fm__<bench>__fm-sockets`: the supervisorctl unix socket, shared by every process container in the bench. This is what lets [`fmx`](../reference/bench-container.md) drive supervisor from any of them.
 - `fm__<bench>__redis-cache-data`, `fm__<bench>__redis-queue-data`: Redis persistence.
 - `fm__<bench>__mailpit-data`: the mailpit message database.
 
@@ -52,7 +52,7 @@ An `image`-runtime bench replaces both fmx stack images with its own bake. `fmx 
 
 The app tag is always named on the command line (`--app-image`); the companion defaults to the same tag with `-nginx` on the repository, or `--nginx-image` names it explicitly. Either way the pairing is recorded, not derived again later: bake stamps an `fm.nginx.image` label on the app image naming its companion, and the two are deployed and pruned together.
 
-The repository comes from [`image`](../configuration/deploy.md#images) in `bench_config.toml` and the tag from [`[deployments]`](../configuration/state.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
+The repository comes from [`image`](../reference/configuration/deploy.md#images) in `bench_config.toml` and the tag from [`[deployments]`](../reference/configuration/state.md#deployments). `fmx info <bench>` shows the pinned tag and the deploy history.
 
 `fmx self update-images` pulls the current set.
 

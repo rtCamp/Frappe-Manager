@@ -4,7 +4,7 @@ How a request reaches your site, and how many requests a bench can handle at onc
 
 ## The request path
 
-Every request hits the machine-wide `nginx-proxy` (ports 80/443), which routes by the `Host:` header to the right bench's own nginx, which proxies to the bench's web process. Full topology: [Architecture](../reference/architecture/index.md).
+Every request hits the machine-wide `nginx-proxy` (ports 80/443), which routes by the `Host:` header to the right bench's own nginx, which proxies to the bench's web process. Full topology: [What is on the machine](../machine/index.md).
 
 Before it proxies anywhere, `nginx-proxy` applies whatever per-domain drop-ins are configured for that hostname, in a fixed order: upstream retry, then the upload limit, then the maintenance page, then HSTS, then the HTTP to HTTPS redirect. A 413 on upload or a maintenance 503 is decided at this first hop, before the request ever reaches the bench's own nginx.
 
@@ -113,4 +113,4 @@ fmx renders one file in a bench's nginx config and leaves everything else alone.
 
 - [Background jobs and workers](background-jobs.md): the other kind of "worker"
 - [Environments](environments.md): switching dev/prod
-- [Architecture](../reference/architecture/index.md): containers and networking
+- [What is on the machine](../machine/index.md): containers and networking

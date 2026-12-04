@@ -126,7 +126,7 @@ version = "1.0.0"
 
     `FRAPPE_MANAGER_HOME`, `FM_LETSENCRYPT_STAGING`, `DOCKER_HOST`, CI detection, and every other variable fmx reads.
 
--   **[Workspace layout](../architecture/workspace.md)**
+-   **[Workspace layout](../../machine/workspace.md)**
 
     ---
 
@@ -136,6 +136,6 @@ version = "1.0.0"
 
 ## See also
 
-- [Architecture reference](../architecture/index.md): the runtime topology these settings control
+- [What is on the machine](../../machine/index.md): the runtime topology these settings control
 - [Logs and debugging](../logs.md): `fm.log`, `fmx logs`, and log retention
 - [Migrations](../migrations.md): how `fmx migrate` and `fmx services migrate` apply config changes over time

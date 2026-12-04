@@ -88,13 +88,13 @@ export const FIND: Record<string, FindTarget> = {
   },
   diagram: {
     selector: '#nd-page svg[id^="mermaid-"] .node',
-    pages: ['/deploy/pipeline', '/reference/architecture', '/deploy/bake', '/deploy/transports'],
+    pages: ['/deploy/pipeline', '/machine', '/deploy/bake', '/deploy/transports'],
   },
   mermaid: {
     // The diagram renders client-side into an svg whose id mermaid generates;
     // the wrapper carries no stable class, so the svg id is the only anchor.
     selector: '#nd-page svg[id^="mermaid-"]',
-    pages: ['/deploy/pipeline', '/deploy/index', '/deploy/transports', '/reference/architecture'],
+    pages: ['/deploy/pipeline', '/deploy/index', '/deploy/transports', '/machine'],
   },
   hr: {
     selector: '#nd-page hr',

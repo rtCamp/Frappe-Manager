@@ -123,4 +123,4 @@ If you need the SMTP endpoint manually (inside the Docker network): host `fm__<b
 
 See [Password-protecting a bench](../server/auth.md) for the rest of `fmx auth`: protecting the whole site, per-site prompts, TLS requirements and exemptions.
 
-See also: [Environments](../concepts/environments.md) for the dev/prod defaults behind these tools, [`[auth]`](../reference/configuration/security.md#auth) for the config keys `fmx auth` writes, and [Architecture](../reference/architecture/index.md) for how the tools are routed inside the bench.
+See also: [Environments](../concepts/environments.md) for the dev/prod defaults behind these tools, [`[auth]`](../reference/configuration/security.md#auth) for the config keys `fmx auth` writes, and [What is on the machine](../machine/index.md) for how the tools are routed inside the bench.

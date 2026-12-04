@@ -256,5 +256,5 @@ Back up the site, create a new bench with the flags above, and restore into it. 
 
 !!! info "See also"
     - [fmx create command](../commands/create.md): every external database and redis flag
-    - [Architecture](../reference/architecture/index.md): how a bench reaches its database
+    - [What is on the machine](../machine/index.md): how a bench reaches its database
     - [Configuration](../reference/configuration/deploy.md#sites-database): the `[sites."<site>".database]` and [`[redis]`](../reference/configuration/deploy.md#redis) keys, key by key

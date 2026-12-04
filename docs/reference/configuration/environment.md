@@ -14,7 +14,7 @@ export FRAPPE_MANAGER_HOME=/srv/frappe
 fmx create mybench
 ```
 
-Everything moves with it; [Workspace layout](../architecture/workspace.md) shows the tree it produces. Export it from your shell profile to make it stick across sessions.
+Everything moves with it; [Workspace layout](../../machine/workspace.md) shows the tree it produces. Export it from your shell profile to make it stick across sessions.
 
 ---
 

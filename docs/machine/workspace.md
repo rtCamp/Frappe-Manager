@@ -24,7 +24,7 @@ One file ignores that variable: `~/.cache/fm/recent_sites.json`, which tracks re
 └── sites/              one directory per bench
 ```
 
-`fm.log`'s rotation and level are in [Logs and debugging](../logs.md#fm-log-rotation), the lock files behind [Process locks](../locks.md). `cache/bake/` holds a multi-gigabyte provisioned tree during a bake, which is why it sits here rather than in `/tmp`: that is often a small RAM-backed tmpfs. [`TMPDIR`](../configuration/environment.md#env-other) overrides it.
+`fm.log`'s rotation and level are in [Logs and debugging](../reference/logs.md#fm-log-rotation), the lock files behind [Process locks](../reference/locks.md). `cache/bake/` holds a multi-gigabyte provisioned tree during a bake, which is why it sits here rather than in `/tmp`: that is often a small RAM-backed tmpfs. [`TMPDIR`](../reference/configuration/environment.md#env-other) overrides it.
 
 ## Shared services
 
@@ -42,7 +42,7 @@ One file ignores that variable: `~/.cache/fm/recent_sites.json`, which tracks re
     └── confd/                   fmx's own snippets, plus server blocks for non-fmx projects
 ```
 
-The secrets are mounted into their containers as Docker secrets rather than passed as environment variables. The `certs/` symlinks point at **container** paths, because the proxy mounts `ssl/` at `/usr/share/nginx/ssl`; they resolve to the real files under `ssl/acmesh/`, `ssl/dev/` or `ssl/custom/`. In `confd/`, `fm_headers.conf` and `fm-forwarded-trust.conf` are always present and define `$fm_client_scheme` and `$fm_https_suffix`; fmx regenerates both, along with whatever [`fmx services trusted-proxies`](../../server/domains.md) writes.
+The secrets are mounted into their containers as Docker secrets rather than passed as environment variables. The `certs/` symlinks point at **container** paths, because the proxy mounts `ssl/` at `/usr/share/nginx/ssl`; they resolve to the real files under `ssl/acmesh/`, `ssl/dev/` or `ssl/custom/`. In `confd/`, `fm_headers.conf` and `fm-forwarded-trust.conf` are always present and define `$fm_client_scheme` and `$fm_https_suffix`; fmx regenerates both, along with whatever [`fmx services trusted-proxies`](../server/domains.md) writes.
 
 ## One bench
 
@@ -61,7 +61,7 @@ The secrets are mounted into their containers as Docker secrets rather than pass
 └── workspace/frappe-bench/             the bench itself
 ```
 
-**fmx owns three files under `custom/` and rewrites them on every `fmx start`**: `real-ip.conf`, derived from the frontend network's subnet, and the two basic-auth files it builds from [`[auth]`](../configuration/security.md#auth). Editing those is pointless. Anything else you put in `custom/` is left alone, including `upload-limit.conf`, which is why an `upload_limit` change goes through `fmx update` rather than the file. [Customizing the bench's nginx](../../server/nginx-customization.md) covers the drop-ins.
+**fmx owns three files under `custom/` and rewrites them on every `fmx start`**: `real-ip.conf`, derived from the frontend network's subnet, and the two basic-auth files it builds from [`[auth]`](../reference/configuration/security.md#auth). Editing those is pointless. Anything else you put in `custom/` is left alone, including `upload-limit.conf`, which is why an `upload_limit` change goes through `fmx update` rather than the file. [Customizing the bench's nginx](../server/nginx-customization.md) covers the drop-ins.
 
 The server block under `conf.d/` is generated too; hand edits there are lost on the next start.
 
@@ -78,10 +78,10 @@ The server block under `conf.d/` is generated too; hand edits there are lost on 
 
 This is the standard Frappe bench directory, and it is the one part of the tree that belongs to frappe and bench rather than to fmx. Use `fmx shell` and `bench` commands rather than editing it by hand.
 
-Two things here depend on the runtime. In `mount`, `apps/` is live-mounted from this directory and `sites/assets` is a real built directory; in `image`, the apps are baked into the image and `assets` is a symlink to the image's own copy. [Runtimes](../../concepts/runtimes.md) has the rest of the difference.
+Two things here depend on the runtime. In `mount`, `apps/` is live-mounted from this directory and `sites/assets` is a real built directory; in `image`, the apps are baked into the image and `assets` is a symlink to the image's own copy. [Runtimes](../concepts/runtimes.md) has the rest of the difference.
 
-Per-site database settings live in `sites/<site>/site_config.json`, Redis and anything a `--site`-less command needs in `sites/common_site_config.json`. [Configuration files](../configuration/index.md) covers which key belongs in which.
+Per-site database settings live in `sites/<site>/site_config.json`, Redis and anything a `--site`-less command needs in `sites/common_site_config.json`. [Configuration files](../reference/configuration/index.md) covers which key belongs in which.
 
 ---
 
-**See also:** [Configuration files](../configuration/index.md), [When fmx writes to your files](../state-changes.md), [Logs and debugging](../logs.md)
+**See also:** [Configuration files](../reference/configuration/index.md), [When fmx writes to your files](../reference/state-changes.md), [Logs and debugging](../reference/logs.md)

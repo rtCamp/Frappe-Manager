@@ -1,6 +1,6 @@
-# Architecture
+# What is on the machine
 
-How fmx's containers, networks and volumes fit together, and the path a request takes to reach your code.
+What exists on this machine once fmx has run: the containers, networks and volumes it created, and the path a request takes to reach your code. For why fmx made these choices, see [How fmx works](../concepts/index.md).
 
 ## Two tiers of containers, two runtimes
 
@@ -11,12 +11,12 @@ fmx's containers split into two tiers:
 
 Many benches share one host, fmx's database servers and one proxy.
 
-Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](../configuration/deploy.md#runtime) in `bench_config.toml`):
+Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](../reference/configuration/deploy.md#runtime) in `bench_config.toml`):
 
 - **`mount`** (default): app code lives on the host in `workspace/frappe-bench/` and is live-mounted into the containers. Editable; built for development.
 - **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`). Only the whole `sites/` directory is bound in from the workspace, plus `logs` and `config`; built assets and installed apps live in the image itself.
 
-The topology below is identical in both runtimes; only where the app code comes from differs. See the [Deployment guide](../../deploy/index.md).
+The topology below is identical in both runtimes; only where the app code comes from differs. See the [Deployment guide](../deploy/index.md).
 
 ### Service architecture diagram
 
@@ -47,7 +47,7 @@ flowchart TB
 Only the `frappe` container differs between environments:
 
 - **dev:** `bench serve` (Werkzeug, one process with a thread per request, no worker pool) plus `bench watch` for asset hot-reload.
-- **prod:** gunicorn with `gthread` workers, sized automatically. See [Web serving and concurrency](../../concepts/web-serving.md#gunicorn-workers-and-threads).
+- **prod:** gunicorn with `gthread` workers, sized automatically. See [Web serving and concurrency](../concepts/web-serving.md#gunicorn-workers-and-threads).
 
 ---
 
@@ -89,7 +89,7 @@ Only the `frappe` container differs between environments:
 
 ## See also
 
-- [Configuration files](../configuration/index.md): every key in `fm_config.toml` and `bench_config.toml`
-- [Web serving and concurrency](../../concepts/web-serving.md): how requests are served and sized
-- [Background jobs and workers](../../concepts/background-jobs.md): queues and worker configuration
-- [Environments](../../concepts/environments.md): what changes between `dev` and `prod`
+- [Configuration files](../reference/configuration/index.md): every key in `fm_config.toml` and `bench_config.toml`
+- [Web serving and concurrency](../concepts/web-serving.md): how requests are served and sized
+- [Background jobs and workers](../concepts/background-jobs.md): queues and worker configuration
+- [Environments](../concepts/environments.md): what changes between `dev` and `prod`

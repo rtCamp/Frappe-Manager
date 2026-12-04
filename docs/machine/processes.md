@@ -23,7 +23,7 @@ supervisord
         --graceful-timeout 30 frappe.app:application --preload
 ```
 
-`<N>`, `<T>` and `max_requests` are computed from CPU count and RAM, each overridable in `common_site_config.json`; see [Web serving and concurrency](../../concepts/web-serving.md#gunicorn-workers-and-threads) for the formulas.
+`<N>`, `<T>` and `max_requests` are computed from CPU count and RAM, each overridable in `common_site_config.json`; see [Web serving and concurrency](../concepts/web-serving.md#gunicorn-workers-and-threads) for the formulas.
 
 When New Relic is enabled the wrapper runs gunicorn under `newrelic-admin` with a `post_fork` hook, because `--preload` forks after the agent loads.
 
@@ -47,8 +47,8 @@ When New Relic is enabled the wrapper runs gunicorn under `newrelic-admin` with 
 
 Bench nginx and the global proxy write the same JSON access-log format, including `request_id`, `client`, `xff` and upstream timings, so a single request can be followed across both hops.
 
-What rotates each of these, how to read them, and the logrotate and `fmx prune` options are in [Logs and debugging](../logs.md).
+What rotates each of these, how to read them, and the logrotate and `fmx prune` options are in [Logs and debugging](../reference/logs.md).
 
 ---
 
-**See also:** [Logs and debugging](../logs.md), [Background jobs and workers](../../concepts/background-jobs.md)
+**See also:** [Logs and debugging](../reference/logs.md), [Background jobs and workers](../concepts/background-jobs.md)

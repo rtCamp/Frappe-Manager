@@ -243,4 +243,4 @@ Frappe does not rotate its own logs, and FM does not rotate them on a schedule. 
 
 [`fmx services prune --only logs`](../commands/services.md#fmx-services-prune) does the same for the shared mariadb and nginx-proxy logs. Thresholds live in the [`[prune]`](configuration/global.md#fm-prune) config table. If logrotate already keeps a file small, `fmx prune` finds nothing to do: the two coexist safely.
 
-**See also:** [Configuration reference](configuration/index.md), [Architecture reference](architecture/index.md)
+**See also:** [Configuration reference](configuration/index.md), [What is on the machine](../machine/index.md)
