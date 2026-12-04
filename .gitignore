@@ -39,3 +39,10 @@ notes/
 
 .omp/
 .site-v2/
+
+# The launch film renders here; the README embeds the copy GitHub hosts.
+media/launch-film/assets/music/
+media/launch-film/*.mp4
+media/launch-film/.hyperframes/
+media/launch-film/.media/
+media/launch-film/node_modules/

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      :root {
+        --ground: #140a18;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+      #root {
+        width: 100%;
+        height: 100%;
+        background: radial-gradient(circle at 50% 42%, #221329 0%, #140a18 62%);
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="30.2"
+      data-width="1920"
+      data-height="1080"
+    >
+      <div
+        id="titlecard"
+        class="clip"
+        data-composition-id="titlecard"
+        data-composition-src="compositions/titlecard.html"
+        data-track-kind="graphics"
+        data-start="0"
+        data-duration="2.8"
+        data-track-index="2"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 3"
+      ></div>
+      <div
+        id="terminal"
+        class="clip"
+        data-composition-id="terminal"
+        data-composition-src="compositions/terminal.html"
+        data-track-kind="graphics"
+        data-start="2.8"
+        data-duration="23.6"
+        data-track-index="1"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 1"
+      ></div>
+      <div
+        id="outro"
+        class="clip"
+        data-composition-id="outro"
+        data-composition-src="compositions/outro.html"
+        data-track-kind="graphics"
+        data-start="26.4"
+        data-duration="3.8"
+        data-track-index="1"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 2"
+      ></div>
+
+      <audio
+        id="music"
+        class="clip"
+        data-start="0"
+        data-duration="30.2"
+        data-track-index="2"
+        data-volume="0.10"
+        data-media-start="0"
+        data-fade-in="0.8"
+        data-fade-out="2.5"
+        src="assets/music/bgm.wav"
+      ></audio>
+
+      <audio id="k1" class="clip" data-start="3.82" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k2" class="clip" data-start="4.04" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k3" class="clip" data-start="4.23" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k4" class="clip" data-start="4.46" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k5" class="clip" data-start="4.68" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="k6" class="clip" data-start="4.88" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key6.wav"></audio>
+      <audio id="k7" class="clip" data-start="5.08" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key7.wav"></audio>
+      <audio id="k8" class="clip" data-start="5.24" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key8.wav"></audio>
+
+      <audio id="t1" class="clip" data-start="6.5" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+      <audio id="t2" class="clip" data-start="7.55" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+      <audio id="t3" class="clip" data-start="8.6" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+      <audio id="t4" class="clip" data-start="9.66" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+      <audio id="t5" class="clip" data-start="10.71" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+
+      <audio id="panelcue" class="clip" data-start="11.76" data-duration="0.12" data-track-index="4" data-volume="0.09" src="assets/panel.ogg"></audio>
+      <audio id="lockcue" class="clip" data-start="15.9" data-duration="0.31" data-track-index="4" data-volume="0.09" src="assets/lock.ogg"></audio>
+      <audio id="t6" class="clip" data-start="16.5" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+      <audio id="t7" class="clip" data-start="17.56" data-duration="0.1" data-track-index="4" data-volume="0.09" src="assets/tick.ogg"></audio>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

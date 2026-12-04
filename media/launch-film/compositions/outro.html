@@ -1,0 +1,76 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 34px;
+    }
+    #name {
+      font-family: "Montserrat", sans-serif;
+      font-weight: 800;
+      font-size: 104px;
+      letter-spacing: -0.02em;
+      color: #f2eef5;
+      opacity: 0;
+    }
+    #name em {
+      font-style: normal;
+      color: #ff6e42;
+    }
+    #line {
+      font-family: "Montserrat", sans-serif;
+      font-weight: 500;
+      font-size: 44px;
+      color: #b9afc2;
+      opacity: 0;
+    }
+    #install {
+      margin-top: 26px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      color: #c5c8c6;
+      background: #1c1424;
+      border: 1px solid rgba(255, 110, 66, 0.2);
+      border-radius: 10px;
+      padding: 20px 34px;
+      opacity: 0;
+    }
+    #install span {
+      color: #ff6e42;
+      margin-right: 16px;
+    }
+    #docs {
+      margin-top: 22px;
+      font-family: "Montserrat", sans-serif;
+      font-weight: 500;
+      font-size: 30px;
+      color: #8e8398;
+      opacity: 0;
+    }
+    #docs em {
+      font-style: normal;
+      color: #c5c8c6;
+    }
+  </style>
+
+  <div id="root" data-composition-id="outro" data-width="1920" data-height="1080">
+    <div id="name">Frappe <em>Manager</em></div>
+    <div id="line">One command to create one, one to ship it.</div>
+    <div id="install"><span>❯</span>curl -fsSL opensource.rtcamp.com/Frappe-Manager/install.sh | bash</div>
+    <div id="docs">Docs at <em>opensource.rtcamp.com/Frappe-Manager</em></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#name", { opacity: 0, filter: "blur(10px)", y: 16 }, { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.45, ease: "power4.out" }, 0.12);
+    tl.fromTo("#line", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.4, ease: "power3.out" }, 0.42);
+    tl.fromTo("#install", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: "power3.out" }, 0.78);
+    // The closing line needs 2s on screen to be read: 0.5s plus 0.3s a word, six words.
+    tl.fromTo("#docs", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.36, ease: "power3.out" }, 0.84);
+    window.__timelines["outro"] = tl;
+  </script>
+</template>
