@@ -78,22 +78,10 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
     A bench file that still carries the removed `"auto"` value for this key fails validation. Set it to `true` or `false`.
 
 !!! info "The maintenance page is instant and verified"
-    Setting or clearing `maintenance_mode` reloads the bench's own web process right away, a graceful HUP to gunicorn in prod, a plain supervisor restart of the dev server, instead of waiting out Frappe's 60s per-worker config cache.
-
-    Then polls the site until it answers 503 (the maintenance response, regardless of the page's language or wording) or, once cleared, a normal response, before the step returns.
-
-    A site that never confirms aborts the switch before anything schema-level runs.
-
-    On Frappe 16, which serves GETs through `maintenance_mode` by default, raising the page also forces Frappe's own `allow_reads_during_maintenance` to `0` for the window and restores whatever it held before (or removes it, if it was never set) once the page comes down.
-
-    A `maintenance_mode` an operator switched on themselves, outside this switch, is left alone.
+    Setting or clearing `maintenance_mode` reloads the bench's web process immediately rather than waiting out Frappe's own config cache, and fmx polls the site to confirm the page actually took effect before moving on. See [the maintenance window](../../deploy/pipeline.md#the-maintenance-window) for the full behavior, including the Frappe 16 GET-serving exception and why an operator's own `maintenance_mode` is left alone.
 
 !!! warning "A backward migrate warns before it runs"
-    `fmx switch` keys a "backward" migrate off the deploy record, not off `--previous` itself.
-
-    Whenever the target image is the one [`[deployments].previous`](state.md#deployments) already points to and `[deployments].current.migrate_status` is `migrated`, that image's older code would sync the schema from ITS OWN definitions on migrate, reverting type/index changes and deleting doctypes it does not know, whether reached via `--previous --migrate` or an explicit older image with `--migrate`.
-
-    fmx warns and asks before running it; `--allow-backward-migrate` answers that question up front for an unattended run, `--yes` does not (it only ever answers `--restore-db`), and a run with no terminal to ask on refuses, naming `--allow-backward-migrate`.
+    Pointing `fmx switch` at an image whose code is OLDER than the schema a newer image already migrated (via `--previous --migrate` or an explicit older image with `--migrate`) would revert type/index changes and delete doctypes the old code doesn't know; fmx warns and asks before running it, and `--allow-backward-migrate` answers that question up front for an unattended run. See [Rollback](../../deploy/rollback.md) for the full mechanics.
 
 !!! info "There is no `[registry]` table"
     Registry authentication is docker's. Run `docker login` once on each machine that pushes or pulls, or add a login step in CI: `~/.docker/config.json` stores credentials per registry and supports credential helpers (osxkeychain, `pass`, `ecr-login`) that fmx cannot reach.

@@ -71,23 +71,9 @@ A command that names a bench without naming a site acts on the bench's primary, 
 
 ## Getting started
 
-### How do I install Frappe Manager?
-
-```bash
-uv tool install --python 3.13 frappe-manager
-```
-
-`uv` owns that command, not fmx. For pipx, uvx, dev builds, and the prerequisites, see [Installation](getting-started/installation.md).
-
 ### How do I update fmx itself?
 
-```bash
-fmx self upgrade
-fmx services migrate
-fmx migrate all
-```
-
-The first updates the CLI. The second brings fmx's own config and the global services up to match it. The third brings your benches up to match those. `fmx migrate` refuses to run while the global services are behind, so do not skip a step. Details: [Upgrading fmx](getting-started/installation.md#upgrading-fmx).
+Run `fmx self upgrade`, `fmx services migrate`, and `fmx migrate all`, in that order. See [Upgrading fmx](getting-started/installation.md#upgrading-fmx) for why the order matters.
 
 ### How do I remove fmx completely from a host?
 
@@ -107,35 +93,13 @@ Without sudo rights, being in the docker group is enough: fmx deletes the path i
 
 A path neither clears is reported with the manual command to finish it, and whatever is left will not stop the next `fmx create` from rebuilding what it needs.
 
-### Can I run multiple benches on the same machine?
-
-Yes. Each bench gets its own containers, workspace, apps and database schema. What is shared: a MariaDB server (`mariadb`) and a Postgres server (`postgres`), each running only while some bench on the host uses that engine, and one nginx proxy holding ports 80 and 443, which routes to the right bench by domain. `fmx list` shows them all.
-
 ### Why does `fm` print a deprecation warning?
 
 `fm` and `fmx` install side by side and run the same program, but `fm` prints one line on stderr every time you run it and will be withdrawn in a later release. Switch scripts and cron jobs to `fmx`; nothing else changes. See [The fmx and fm names](getting-started/installation.md#the-fmx-and-fm-names).
 
-### Can I use fmx alongside another web server on this machine?
-
-Yes, move fmx off 80/443 first: `fmx services ports --http 8080 --https 8443`. Add `--bind 127.0.0.1` to keep fmx reachable only from a local front. On a host with no services yet this just records the setting; on an existing one it recreates the proxy. See [fmx services](commands/services.md).
-
-### Where are fmx's own logs?
-
-`~/frappe/logs/fm.log`. Every run is tagged with a correlation id, and a long or failing command narrates more detail there than the screen shows. See [Reading logs](reference/logs.md).
-
 ---
 
 ## Working with benches
-
-### How do I install ERPNext?
-
-At create time: `fmx create mybench --apps erpnext`. On an existing `mount` bench: `fmx apps add mybench erpnext`. Refs, private repos and monorepo layouts: [App management](guides/app-management.md).
-
-### How do I check installed apps and versions?
-
-```bash
-fmx info mybench
-```
 
 ### How do I use a private GitHub repo for an app?
 
@@ -147,11 +111,7 @@ See [App management](guides/app-management.md).
 
 ### How do I change the Administrator password?
 
-Without losing data, using Frappe's own `bench` command inside the container:
-
-```bash
-fmx shell mybench -c "bench set-admin-password 'a-better-password'"
-```
+Run `bench set-admin-password` inside the bench container without losing data; see [Open the site](getting-started/quick-start.md#open-the-site) for the exact command.
 
 `fmx reset` also takes `--admin-pass`, but it reinstalls the site from scratch and destroys everything in it.
 
@@ -183,34 +143,4 @@ fmx shell mybench -- bench build       # same thing, everything after -- is the 
 
 ### How do I share my bench for testing?
 
-Create a temporary public URL with ngrok. An auth token is required; sign up at [ngrok.com](https://ngrok.com) if you don't have one.
-
-```bash
-fmx ngrok mybench --auth-token YOUR_TOKEN --save-token
-```
-
-`--save-token` writes it to fmx's config so later runs are just `fmx ngrok mybench`. Without either `--save-token` or `--no-save-token`, fmx asks. `NGROK_AUTHTOKEN` works too.
-
-For a stable custom domain instead of a temporary URL, see [Domains](guides/domains.md).
-
-### How do I enable HTTPS for my bench?
-
-```bash
-fmx ssl add mybench/example.com
-```
-
-The default HTTP-01 challenge needs the domain's A record pointing at this server and port 80 reachable from the internet. If you cannot open port 80, use `--challenge dns01` with saved provider credentials.
-
-For a local bench that needs no public DNS at all, `--dev` issues from fmx's own CA. Already hold a certificate from your own issuer? Import it with `--custom --cert PATH --key PATH` instead of issuing one.
-
-Behind Cloudflare's proxy (orange cloud), trust it once for the whole host with `fmx services trusted-proxies set --cdn cloudflare`, otherwise the origin's own redirect loops ([details](guides/ssl-topology.md#behind-proxy)).
-
-Renewal is not automatic: run `fmx ssl renew all` from a daily cron. A certificate imported with `--custom` is the one exception; fmx never rotates it, re-import a fresh one instead. [Renewals and troubleshooting](guides/ssl-renewals.md) has step-by-step instructions for all of it.
-
----
-
-## Workers and restarts
-
-### How do I restart just the web server or just the workers?
-
-`fmx restart mybench --no-workers` for web only, `fmx restart mybench --no-web` for workers only, or `--service NAME` (repeatable) for one named service such as `socketio`, `nginx`, or a single worker. Inside the container, `fmx` gives finer control. See [fmx restart](commands/restart.md) and [Inside the bench container](reference/bench-container.md).
+Create a temporary public URL with ngrok: `fmx ngrok mybench --auth-token YOUR_TOKEN` (sign up at [ngrok.com](https://ngrok.com) if you need a token). See [Domains](guides/domains.md#exposing-a-local-bench-to-the-internet) for saving the token so later runs reuse it, and for a stable custom domain instead of a temporary URL.

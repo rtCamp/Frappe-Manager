@@ -1,6 +1,6 @@
 # Getting started
 
-Two steps from nothing to a running Frappe bench on your machine.
+Two pages from nothing to a running Frappe bench on your machine. Install fmx, then create a bench: the prerequisites are Docker, Python 3.13 or 3.14, Git, and ports 80 and 443 free, and the [full checklist](installation.md#before-you-install) is the first thing on the installation page.
 
 <div class="grid cards" markdown>
 
@@ -8,40 +8,14 @@ Two steps from nothing to a running Frappe bench on your machine.
 
     ---
 
-    Prerequisites, then install with `uv`, `pipx`, or `pip`. Also: dev builds, Windows under WSL 2, where fmx keeps its files, and how to upgrade.
+    The installer script, or uv, pipx and pip, with the development branch inside each. Also Windows under WSL 2, where fmx keeps its files, and the three-command upgrade.
 
 -   :lucide-play:{ .lg .middle } &nbsp; **[Your first bench](quick-start.md)**
 
     ---
 
-    `fmx create mybench`, open the site, change the admin password, and the handful of commands you will use every day.
+    `fmx create mybench`, opening the site, the administrator password, what to do when a create fails halfway, and the handful of commands you will use every day.
 
 </div>
 
-## What you need
-
-See [Before you install](installation.md#before-you-install) for the full prerequisite checklist.
-
-## After your first bench
-
-<div class="grid cards" markdown>
-
--   :lucide-layers:{ .lg .middle } &nbsp; **[How fmx works](../concepts/index.md)**
-
-    ---
-
-    Five minutes on the model: the runtime and environment axes, and what each one decides.
-
--   :lucide-book-open:{ .lg .middle } &nbsp; **[Guides](../guides/index.md)**
-
-    ---
-
-    Install apps, serve a real domain, issue certificates, back up, attach an external database.
-
--   :lucide-ship:{ .lg .middle } &nbsp; **[Deployment](../deploy/index.md)**
-
-    ---
-
-    Bake the bench into an immutable image and ship it with a rolling swap that minimises downtime.
-
-</div>
+After that, read [How fmx works](../concepts/index.md): five minutes on the two choices, runtime and environment, that every later decision depends on. The [Guides](../guides/index.md) cover the daily loop, and [Deployment](../deploy/index.md) covers shipping a bench to a server.

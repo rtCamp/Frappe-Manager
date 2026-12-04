@@ -23,7 +23,7 @@ supervisord
         --graceful-timeout 30 frappe.app:application --preload
 ```
 
-`<N>` defaults to `min(cpu_count, RAM_MB / 256)` and `<T>` to `max(2, min(cpu_count, 4))`; both, plus `max_requests`, are overridable in `common_site_config.json`. See [Web serving and concurrency](../../concepts/web-serving.md#gunicorn-workers-and-threads).
+`<N>`, `<T>` and `max_requests` are computed from CPU count and RAM, each overridable in `common_site_config.json`; see [Web serving and concurrency](../../concepts/web-serving.md#gunicorn-workers-and-threads) for the formulas.
 
 When New Relic is enabled the wrapper runs gunicorn under `newrelic-admin` with a `post_fork` hook, because `--preload` forks after the agent loads.
 

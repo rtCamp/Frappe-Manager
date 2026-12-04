@@ -12,7 +12,7 @@ fmx ssl add mybench/example.com --custom --cert ./example.com.crt --key ./exampl
 
 fmx validates the files, copies their bytes into `~/frappe/services/nginx-proxy/ssl/custom/<domain>/`, symlinks them into the proxy's `certs/` directory, writes the `vhostd/<domain>` HTTP to HTTPS redirect, and records `ssl_type = "custom"` in the bench's `bench_config.toml`.
 
-It also updates the site's `host_name` under the same rule as an issued certificate: `https://<domain>` when the domain is the site's own name, untouched when it is an alias, warning with the command to set it by hand if that write fails.
+It also updates the site's `host_name` under the same rule as an issued certificate: see [What `fmx ssl add` does](ssl.md#what-fmx-ssl-add-does) for exactly when it writes and what happens if that fails.
 
 Give `--cert` the full chain (leaf first, then intermediates) in PEM: fmx copies the bytes verbatim, and nginx serves exactly what you supply. `--key` must be the matching private key, also PEM and unencrypted; decrypt a password-protected key first.
 

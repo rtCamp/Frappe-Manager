@@ -19,7 +19,7 @@ When the domain is the site's own name, issuing also sets that site's `host_name
 
 `fmx ssl remove` applies the same rule in reverse. Either direction, a write that fails is a warning naming the `bench set-config host_name` command to run by hand, not silence: the certificate change itself still succeeded.
 
-`--dev` and `--custom` ([details](ssl-custom.md)) replace the first three steps: `--dev` signs a certificate from fmx's local CA, and `--custom` validates and copies files you supply, into `ssl/dev/<domain>/` and `ssl/custom/<domain>/` respectively. The symlink, redirect, restart and config steps are identical in every mode.
+`--dev` and `--custom` ([details](ssl-custom.md)) replace the first three steps with a locally-signed or imported certificate instead of an ACME issuance. The symlink, redirect, restart and config steps are identical in every mode.
 
 A domain already holding any certificate refuses a new `fmx ssl add`, except `--custom` replacing another `--custom` in place (see [Bringing your own certificate](ssl-custom.md#custom-certificates)). Changing type, or re-adding the same type, needs `fmx ssl remove BENCH/DOMAIN` first: the domain serves plain HTTP for the gap between the two commands.
 

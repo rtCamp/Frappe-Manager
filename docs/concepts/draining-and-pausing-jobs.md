@@ -8,8 +8,8 @@ Stopping, restarting, updating or deploying a bench can land in the middle of a 
 
 | Mode | What happens to a running job | Speed |
 |---|---|---|
-| `fmx restart mybench` (default) | never killed: workers are suspended via a Redis flag, fmx waits for every in-flight job to finish (stale workers skipped, bounded at 300 seconds), then restarts and resumes; if jobs are still running when the budget expires, fmx resumes the workers and aborts the restart (exit 1, nothing restarted) | normal |
-| `fmx restart mybench --no-drain` | interrupted, and fmx says so: SIGUSR1 to each worker; a worker that has not exited after 15 seconds (tunable via `[workers].kill_timeout`) is escalated to a supervisor stop (SIGTERM, then SIGKILL when the stop grace expires); the job is marked failed or retried | fast, lossy |
+| `fmx restart mybench` (default) | never killed: workers are suspended via a Redis flag, fmx waits for every in-flight job to finish (stale workers skipped, bounded by [`[workers].drain_timeout`](../reference/configuration/deploy.md#workers)), then restarts and resumes; if jobs are still running when the budget expires, fmx resumes the workers and aborts the restart (exit 1, nothing restarted) | normal |
+| `fmx restart mybench --no-drain` | interrupted, and fmx says so: SIGUSR1 to each worker; a worker that has not exited within [`[workers].kill_timeout`](../reference/configuration/deploy.md#workers) is escalated to a supervisor stop (SIGTERM, then SIGKILL when the stop grace expires); the job is marked failed or retried | fast, lossy |
 | `fmx restart mybench --force` | killed immediately along with everything else (supervisor stop + start) | fastest, lossiest |
 
 The gate is shared, not restart-specific: every command below suspends workers through the same Redis flag, waits out the same stale-skip and drain budget, and aborts its own operation rather than kill a job that overruns.
@@ -24,7 +24,7 @@ The gate is shared, not restart-specific: every command below suspends workers t
 
 `[workers].drain = false` still skips the suspend entirely, same as it always has.
 
-Raising the budget is `[workers].drain_timeout` in the [configuration reference](../reference/configuration/deploy.md#workers); the alternative is `--no-drain`. Only genuinely busy workers count against the gate: a worker holding no job that stops responding is declared stale after 15 seconds (`[workers].stale_timeout`) and skipped, so a dead worker cannot block restarts.
+Raising the budget is `[workers].drain_timeout` in the [configuration reference](../reference/configuration/deploy.md#workers); the alternative is `--no-drain`. Only genuinely busy workers count against the gate: a worker holding no job that stops responding is declared stale once it passes [`[workers].stale_timeout`](../reference/configuration/deploy.md#workers) and skipped, so a dead worker cannot block restarts.
 
 The supervisor stop grace (`stopwaitsecs`) is a separate safety net, and it only applies when a still-busy worker is sent a stop signal (`--no-drain`, `--force`, or the escalation above): supervisor SIGKILLs the worker at that ceiling.
 

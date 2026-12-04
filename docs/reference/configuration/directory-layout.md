@@ -7,7 +7,7 @@ Only the paths that hold configuration or credentials. The [Architecture referen
 ```
 ~/frappe/                                    ← FRAPPE_MANAGER_HOME
 ├── fm_config.toml                           ← Global config
-├── logs/fm.log                              ← CLI log (rotates at 10 MiB, keeping fm.log.1.gz to fm.log.3.gz)
+├── logs/fm.log                              ← CLI log (auto-rotates, see below)
 ├── services/
 │   ├── docker-compose.yml                   ← Global services compose
 │   ├── nginx-proxy/ssl/acmesh/              ← acme.sh certificate store
@@ -22,6 +22,8 @@ Only the paths that hold configuration or credentials. The [Architecture referen
     ├── configs/nginx/conf/                  ← Bench nginx config, including the custom/ overlay
     └── workspace/frappe-bench/sites/        ← common_site_config.json and per-site site_config.json
 ```
+
+Rotation size and backup count for `fm.log` are in [`fm.log` rotation](../logs.md#fm-log-rotation).
 
 Inside `configs/nginx/conf/`, fmx owns three files and rewrites them on every `fmx start`: `custom/real-ip.conf` from the frontend network subnet, plus the basic-auth server and map confs it derives from [`[auth]`](security.md#auth). Editing those is pointless.
 

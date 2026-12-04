@@ -105,7 +105,7 @@ fmx stop short-worker long-worker
 fmx stop long-worker -p long-worker_1
 ```
 
-Non-worker services (`frappe`, `schedule`, `socketio`) stop immediately. Worker services get a shorter version of the courtesy `fmx restart` gives them by default: each worker is sent SIGUSR1 (RQ's warm shutdown) and is only force-killed through supervisor if it is still running `--worker-kill-timeout` seconds later (default 15, polled every `--worker-kill-poll` seconds, default 3).
+Non-worker services (`frappe`, `schedule`, `socketio`) stop immediately. Worker services get a shorter version of the courtesy `fmx restart` gives them by default: each worker is sent SIGUSR1 (RQ's warm shutdown) and is only force-killed through supervisor if it is still running past `--worker-kill-timeout` seconds, polled every `--worker-kill-poll` seconds; the defaults match [`[workers].kill_timeout` / `kill_poll`](configuration/deploy.md#workers).
 
 A job that outlasts that window is interrupted. This grace window is not the same guarantee as `--drain-workers` below.
 
@@ -122,7 +122,7 @@ fmx stop long-worker --worker-kill-timeout 30 --worker-kill-poll 2
 fmx stop --drain-workers
 ```
 
-This sets a Redis suspend flag so workers stop picking up new jobs, then waits for every worker to finish its current job before stopping them. For `stop` the wait is unbounded by default; a worker idle for longer than `--skip-stale-timeout` (15 seconds) is treated as stale and skipped, so one hung worker cannot hold the stop open forever.
+This sets a Redis suspend flag so workers stop picking up new jobs, then waits for every worker to finish its current job before stopping them. For `stop` the wait is unbounded by default; a worker idle for longer than `--skip-stale-timeout` is treated as stale and skipped, so one hung worker cannot hold the stop open forever (default matches [`[workers].stale_timeout`](configuration/deploy.md#workers)).
 
 If the wait does run out, fmx resumes the workers and aborts instead of stopping them mid-job.
 
@@ -143,9 +143,9 @@ This is the most-used `fmx` command. It stops and then starts the targeted servi
 Workers idle for longer than `--skip-stale-timeout` (15 seconds) are skipped so a hung worker cannot block the wait, and if the wait runs out fmx resumes the workers and aborts the restart rather than interrupt a job.
 
 !!! note "`fmx restart` and `fmx restart` are the same guarantee from two sides"
-    `fmx restart BENCH` runs on the host and owns the drain: it suspends workers through fmx's RQ controller, waits up to [`[workers] drain_timeout`](configuration/deploy.md#workers) (300 seconds by default), and aborts the restart rather than kill a job that outlasts it. The fmx call it then makes inside each container passes `--no-drain-workers`, so nothing waits twice.
+    `fmx restart BENCH` runs on the host and owns the drain: it suspends workers through fmx's RQ controller, waits up to [`[workers].drain_timeout`](configuration/deploy.md#workers), and aborts the restart rather than kill a job that outlasts it. The fmx call it then makes inside each container passes `--no-drain-workers`, so nothing waits twice.
 
-    Running `fmx restart` yourself gives you the same drain with the same 300 second default, scoped to the container you are in. The suspend flag lives in Redis, so workers restarted mid-drain come back suspended until the resume; ordering holds across the restart. The same gate guards `fmx switch`.
+    Running `fmx restart` yourself gives you the same drain with the same [`[workers].drain_timeout`](configuration/deploy.md#workers) default, scoped to the container you are in. The suspend flag lives in Redis, so workers restarted mid-drain come back suspended until the resume; ordering holds across the restart. The same gate guards `fmx switch`.
 
 === "Safe (default)"
 

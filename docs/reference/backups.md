@@ -22,7 +22,7 @@ When a bench fails to migrate, fmx restores **the copied configuration files onl
 
 The SQL dump is never imported automatically; it is there for you to restore by hand with `bench restore` if a migration damaged data.
 
-`--on-failure` picks what happens to a bench that fails: `prompt` (default) asks, `archive` sets it aside and keeps migrating the rest, `rollback` reverts every bench; a single-bench run always rolls back. See [fmx migrate](../commands/migrate.md) for the full policy.
+`--on-failure` picks what happens to a bench that fails migration: `prompt` (default), `archive`, or `rollback`. See [Failure handling](migrations.md#on-failure) for what each does, including that a single-bench run under `prompt` asks rather than always rolling back.
 
 `fmx services migrate` has its own `--on-failure`, defaulting to `rollback` with `halt` in place of `archive`: see [fmx services migrate](../commands/services.md#fmx-services-migrate).
 
@@ -98,17 +98,9 @@ A switch that migrates refuses on a stopped bench before anything else happens, 
 
 The dump is still skipped, with a warning rather than a failure, when the schema name cannot be resolved, or the export itself fails (bad credentials, an unreachable server).
 
-When this switch will run `bench migrate` and any site ends up without a dump, the switch refuses before `bench migrate` ever runs: the maintenance it raised drops, the jobs it suspended resume, nothing is migrated or swapped, and the old image keeps serving.
+Whether a missing dump refuses the switch, and whether fmx restores a dump automatically on failure, are controlled by `backup_db` and `rollback_db`: see [`[switch]` config](configuration/deploy.md#deploy-tables) for both keys.
 
-That refusal applies whenever a dump was requested (`backup_db` not `false`), whether or not `rollback_db` is set; `[switch] backup_db = false` is the only way to migrate without one.
-
-That dump is what `fmx switch <benchname> --previous --restore-db` imports to undo a migration, either from the deploy record you are reverting past, or, if the switch is still parked (see [Deployment](../deploy/index.md)), from that parked switch's own backup directory.
-
-Setting `[switch] rollback_db = true` makes fmx restore every touched site's dump the moment a migrate or a post-swap health check fails; the image only rolls back once every touched site is back on its old dump.
-
-If even one restore is declined or fails, the bench parks instead, maintenance stays up and job processing stays suspended, rather than being left half rolled back.
-
-It is off by default, because `bench migrate` is resumable and an import is not. `fmx prune` deletes the dumps of releases it retires.
+`fmx switch <benchname> --previous --restore-db` imports this dump to undo a migration; see [Rollback](../deploy/rollback.md#what-the-flags-do) for where it finds the dump on a parked switch and what happens when a restore is declined or fails.
 
 !!! warning "An import over an external schema asks first"
     `--restore-db` imports **over** the live schema, and a Frappe dump starts by dropping every table it is about to write. When the schema is on a server fmx does not own, fmx demands a typed confirmation naming the host, the schema and its current table count, and refuses outright in non-interactive mode.

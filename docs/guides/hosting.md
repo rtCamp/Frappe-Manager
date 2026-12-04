@@ -16,11 +16,7 @@ On a fresh Ubuntu server:
 
 ## 2. Install fmx
 
-```bash
-uv tool install --python 3.13 frappe-manager
-```
-
-See [Installation](../getting-started/installation.md) for pipx and other options.
+Docker is already installed from step 1, so skip the install script, which installs Docker too, and use `uv` or `pipx` instead; see [Installation](../getting-started/installation.md) for the exact command for each.
 
 ## 3. Create the production bench
 
@@ -45,13 +41,7 @@ fmx ssl add clientone.example.com/clientone.example.com --test-ca   # validate f
 fmx ssl add clientone.example.com/clientone.example.com             # then issue
 ```
 
-fmx installs no renewal timer, so add the renewal once per server:
-
-```bash
-# crontab: safe to run daily, certificates that are not due are skipped.
-# Use the absolute path: cron's PATH does not include fmx, and the job fails silently without it.
-0 3 * * * /full/path/to/fmx ssl renew all
-```
+fmx installs no renewal timer: add one daily cron job per server that runs `fmx ssl renew all`, using the absolute path to `fmx`, since cron's minimal `PATH` otherwise fails the job silently. See [Renewals](ssl-renewals.md#renewals) for the exact crontab entry and the PATH trap.
 
 The [DNS-01 and wildcard certificates](ssl-dns.md) guide covers the Cloudflare challenge for when port 80 is blocked or you need a wildcard certificate (`--challenge dns01`).
 
@@ -82,7 +72,7 @@ fmx ssl add clienttwo.example.com/clienttwo.example.com
 - **Backups**: fmx does not back up site data; `bench backup` does, and the artefacts live inside the bench you are backing up. See [Backup and restore](backup-restore.md), then get the files off the server.
 - **Disk**: nothing in fmx cleans up on its own, so a server that runs for months accumulates migration sessions, deploy dumps and service logs. `fmx services info` shows a disk row naming what is reclaimable; `fmx prune BENCH` and `fmx services prune` are the commands that reclaim it, both plan first and ask before deleting anything.
 - **HSTS**: off by default. fmx sends no Strict-Transport-Security header until you set one per bench in `bench_config.toml`: see [SSL certificates](../reference/configuration/security.md#ssl-certificates).
-- **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx). Three commands in order: `fmx self upgrade`, then `fmx services migrate`, then `fmx migrate all`. Skipping the middle one makes the last refuse.
+- **Upgrading fmx**: keep the CLI and your benches in sync; see [Upgrading fmx](../getting-started/installation.md#upgrading-fmx) for the three commands in order and why skipping one makes the next refuse.
 - **Behind a CDN or load balancer**: trusting the front is one host-level setting, not a per-certificate flag. See [Running fmx behind something else](#running-fmx-behind-something-else) below.
 - **Monitoring**: report the web process to New Relic APM; see [Monitoring with New Relic](telemetry.md).
 - **Web concurrency**: Gunicorn worker and thread counts have sensible RAM/CPU-based defaults; see [Web serving and concurrency](../concepts/web-serving.md).
@@ -146,7 +136,7 @@ fmx services trusted-proxies set --cdn cloudflare
 `fmx services trusted-proxies status` prints the trusted set actually in force, so you can check it without re-reading the command that set it. See [fmx services](../commands/services.md) for `--client-ip-header` and every other flag.
 
 !!! warning "Moving off port 80 breaks Let's Encrypt HTTP-01"
-    The CA connects to port 80 at the domain's public name to validate it, and nothing on this host can change that. `fmx ssl add --challenge http01` is refused once `fmx services ports` has moved off 80, naming the alternatives: `--challenge dns01`, `--dev`, or `--custom`.
+    `fmx ssl add --challenge http01` is refused once `fmx services ports` has moved off port 80; see the [HTTP-01 checklist](ssl.md#http-01-checklist) for why and the alternatives.
 
 A fronted bench still needs its own certificate for its self-calls, and trusting the front has a residual gap of its own against a forged header: see [Behind an external TLS terminator](ssl-topology.md#behind-proxy) and [HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for both.
 
