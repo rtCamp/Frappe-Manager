@@ -262,7 +262,7 @@ check-actions:
     fi
 
 # ── Changelog ─────────────────────────────────────────────────────────────────
-# docs/changelog.md is generated output, not a file to hand-edit. These recipes
+# docs/changelog.mdx is generated output, not a file to hand-edit. These recipes
 # preview what the Prepare Release workflow would produce.
 
 # Preview the unreleased section that the next release would add

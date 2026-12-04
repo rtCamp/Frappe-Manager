@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-CHANGELOG = Path(__file__).parent.parent / "docs" / "changelog.md"
+CHANGELOG = Path(__file__).parent.parent / "docs" / "changelog.mdx"
 UNRELEASED = "## Unreleased"
 
 

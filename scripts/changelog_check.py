@@ -21,7 +21,10 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 
 # Where an entry may be recorded. Add "changelog.d/" here when fragments arrive.
-RECORD_PATHS = ("docs/changelog.md",)
+# The `.md` spelling is the same file before the docs site moved to MDX: commits
+# older than that rename recorded their entry under the old name, and dropping it
+# here reports every one of them as unaccounted.
+RECORD_PATHS = ("docs/changelog.mdx", "docs/changelog.md")
 
 # Commits before this predate the gate and cannot be given trailers without rewriting published
 # history; their entries were written by hand in this commit. It MUST be reachable from the
@@ -30,7 +33,7 @@ RECORD_PATHS = ("docs/changelog.md",)
 # (60efd717) was rewritten out of existence and resolved only on clones still holding the orphan.
 BASELINE = "2d748a09"
 
-# Commits whose entry was written after the fact, in one later pass over docs/changelog.md.
+# Commits whose entry was written after the fact, in one later pass over docs/changelog.mdx.
 # The three normal verdicts are all properties of the commit OBJECT, so a commit that shipped
 # without an entry can only be cured by rewriting it; naming it here records the entry instead.
 # This is not a bypass: each sha is a claim that an entry covering it exists, reviewable in the

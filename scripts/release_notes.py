@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print one version's section of docs/changelog.md, for a GitHub release body.
+"""Print one version's section of docs/changelog.mdx, for a GitHub release body.
 
     python3 scripts/release_notes.py 1.0.0 > release-notes.md
 
@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-CHANGELOG = Path(__file__).parent.parent / "docs" / "changelog.md"
+CHANGELOG = Path(__file__).parent.parent / "docs" / "changelog.mdx"
 
 
 def section(version: str, text: str) -> str | None:
