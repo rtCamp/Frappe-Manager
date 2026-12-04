@@ -2,6 +2,20 @@
 
 Every `fmx` command has a page here: arguments, options and worked examples. `fmx <command> --help` prints the same option list in the terminal.
 
+## What you address
+
+Most commands take an address, not a bare name. A bench holds one or more sites, so an address says which of the two you mean:
+
+| Form | Means |
+|---|---|
+| `mybench` | the bench, or its primary site where a command acts on one site |
+| `mybench/site1.localhost` | one named site in that bench |
+| `mybench/example.com` | one hostname, where the command is about domains |
+| `mybench/all` | every site in that bench |
+| `all` | every bench fmx manages |
+
+`all` is always an address, never a flag: `fmx migrate all`, never `fmx migrate --all`. Which forms a given command accepts is on its own page, and in `fmx <command> --help`. [Bench, site, domain](../concepts/index.md#bench-site-domain) explains why a bench and a site are different things.
+
 ## Global options
 
 These come before the subcommand and work everywhere.

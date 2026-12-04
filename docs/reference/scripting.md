@@ -95,7 +95,7 @@ $ fmx info --json
 
 ## Addresses: the thing an agent gets wrong first
 
-Most commands take one address argument, not a bare name. Here is the catalogue's `concepts.addresses`, captured from a real run:
+Most commands take one address argument, not a bare name, and [What you address](../commands/index.md#what-you-address) is the human-readable version of the rule. What matters to a program is that the grammar is published: the catalogue's `concepts.addresses` names every form a command can take, so an agent reads the shape rather than guessing it.
 
 | Form | Means |
 |---|---|
