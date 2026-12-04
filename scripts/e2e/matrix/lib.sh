@@ -357,4 +357,10 @@ run_case() {
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
     fi
     printf '%s\t%s\t%s\t%s\n' "$id" "$status" "$secs" "${CASE_DESC[$id]}" >>"$E2E_REPORT"
+    # The report is truncated at the start of every run, so without this nothing on the host
+    # remembers what a case cost last week -- and a case that doubles in time is the cheapest
+    # early sign that something now retries, waits, or rebuilds when it used to not.
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" "$status" "$secs" \
+        "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
+        >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
 }
