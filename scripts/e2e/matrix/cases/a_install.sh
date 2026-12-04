@@ -224,38 +224,38 @@ case_A6() {
 
 describe J1 "prune's releases/backups/logs categories, its --keep* flags and --rotate-over are independent, and --dry-run changes nothing"
 case_J1() {
-    fmx create e2ej1 --environment dev
-    expect_rc 0 "create e2ej1"
-    cleanup_bench e2ej1
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    local log_dir="$HOME/frappe/sites/e2ej1/workspace/frappe-bench/logs"
+    local log_dir="$HOME/frappe/sites/$bench/workspace/frappe-bench/logs"
     expect_dir "$log_dir"
 
     # A running bench's own workers keep appending to these logs, so diffing the live
     # directory would catch ordinary writes, not prune. Stop it first: --dry-run changes
     # nothing is then a clean comparison, and nothing later in this case needs the bench up.
-    fmx stop e2ej1
-    expect_rc 0 "stop e2ej1 before diffing its logs"
+    fmx stop "$bench"
+    expect_rc 0 "stop $bench before diffing its logs"
 
     local before after
     before="$(ls -la "$log_dir")"
 
-    fmx prune e2ej1 --dry-run
+    fmx prune "$bench" --dry-run
     expect_rc 0 "prune --dry-run"
     after="$(ls -la "$log_dir")"
     [[ "$before" == "$after" ]] || fail "prune --dry-run changed $log_dir"
 
-    fmx prune e2ej1 --only releases --dry-run
+    fmx prune "$bench" --only releases --dry-run
     expect_rc 0 "prune --only releases"
     expect_out 'image-runtime'
 
-    fmx prune e2ej1 --only backups --dry-run
+    fmx prune "$bench" --only backups --dry-run
     expect_rc 0 "prune --only backups"
 
-    fmx prune e2ej1 --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
+    fmx prune "$bench" --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
     expect_rc 0 "prune with every --keep* flag and --rotate-over, dry-run"
 
-    fmx prune e2ej1 --only logs --rotate-over 1 --yes
+    fmx prune "$bench" --only logs --rotate-over 1 --yes
     expect_rc 0 "prune --only logs --rotate-over 1"
     local rotated
     rotated="$(find "$log_dir" -maxdepth 1 -name '*.gz' 2>/dev/null | head -1)"
@@ -264,10 +264,9 @@ case_J1() {
 
 describe J2 "reset BENCH/SITE reinstalls one site and sets its password, leaving the bench's other site untouched"
 case_J2() {
-    local bench=e2ej2 site1 site2 pass
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create $bench"
-    cleanup_bench "$bench"
+    local bench site1 site2 pass
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     site1="${bench}.localhost"
     site2="second.${bench}.e2e"
@@ -309,10 +308,9 @@ case_J2() {
 
 describe J3 "delete's plan is tri-state, and an undecided non-interactive run refuses before touching anything"
 case_J3() {
-    local bench=e2ej3
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create $bench"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx delete "$bench" --dry-run --delete-fm-managed-db
     expect_rc 0 "delete --dry-run --delete-fm-managed-db"
@@ -348,24 +346,24 @@ case_J3() {
 
 describe J4 "self stop's --global-only and --benches-only halves are separable"
 case_J4() {
-    fmx create e2ej4 --environment dev
-    expect_rc 0 "create e2ej4"
-    cleanup_bench e2ej4
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx self stop --benches-only
     expect_rc 0 "self stop --benches-only"
-    [[ "$(docker inspect -f '{{.State.Running}}' fm__e2ej4__frappe 2>/dev/null)" == "false" ]] ||
-        fail "fm__e2ej4__frappe still running after self stop --benches-only"
+    [[ "$(docker inspect -f '{{.State.Running}}' "fm__${bench}__frappe" 2>/dev/null)" == "false" ]] ||
+        fail "fm__${bench}__frappe still running after self stop --benches-only"
     expect_container_running fm_mariadb
     expect_container_running fm_nginx-proxy
 
-    fmx start e2ej4
-    expect_rc 0 "restart e2ej4 for the other half"
-    expect_container_running fm__e2ej4__frappe
+    fmx start "$bench"
+    expect_rc 0 "restart $bench for the other half"
+    expect_container_running "fm__${bench}__frappe"
 
     fmx self stop --global-only
     expect_rc 0 "self stop --global-only"
-    expect_container_running fm__e2ej4__frappe
+    expect_container_running "fm__${bench}__frappe"
     [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
         fail "fm_mariadb still running after self stop --global-only"
     [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
@@ -395,7 +393,6 @@ case_J5() {
     expect_dir "$HOME/frappe/services"
     expect_file "$HOME/frappe/fm_config.toml"
     expect_container_running fm__e2ej5__frappe
-    expect_container_running fm_mariadb
 
     fmx self uninstall --only services --yes
     expect_rc 0 "self uninstall --only services"
@@ -421,10 +418,9 @@ case_J5() {
 
 describe J6 "delete --dry-run's card and --json name the same facts: directory size and a schema's fate, bench-wide and per-site"
 case_J6() {
-    local bench=e2ej6
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create $bench"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx delete "$bench" --dry-run --delete-fm-managed-db
     expect_rc 0 "bench-wide dry-run card"

@@ -115,9 +115,105 @@ cmd_claim() {
     die "all $LANE_MAX lanes are leased (lane.sh status; lane.sh reap for stale ones)"
 }
 
+# A scratch claim is for free-hand poking that is not a lane run at all -- no venv, no
+# benches-ledger, no `run.sh` -- just a namespace so whatever gets made (containers, bench
+# directories, images built by hand) has a name `scratch release` can find again. Its own
+# numbering (sN, file `s<N>.lease`) so it never collides with a lane number sharing the same
+# $LANE_ROOT directory.
+SCRATCH_MAX="${SCRATCH_MAX:-32}"
+
+cmd_scratch() {
+    case "${1:-}" in
+        claim) shift; _scratch_claim "$@" ;;
+        release) shift; _scratch_release "$@" ;;
+        *) die "scratch takes claim|release" ;;
+    esac
+}
+
+_scratch_claim() {
+    local purpose="${1:-}" n
+    [[ -n "$purpose" ]] || die "scratch claim needs 'owner: purpose': lane.sh on HOST scratch claim 'alice: poking at X'"
+    [[ ! -f "$LANE_ROOT/exclusive" ]] ||
+        die "the host is held: $(cat "$LANE_ROOT/exclusive") (lane.sh status)"
+    for (( n = 1; n <= SCRATCH_MAX; n++ )); do
+        if (set -o noclobber; : >"$LANE_ROOT/s$n.lease") 2>/dev/null; then
+            {
+                echo "owner=${LANE_OWNER:-$(whoami)@$(hostname -s)}"
+                echo "purpose=$purpose"
+                echo "claimed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                echo "epoch=$(date +%s)"
+            } >"$LANE_ROOT/s$n.lease"
+            echo "export SCRATCH_PREFIX=s${n}-"
+            return 0
+        fi
+    done
+    die "all $SCRATCH_MAX scratch slots are claimed (lane.sh status; lane.sh reap for stale ones)"
+}
+
+_scratch_release() {
+    local n="${1:-}" prefix fm cand b
+    [[ -n "$n" ]] || die "scratch release needs a scratch number"
+    [[ -f "$LANE_ROOT/s$n.lease" ]] || die "scratch $n is not claimed"
+    prefix="s${n}-"
+    echo "scratch: removing every container/volume/network/image named or tagged ${prefix}*" >&2
+    # Containers first: a volume or network still attached to one refuses removal.
+    # `|| true` on each: set -e would otherwise abort the whole function the moment ONE
+    # category has nothing matching (grep's own "no lines selected" exit 1, fatal under
+    # pipefail) -- the common case for a scratch claim that never made all four kinds.
+    docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${prefix}" |
+        xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker volume ls -q 2>/dev/null | grep -E "^${prefix}" |
+        xargs -r docker volume rm -f >/dev/null 2>&1 || true
+    docker network ls --format '{{.Name}}' 2>/dev/null | grep -E "^${prefix}" |
+        xargs -r docker network rm >/dev/null 2>&1 || true
+    docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "(^|/)${prefix}" |
+        xargs -r docker rmi -f >/dev/null 2>&1 || true
+    # fmx benches named sN-*, through fmx delete (not a raw rm -rf): whichever lane's venv is
+    # built first is fine, they all talk to the same host.
+    fm=""
+    for cand in "$HOME/fm-src"/.venv/bin/fmx "$HOME"/fm-src-l*/.venv/bin/fmx; do
+        [[ -x "$cand" ]] && { fm="$cand"; break; }
+    done
+    [[ -n "$fm" ]] || fm="$(command -v fmx || true)"
+    if [[ -n "$fm" && -x "$fm" ]]; then
+        while read -r b; do
+            [[ "$b" == "$prefix"* ]] || continue
+            "$fm" --non-interactive delete "$b" --yes --all-sites --delete-fm-managed-db ||
+                echo "scratch: could not delete bench $b -- left for you" >&2
+        done < <("$fm" --non-interactive list 2>/dev/null | awk '{print $1}')
+    else
+        echo "scratch: no fmx binary found on this host -- any sN-* benches were left for you" >&2
+    fi
+    rm -f "$LANE_ROOT/s$n.lease"
+    echo "scratch $n released" >&2
+}
+
 require_lane() {
     [[ -n "${LANE:-}" ]] || die "no lane: eval \"\$(lane.sh claim '<purpose>')\" first"
     [[ -f "$LANE_ROOT/$LANE.lease" ]] || die "lane $LANE has no lease any more (released or reaped)"
+}
+
+# One lane, one runner: two `lane.sh run`/`snapshot` calls sharing a lane race the SAME bench
+# names and the SAME snapshot archive -- the stray D1 failure that first surfaced this was
+# exactly that, a second `./run.sh D1` landing on a lane a manual snapshot cycle was using at
+# the same time. A lease only says WHO owns a lane, not whether something is using it RIGHT
+# NOW. Re-entrant: a case's own `lane.sh snapshot restore`, spawned as a fresh process by
+# `lib.sh`'s `snapshot_bench` from inside `lane.sh run ./run.sh`, inherits the holder's
+# exported marker and must pass straight through instead of deadlocking on the lock its own
+# ancestor holds; a SEPARATE process for the same lane finds no such marker and is refused.
+lane_run_lock() {
+    local n="$1" cmd="$2" lock info holder_pid holder_cmd
+    [[ "${LANE_RUN_HELD:-}" == "$n" ]] && return 0
+    lock="$LANE_ROOT/$n.run.lock"
+    info="$LANE_ROOT/$n.run.info"
+    exec 7<>"$lock"
+    if ! flock -n 7; then
+        holder_pid="$(sed -n 1p "$info" 2>/dev/null)"
+        holder_cmd="$(sed -n 2p "$info" 2>/dev/null)"
+        die "lane $n is busy: pid ${holder_pid:-?} is running \"${holder_cmd:-?}\"; wait for it or claim another lane"
+    fi
+    printf '%s\n%s\n' "$$" "$cmd" >"$info"
+    export LANE_RUN_HELD="$n"
 }
 
 cmd_run() {
@@ -134,6 +230,8 @@ cmd_run() {
     done
     [[ $# -gt 0 ]] || die "run needs a command"
     lane_vars "$LANE"
+    lane_run_lock "$LANE" "run $*"
+    _lane_enforce_prefix "$LANE" "$LANE_PREFIX" "$@"
     [[ -z "${FRAPPE_MANAGER_HOME:-}" ]] ||
         die "FRAPPE_MANAGER_HOME is set. A home of its own does not isolate anything -- the shared database and proxy keep their fixed container names -- and bringing one up replaces them for every bench on this host."
     # A freshly synced copy has sources but no venv; building it is the one step nobody should
@@ -160,6 +258,42 @@ cmd_run() {
     else
         "$@"
     fi
+}
+
+# Free-hand only: a bench name typed straight after `lane.sh run fmx ...` (or pasted from a
+# failed case to poke at by hand) is the actual collision risk a lease does nothing about --
+# the matrix runner is exempt because its cases keep their own fixed e2e* names, isolated by
+# lib.sh's own same-bench-different-lane check instead (those names predate lanes and renaming
+# every case is a bigger, separate change). Only the FLAT bench-taking subcommands are checked
+# -- the grouped ones (apps, tools, auth, maintenance, jobs, telemetry, ngrok, ssl, domain)
+# take the bench after their OWN subcommand (`apps add BENCH`, not `apps BENCH`), which this
+# single positional check cannot see safely, so it leaves those alone rather than guess wrong.
+_lane_enforce_prefix() {
+    local n="$1" prefix="$2" prog sub bencharg bench
+    shift 2
+    prog="${1:-}"
+    case "$(basename -- "$prog")" in
+        run.sh) return 0 ;;
+    esac
+    case "$prog" in
+        fmx | */fmx) ;;
+        *) [[ "$prog" == "$LANE_FM_BIN" ]] || return 0 ;;
+    esac
+    shift
+    while [[ "${1:-}" == -* ]]; do shift; done
+    sub="${1:-}"
+    case "$sub" in
+        start | stop | code | logs | compose | info | restart | migrate | bake | switch | prune | \
+        create | delete | shell | update | reset) ;;
+        *) return 0 ;;
+    esac
+    shift
+    while [[ "${1:-}" == -* ]]; do shift; done
+    bencharg="${1:-}"
+    [[ -n "$bencharg" ]] || return 0
+    bench="${bencharg%%/*}"
+    [[ "$bench" == "$prefix"* ]] ||
+        { echo "lane: lane $n creates only ${prefix}* benches; use $prefix<name>" >&2; exit 2; }
 }
 
 # create, switch and bake build assets; everything else is cheap enough to run unthrottled.
@@ -245,7 +379,7 @@ cmd_status() {
     echo "build slots: $held of $slots busy$([[ -r "$LANE_ROOT/slots" ]] && echo ' (pinned)' || echo " (${LANE_GB_PER_BUILD} GB each)")"
     shopt -s nullglob
     local any=0
-    for lease in "$LANE_ROOT"/*.lease; do
+    for lease in "$LANE_ROOT"/[0-9]*.lease; do
         any=1
         n=$(basename "$lease" .lease)
         age=$(( ($(date +%s) - $(lease_field "$n" epoch || echo 0)) / 60 ))
@@ -253,6 +387,15 @@ cmd_status() {
             "$n" "$(lease_field "$n" owner)" "$(lease_field "$n" purpose)" "$age" "$n"
     done
     (( any )) || echo "no lanes leased"
+    local sany=0 sn
+    for lease in "$LANE_ROOT"/s[0-9]*.lease; do
+        sany=1
+        sn=$(basename "$lease" .lease)
+        age=$(( ($(date +%s) - $(lease_field "$sn" epoch || echo 0)) / 60 ))
+        printf 'scratch %s  %s  %s  (%s min, prefix %s-)\n' \
+            "${sn#s}" "$(lease_field "$sn" owner)" "$(lease_field "$sn" purpose)" "$age" "$sn"
+    done
+    (( sany )) || echo "no scratch claims"
 }
 
 cmd_release() {
@@ -278,6 +421,10 @@ cmd_release() {
         done < <("$LANE_FM_BIN" --non-interactive list 2>/dev/null | awk '{print $1}')
         rm -f "$LANE_RUN/benches"
     fi
+    # Outside the bench-deletion guard on purpose: a lane released with no fmx built yet (a
+    # claim nobody ever synced into) still made a snapshots dir the moment its first
+    # `snapshot save` ran, and that must go too, not survive as an orphan under $LANE_RUN.
+    rm -rf "$LANE_RUN/snapshots"
     rm -f "$LANE_ROOT/$n.lease"
     echo "lane $n released" >&2
 }
@@ -286,7 +433,7 @@ cmd_reap() {
     local lease n age cutoff=$(( LANE_STALE_HOURS * 3600 )) now
     now=$(date +%s)
     shopt -s nullglob
-    for lease in "$LANE_ROOT"/*.lease; do
+    for lease in "$LANE_ROOT"/[0-9]*.lease; do
         n=$(basename "$lease" .lease)
         age=$(( now - $(lease_field "$n" epoch || echo "$now") ))
         if (( age > cutoff )); then
@@ -294,6 +441,312 @@ cmd_reap() {
             cmd_release "$n"
         fi
     done
+    local sn
+    for lease in "$LANE_ROOT"/s[0-9]*.lease; do
+        sn=$(basename "$lease" .lease)
+        age=$(( now - $(lease_field "$sn" epoch || echo "$now") ))
+        if (( age > cutoff )); then
+            echo "lane: reaping scratch ${sn#s}, claimed $(( age / 3600 ))h ago by $(lease_field "$sn" owner)" >&2
+            cmd_scratch release "${sn#s}"
+        fi
+    done
+}
+
+# A bench snapshot keeps its directory, DB dump and non-bench-dir volumes under one name in
+# $LANE_RUN/snapshots/<NAME>, so `release` deletes them with everything else the lane made.
+# fmx has no rename: a restore must land on the SAME bench name it was saved from, or the
+# compose project/site config baked into the archive would disagree with its own directory.
+FM_HOME="$HOME/frappe"
+DB_ROOT_PW_FILE="$FM_HOME/services/secrets/db_root_password.txt"
+SNAP_VOLUMES=(fm-sockets redis-queue-data redis-cache-data mailpit-data)
+
+_snap_dir() { printf '%s/snapshots/%s' "$LANE_RUN" "$1"; }
+
+# Exits 2 for "no such snapshot" specifically, so lib.sh's snapshot_bench can tell that apart
+# from a real restore failure instead of papering over one with a fresh create.
+_snap_require() {
+    local dir; dir="$(_snap_dir "$1")"
+    [[ -f "$dir/bench.name" ]] || { echo "lane: no snapshot '$1'" >&2; exit 2; }
+    printf '%s' "$dir"
+}
+
+_snap_root_pw() {
+    [[ -f "$DB_ROOT_PW_FILE" ]] || die "no mariadb root secret at $DB_ROOT_PW_FILE -- is the shared mariadb up?"
+    cat "$DB_ROOT_PW_FILE"
+}
+
+_snap_db_query() { docker exec -i fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" -N "$@"; }
+_snap_db_feed() { docker exec -i fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" "$@"; }
+_snap_dump() { docker exec -i fm_mariadb mariadb-dump -uroot -p"$(_snap_root_pw)" --add-drop-database "$@"; }
+
+# Every site a bench actually serves: anything with its own site_config.json, never the
+# shared assets/apps.txt/common_site_config.json siblings in the same sites/ directory.
+_snap_sites() {
+    local d
+    shopt -s nullglob
+    for d in "$FM_HOME/sites/$1/workspace/frappe-bench/sites"/*/; do
+        [[ -f "${d}site_config.json" ]] && basename "$d"
+    done
+}
+
+_snap_site_db() {
+    python3 -c '
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+print(doc.get("db_name", ""))
+' "$1"
+}
+
+# The schema a site's data lives in is not necessarily the account it logs in as -- Frappe
+# usually makes them match, but site_config.json's own db_user is the one actually granted,
+# and the one a WHERE clause over mysql.user must match against.
+_snap_site_dbuser() {
+    python3 -c '
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+print(doc.get("db_user", ""))
+' "$1"
+}
+
+cmd_snapshot() {
+    require_lane
+    lane_vars "$LANE"
+    lane_run_lock "$LANE" "snapshot $*"
+    case "${1:-}" in
+        save) shift; _snap_save "$@" ;;
+        restore) shift; _snap_restore "$@" ;;
+        rollback) shift; _snap_rollback "$@" ;;
+        list) shift; _snap_list "$@" ;;
+        drop) shift; _snap_drop "$@" ;;
+        *) die "snapshot takes save|restore|rollback|list|drop NAME [BENCH]" ;;
+    esac
+}
+
+_snap_save() {
+    local name="${1:-}" bench="${2:-}"
+    [[ -n "$name" && -n "$bench" ]] || die "snapshot save needs NAME and BENCH"
+    [[ -d "$FM_HOME/sites/$bench" ]] || die "no bench directory at $FM_HOME/sites/$bench to save"
+    local dir; dir="$(_snap_dir "$name")"
+    mkdir -p "$dir/db" "$dir/volumes"
+
+    echo "lane: stopping $bench to save '$name'" >&2
+    "$LANE_FM_BIN" --non-interactive stop "$bench" >/dev/null 2>&1 || true
+
+    : >"$dir/db/dump.sql"
+    : >"$dir/db/grants.sql"
+    local site db_name db_user who
+    while IFS= read -r site; do
+        db_name="$(_snap_site_db "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        db_user="$(_snap_site_dbuser "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        [[ -n "$db_name" ]] || continue
+        _snap_dump --databases "$db_name" >>"$dir/db/dump.sql" || die "mariadb-dump of $db_name failed"
+        while IFS= read -r who; do
+            # DROP first: a bench whose own delete already dropped its user must not refuse the
+            # CREATE on replay, and one that didn't must not collide with a stale grant. Split
+            # CREATE USER / GRANT, never the combined GRANT ... IDENTIFIED BY PASSWORD MariaDB
+            # 11.8 removed.
+            {
+                echo "DROP USER IF EXISTS $who;"
+                _snap_db_query -e "SHOW CREATE USER $who"; echo ';'
+                # SHOW GRANTS can still emit a legacy `... IDENTIFIED BY PASSWORD 'hash'`
+                # clause on its first (account-definition) line for compatibility display;
+                # GRANT's own IDENTIFIED BY PASSWORD clause is gone in current MariaDB and
+                # CREATE USER above already set the password, so strip it. Each returned
+                # line is its own statement -- give each its own `;` instead of one shared
+                # terminator after however many GRANT lines came back.
+                _snap_db_query -e "SHOW GRANTS FOR $who" |
+                    sed -E "s/ IDENTIFIED BY PASSWORD '[^']*'//; s/\$/;/"
+            } >>"$dir/db/grants.sql"
+        done < <(_snap_db_query -e "SELECT CONCAT(QUOTE(User),'@',QUOTE(Host)) FROM mysql.user WHERE User='${db_user:-$db_name}'")
+    done < <(_snap_sites "$bench")
+
+    echo "lane: archiving $bench" >&2
+    tar -I 'zstd -T0' -cf "$dir/bench.tar.zst" -C "$FM_HOME/sites" "$bench" ||
+        die "archiving $FM_HOME/sites/$bench failed"
+
+    # Rollback never touches code/venv, so it replays only common_site_config.json and each
+    # site's own directory -- the ~20KB a live bench's config costs, not the full bench dir.
+    local -a site_paths=()
+    while IFS= read -r site; do site_paths+=("workspace/frappe-bench/sites/$site"); done < <(_snap_sites "$bench")
+    if [[ -f "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/common_site_config.json" ]]; then
+        tar -I 'zstd -T0' -cf "$dir/sitefiles.tar.zst" -C "$FM_HOME/sites/$bench" \
+            workspace/frappe-bench/sites/common_site_config.json "${site_paths[@]}" ||
+            die "archiving site files for $bench failed"
+    fi
+
+    local vol vname
+    for vol in "${SNAP_VOLUMES[@]}"; do
+        vname="fm__${bench}__${vol}"
+        docker volume inspect "$vname" >/dev/null 2>&1 || continue
+        docker run --rm -v "$vname:/vol:ro" -v "$dir/volumes:/backup" busybox \
+            tar czf "/backup/$vol.tar.gz" -C /vol . || die "archiving volume $vname failed"
+    done
+
+    printf '%s' "$bench" >"$dir/bench.name"
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/saved"
+    "$LANE_FM_BIN" --non-interactive start "$bench" >/dev/null 2>&1 ||
+        die "snapshot '$name' saved but $bench would not start back up"
+    echo "lane: saved snapshot '$name' from $bench" >&2
+}
+
+_snap_restore_volumes() {
+    local dir="$1" bench="$2" vol tarball vname
+    for vol in "${SNAP_VOLUMES[@]}"; do
+        tarball="$dir/volumes/$vol.tar.gz"
+        [[ -f "$tarball" ]] || continue
+        vname="fm__${bench}__${vol}"
+        docker volume create "$vname" >/dev/null
+        # fm-sockets holds only live unix sockets a running bench recreates itself -- tar
+        # cannot archive a socket (same reason the bench-dir archive logs "socket ignored"),
+        # so this step never actually restores fm-sockets' CONTENTS; it is recreated empty
+        # either way. What it fixes is the volume's NAME and ownership: recreating it here
+        # means the next `fmx switch`'s supervisor reload finds a volume docker already owns,
+        # instead of a fresh one `compose up` would otherwise create differently -- that race
+        # is the leftover-containers drift the prototype hit. The other three volumes in
+        # SNAP_VOLUMES (redis/mailpit data) DO hold real persistent content, and this same
+        # step restores it for real.
+        docker run --rm -v "$vname:/vol" -v "$dir/volumes:/backup:ro" busybox \
+            tar xzf "/backup/$vol.tar.gz" -C /vol || die "restoring volume $vname failed"
+    done
+}
+
+_snap_restore_db() {
+    local dir="$1"
+    [[ -s "$dir/db/dump.sql" ]] || return 0
+    # restore just deleted the bench that may have been the last one on the host, and fmx
+    # stops (removes) the shared mariadb once nothing needs it -- before fmx start (which
+    # would bring it back) runs again later in the sequence. Feeding SQL straight through
+    # `docker exec` needs it up NOW. `fmx services start mariadb` is not it: with zero
+    # benches on the host it reads as "every site uses an external database" and refuses as
+    # switched-off-by-design, so bring the compose service up directly instead.
+    docker compose -f "$FM_HOME/services/docker-compose.yml" up -d mariadb >/dev/null 2>&1 ||
+        die "could not start fmx's mariadb to replay $dir/db"
+    # `up -d` returns the moment the container starts, not when mariadbd has finished
+    # initializing its socket -- feeding SQL immediately raced that and got "Can't connect
+    # ... through socket '/run/mysqld/mysqld.sock'". Poll until it actually answers.
+    local waited=0
+    until docker exec fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" -e 'SELECT 1' >/dev/null 2>&1; do
+        (( waited >= 30 )) && die "fmx's mariadb never came up to replay $dir/db"
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    if [[ -s "$dir/db/grants.sql" ]]; then
+        _snap_db_feed <"$dir/db/grants.sql" || die "replaying $dir/db/grants.sql failed"
+    fi
+    _snap_db_feed <"$dir/db/dump.sql" || die "replaying $dir/db/dump.sql failed"
+}
+
+_snap_verify() {
+    local bench="$1" label="$2" info_json mismatched site code bad=0
+    # `fmx info` prose never says "leftovers:" (the card section header is bare "leftovers")
+    # or "do not match compose file" (the fact reads "do not match THEIR compose file") --
+    # grepping prose drifts out from under its own wording. Read the structured answer
+    # instead: result.leftovers.mismatched_containers is the exact drift list this check
+    # cares about (the other leftover facts are runtime job/maintenance state, not restore
+    # correctness).
+    # --json's contract is clean stdout, spinner/progress on stderr (same split lib.sh's own
+    # fmx wrapper relies on) -- merging them here is what made this unreadable on a bench
+    # that was perfectly fine.
+    info_json="$("$LANE_FM_BIN" --non-interactive info "$bench" --json 2>/dev/null)"
+    mismatched="$(python3 -c '
+import json, sys
+try:
+    doc = json.loads(sys.argv[1])
+    lo = (doc.get("result") or {}).get("leftovers") or {}
+    print(len(lo.get("mismatched_containers") or []))
+except Exception:
+    print("unreadable")
+' "$info_json" 2>/dev/null)"
+    if [[ "$mismatched" != "0" ]]; then
+        echo "lane: $label of $bench failed -- fmx info shows container drift ($mismatched, or unreadable JSON):" >&2
+        echo "$info_json" >&2
+        die "$label produced a bad bench -- not handing $bench to a case"
+    fi
+    while IFS= read -r site; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: $site" http://127.0.0.1/)"
+        [[ "$code" == 200 ]] || { echo "lane: $label of $bench failed -- $site answered $code, wanted 200" >&2; bad=1; }
+    done < <(_snap_sites "$bench")
+    (( bad == 0 )) || die "$label produced a bad bench -- not handing $bench to a case"
+}
+
+_snap_restore() {
+    local name="${1:-}" bench="${2:-}"
+    [[ -n "$name" && -n "$bench" ]] || die "snapshot restore needs NAME and BENCH"
+    local dir; dir="$(_snap_require "$name")" || exit $?
+    local saved_as; saved_as="$(cat "$dir/bench.name")"
+    [[ "$saved_as" == "$bench" ]] ||
+        die "snapshot '$name' was saved from '$saved_as' -- fmx has no rename, restore must use that name"
+
+    if [[ -d "$FM_HOME/sites/$bench" ]]; then
+        echo "lane: deleting the live $bench before restore" >&2
+        "$LANE_FM_BIN" --non-interactive delete "$bench" --yes --all-sites --delete-fm-managed-db \
+            >/dev/null 2>&1 || echo "lane: delete refused or partial -- forcing cleanup" >&2
+    fi
+    rm -rf "$FM_HOME/sites/$bench"
+    local vol vname
+    for vol in "${SNAP_VOLUMES[@]}"; do
+        vname="fm__${bench}__${vol}"
+        docker volume rm -f "$vname" >/dev/null 2>&1
+        # A volume that survives `rm -f` is still attached to a container fmx's own delete
+        # left behind; extracting the snapshot's volume archive over it would silently keep
+        # that stale data instead of the snapshot's, exactly the switch-drift bug this
+        # whole scheme exists to avoid.
+        docker volume inspect "$vname" >/dev/null 2>&1 &&
+            die "volume $vname survived removal -- something still holds it; not restoring over stale data"
+    done
+
+    tar -I zstd -xf "$dir/bench.tar.zst" -C "$FM_HOME/sites" || die "extracting $dir/bench.tar.zst failed"
+    _snap_restore_volumes "$dir" "$bench"
+    _snap_restore_db "$dir"
+
+    "$LANE_FM_BIN" --non-interactive start "$bench" >/dev/null 2>&1 || die "fmx start $bench failed after restore"
+    _snap_verify "$bench" restore
+    echo "lane: restored '$name' onto $bench" >&2
+}
+
+_snap_rollback() {
+    local name="${1:-}" bench="${2:-}"
+    [[ -n "$name" && -n "$bench" ]] || die "snapshot rollback needs NAME and BENCH"
+    local dir; dir="$(_snap_require "$name")" || exit $?
+    local saved_as; saved_as="$(cat "$dir/bench.name")"
+    [[ "$saved_as" == "$bench" ]] ||
+        die "snapshot '$name' was saved from '$saved_as' -- fmx has no rename, rollback must use that name"
+    [[ -d "$FM_HOME/sites/$bench" ]] || die "no live bench at $FM_HOME/sites/$bench to roll back"
+    [[ -f "$dir/sitefiles.tar.zst" ]] || die "snapshot '$name' has no site-files archive to roll back to"
+
+    _snap_restore_db "$dir"
+    tar -I zstd -xf "$dir/sitefiles.tar.zst" -C "$FM_HOME/sites/$bench" ||
+        die "extracting $dir/sitefiles.tar.zst failed"
+    _snap_verify "$bench" rollback
+    echo "lane: rolled $bench back to '$name'" >&2
+}
+
+_snap_list() {
+    shopt -s nullglob
+    local d name any=0
+    for d in "$LANE_RUN"/snapshots/*/; do
+        any=1
+        name="$(basename "$d")"
+        printf '%s  bench=%s  size=%s  saved=%s\n' "$name" \
+            "$(cat "$d/bench.name" 2>/dev/null || echo '?')" \
+            "$(du -sh "$d" 2>/dev/null | cut -f1)" "$(cat "$d/saved" 2>/dev/null || echo '?')"
+    done
+    (( any )) || echo "no snapshots"
+}
+
+_snap_drop() {
+    local name="${1:-}"
+    [[ -n "$name" ]] || die "snapshot drop needs a NAME"
+    local dir; dir="$(_snap_dir "$name")"
+    [[ -d "$dir" ]] || die "snapshot '$name' does not exist"
+    rm -rf "$dir"
+    echo "lane: dropped snapshot '$name'" >&2
 }
 
 # `on <host> <subcommand...>`: the same script, piped over ssh, so a box needs nothing installed
@@ -302,10 +755,10 @@ cmd_on() {
     local host="${1:-}" self="${BASH_SOURCE[0]:-}" h
     [[ -n "$host" ]] || die "on needs a host: lane.sh on <host> slots 6"
     shift
-    [[ $# -gt 0 ]] || die "on needs a subcommand: claim, status, slots, reap or release"
+    [[ $# -gt 0 ]] || die "on needs a subcommand: claim, status, slots, reap, release or scratch"
     [[ -f "$self" ]] || die "on must be run from the script file, not a pipe"
     case "$1" in
-        claim | status | slots | reap | release) ;;
+        claim | status | slots | reap | release | scratch) ;;
         *) die "'$1' has to run where the work is -- only run belongs on the box itself" ;;
     esac
     # A fragment matches the full entry, so `lane.sh on alok slots` is enough.
@@ -343,9 +796,16 @@ case "${1:-}" in
     slots) shift; cmd_slots "$@" ;;
     on) shift; cmd_on "$@" ;;
     reap) shift; cmd_reap "$@" ;;
+    snapshot) shift; cmd_snapshot "$@" ;;
+    scratch) shift; cmd_scratch "$@" ;;
     *)
         cat >&2 <<USAGE
 lane.sh claim <purpose>      lease a lane; eval its output to enter it
+lane.sh snapshot save NAME BENCH     archive BENCH's dir+DB+volumes under NAME in this lane's run dir
+lane.sh snapshot restore NAME BENCH  delete+replace BENCH from NAME, start, verify (BENCH must match the save)
+lane.sh snapshot rollback NAME BENCH reimport NAME's DB+site-files onto a live BENCH; bench stays up
+lane.sh snapshot list                snapshots this lane holds
+lane.sh snapshot drop NAME            delete one snapshot
 lane.sh run [--cap 8G|none] <cmd...>  run inside the lane; builds get a slot and a 4G cap
 lane.sh status               who holds what
 lane.sh release [n]          delete the lane's benches and drop its lease
@@ -353,6 +813,8 @@ lane.sh slots [n|auto]       show, pin or un-pin this host's build slots
 lane.sh hosts                every host in \$FM_TEST_HOSTS and what it is carrying
 lane.sh on <host> <verb>     run status/slots/reap/release on another box over ssh
 lane.sh reap                 release leases older than ${LANE_STALE_HOURS}h
+lane.sh on <host> scratch claim 'owner: purpose'  claim a free-hand namespace (prefix sN-)
+lane.sh on <host> scratch release N               remove everything named/tagged sN-*, drop the claim
 USAGE
         exit 2
         ;;

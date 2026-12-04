@@ -27,28 +27,29 @@ print("<missing>" if cur is None else cur if isinstance(cur, str) else json.dump
 
 describe H1 "apps add fans BENCH/BENCH-SITE/BENCH-all into fetch-only, one-site install, and all-sites install"
 case_H1() {
-    fmx create e2eh1 --environment dev
-    expect_rc 0 "create e2eh1"
-    cleanup_bench e2eh1
-    fmx create "e2eh1/two.e2eh1.test"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+
+    fmx create "$bench/two.e2eh1.test"
     expect_rc 0 "add second site"
 
-    fmx apps add e2eh1 wiki:master
+    fmx apps add "$bench" wiki:master
     expect_rc 0 "apps add BENCH (code only)"
     expect_out 'Grafted app code into the bench'
 
-    fmx apps list e2eh1 --json
+    fmx apps list "$bench" --json
     expect_json
     expect_res 'installed.1' 'wiki'
 
-    fmx apps add e2eh1/e2eh1.localhost wiki:master --drain
+    fmx apps add "$bench/${bench}.localhost" wiki:master --drain
     expect_rc 0 "apps add BENCH/SITE"
     expect_out 'Grafted apps applied'
 
-    local site_cfg="$HOME/frappe/sites/e2eh1/workspace/frappe-bench/sites/two.e2eh1.test/site_config.json"
+    local site_cfg="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/two.e2eh1.test/site_config.json"
     chmod 000 "$site_cfg"
 
-    fmx_t 300 apps add e2eh1/all wiki:master --no-drain
+    fmx_t 300 apps add "$bench/all" wiki:master --no-drain
     expect_rc 1 "apps add BENCH/all with one broken site"
     expect_out 'sites failed'
     expect_out 'two\.e2eh1\.test'
@@ -58,26 +59,21 @@ case_H1() {
 
 describe H2 "apps list reports the installed section on both an image bench and a mount bench"
 case_H2() {
-    fmx bake --apps frappe --app-image local/e2eh2:e2eh2 --nginx-image local/e2eh2-nginx:e2eh2 --source provision
-    expect_rc 0 "standalone bake"
+    local img_bench
+    snapshot_bench image || return
+    img_bench="$SNAPSHOT_BENCH"
 
-    fmx create e2eh2img --runtime image --app-image local/e2eh2:e2eh2
-    expect_rc 0 "create image bench"
-    cleanup_bench e2eh2img
-
-    fmx apps list e2eh2img --json
+    fmx apps list "$img_bench" --json
     expect_json
     expect_res 'installed.0' 'frappe'
 
-    fmx create e2eh2mnt --environment dev
-    expect_rc 0 "create mount bench"
-    cleanup_bench e2eh2mnt
+    local mnt_bench
+    snapshot_bench mount-dev || return
+    mnt_bench="$SNAPSHOT_BENCH"
 
-    fmx apps list e2eh2mnt --json
+    fmx apps list "$mnt_bench" --json
     expect_json
     expect_res 'installed.0' 'frappe'
-
-    docker rmi -f local/e2eh2:e2eh2 local/e2eh2-nginx:e2eh2 >/dev/null 2>&1 || true
 }
 
 describe H3 "domain add/remove/list claims aliases and the removal strands no proxy config"
@@ -115,34 +111,34 @@ case_H3() {
 
 describe H4 "tools enable/disable per-site writes the drop-in; both hostnames still reach one container pair"
 case_H4() {
-    fmx create e2eh4 --environment dev
-    expect_rc 0 "create e2eh4"
-    cleanup_bench e2eh4
-    fmx create "e2eh4/two.e2eh4.test"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+    fmx create "$bench/two.e2eh4.test"
     expect_rc 0 "add second site"
 
-    fmx tools enable e2eh4
+    fmx tools enable "$bench"
     expect_rc 0 "tools enable (bench-wide)"
-    expect_container_running "fm__e2eh4__adminer"
-    expect_container_running "fm__e2eh4__mailpit"
+    expect_container_running "fm__${bench}__adminer"
+    expect_container_running "fm__${bench}__mailpit"
 
-    expect_http e2eh4.localhost 200 /adminer/
+    expect_http "${bench}.localhost" 200 /adminer/
     expect_http two.e2eh4.test 200 /adminer/
 
-    fmx tools status e2eh4 --json
+    fmx tools status "$bench" --json
     expect_json
     local routed_two
     routed_two="$(_json_field sites "two.e2eh4.test")"
     [[ "$routed_two" == "true" ]] || fail "two.e2eh4.test not reported routed before disable"
 
-    fmx tools disable "e2eh4/two.e2eh4.test"
+    fmx tools disable "$bench/two.e2eh4.test"
     expect_rc 0 "tools disable one site"
 
-    local custom="$HOME/frappe/sites/e2eh4/configs/nginx/conf/custom"
+    local custom="$HOME/frappe/sites/$bench/configs/nginx/conf/custom"
     expect_absent "$custom/two.e2eh4.test/admin-tools.conf"
-    expect_file "$custom/e2eh4.localhost/admin-tools.conf"
+    expect_file "$custom/${bench}.localhost/admin-tools.conf"
 
-    expect_http_until e2eh4.localhost 200 /adminer/
+    expect_http_until "${bench}.localhost" 200 /adminer/
     # The unrouted path falls through to Frappe, which redirects the trailing-slash URL --
     # never a 404 -- so "not 200" is the actual contract of a disabled drop-in.
     local code waited=0
@@ -157,27 +153,27 @@ case_H4() {
 
 describe H5 "tools enable --mailpit-as-default-mail-server points the bench's mail config at mailpit"
 case_H5() {
-    fmx create e2eh5 --environment dev
-    expect_rc 0 "create e2eh5"
-    cleanup_bench e2eh5
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx tools enable e2eh5 --mailpit-as-default-mail-server
+    fmx tools enable "$bench" --mailpit-as-default-mail-server
     expect_rc 0 "tools enable --mailpit-as-default-mail-server"
 
-    local common="$HOME/frappe/sites/e2eh5/workspace/frappe-bench/sites/common_site_config.json"
+    local common="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/common_site_config.json"
     expect_file "$common"
     local mail_server
     mail_server="$(python3 -c 'import json; print(json.load(open("'"$common"'")).get("mail_server"))')"
-    [[ "$mail_server" == "fm__e2eh5__mailpit" ]] || fail "common_site_config.json mail_server: got '$mail_server', wanted fm__e2eh5__mailpit"
+    [[ "$mail_server" == "fm__${bench}__mailpit" ]] || fail "common_site_config.json mail_server: got '$mail_server', wanted fm__${bench}__mailpit"
 }
 
 describe H6 "auth enable/disable owns only custom/SITE/auth.conf, never a hand-written sibling file"
 case_H6() {
-    fmx create e2eh6 --environment dev
-    expect_rc 0 "create e2eh6"
-    cleanup_bench e2eh6
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    local site_dir="$HOME/frappe/sites/e2eh6/configs/nginx/conf/custom/e2eh6.localhost"
+    local site_dir="$HOME/frappe/sites/$bench/configs/nginx/conf/custom/${bench}.localhost"
     mkdir -p "$site_dir"
     local foreign_auth="# hand-written by the operator, not fmx
 allow 10.0.0.0/8;
@@ -188,38 +184,38 @@ add_header X-Operator yes;
     printf '%s' "$foreign_auth" >"$site_dir/auth.conf"
     printf '%s' "$foreign_sibling" >"$site_dir/00-operator.conf"
 
-    fmx auth enable e2eh6 --tools --user tuser --password tpass
+    fmx auth enable "$bench" --tools --user tuser --password tpass
     expect_rc 0 "auth enable --tools (web untouched)"
     # cmp, not ==: "$(cat f)" strips f's trailing newline while the literal on the right keeps
     # its, so a string comparison fails here unconditionally regardless of what fmx did.
     cmp -s <(printf '%s' "$foreign_auth") "$site_dir/auth.conf" || fail "foreign auth.conf touched while web stayed off"
     cmp -s <(printf '%s' "$foreign_sibling") "$site_dir/00-operator.conf" || fail "unrelated sibling file touched"
 
-    fmx auth status e2eh6 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'web' 'false'
     expect_res 'tools' 'true'
 
-    fmx auth enable e2eh6 --web --insecure --user wuser --password wpass \
+    fmx auth enable "$bench" --web --insecure --user wuser --password wpass \
         --allow-ip 203.0.113.5 --allow-path /api/method/ping
     expect_rc 0 "auth enable --web claims the scope"
     [[ "$(head -c 8 "$site_dir/auth.conf")" == "# fm:aut" ]] || fail "auth.conf not rewritten with fmx's own marker once wanted"
     cmp -s <(printf '%s' "$foreign_sibling") "$site_dir/00-operator.conf" || fail "unrelated sibling file touched by a write fmx did want"
 
-    fmx auth status e2eh6 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'web' 'true'
     expect_res 'allow_ips.0' '203.0.113.5/32'
     expect_res 'allow_paths.0' '/api/method/ping'
 
-    fmx auth enable e2eh6 --web --rotate --clear-exemptions
+    fmx auth enable "$bench" --web --rotate --clear-exemptions
     expect_rc 0 "rotate and clear exemptions"
-    fmx auth status e2eh6 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'allow_ips.0' '<missing>'
     expect_res 'allow_paths.0' '<missing>'
 
-    fmx auth disable e2eh6
+    fmx auth disable "$bench"
     expect_rc 0 "auth disable (both surfaces off)"
     expect_absent "$site_dir/auth.conf"
     cmp -s <(printf '%s' "$foreign_sibling") "$site_dir/00-operator.conf" || fail "unrelated sibling file lost on disable sweep"
@@ -227,93 +223,93 @@ add_header X-Operator yes;
 
 describe H7 "auth status/disable report truthfully across an enable/disable cycle"
 case_H7() {
-    fmx create e2eh7 --environment dev
-    expect_rc 0 "create e2eh7"
-    cleanup_bench e2eh7
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx auth status e2eh7 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'web' 'false'
 
-    fmx auth enable e2eh7 --web --insecure --user u --password p
+    fmx auth enable "$bench" --web --insecure --user u --password p
     expect_rc 0 "auth enable --web --insecure"
-    fmx auth status e2eh7 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'web' 'true'
-    expect_http e2eh7.localhost 401
+    expect_http "${bench}.localhost" 401
 
-    fmx auth disable e2eh7
+    fmx auth disable "$bench"
     expect_rc 0 "auth disable"
-    fmx auth status e2eh7 --json
+    fmx auth status "$bench" --json
     expect_json
     expect_res 'web' 'false'
-    expect_http e2eh7.localhost 200
+    expect_http "${bench}.localhost" 200
 }
 
 describe H8 "maintenance bypass token actually bypasses, and --rotate-token invalidates the old one"
 case_H8() {
-    fmx create e2eh8 --environment dev
-    expect_rc 0 "create e2eh8"
-    cleanup_bench e2eh8
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx maintenance enable e2eh8 --yes
+    fmx maintenance enable "$bench" --yes
     expect_rc 0 "maintenance enable"
     local token
     token="$(grep -oE '/fm-bypass/[0-9a-f]+' <<<"$FM_OUT" | head -1 | sed 's#/fm-bypass/##')"
     [[ -n "$token" ]] || fail "no bypass token printed"
 
-    expect_http_until e2eh8.localhost 503
+    expect_http_until "${bench}.localhost" 503
 
     local cookie_jar
     cookie_jar="$(mktemp)"
-    curl -s -o /dev/null -H "Host: e2eh8.localhost" -c "$cookie_jar" "http://127.0.0.1/fm-bypass/$token"
+    curl -s -o /dev/null -H "Host: ${bench}.localhost" -c "$cookie_jar" "http://127.0.0.1/fm-bypass/$token"
     local with_cookie
-    with_cookie="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: e2eh8.localhost" -b "$cookie_jar" "http://127.0.0.1/")"
+    with_cookie="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: ${bench}.localhost" -b "$cookie_jar" "http://127.0.0.1/")"
     [[ "$with_cookie" == "200" ]] || fail "bypass cookie did not bypass maintenance: got $with_cookie"
 
-    fmx maintenance enable e2eh8 --yes --rotate-token
+    fmx maintenance enable "$bench" --yes --rotate-token
     expect_rc 0 "maintenance enable --rotate-token"
     local new_token
     new_token="$(grep -oE '/fm-bypass/[0-9a-f]+' <<<"$FM_OUT" | head -1 | sed 's#/fm-bypass/##')"
     [[ -n "$new_token" && "$new_token" != "$token" ]] || fail "rotate-token did not mint a new token"
 
     local old_cookie_rc
-    old_cookie_rc="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: e2eh8.localhost" -b "$cookie_jar" "http://127.0.0.1/")"
+    old_cookie_rc="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: ${bench}.localhost" -b "$cookie_jar" "http://127.0.0.1/")"
     [[ "$old_cookie_rc" == "503" ]] || fail "old bypass token still bypasses after rotation: got $old_cookie_rc"
     rm -f "$cookie_jar"
 
-    fmx maintenance status e2eh8 --json
+    fmx maintenance status "$bench" --json
     expect_json
     expect_res '0.maintenance' 'true'
 
-    fmx maintenance disable e2eh8
+    fmx maintenance disable "$bench"
     expect_rc 0 "maintenance disable"
-    expect_http_until e2eh8.localhost 200
+    expect_http_until "${bench}.localhost" 200
 }
 
 describe H9 "telemetry enable/status/disable writes per-bench config and never echoes the key"
 case_H9() {
-    fmx create e2eh9 --environment dev
-    expect_rc 0 "create e2eh9"
-    cleanup_bench e2eh9
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx telemetry enable e2eh9 newrelic --license-key sekrit-ingest-key
+    fmx telemetry enable "$bench" newrelic --license-key sekrit-ingest-key
     expect_rc 0 "telemetry enable"
     expect_not_out 'sekrit-ingest-key'
 
-    fmx telemetry status e2eh9 --json
+    fmx telemetry status "$bench" --json
     expect_json
     expect_res 'providers.newrelic.enabled' 'true'
     expect_res 'providers.newrelic.license_key_stored' 'true'
     expect_res 'providers.newrelic.reporting' 'true'
-    expect_file "$HOME/frappe/sites/e2eh9/workspace/frappe-bench/config/newrelic.ini"
+    expect_file "$HOME/frappe/sites/$bench/workspace/frappe-bench/config/newrelic.ini"
 
-    fmx telemetry enable e2eh9 newrelic --force-config
+    fmx telemetry enable "$bench" newrelic --force-config
     expect_rc 0 "telemetry enable --force-config"
 
-    fmx telemetry disable e2eh9 newrelic
+    fmx telemetry disable "$bench" newrelic
     expect_rc 0 "telemetry disable"
-    fmx telemetry status e2eh9 --json
+    fmx telemetry status "$bench" --json
     expect_json
     expect_res 'providers.newrelic.enabled' 'false'
     expect_res 'providers.newrelic.license_key_stored' 'true'
@@ -321,71 +317,71 @@ case_H9() {
 
 describe H10 "shell passthrough reaches the container; --run works on a stopped bench"
 case_H10() {
-    fmx create e2eh10 --environment dev
-    expect_rc 0 "create e2eh10"
-    cleanup_bench e2eh10
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx shell e2eh10 -c whoami
+    fmx shell "$bench" -c whoami
     expect_rc 0 "shell -c"
     expect_out '^frappe$'
 
-    fmx shell e2eh10 --user root -c whoami
+    fmx shell "$bench" --user root -c whoami
     expect_rc 0 "shell --user root -c"
     expect_out '^root$'
 
     # whoami needs a passwd entry for the mapped UID; the nginx image has none, so fmx correctly
     # relays that failure -- `id -u` reads the kernel's uid directly and needs no NSS lookup.
-    fmx shell e2eh10 --service nginx -c "id -u"
+    fmx shell "$bench" --service nginx -c "id -u"
     expect_rc 0 "shell --service nginx -c"
 
-    fmx shell e2eh10 --bench-console -c 'print(frappe.local.site)'
+    fmx shell "$bench" --bench-console -c 'print(frappe.local.site)'
     expect_rc 0 "shell --bench-console -c"
-    expect_out 'e2eh10\.localhost'
+    expect_out "${bench}\\.localhost"
 
-    fmx shell e2eh10 -- echo hello-passthrough
+    fmx shell "$bench" -- echo hello-passthrough
     expect_rc 0 "shell -- extra args"
     expect_out 'hello-passthrough'
 
-    fmx stop e2eh10
+    fmx stop "$bench"
     expect_rc 0 "stop before --run"
-    fmx shell e2eh10 --run -c whoami
+    fmx shell "$bench" --run -c whoami
     expect_rc 0 "shell --run on a stopped bench"
     expect_out '^frappe$'
 }
 
 describe H11 "logs/code reach their real surface; ngrok skips cleanly without a token"
 case_H11() {
-    fmx create e2eh11 --environment dev
-    expect_rc 0 "create e2eh11"
-    cleanup_bench e2eh11
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx logs e2eh11
+    fmx logs "$bench"
     expect_rc 0 "logs (host files)"
 
-    fmx logs e2eh11 --service nginx
+    fmx logs "$bench" --service nginx
     expect_rc 0 "logs --service nginx"
 
-    timeout 5 "$FM_BIN" --non-interactive logs e2eh11 --service nginx -f >/dev/null 2>&1
+    timeout 5 "$FM_BIN" --non-interactive logs "$bench" --service nginx -f >/dev/null 2>&1
     local follow_rc=$?
     [[ "$follow_rc" == "124" || "$follow_rc" == "0" ]] || fail "logs -f exited $follow_rc instead of streaming or finishing"
 
-    fmx code e2eh11 --no-attach --extension ms-python.python --debugger
+    fmx code "$bench" --no-attach --extension ms-python.python --debugger
     expect_rc 0 "code --no-attach --extension --debugger"
     expect_not_out 'Waiting for VS Code'
 
     if [[ -z "${FM_E2E_NGROK_TOKEN:-}" ]]; then
         log "$(c_dim 'FM_E2E_NGROK_TOKEN not set; skipping the ngrok tunnel itself')"
     else
-        fmx_t 20 ngrok e2eh11 --auth-token "$FM_E2E_NGROK_TOKEN"
+        fmx_t 20 ngrok "$bench" --auth-token "$FM_E2E_NGROK_TOKEN"
         expect_rc 0 "ngrok"
     fi
 }
 
 describe I1 "services info/start/stop/restart/shell give mariadb per-service control; shell all is refused"
 case_I1() {
-    fmx create e2ei1 --environment dev
-    expect_rc 0 "create e2ei1 (keeps mariadb alive for the case)"
-    cleanup_bench e2ei1
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx services info --json
     expect_json
@@ -418,9 +414,9 @@ case_I1() {
 
 describe I2 "services ports moves a live proxy's published ports and benches follow; ports are restored after"
 case_I2() {
-    fmx create e2ei2 --environment dev
-    expect_rc 0 "create e2ei2"
-    cleanup_bench e2ei2
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx services info --json
     expect_json
@@ -436,12 +432,12 @@ case_I2() {
     expect_rc 0 "services ports --http 18080 --https 18443"
 
     local moved_code
-    moved_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: e2ei2.localhost" "http://127.0.0.1:18080/")"
-    [[ "$moved_code" == "200" ]] || fail "e2ei2 did not follow the proxy to :18080, got $moved_code"
+    moved_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: ${bench}.localhost" "http://127.0.0.1:18080/")"
+    [[ "$moved_code" == "200" ]] || fail "$bench did not follow the proxy to :18080, got $moved_code"
 
     fmx services ports --http "$orig_http" --https "$orig_https" --yes
     expect_rc 0 "restore the original ports"
-    expect_http e2ei2.localhost 200
+    expect_http "${bench}.localhost" 200
 }
 
 describe I3 "services prune --dry-run prints the plan and changes nothing"

@@ -8,6 +8,17 @@ FM_BIN="${FM_BIN:-$HOME/fm-src/.venv/bin/fmx}"
 E2E_RUN_DIR="${E2E_RUN_DIR:-$HOME/fm-e2e}"
 E2E_REPORT="${E2E_REPORT:-$E2E_RUN_DIR/report.tsv}"
 
+# A case's own bench(es) are fixed names (e2eb1, e2ec4missing, ...), not lane-prefixed, so
+# two lanes running the SAME case at once collide on the host -- not in either lane's own
+# bookkeeping. Same defaults lane.sh itself uses, so this lines up with whatever lane.sh
+# actually created without the two files needing to agree on anything by hand.
+LANE_ROOT="${LANE_ROOT:-$HOME/fm-lanes}"
+LANE_RUN_BASE="${LANE_RUN_BASE:-$HOME/fm-e2e}"
+
+# E2E_FRESH=1 (the pre-release full run) skips every snapshot: each "start" case still asks
+# snapshot_bench for its kind, but gets a plain `fmx create`, every time, like its own bench.
+E2E_FRESH="${E2E_FRESH:-}"
+
 declare -a CASE_IDS=()
 declare -A CASE_DESC=()
 declare -a CASE_CLEANUP=()
@@ -279,6 +290,81 @@ cleanup_bench() {
     [[ -n "${E2E_RUN_DIR:-}" ]] && printf '%s\n' "$1" >>"$E2E_RUN_DIR/benches"
 }
 
+# The frappe-only fixture every image-bench case and the "image" snapshot kind build from.
+# Relocated here from e_deploy.sh (which first needed it) now that s_restart_deploy.sh,
+# b_create.sh and snapshot_bench all reach for the same tag -- every case file is sourced
+# into one process, so the names were already shared; only the definition's home moves.
+# Kept on the daemon on purpose: a bake costs 5-10 minutes, so a later case or run is free.
+EF_BAKE_BENCH="e2eebake"
+EF_APP_IMAGE=""
+EF_NGINX_IMAGE=""
+_ef_ensure_baked_image() {
+    [[ -n "$EF_APP_IMAGE" ]] && return 0
+    local app_tag="localhost/fm-e2e-matrix/ebake:shared"
+    local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
+    if docker image inspect "$app_tag" >/dev/null 2>&1; then
+        log "  $(c_dim "reusing cached fixture image $app_tag")"
+        EF_APP_IMAGE="$app_tag"
+        EF_NGINX_IMAGE="$nginx_tag"
+        return 0
+    fi
+    fmx create "$EF_BAKE_BENCH" --environment dev
+    cleanup_bench "$EF_BAKE_BENCH"
+    expect_rc 0 "create the bench the shared bake sources from" || return 1
+    fmx bake "$EF_BAKE_BENCH" --app-image "$app_tag" --source workspace
+    expect_rc 0 "bake the shared e2e image" || return 1
+    EF_APP_IMAGE="$app_tag"
+    EF_NGINX_IMAGE="$nginx_tag"
+    return 0
+}
+
+# snapshot_bench <mount-dev|mount-prod|image> -- sets SNAPSHOT_BENCH to a live bench of that
+# kind and registers it for cleanup at case end, same as a case's own cleanup_bench would.
+# Restores the kind's snapshot if the lane already holds one; otherwise creates one and saves
+# it, so only the FIRST case needing a given kind in a run pays fmx create's (or bake's) cost.
+SNAPSHOT_BENCH=""
+snapshot_bench() {
+    local kind="$1" name
+    name="${LANE_PREFIX}snap-${kind}"
+    SNAPSHOT_BENCH="$name"
+    local -a create_args
+    case "$kind" in
+        mount-dev) create_args=(--environment dev) ;;
+        mount-prod) create_args=(--environment prod) ;;
+        image)
+            _ef_ensure_baked_image || return 1
+            create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment dev)
+            ;;
+        *) fail "snapshot_bench: unknown kind '$kind'"; return 1 ;;
+    esac
+
+    if [[ -n "$E2E_FRESH" ]]; then
+        fmx create "$name" "${create_args[@]}"
+        expect_rc 0 "create $kind bench (E2E_FRESH)" || return 1
+        cleanup_bench "$name"
+        return 0
+    fi
+
+    cleanup_bench "$name"
+    "$HERE/../lane.sh" snapshot restore "$kind" "$name" >>"$CURRENT_LOG" 2>&1
+    local rc=$?
+    if [[ $rc -eq 0 ]]; then
+        log "  $(c_dim "restored $kind from its snapshot onto $name")"
+        return 0
+    elif [[ $rc -ne 2 ]]; then
+        fail "restoring the $kind snapshot onto $name failed (exit $rc) -- see $CURRENT_LOG"
+        return 1
+    fi
+
+    log "  $(c_dim "no $kind snapshot yet -- creating $name")"
+    fmx create "$name" "${create_args[@]}"
+    expect_rc 0 "create $kind bench (first use, to snapshot)" || return 1
+    if ! "$HERE/../lane.sh" snapshot save "$kind" "$name" >>"$CURRENT_LOG" 2>&1; then
+        fail "could not save the $kind snapshot after creating $name -- see $CURRENT_LOG"
+        return 1
+    fi
+}
+
 _run_cleanup() {
     local b root
     root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
@@ -311,14 +397,40 @@ E2E_MIN_FREE_GB="${E2E_MIN_FREE_GB:-25}"
 
 free_gb() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
 
+# A bench "e2eb1" matching case B1 must NOT also match "e2eb10" (case B10's own bench) --
+# the suffix after a case's fixed prefix is always alphabetic (missing, notapp, pg, a, b,
+# nocleanup...), never another digit, so requiring that keeps B1 from catching B10's bench.
+# Prints "<other-lane> <bench>" and returns 0 on a real collision, 1 otherwise.
+_case_bench_collision() {
+    local id="$1" pat="e2e${id,,}" lease n other_run b
+    shopt -s nullglob
+    for lease in "$LANE_ROOT"/*.lease; do
+        n="$(basename "$lease" .lease)"
+        [[ -z "${LANE:-}" || "$n" != "$LANE" ]] || continue
+        other_run="${LANE_RUN_BASE}-l${n}"
+        [[ -r "$other_run/benches" ]] || continue
+        while IFS= read -r b; do
+            [[ "$b" =~ ^${pat}([^0-9].*)?$ ]] && { printf '%s %s\n' "$n" "$b"; return 0; }
+        done <"$other_run/benches"
+    done
+    return 1
+}
+
 run_case() {
-    local id="$1" start end secs status avail
+    local id="$1" start end secs status avail collision other_lane other_bench
     avail="$(free_gb)"
     if [[ -n "$avail" && "$avail" -lt "$E2E_MIN_FREE_GB" ]]; then
         printf '%s %sG free, floor is %sG. Stopping before %s rather than reporting junk.\n' \
             "$(c_red 'DISK')" "$avail" "$E2E_MIN_FREE_GB" "$id" >&2
         printf 'Reclaim with: ./scripts/e2e/matrix/run.sh --clean-images && docker image prune -af\n' >&2
         exit 3
+    fi
+    if collision="$(_case_bench_collision "$id")"; then
+        read -r other_lane other_bench <<<"$collision"
+        printf '%s %s -- lane %s already has %s. Skipping to avoid a same-name collision.\n' \
+            "$(c_yellow "  SKIP $id")" "${CASE_DESC[$id]}" "$other_lane" "$other_bench" >&2
+        printf '%s\tSKIP\t0\town bench %s collides with lane %s\n' "$id" "$other_bench" "$other_lane" >>"$E2E_REPORT"
+        return
     fi
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0

@@ -177,10 +177,9 @@ case_K6() {
 
 describe K7 "declining a confirmation exits non-zero, and changes nothing"
 case_K7() {
-    local bench=e2ek7
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create $bench"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     # The whole matrix otherwise runs --non-interactive, so this is the only case that
     # answers a prompt at all. A decline must read as "the thing I typed did not happen".

@@ -158,11 +158,9 @@ _s_signal_gunicorn() {
 
 describe S1 "a switch stops cleanly before the schema moves"
 case_S1() {
-    _ef_ensure_baked_image || return
-    local bench=e2es1
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench for every refusal row" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
@@ -255,11 +253,9 @@ case_S1() {
 
 describe S2 "nginx follows the web containers' new addresses"
 case_S2() {
-    _ef_ensure_baked_image || return
-    local bench=e2es2
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench to recreate frappe under" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     local nginx_before
@@ -293,11 +289,9 @@ case_S2() {
 
 describe S3 "a switch that would migrate takes its backup or refuses"
 case_S3() {
-    _ef_ensure_baked_image || return
-    local bench=e2es3 second="" third=""
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench for the backup/refusal checks" || return
+    local bench second="" third=""
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     second="${EF_APP_IMAGE%:*}:s3a-$(date +%s)"
@@ -359,11 +353,9 @@ case_S3() {
 
 describe S4 "fmx start checks the site"
 case_S4() {
-    _ef_ensure_baked_image || return
-    local bench=e2es4
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create a running image bench" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     # Containers stay up; only gunicorn is frozen, so `fmx start` sees nothing to recreate and
@@ -396,11 +388,9 @@ case_S4() {
 
 describe S5 "Ctrl-C during the migrate exits 130 and parks the bench; --dismiss releases it"
 case_S5() {
-    _ef_ensure_baked_image || return
-    local bench=e2es5
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench to interrupt mid-migrate" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     fmx info "$bench" --json
@@ -506,11 +496,9 @@ DOCKERFILE
 
 describe S6 "a switch that fails after a schema moved parks the bench and records it"
 case_S6() {
-    _ef_ensure_baked_image || return
-    local bench=e2es6
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create a two-site image bench to park" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     local site1="${bench}.localhost" site2="second.${bench}.e2e"
@@ -601,11 +589,9 @@ case_S6() {
 
 describe S7 "fmx killed outright mid-migrate leaves a record the next command reports"
 case_S7() {
-    _ef_ensure_baked_image || return
-    local bench=e2es7
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench to kill mid-migrate" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     fmx info "$bench" --json
@@ -738,11 +724,9 @@ _s8_assert_clean_bench() {
 
 describe S8 "a rolling swap that fails late leaves a normal bench"
 case_S8() {
-    _ef_ensure_baked_image || return
-    local bench=e2es8
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench for the rolling-swap failure" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     fmx info "$bench" --json
@@ -847,15 +831,13 @@ case_S8() {
 
 describe S9 "a hook or finishing-step failure is recorded truthfully"
 case_S9() {
-    _ef_ensure_baked_image || return
 
     # (a) B18: a post-restart host hook that fails. The deploy already swapped onto the new
     # image before this hook runs, so a failing hook is surfaced but the outcome is still
     # success: the image stays, the failure is noted on the deploy record, nothing parks.
-    local bench_a=e2es9a
-    fmx create "$bench_a" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench_a"
-    expect_rc 0 "create an image bench for the hook-failure case" || return
+    local bench_a
+    snapshot_bench image || return
+    bench_a="$SNAPSHOT_BENCH"
     expect_http_until "${bench_a}.localhost" 200
 
     local cfg_a="$EF_FRAPPE_HOME/sites/$bench_a/bench_config.toml"
@@ -922,11 +904,9 @@ case_S9() {
 
 describe S10 "fmx restart --rolling killed between the new replica going healthy and the old one retiring leaves a bench fmx can still read, and fmx start repairs it"
 case_S10() {
-    _ef_ensure_baked_image || return
-    local bench=e2es10
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench to kill mid-rolling-restart" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     local combined
@@ -954,11 +934,9 @@ case_S10() {
 
 describe S11 "a switch killed mid-migrate pins the workers compose, the deploy record and the running worker containers to the exact same image"
 case_S11() {
-    _ef_ensure_baked_image || return
-    local bench=e2es11
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench "$bench"
-    expect_rc 0 "create an image bench to kill mid-migrate" || return
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
     local img

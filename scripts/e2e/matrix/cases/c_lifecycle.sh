@@ -190,11 +190,9 @@ case_C7() {
 
 describe D1 "stop, start and restart survive a cycle on a mount bench"
 case_D1() {
-    local bench=e2ed1
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
     fmx stop "$bench"
@@ -210,17 +208,9 @@ case_D1() {
 
 describe D2 "stop, start and restart survive a cycle on an image bench, with no workspace mount"
 case_D2() {
-    local bench=e2ed2
-    local app_tag="localhost/fm${bench}:test"
-    local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
-
-    fmx bake --apps frappe --app-image "$app_tag"
-    expect_rc 0 "bake"
-    expect_out 'Baked image'
-
-    fmx create "$bench" --runtime image --app-image "$app_tag" --environment dev
-    expect_rc 0 "create (image runtime)"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
 
     # ImageShape.binds() (compose_shape.py) drops the workspace bind for CODE -- the image
     # carries apps/ and env/, so neither exists on the host -- but data_binds() binds the
@@ -250,21 +240,13 @@ case_D2() {
     expect_rc 0 "restart"
     expect_http "${bench}.localhost" 200
 
-    docker rmi -f "$app_tag" "$nginx_tag" >/dev/null 2>&1 || true
 }
 
 describe D3 "restart --rolling swaps an image bench's web tier with a minimal drop, and recovers"
 case_D3() {
-    local bench=e2ed3
-    local app_tag="localhost/fm${bench}:test"
-    local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
-
-    fmx bake --apps frappe --app-image "$app_tag"
-    expect_rc 0 "bake"
-
-    fmx create "$bench" --runtime image --app-image "$app_tag" --environment dev
-    expect_rc 0 "create (image runtime)"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
     local pollfile
@@ -292,16 +274,13 @@ case_D3() {
     rm -f "$pollfile"
     expect_http "${bench}.localhost" 200
 
-    docker rmi -f "$app_tag" "$nginx_tag" >/dev/null 2>&1 || true
 }
 
 describe D4 "restart --recreate/--force/--service skip or override the drain"
 case_D4() {
-    local bench=e2ed4
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx restart "$bench" --recreate --force --service frappe
     expect_rc 0 "restart --recreate --force --service frappe"
@@ -321,11 +300,9 @@ case_D4() {
 
 describe D5 "stop --drain reaches the drain gate; --no-drain skips it"
 case_D5() {
-    local bench=e2ed5
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     # No in-flight RQ job is enqueued here: frappe.enqueue needs a dotted path RQ can re-import
     # in the worker process, and nothing stock that sleeps on demand binds through frappe.call's
@@ -345,11 +322,9 @@ case_D5() {
 
 describe D6 "update --reconfigure-* rewrites only its own artefact"
 case_D6() {
-    local bench=e2ed6
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     local root="$HOME/frappe/sites/$bench"
     local supervisor_dir="$root/workspace/frappe-bench/config"
@@ -392,11 +367,9 @@ case_D6() {
 
 describe D7 "update --sync-dev-packages reinstalls dev packages; restart --recreate replaces the container"
 case_D7() {
-    local bench=e2ed7
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     fmx update "$bench" --sync-dev-packages --yes
     expect_rc 0 "update --sync-dev-packages"
@@ -420,11 +393,9 @@ case_D7() {
 
 describe D8 "update refuses a bad custom worker before rendering the supervisor template"
 case_D8() {
-    local bench=e2ed8
-
-    fmx create "$bench" --environment dev
-    expect_rc 0 "create"
-    cleanup_bench "$bench"
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     local common_config="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/common_site_config.json"
     expect_file "$common_config"
