@@ -30,6 +30,8 @@ fmx code mybench -e ms-toolsai.jupyter -e vscodevim.vim
 
 The list and the connecting user are stored as a `devcontainer.metadata` label on the frappe service. Changing either, including the first `fmx code` run for a bench, rewrites the label and recreates the running frappe container so VS Code picks it up: a visible interruption on a loaded bench, not a read-only peek. Running `fmx code` again with the same values touches nothing.
 
+That same label carries two things the editor acts on every time it attaches. `forwardPorts: [80]` hands the bench's own port 80 to whoever attached, so a bench on a remote host answers at `localhost` on the laptop that connected to it, with no `ssh -L` to arrange. A `postAttachCommand` checks that `ruff` is present in the bench virtualenv and installs it if not, so the linter the settings name is there without fmx running a `pip install` on a schedule of its own; it costs nothing when ruff is already installed.
+
 ## Connecting without the `code` CLI
 
 Preparing the bench, writing the devcontainer metadata and, with `--debugger`, the launch configs, always happens and does not need the `code` CLI at all. Attaching VS Code is the one step that does: it launches VS Code on your machine and needs `code` on `PATH` to do it.
@@ -57,7 +59,7 @@ Without `code` on `PATH`, fmx prepares the bench and prints how to finish the co
 
 ## How the debugger works
 
-`--debugger` needs a workspace `--work-dir`; point it elsewhere and fmx warns and skips the setup. When it does run, it writes `launch.json`, `tasks.json` and `settings.json` into `<work-dir>/.vscode` (backing up any existing file to a timestamped copy first) and installs `ruff` into the bench virtualenv.
+`--debugger` needs a workspace `--work-dir`; point it elsewhere and fmx warns and skips the setup. When it does run, it writes `launch.json`, `tasks.json` and `settings.json` into `<work-dir>/.vscode` and installs `ruff` into the bench virtualenv. A file whose content already matches is left alone; only a real change is backed up, to a copy stamped to the second.
 
 `launch.json` carries three configurations:
 
