@@ -104,7 +104,8 @@ def enable(
         list[str],
         typer.Option(
             "--allow-ip",
-            help="Address or CIDR that skips the prompt (repeatable; replaces the stored list). Behind a CDN this needs the edge trusted, see fmx services trusted-proxies.",
+            metavar="IP[/CIDR]",
+            help="Skips the prompt (repeatable; replaces the stored list). Behind a CDN this needs the edge trusted, see fmx services trusted-proxies.",
             show_default=False,
             rich_help_panel=PANEL_EXEMPTIONS,
         ),
@@ -113,6 +114,7 @@ def enable(
         list[str],
         typer.Option(
             "--allow-path",
+            metavar="ROUTE",
             help="Absolute path prefix served without a prompt, e.g. /api/method/payment_webhook (repeatable; replaces the stored list). Web surface only.",
             show_default=False,
             rich_help_panel=PANEL_EXEMPTIONS,

@@ -333,7 +333,7 @@ def app_callback(
     ] = 0,
     log_level: Annotated[
         str | None,
-        typer.Option("--log-level", help="Set log level explicitly (debug|info|warning|error)"),
+        typer.Option("--log-level", metavar="LEVEL", help="Set log level explicitly: debug, info, warning or error."),
     ] = None,
     no_color: Annotated[
         bool,

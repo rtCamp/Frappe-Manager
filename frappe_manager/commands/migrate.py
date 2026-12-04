@@ -80,6 +80,7 @@ def migrate(
         list[str],
         typer.Option(
             "--exclude-bench",
+            metavar="BENCH",
             help="Bench to leave alone (repeatable; commas also accepted). Only with the 'all' address.",
             show_default=False,
         ),

@@ -103,7 +103,7 @@ def add_certificate(
     ] = LETSENCRYPT_PREFERRED_CHALLENGE.http01,
     cname: Annotated[
         str | None,
-        typer.Option("--cname", help="Delegated zone for _acme-challenge. dns01 only."),
+        typer.Option("--cname", metavar="DOMAIN", help="Delegated zone for _acme-challenge. dns01 only."),
     ] = None,
     dns_provider: Annotated[
         str | None,

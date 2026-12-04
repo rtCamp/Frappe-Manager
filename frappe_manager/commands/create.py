@@ -972,7 +972,8 @@ def create(
         typer.Option(
             "--apps",
             "-a",
-            help="App to install: appname or owner/repo, optional :branch (repeatable). Frappe is always first.",
+            metavar="APP:REF...",
+            help="App to install (repeatable). Frappe is always first.",
             callback=apps_list_validation_callback,
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
@@ -1019,7 +1020,8 @@ def create(
         str | None,
         typer.Option(
             "--python",
-            help="Python version, e.g. '3.11'. Auto-detected by default.",
+            metavar="PYVER",
+            help="Python version. Auto-detected by default.",
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
         ),
@@ -1028,7 +1030,8 @@ def create(
         str | None,
         typer.Option(
             "--node",
-            help="Node version, e.g. '20'. Auto-detected by default.",
+            metavar="NODEVER",
+            help="Node version. Auto-detected by default.",
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
         ),
@@ -1064,7 +1067,8 @@ def create(
         str | None,
         typer.Option(
             "--app-image",
-            help="The image the bench's containers run, as an image reference (a repository plus a version, e.g. ghcr.io/acme/mybench:v15.2.1). Mount runtime: the base frappe image, with your editable workspace mounted over it. Image runtime: the pre-built app image itself, which is where the bench starts and which 'fmx switch' later moves to another image.",
+            metavar="REPO[:TAG]",
+            help="The image the bench's containers run. Mount runtime: the base frappe image, with your editable workspace mounted over it. Image runtime: the pre-built app image itself, which is where the bench starts and which 'fmx switch' later moves to another image.",
             show_default=False,
             rich_help_panel=_PANEL_RUNTIME,
         ),
@@ -1073,6 +1077,7 @@ def create(
         str | None,
         typer.Option(
             "--nginx-image",
+            metavar="REPO[:TAG]",
             help="Image runtime: the companion assets image that serves this app image's static files. Recorded beside it, never worked out from its name. Omitted, fmx reads the 'fm.nginx.image' label the bake stamped on the app image.",
             show_default=False,
             rich_help_panel=_PANEL_RUNTIME,
@@ -1082,7 +1087,8 @@ def create(
         str | None,
         typer.Option(
             "--apps-from",
-            help="Mount runtime: take the apps already built inside a baked image instead of cloning and installing them, named by an image reference. --apps, --python and --node then override what it carries. This is a one-time copy read at create, not an image the bench runs: see --app-image.",
+            metavar="REPO[:TAG]",
+            help="Mount runtime: take the apps already built inside a baked image instead of cloning and installing them. --apps, --python and --node then override what it carries. This is a one-time copy read at create, not an image the bench runs: see --app-image.",
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
         ),
@@ -1091,6 +1097,7 @@ def create(
         list[str],
         typer.Option(
             "--config",
+            metavar="PATH",
             help="TOML base config: file path or inline. Explicit flags win; later --config wins.",
             show_default=False,
             rich_help_panel=_PANEL_BENCH,
@@ -1100,6 +1107,7 @@ def create(
         str | None,
         typer.Option(
             "--redis-cache",
+            metavar="URL",
             help="External redis URL for the framework cache, e.g. redis://r.example:6379/0. Independent of the queue: either side may stay on fmx's own container.",
             show_default=False,
             rich_help_panel=_PANEL_REDIS,
@@ -1109,6 +1117,7 @@ def create(
         str | None,
         typer.Option(
             "--redis-queue",
+            metavar="URL",
             help="External redis URL for the queue and realtime. Use a different logical index from --redis-cache: a restore mass-deletes the cache index.",
             show_default=False,
             rich_help_panel=_PANEL_REDIS,
@@ -1134,7 +1143,8 @@ def create(
     alias_domains: Annotated[
         str | None,
         typer.Option(
-            help="Extra domains THIS SITE answers on (comma-separated). Certificates come from 'fmx ssl add'.",
+            metavar="DOMAIN...",
+            help="Extra domains THIS SITE answers on. Certificates come from 'fmx ssl add'.",
             callback=alias_domains_validation_callback,
             show_default=False,
             rich_help_panel=_PANEL_SITE,
@@ -1155,6 +1165,7 @@ def create(
         str | None,
         typer.Option(
             "--db-host",
+            metavar="HOST",
             help="External database host, replacing fmx's own server for this site's engine. MySQL is not a supported backend.",
             show_default=False,
             rich_help_panel=_PANEL_DATABASE,
@@ -1164,6 +1175,7 @@ def create(
         int,
         typer.Option(
             "--db-port",
+            metavar="PORT",
             help="Port of the external database server. Defaults to the engine's own: 3306 or 5432.",
             rich_help_panel=_PANEL_DATABASE,
         ),

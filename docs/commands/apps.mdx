@@ -43,7 +43,7 @@ $ fmx apps add BENCH(/SITE|all) APP:REF... [OPTIONS]
 <Option flag="--github-token" placeholder="TEXT">GitHub token for a private app repository. Used for this run only; fmx does not store it.</Option>
 <Option flag="--drain/--no-drain" default="true">Suspend RQ workers and wait for in-flight jobs before migrating; --no-drain interrupts them instead.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples]
@@ -102,7 +102,7 @@ $ fmx apps list BENCH [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_1]

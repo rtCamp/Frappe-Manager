@@ -42,16 +42,16 @@ $ fmx maintenance enable BENCH(/SITE) [OPTIONS]
 **Options**:
 
 <OptionList>
-<Option flag="--response-code" placeholder="INTEGER" default="503">HTTP status code served while maintenance is on (400-599).</Option>
-<Option flag="--retry-after" placeholder="INTEGER" default="300">Retry-After header in seconds; 0 omits it.</Option>
-<Option flag="--allow-ip" placeholder="TEXT">Client IP that reaches the real site (repeatable; single addresses, no CIDR). Behind a CDN see fmx services trusted-proxies.</Option>
-<Option flag="--allow-path" placeholder="TEXT">Request path served the real site, e.g. /api/method/ping (repeatable). Exact match; append * for a prefix.</Option>
+<Option flag="--response-code" placeholder="CODE" default="503">HTTP status code served while maintenance is on (400-599).</Option>
+<Option flag="--retry-after" placeholder="SECONDS" default="300">Retry-After header; 0 omits it.</Option>
+<Option flag="--allow-ip" placeholder="IP">Client IP that reaches the real site (repeatable; single addresses, no CIDR). Behind a CDN see fmx services trusted-proxies.</Option>
+<Option flag="--allow-path" placeholder="ROUTE">Request path served the real site, e.g. /api/method/ping (repeatable). Exact match; append * for a prefix.</Option>
 <Option flag="--message" placeholder="TEXT">Text shown on fmx's built-in maintenance page.</Option>
 <Option flag="--page" placeholder="PATH">HTML file served as the page, instead of --message. A bench's configs/maintenance.html is used automatically.</Option>
 <Option flag="--rotate-token" default="false">Mint a fresh bypass token, invalidating every bypass URL and cookie already handed out.</Option>
 <Option flag="-y, --yes" default="false">Serve the maintenance page without asking for confirmation.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples]
@@ -102,7 +102,7 @@ $ fmx maintenance disable BENCH(/SITE) [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_1]
@@ -141,7 +141,7 @@ $ fmx maintenance status BENCH(/SITE) [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_2]

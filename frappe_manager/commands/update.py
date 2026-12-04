@@ -122,6 +122,7 @@ def update(
         str | None,
         typer.Option(
             "--python",
+            metavar="PYVER",
             help="Update the Python version (e.g. '3.11', '>=3.11,<3.14'); recreates the venv and reinstalls apps.",
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
@@ -131,6 +132,7 @@ def update(
         str | None,
         typer.Option(
             "--node",
+            metavar="NODEVER",
             help="Update the Node version (e.g. '20', '>=18') and set it as the bench default.",
             show_default=False,
             rich_help_panel=_PANEL_MOUNT,
@@ -167,6 +169,7 @@ def update(
         str | None,
         typer.Option(
             "--redis-cache",
+            metavar="URL",
             help="Point the bench's framework cache at an external redis, e.g. redis://r.example:6379/0. Independent of the queue: the cache can stay on fmx's own container while the queue moves out, or the other way round.",
             show_default=False,
             rich_help_panel=_PANEL_REDIS,
@@ -176,6 +179,7 @@ def update(
         str | None,
         typer.Option(
             "--redis-queue",
+            metavar="URL",
             help="Point the bench's queue and realtime at an external redis, e.g. redis://r.example:6379/1. Independent of the cache.",
             show_default=False,
             rich_help_panel=_PANEL_REDIS,
@@ -271,7 +275,8 @@ def update(
         str | None,
         typer.Option(
             "--upload-limit",
-            help="Set the maximum file upload size, e.g. 100M or 1G. BENCH/SITE sets that site's own limit; BENCH alone sets the bench default that sites without one inherit.",
+            metavar="SIZE",
+            help="Set the maximum file upload size. BENCH/SITE sets that site's own limit; BENCH alone sets the bench default that sites without one inherit.",
             show_default=False,
             rich_help_panel=_PANEL_SITE,
         ),

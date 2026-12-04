@@ -40,16 +40,17 @@ def ports(
     ctx: typer.Context,
     http: Annotated[
         int,
-        typer.Option("--http", help="Host port published to the proxy's :80.", show_default=False),
+        typer.Option("--http", metavar="PORT", help="Host port published to the proxy's :80.", show_default=False),
     ],
     https: Annotated[
         int,
-        typer.Option("--https", help="Host port published to the proxy's :443.", show_default=False),
+        typer.Option("--https", metavar="PORT", help="Host port published to the proxy's :443.", show_default=False),
     ],
     bind: Annotated[
         str | None,
         typer.Option(
             "--bind",
+            metavar="IP",
             help="Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.",
             show_default=False,
         ),

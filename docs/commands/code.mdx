@@ -30,7 +30,7 @@ $ fmx code BENCH [OPTIONS]
 <Option flag="-e, --extension" placeholder="TEXT" default="['ms-python.debugpy', 'rioj7.command-variable', 'ms-python.python', 'charliermarsh.ruff', 'dbaeumer.vscode-eslint', 'esbenp.prettier-vscode']">Extra VSCode extension to install alongside fmx's defaults, e.g. ms-python.python (repeatable).</Option>
 <Option flag="-f, --force-start" default="false">Start the bench first if it is not running.</Option>
 <Option flag="-d, --debugger" default="false">Write the Frappe debug launch config and install ruff in the container. Workspace directories only.</Option>
-<Option flag="-w, --work-dir" placeholder="TEXT" default="/workspace/frappe-bench">Directory VSCode opens inside the container.</Option>
+<Option flag="-w, --work-dir" placeholder="PATH" default="/workspace/frappe-bench">Directory VSCode opens inside the container.</Option>
 <Option flag="--attach/--no-attach" default="true">Launch VSCode on THIS machine and attach it to the bench's container. --no-attach prepares the bench and stops, which is what a server wants: connect later with Remote-SSH plus 'Dev Containers: Attach to Running Container'. Without the flag fmx attaches when the 'code' CLI is available and prepares-and-explains when it is not.</Option>
 </OptionList>
 

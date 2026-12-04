@@ -233,7 +233,7 @@ Loading the config fails when they share one. A restore calls `frappe.cache.dele
 
 **Set via:** `fmx create BENCH --redis-cache URL --redis-queue URL` at create time; `fmx update BENCH --redis-cache URL` and/or `--redis-queue URL` afterwards, with `--no-redis-cache`, `--no-redis-queue` and `--no-redis` to bring a side (or both) back to fmx's own per-bench redis containers.
 
-Either side can be moved on its own, and `--no-redis-cache`/`--no-redis-queue` bring one side back while leaving the other alone; `--no-redis` brings both back. Realtime rides the cache endpoint (`redis_socketio` is set from `redis_cache`), so moving the cache out moves realtime with it.
+Either side can be moved on its own, and `--no-redis-cache`/`--no-redis-queue` bring one side back while leaving the other alone; `--no-redis` brings both back. Realtime rides the queue endpoint: `redis_socketio` is set from `redis_queue`, and frappe v16's realtime reads `redis_queue` directly, so moving the queue out moves realtime with it.
 
 **Queued jobs are the one thing that cannot be regenerated, so the queue side is gated.** Before moving the queue, fmx counts what is still pending on the server being left; if anything is, it pauses the producers (Frappe's `maintenance_mode`, which also makes the scheduler inactive, plus the nginx 503) and waits for the workers to clear the backlog, so there is nothing to migrate.
 

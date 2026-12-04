@@ -206,6 +206,7 @@ def prune(
         typer.Option(
             "--keep-releases",
             "--keep",
+            metavar="N",
             help="Releases to keep instead of \\[switch].keep_releases. Minimum 1: the current release is never pruned.",
             show_default=False,
         ),
@@ -214,6 +215,7 @@ def prune(
         int | None,
         typer.Option(
             "--keep-backups",
+            metavar="N",
             help="Backup sessions to keep per location instead of \\[prune].keep_backup_sessions.",
             show_default=False,
         ),
@@ -222,6 +224,7 @@ def prune(
         int | None,
         typer.Option(
             "--keep-logs",
+            metavar="N",
             help="Rotated archives to keep per log file instead of \\[prune].keep_log_archives.",
             show_default=False,
         ),
@@ -230,7 +233,8 @@ def prune(
         str | None,
         typer.Option(
             "--rotate-over",
-            help="Rotate log files larger than this (e.g. '500K', '10M') instead of \\[prune].rotate_logs_over.",
+            metavar="SIZE",
+            help="Rotate log files larger than this instead of \\[prune].rotate_logs_over.",
             show_default=False,
         ),
     ] = None,

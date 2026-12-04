@@ -47,8 +47,8 @@ $ fmx auth enable BENCH(/SITE) [OPTIONS]
 <Option flag="--user" placeholder="TEXT">Basic auth username for the surface you named: --web's, --tools's, or that one site's. Naming neither surface sets one credential for both. Left unset, the first enable mints a random username and prints it; a later enable keeps whatever is stored.</Option>
 <Option flag="--password" placeholder="TEXT">Basic auth password. Pass - to read it from stdin, keeping it out of the shell history. A random one is minted on the first enable.</Option>
 <Option flag="--rotate" default="false">Replace the password with a fresh random one, invalidating browser sessions that cached the old one.</Option>
-<Option flag="--allow-ip" placeholder="TEXT">Address or CIDR that skips the prompt (repeatable; replaces the stored list). Behind a CDN this needs the edge trusted, see fmx services trusted-proxies.</Option>
-<Option flag="--allow-path" placeholder="TEXT">Absolute path prefix served without a prompt, e.g. /api/method/payment_webhook (repeatable; replaces the stored list). Web surface only.</Option>
+<Option flag="--allow-ip" placeholder="IP[/CIDR]">Skips the prompt (repeatable; replaces the stored list). Behind a CDN this needs the edge trusted, see fmx services trusted-proxies.</Option>
+<Option flag="--allow-path" placeholder="ROUTE">Absolute path prefix served without a prompt, e.g. /api/method/payment_webhook (repeatable; replaces the stored list). Web surface only.</Option>
 <Option flag="--clear-exemptions" default="false">Empty both allow lists. Applied before any --allow-ip/--allow-path in the same call.</Option>
 <Option flag="--insecure" default="false">Protect the web surface on a bench without TLS anyway, and silence the same warning on the tools surface.</Option>
 </OptionList>
@@ -168,7 +168,7 @@ $ fmx auth status BENCH(/SITE) [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_2]

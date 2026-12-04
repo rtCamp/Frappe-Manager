@@ -250,7 +250,8 @@ JsonFieldsOption = Annotated[
     str | None,
     typer.Option(
         "--fields",
-        help="Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.",
+        metavar="FIELD...",
+        help="Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.",
     ),
 ]
 """Sits on the command beside its `--json`, because a flag that trims that flag's output and

@@ -39,7 +39,7 @@ $ fmx services info [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples]
@@ -89,7 +89,7 @@ $ fmx services migrate [OPTIONS]
 <Option flag="--drain/--no-drain" default="true">Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
 <Option flag="--maintenance/--no-maintenance" default="true">Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_1]
@@ -285,12 +285,12 @@ $ fmx services ports [OPTIONS]
 **Options**:
 
 <OptionList>
-<Option flag="--http" placeholder="INTEGER">Host port published to the proxy's :80.</Option>
-<Option flag="--https" placeholder="INTEGER">Host port published to the proxy's :443.</Option>
-<Option flag="--bind" placeholder="TEXT">Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.</Option>
+<Option flag="--http" placeholder="PORT">Host port published to the proxy's :80.</Option>
+<Option flag="--https" placeholder="PORT">Host port published to the proxy's :443.</Option>
+<Option flag="--bind" placeholder="IP">Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.</Option>
 <Option flag="-y, --yes" default="false">Apply to a running stack without asking; the proxy is recreated.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_6]
@@ -333,13 +333,13 @@ $ fmx services prune [OPTIONS]
 
 <OptionList>
 <Option flag="--only" placeholder="TEXT">Run only this category: backups or logs. Default: both.</Option>
-<Option flag="--keep-backups" placeholder="INTEGER">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
-<Option flag="--keep-logs" placeholder="INTEGER">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
-<Option flag="--rotate-over" placeholder="TEXT">Rotate log files larger than this (e.g. '500K', '10M') instead of \[prune].rotate_logs_over.</Option>
+<Option flag="--keep-backups" placeholder="N">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
+<Option flag="--keep-logs" placeholder="N">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
+<Option flag="--rotate-over" placeholder="SIZE">Rotate log files larger than this instead of \[prune].rotate_logs_over.</Option>
 <Option flag="-y, --yes" default="false">Prune without asking for confirmation.</Option>
 <Option flag="--dry-run" default="false">Print the plan and exit without deleting anything; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_7]
@@ -394,7 +394,7 @@ $ fmx services trusted-proxies status [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 #### Examples [#examples_8]
@@ -433,11 +433,11 @@ $ fmx services trusted-proxies set [OPTIONS]
 
 <OptionList>
 <Option flag="--cdn" placeholder="TEXT">Trust a CDN's published ranges. Supported: cloudflare.</Option>
-<Option flag="--trust" placeholder="TEXT">CIDR range or single IP of a proxy in front of fmx (repeatable).</Option>
+<Option flag="--trust" placeholder="IP[/CIDR]">Proxy in front of fmx (repeatable).</Option>
 <Option flag="--local" default="false">Trust a reverse proxy running on this machine.</Option>
-<Option flag="--client-ip-header" placeholder="TEXT">Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.</Option>
+<Option flag="--client-ip-header" placeholder="HEADER">Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 #### Examples [#examples_9]
@@ -490,7 +490,7 @@ $ fmx services trusted-proxies clear [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 #### Examples [#examples_10]

@@ -26,8 +26,8 @@ $ fmx shell BENCH(/SITE) [OPTIONS]
 <OptionList>
 <Option flag="--command" placeholder="TEXT" default="-c">Run this command and exit.</Option>
 <Option flag="--user" placeholder="TEXT">User inside the container. Defaults to frappe on the frappe service, and is ignored with --run.</Option>
-<Option flag="--service" placeholder="TEXT" default="frappe">Container to enter.</Option>
-<Option flag="--shell-path" placeholder="TEXT">Shell to spawn. Defaults to /bin/bash, or sh on images without bash.</Option>
+<Option flag="--service" placeholder="SERVICE" default="frappe">Container to enter.</Option>
+<Option flag="--shell-path" placeholder="PATH">Shell to spawn. Defaults to /bin/bash, or sh on images without bash.</Option>
 <Option flag="--run" default="false">Use a throwaway 'docker compose run --rm' container instead of the bench's.</Option>
 <Option flag="--ssh-agent" default="false">Forward this machine's ssh agent into the shell, so git over SSH works inside it. Implies --run.</Option>
 <Option flag="--bench-console" default="false">Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin.</Option>

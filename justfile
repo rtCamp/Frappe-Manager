@@ -411,6 +411,10 @@ docs-next-install:
 docs-next-dev:
     cd website && bun run dev
 
+# Preview an alternative docs tree (a proposed restructure) instead of docs/
+docs-next-alt dir:
+    cd website && DOCS_SRC={{dir}} node scripts/sync-content.mjs && DOCS_SRC={{dir}} bun run next dev
+
 # Live preview: copy docs/ in on every edit and hot-reload the browser
 docs-next-live:
     cd website && node scripts/sync-content.mjs --watch & cd website && bun run dev

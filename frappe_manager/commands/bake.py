@@ -230,6 +230,7 @@ def bake(
         str | None,
         typer.Option(
             "--app-image",
+            metavar="REPO[:TAG]",
             help="App image to build. A reference carrying a version (ghcr.io/acme/mysite:v42) is built as-is; a bare repository (ghcr.io/acme/mysite) gets a generated :<timestamp>-<sha> tag. Defaults to the bench's configured image.",
             show_default=False,
         ),
@@ -238,6 +239,7 @@ def bake(
         str | None,
         typer.Option(
             "--nginx-image",
+            metavar="REPO[:TAG]",
             help="Companion assets image to build beside the app image. Defaults to <app repository>-nginx carrying the app image's tag. Whichever is used is recorded onto the app image, so nothing downstream has to work it out from the name.",
             show_default=False,
         ),
@@ -246,6 +248,7 @@ def bake(
         str | None,
         typer.Option(
             "--base-image",
+            metavar="REPO[:TAG]",
             help="Image the runtime Dockerfile builds FROM. Defaults to \\[build].base_image, else fmx's published frappe image for this fmx version.",
             callback=_base_image_callback,
             show_default=False,
@@ -263,6 +266,7 @@ def bake(
         list[str],
         typer.Option(
             "--config",
+            metavar="PATH",
             help="TOML overlay, either a file path or inline TOML. With a bench it is merged into bench_config.toml and stays there; standalone it supplies the whole config. Repeatable; later --config wins.",
             show_default=False,
         ),
@@ -272,7 +276,8 @@ def bake(
         typer.Option(
             "--apps",
             "-a",
-            help="Standalone bake only: apps to bake (appname:branch or appname, e.g. erpnext:version-16). Repeatable.",
+            metavar="APP:REF...",
+            help="Standalone bake only: apps to bake, e.g. erpnext:version-16. Repeatable.",
             callback=apps_list_validation_callback,
             show_default=False,
         ),
@@ -281,6 +286,7 @@ def bake(
         str | None,
         typer.Option(
             "--python",
+            metavar="PYVER",
             help="Standalone bake only: Python version to bake.",
             show_default=False,
         ),
@@ -289,6 +295,7 @@ def bake(
         str | None,
         typer.Option(
             "--node",
+            metavar="NODEVER",
             help="Standalone bake only: Node version to bake.",
             show_default=False,
         ),
@@ -315,7 +322,8 @@ def bake(
         list[str],
         typer.Option(
             "--include",
-            help="Host path to copy into the image, as 'src' or 'src:dest' with dest relative to the bench root (default: the src basename). Overwrites whatever the app source put there. Repeatable.",
+            metavar="SRC[:DEST]",
+            help="Host path to copy into the image; dest defaults to the src basename. Overwrites whatever the app source put there. Repeatable.",
             show_default=False,
         ),
     ] = [],

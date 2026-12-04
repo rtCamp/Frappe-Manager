@@ -27,7 +27,7 @@ $ fmx migrate BENCH|all [OPTIONS]
 <Option flag="--skip-backup" default="false">Skip every pre-migration backup (DANGEROUS; use only when the backups themselves fail).</Option>
 <Option flag="--skip-config-backup" default="false">Skip the config-file backups (bench config, compose files, site configs).</Option>
 <Option flag="--skip-db-backup" default="false">Skip the per-site database dumps (DANGEROUS; the dumps are the rollback path for a failed migration).</Option>
-<Option flag="--exclude-bench" placeholder="TEXT">Bench to leave alone (repeatable; commas also accepted). Only with the 'all' address.</Option>
+<Option flag="--exclude-bench" placeholder="BENCH">Bench to leave alone (repeatable; commas also accepted). Only with the 'all' address.</Option>
 <Option flag="-y, --yes" default="false">Migrate without asking for confirmation.</Option>
 <Option flag="--dry-run" default="false">Print the migration plan and exit without migrating; never prompts.</Option>
 <Option flag="--rerun" default="false">Re-run the migration steps on a bench that is already up to date.</Option>
@@ -35,7 +35,7 @@ $ fmx migrate BENCH|all [OPTIONS]
 <Option flag="--drain/--no-drain" default="true">Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
 <Option flag="--maintenance/--no-maintenance" default="true">Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## Examples [#examples]

@@ -18,7 +18,9 @@ import { watch } from 'node:fs';
 import path from 'node:path';
 
 const root = path.join(import.meta.dirname, '..');
-const src = path.join(root, '..', 'docs');
+// DOCS_SRC points the preview at an alternative tree, which is how a proposed
+// restructure is reviewed without touching docs/.
+const src = path.resolve(root, '..', process.env.DOCS_SRC ?? 'docs');
 const dest = path.join(root, 'content', 'docs');
 
 async function sync() {

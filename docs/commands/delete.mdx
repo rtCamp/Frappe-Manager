@@ -33,7 +33,7 @@ $ fmx delete BENCH(/SITE) [OPTIONS]
 <Option flag="--delete-baked-images" default="false">Also remove the app images this bench was built onto with 'fmx bake', and their paired nginx images. Off by default, and it decides what happens rather than confirming it, so --yes never answers it: an image is a build artifact that outlives the bench, and another bench switched onto the same one keeps it. A baked image is several gigabytes, and once the bench is gone no fmx command can find it again.</Option>
 <Option flag="--dry-run" default="false">Print the deletion plan and exit without deleting anything; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## Examples [#examples]

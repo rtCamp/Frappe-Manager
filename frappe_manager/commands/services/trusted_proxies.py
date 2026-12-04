@@ -171,7 +171,8 @@ def set_trusted(
         list[str],
         typer.Option(
             "--trust",
-            help="CIDR range or single IP of a proxy in front of fmx (repeatable).",
+            metavar="IP[/CIDR]",
+            help="Proxy in front of fmx (repeatable).",
             show_default=False,
         ),
     ] = [],
@@ -183,6 +184,7 @@ def set_trusted(
         str | None,
         typer.Option(
             "--client-ip-header",
+            metavar="HEADER",
             help="Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.",
             show_default=False,
         ),

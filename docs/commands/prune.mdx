@@ -23,14 +23,14 @@ $ fmx prune BENCH [OPTIONS]
 
 <OptionList>
 <Option flag="--only" placeholder="[releases|backups|logs]">Run only this category (repeatable): releases, backups, logs. Default: all three.</Option>
-<Option flag="--keep, --keep-releases" placeholder="INTEGER">Releases to keep instead of \[switch].keep_releases. Minimum 1: the current release is never pruned.</Option>
-<Option flag="--keep-backups" placeholder="INTEGER">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
-<Option flag="--keep-logs" placeholder="INTEGER">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
-<Option flag="--rotate-over" placeholder="TEXT">Rotate log files larger than this (e.g. '500K', '10M') instead of \[prune].rotate_logs_over.</Option>
+<Option flag="--keep, --keep-releases" placeholder="N">Releases to keep instead of \[switch].keep_releases. Minimum 1: the current release is never pruned.</Option>
+<Option flag="--keep-backups" placeholder="N">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
+<Option flag="--keep-logs" placeholder="N">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
+<Option flag="--rotate-over" placeholder="SIZE">Rotate log files larger than this instead of \[prune].rotate_logs_over.</Option>
 <Option flag="-y, --yes" default="false">Prune without asking for confirmation.</Option>
 <Option flag="--dry-run" default="false">Print the plan and exit without deleting anything; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## Examples [#examples]

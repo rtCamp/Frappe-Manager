@@ -174,6 +174,7 @@ def restart(
         list[str],
         typer.Option(
             "--service",
+            metavar="SERVICE",
             help="Restart only the named service (repeatable); overrides the group flags and skips the drain.",
             show_default=False,
             rich_help_panel=_PANEL_SCOPE,

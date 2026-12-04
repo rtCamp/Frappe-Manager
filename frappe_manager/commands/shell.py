@@ -146,10 +146,10 @@ def shell(
             show_default=False,
         ),
     ] = None,
-    service: Annotated[str, typer.Option(help="Container to enter.")] = "frappe",
+    service: Annotated[str, typer.Option("--service", metavar="SERVICE", help="Container to enter.")] = "frappe",
     shell_path: Annotated[
         str | None,
-        typer.Option(help="Shell to spawn. Defaults to /bin/bash, or sh on images without bash.", show_default=False),
+        typer.Option(metavar="PATH", help="Shell to spawn. Defaults to /bin/bash, or sh on images without bash.", show_default=False),
     ] = None,
     run: Annotated[
         bool, typer.Option(help="Use a throwaway 'docker compose run --rm' container instead of the bench's.")

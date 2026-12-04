@@ -31,13 +31,13 @@ $ fmx update BENCH(/SITE) [OPTIONS]
 <Option flag="-e, --environment" placeholder="[prod|dev]">Switch the bench between dev and prod serving (FRAPPE_ENV), recreating the frappe container. Admin tools and developer mode are left as they are; use 'fmx tools enable'/'fmx tools disable' or --developer-mode to change those.</Option>
 <Option flag="--developer-mode" placeholder="[enable|disable]">Toggle frappe developer mode, so DocType edits write to app files.</Option>
 <Option flag="--restart-policy" placeholder="[no|always|on-failure|unless-stopped]">Update Docker restart policy for all bench services.</Option>
-<Option flag="--python" placeholder="TEXT">Update the Python version (e.g. '3.11', '>=3.11,&lt;3.14'); recreates the venv and reinstalls apps.</Option>
-<Option flag="--node" placeholder="TEXT">Update the Node version (e.g. '20', '>=18') and set it as the bench default.</Option>
+<Option flag="--python" placeholder="PYVER">Update the Python version (e.g. '3.11', '>=3.11,&lt;3.14'); recreates the venv and reinstalls apps.</Option>
+<Option flag="--node" placeholder="NODEVER">Update the Node version (e.g. '20', '>=18') and set it as the bench default.</Option>
 <Option flag="--skip-version-check" default="false">Accept a Python/Node version that does not satisfy frappe's requirement.</Option>
 <Option flag="--recreate-python-env/--no-recreate-python-env">Rebuild the venv. Alongside --python it is the default (the new interpreter needs a fresh venv); --no-recreate-python-env installs the new Python and leaves the existing venv in place. On its own, with no version change, it rebuilds the venv at the recorded Python/Node and reinstalls the apps.</Option>
 <Option flag="--drain/--no-drain" default="true">Suspend RQ workers and wait for in-flight jobs before restarting or recreating them, and abort the update if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
-<Option flag="--redis-cache" placeholder="TEXT">Point the bench's framework cache at an external redis, e.g. redis://r.example:6379/0. Independent of the queue: the cache can stay on fmx's own container while the queue moves out, or the other way round.</Option>
-<Option flag="--redis-queue" placeholder="TEXT">Point the bench's queue and realtime at an external redis, e.g. redis://r.example:6379/1. Independent of the cache.</Option>
+<Option flag="--redis-cache" placeholder="URL">Point the bench's framework cache at an external redis, e.g. redis://r.example:6379/0. Independent of the queue: the cache can stay on fmx's own container while the queue moves out, or the other way round.</Option>
+<Option flag="--redis-queue" placeholder="URL">Point the bench's queue and realtime at an external redis, e.g. redis://r.example:6379/1. Independent of the cache.</Option>
 <Option flag="--no-redis-cache" default="false">Bring the framework cache back to fmx's own per-bench redis container, leaving the queue as it is.</Option>
 <Option flag="--no-redis-queue" default="false">Bring the queue and realtime back to fmx's own per-bench redis container, leaving the cache as it is.</Option>
 <Option flag="--abandon-queued" default="false">Switch the redis queue even though jobs are still pending, leaving them on the old server instead of pausing producers and waiting for the backlog to drain. Those jobs are never run.</Option>
@@ -48,13 +48,13 @@ $ fmx update BENCH(/SITE) [OPTIONS]
 <Option flag="--include-default-workers" default="true">Include the default workers when regenerating. Needs --reconfigure-workers.</Option>
 <Option flag="--include-custom-workers" default="true">Include custom workers when regenerating. Needs --reconfigure-workers.</Option>
 <Option flag="--sync-dev-packages" default="false">Install dev packages on a dev bench, remove them on a prod one, then restart web/workers.</Option>
-<Option flag="--upload-limit" placeholder="TEXT">Set the maximum file upload size, e.g. 100M or 1G. BENCH/SITE sets that site's own limit; BENCH alone sets the bench default that sites without one inherit.</Option>
+<Option flag="--upload-limit" placeholder="SIZE">Set the maximum file upload size. BENCH/SITE sets that site's own limit; BENCH alone sets the bench default that sites without one inherit.</Option>
 <Option flag="--db-ca" placeholder="PATH">Reinstall the external database CA after a rotation: the site PEM, the bench ca-bundle.pem the dumps use, and the recorded path are refreshed together.</Option>
 <Option flag="--default-site" default="false">Make the addressed site this bench's default, the one bench commands use when none is named.</Option>
 <Option flag="--dry-run" default="false">Print what would change and exit without touching the bench.</Option>
 <Option flag="-y, --yes" default="false">Apply the plan without asking for confirmation.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## Examples [#examples]

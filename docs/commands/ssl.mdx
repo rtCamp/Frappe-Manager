@@ -50,7 +50,7 @@ $ fmx ssl renew BENCH(/DOMAIN)|all [OPTIONS]
 <Option flag="--test-ca" default="false">Renew against Let's Encrypt's test CA (staging): real challenges and issuance, no production rate-limit cost; the live certificate and system stay untouched.</Option>
 <Option flag="--force" default="false">Renew even when the certificate is not due.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples]
@@ -120,7 +120,7 @@ $ fmx ssl list BENCH|all [OPTIONS]
 <OptionList>
 <Option flag="--standalone" default="false">List external (non-bench) domains instead of a bench.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_1]
@@ -169,7 +169,7 @@ $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 
 <OptionList>
 <Option flag="-c, --challenge" placeholder="[dns01|http01]" default="http01">ACME validation method.</Option>
-<Option flag="--cname" placeholder="TEXT">Delegated zone for _acme-challenge. dns01 only.</Option>
+<Option flag="--cname" placeholder="DOMAIN">Delegated zone for _acme-challenge. dns01 only.</Option>
 <Option flag="--dns-provider" placeholder="TEXT">Label of the \[ssl.dns_providers] credential set that authenticates this domain, from fmx ssl dns-config cloudflare --name. Omit for the default account. dns01 only.</Option>
 <Option flag="--test-ca" default="false">Rehearse against Let's Encrypt staging. Nothing is kept: no certificate, no nginx change.</Option>
 <Option flag="--standalone" default="false">For an external Docker project on the fm-frontend-network network.</Option>
@@ -182,7 +182,7 @@ $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 <Option flag="--ca" placeholder="PATH">CA bundle file (PEM). Optional; when given, bench containers trust it for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose. --custom only.</Option>
 <Option flag="-y, --yes" default="false">Replace an existing custom certificate without asking for confirmation.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### Examples [#examples_2]
@@ -471,7 +471,7 @@ $ fmx ssl ca status [OPTIONS]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 #### Examples [#examples_6]
@@ -537,7 +537,7 @@ $ fmx ssl ca remove [OPTIONS]
 <Option flag="--dry-run" default="false">Print the stores that would be touched and exit; never prompts.</Option>
 <Option flag="--delete-ca" default="false">Also delete the CA key and certificate from disk.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="TEXT">Comma-separated keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 #### Examples [#examples_8]

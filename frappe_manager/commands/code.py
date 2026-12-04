@@ -58,7 +58,7 @@ def code(
     ] = False,
     workdir: Annotated[
         str,
-        typer.Option("--work-dir", "-w", help="Directory VSCode opens inside the container."),
+        typer.Option("--work-dir", "-w", metavar="PATH", help="Directory VSCode opens inside the container."),
     ] = CONTAINER_BENCH_DIR,
     attach: Annotated[
         bool,

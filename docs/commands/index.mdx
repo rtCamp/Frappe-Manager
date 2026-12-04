@@ -19,6 +19,19 @@ Most commands take an address, not a bare name. A bench holds one or more sites,
 
 `all` is always an address, never a flag: it goes where a bench name would, as in `fmx migrate all`, and no command accepts it as an option. Which forms a given command accepts is on its own page, and in `fmx <command> --help`. [Bench, site, domain](/concepts#bench-site-domain) explains why a bench and a site are different things.
 
+## Reading an option's shape [#reading-an-options-shape]
+
+An option that takes a value shows its shape in place of `--flag TEXT`, the same way `BENCH(/SITE)` already does for an address above.
+
+| Notation | Means | Example |
+|---|---|---|
+| `REPO[:TAG]` | the part in `[...]` is optional | `--app-image REPO[:TAG]` |
+| `DOMAIN...` | repeat the flag, or give one comma-joined list | `--alias-domains DOMAIN...` |
+| `[auto\|plain\|none]` | an enum: the value is exactly one of the listed words | `--progress [auto\|plain\|none]` |
+| `TEXT` | free text with no further shape, such as a password | `--password TEXT` |
+
+The same name always means the same shape: `DOMAIN` is a hostname and `REPO[:TAG]` is a docker image reference on every command that takes one, not just the ones shown here. Each command's own page lists which options it has.
+
 ## Global options [#global-options]
 
 These come before the subcommand and work everywhere.
@@ -26,9 +39,9 @@ These come before the subcommand and work everywhere.
 | Option | Default | Description |
 |---|---|---|
 | `-v`, `--verbose` | off | Show more on screen: `-v` what fmx changed and ran, `-vv` why it chose it |
-| `--log-level TEXT` | `warning` | Set the level directly instead of counting `-v`: `info` matches `-v`, `debug` matches `-vv`. Also accepts `error` |
+| `--log-level LEVEL` | `warning` | Set the level directly instead of counting `-v`: `info` matches `-v`, `debug` matches `-vv`. Also accepts `error` |
 | `--no-color` | off | Render without colour. `NO_COLOR` in the environment does the same |
-| `--progress VALUE` | `auto` | How progress is drawn: `auto` animates at a terminal, `plain` prints one line per step, `none` prints nothing at all. `--non-interactive` and `--events json` both imply `plain` |
+| `--progress [auto\|plain\|none]` | `auto` | How progress is drawn: `auto` animates at a terminal, `plain` prints one line per step, `none` prints nothing at all. `--non-interactive` and `--events json` both imply `plain` |
 | `-n`, `--non-interactive` | off | Never prompt. A prompt that would have been shown becomes an error naming the flag that answers it |
 | `--events json` | off | Stream what fmx is doing as one JSON line per event (JSONL). Implies `--non-interactive` |
 | `-V`, `--version` | | Print the fmx version and exit |

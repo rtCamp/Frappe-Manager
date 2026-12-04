@@ -58,6 +58,7 @@ def enable(
         int,
         typer.Option(
             "--response-code",
+            metavar="CODE",
             help="HTTP status code served while maintenance is on (400-599).",
         ),
     ] = 503,
@@ -65,13 +66,15 @@ def enable(
         int,
         typer.Option(
             "--retry-after",
-            help="Retry-After header in seconds; 0 omits it.",
+            metavar="SECONDS",
+            help="Retry-After header; 0 omits it.",
         ),
     ] = 300,
     allow_ip: Annotated[
         list[str],
         typer.Option(
             "--allow-ip",
+            metavar="IP",
             help="Client IP that reaches the real site (repeatable; single addresses, no CIDR). Behind a CDN see fmx services trusted-proxies.",
             show_default=False,
         ),
@@ -80,6 +83,7 @@ def enable(
         list[str],
         typer.Option(
             "--allow-path",
+            metavar="ROUTE",
             help="Request path served the real site, e.g. /api/method/ping (repeatable). Exact match; append * for a prefix.",
             show_default=False,
         ),

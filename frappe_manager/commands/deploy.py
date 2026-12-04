@@ -274,7 +274,8 @@ def switch(
         str | None,
         typer.Option(
             "--nginx-image",
-            help="The companion assets image for this deploy, as an image reference. Recorded beside the app image, never worked out from its name. Omitted, fmx reads the 'fm.nginx.image' label the bake stamped on the app image.",
+            metavar="REPO[:TAG]",
+            help="The companion assets image for this deploy. Recorded beside the app image, never worked out from its name. Omitted, fmx reads the 'fm.nginx.image' label the bake stamped on the app image.",
             show_default=False,
         ),
     ] = None,
@@ -332,6 +333,7 @@ def switch(
         int | None,
         typer.Option(
             "--keep",
+            metavar="N",
             help="After a successful deploy, prune old releases keeping the newest N (minimum 1; see fmx prune).",
             show_default=False,
         ),

@@ -32,7 +32,7 @@ def logs(
     benchname: BenchNameArgument = None,
     service: Annotated[
         str | None,
-        typer.Option(help="Compose service whose container logs to show (frappe, nginx, redis-cache, ...)."),
+        typer.Option("--service", metavar="SERVICE", help="Compose service whose container logs to show (frappe, nginx, redis-cache, ...)."),
     ] = None,
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep streaming new lines until Ctrl+C.")] = False,
 ):
