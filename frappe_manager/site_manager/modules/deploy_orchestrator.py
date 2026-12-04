@@ -6,7 +6,8 @@ Implements the decomposed image deploy (recreate-swap) that ``fmx restart
     fetch -> pre-flight -> render image compose(new image) -> resolve migrate
     -> maintenance ('drain': before the drain gate; 'migrate': after it,
     before backup, while the site still served the drain; 'never': no page
-    at all) -> drain(old) -> backup (at the quiesced point) -> migrate
+    at all) -> drain(old) -> backup (quiesced only when a page went up or
+    frappe was not running; 'never' takes it live) -> migrate
     (one-shot, new image) -> swap (rolling when the overlap is safe, else
     recreate) -> finalize(resume + site DB ops + maintenance off) -> record
     deployments
@@ -1507,8 +1508,10 @@ class DeployOrchestrator:
 
         Every site, because every site has its own schema and its own database: a bench-wide
         rollback that could only restore one of them would put the bench at two points in time.
-        Taken at the quiesced point with the maintenance page already up, so all the dumps
-        describe the same instant.
+        All the dumps describe the same instant ONLY when the caller's own maintenance page
+        actually went up (or frappe was not running) -- `[switch].maintenance = never` keeps
+        the site serving writes through this call, and nothing here can tell the two apart; the
+        caller records which case applied (`_deploy_impl`'s own `dumps_quiesced`).
 
         A site whose dump could not be taken is absent from the mapping rather than mapped to
         None, so `if backups` and `len(backups)` mean what they look like. The caller compares
@@ -1568,10 +1571,13 @@ class DeployOrchestrator:
         ``requested`` marks the operator's own ``--restore-db``: an OLD dump
         landing on top of everything written since it was taken. That is the case
         that must never run unconfirmed, so it refuses when it cannot ask.
-        The default is fm's insurance restore (``rollback_db``), where the dump is
-        the one fm took minutes ago from this same database at the quiesced point;
-        a human who cannot be reached must not stand between a failed migrate and
-        its recovery, so that path still warns and proceeds.
+        The default is fm's insurance restore (``rollback_db``), where the dump is the one fm
+        took minutes ago from this same database -- at the quiesced point ONLY when the page
+        it was dumped under actually ran (``[switch].maintenance`` wasn't ``never``) or frappe
+        was not running; otherwise the site kept writing through the dump, and the caller warns
+        (see ``dumps_quiesced`` in ``_deploy_impl``/``rollback``) rather than this method
+        claiming a guarantee it cannot see. A human who cannot be reached must not stand between
+        a failed migrate and its recovery either way, so this path still warns and proceeds.
 
         ``confirmed`` is the ``--yes`` bypass: the operator answering the question
         before it is asked.
@@ -2339,10 +2345,11 @@ class DeployOrchestrator:
             ip.sites[site] = SiteMigration(status=status, image=image)
             self._save_in_progress()
 
-    def _record_backup_dir(self, backup_dir: Path) -> None:
+    def _record_backup_dir(self, backup_dir: Path, quiesced: bool) -> None:
         ip = self._in_progress()
         if ip is not None:
             ip.backup_dir = str(backup_dir)
+            ip.backup_quiesced = quiesced
             self._save_in_progress()
 
     def _clear_in_progress(self) -> None:
@@ -2604,9 +2611,12 @@ class DeployOrchestrator:
         otherwise the recreate-swap. ``rolling`` is the ``--rolling/--no-rolling`` override.
         ``migrate_override`` overrides ``[switch].migrate`` for THIS run only (rollbacks pass False:
         old code must never migrate a newer schema). ``restore_db_dumps`` maps SITE to a dump
-        imported at the quiesced point before the swap -- code and data go back together, for every
-        site the rollback covers. A restore is a schema-grade step: it gates maintenance/rolling
-        exactly like a migrate, and each one is confirmed before it runs unless ``restore_confirmed``
+        imported before the swap -- code and data go back together, for every site the rollback
+        covers -- at the quiesced point ONLY when this run's maintenance page actually went up
+        (``[switch].maintenance`` wasn't ``never``); otherwise the site keeps serving while the
+        import runs, and the import can race a live write. A restore is a schema-grade step: it
+        gates maintenance/rolling exactly like a migrate, and each one is confirmed before it
+        runs unless ``restore_confirmed``
         (``--yes``). ``drain`` is the ``--drain/--no-drain`` override of ``[workers].drain`` for
         THIS run only (see ``_deploy_impl``'s drain-gate comment for what ``--no-drain`` does).
         ``maintenance_override`` overrides ``[switch].maintenance`` for THIS run only
@@ -2772,6 +2782,13 @@ class DeployOrchestrator:
         # assertion that makes this deploy rolling-eligible below. Honour it here or the 503 goes
         # up anyway. The page matters only when there IS a schema step (migrate or --restore-db).
         maintenance = schema_step and switch_maintenance != "never"
+        # Whether `db_dumps` below can be trusted as ONE instant, for the restore warning
+        # further down: true when nothing could be writing through the dump -- the page is
+        # actually about to go up (`maintenance`), or frappe is not serving at all. False only
+        # when `[switch].maintenance = never` keeps the site live with no 503 while there IS a
+        # schema step -- the operator's own assertion that the migration is additive, which also
+        # means nothing holds writes back while the dump and the migrate both run.
+        dumps_quiesced = maintenance or not self._frappe_running()
         if schema_step:
             self._report_maintenance_window(switch_maintenance, overridden=maintenance_override is not None)
         # Finishing a park with --no-migrate (or maintenance turned off) makes `maintenance`
@@ -2856,9 +2873,12 @@ class DeployOrchestrator:
             if maintenance and self._frappe_running() and switch_maintenance == "migrate":
                 self._raise_maintenance_window()
 
-            # Backup at the quiesced point: requests are already 503'd (when migrating) and
-            # drained workers have finished writing, so the dump is the exact pre-migrate state --
-            # a rollback_db restore loses nothing written between dump and migrate.
+            # Backup at the quiesced point WHEN maintenance is up (requests already 503'd and
+            # drained workers finished writing, so the dump is the exact pre-migrate state) -- or
+            # trivially, when frappe is not running at all. `[switch].maintenance = never` keeps
+            # the site live with no page, so a rollback_db restore from THIS run's dump can land
+            # behind writes made after it was taken; `dumps_quiesced` is what the restore below
+            # warns from.
             requested_backup = self.switch_config.backup_db
             do_backup = schema_step if requested_backup == "auto" else bool(requested_backup)
             if do_backup:
@@ -2868,6 +2888,11 @@ class DeployOrchestrator:
                     # would capture whatever this run's already-migrated sites look like instead,
                     # throwing away the one copy that still matches the sites not yet migrated.
                     db_dumps = self.backups_from(carried_backup_dir)
+                    if pre_ip is not None:
+                        # The ORIGINAL attempt's own guarantee, not this run's: a resume may
+                        # override [switch].maintenance differently, but the dumps on disk
+                        # already exist, taken under whatever that attempt actually did.
+                        dumps_quiesced = pre_ip.backup_quiesced
                     self.output.info(
                         f"Reusing the {len(db_dumps)} DB dump(s) already taken for this switch: {carried_backup_dir}"
                     )
@@ -2884,7 +2909,7 @@ class DeployOrchestrator:
                             # pre-migrate dumps the parked report and a retried go-back still need.
                             self.output.info(f"in_progress.backup_dir stays {already_parked_backup_dir}")
                         else:
-                            self._record_backup_dir(backup_dir)
+                            self._record_backup_dir(backup_dir, dumps_quiesced)
                 incomplete = [s for s in self.sites if s not in db_dumps]
                 if incomplete and migrate:
                     # A dump was asked for (explicitly, or via auto + a real schema change) and
@@ -2944,6 +2969,16 @@ class DeployOrchestrator:
                     migrate_status = self._migrate_status = "failed"
                     self._notify_after_migrate(new_image)
                     if self.switch_config.rollback_db and db_dumps:
+                        if not dumps_quiesced:
+                            # `_restore_db`'s own "fm took this minutes ago at the quiesced
+                            # point" is only true when the page actually ran -- this run's
+                            # [switch].maintenance = never kept the site writing through the
+                            # dump, so the restore below can land behind writes made since.
+                            self.output.warning(
+                                "Restoring dumps taken under \\[switch].maintenance = never: the site kept "
+                                "serving writes while they were captured, so this restore may not undo "
+                                "everything written since the dump.",
+                            )
                         # Every site, in reverse: migrate walked them primary-first and stopped at
                         # the first failure, so unwinding backwards undoes the most recently
                         # changed schema first. Sites migrate never reached are restored too,
@@ -3047,7 +3082,10 @@ class DeployOrchestrator:
                 self.output.warning(f"{exc}; rolling back to previous image.")
                 self._deploy_outcome = "halted"
                 self.rollback(
-                    old_image, old_nginx_image, restore_db_dumps=db_dumps if self.switch_config.rollback_db else None
+                    old_image,
+                    old_nginx_image,
+                    restore_db_dumps=db_dumps if self.switch_config.rollback_db else None,
+                    quiesced=dumps_quiesced,
                 )
                 self._deploy_outcome = "rolled_back"
                 self._rollback_reason = "background_tier_failed"
@@ -3083,6 +3121,12 @@ class DeployOrchestrator:
                 # the new web tier stays up (it at least matches the schema) and the bench parks.
                 all_restored = False
                 if self.switch_config.rollback_db and db_dumps:
+                    if not dumps_quiesced:
+                        self.output.warning(
+                            "Restoring dumps taken under \\[switch].maintenance = never: the site kept "
+                            "serving writes while they were captured, so this restore may not undo "
+                            "everything written since the dump.",
+                        )
                     restored: list[str] = []
                     for site in list(db_dumps):
                         try:
@@ -3115,7 +3159,10 @@ class DeployOrchestrator:
                 # mark halted provisionally: only a rollback that returns is `rolled_back`.
                 self._deploy_outcome = "halted"
                 self.rollback(
-                    old_image, old_nginx_image, restore_db_dumps=db_dumps if self.switch_config.rollback_db else None
+                    old_image,
+                    old_nginx_image,
+                    restore_db_dumps=db_dumps if self.switch_config.rollback_db else None,
+                    quiesced=dumps_quiesced,
                 )
                 self._deploy_outcome = "rolled_back"
                 self._rollback_reason = "health_check_failed"
@@ -3354,7 +3401,12 @@ class DeployOrchestrator:
         return summary
 
     def rollback(
-        self, previous_image: str, nginx_image: str | None = None, restore_db_dumps: dict[str, Path] | None = None
+        self,
+        previous_image: str,
+        nginx_image: str | None = None,
+        restore_db_dumps: dict[str, Path] | None = None,
+        *,
+        quiesced: bool = True,
     ) -> None:
         """INTERNAL health-gate recovery: re-pin to ``previous_image`` and recreate.
 
@@ -3362,7 +3414,10 @@ class DeployOrchestrator:
         (``rollback_image``) -- deliberately minimal (no probe/hooks/backup/drain)
         because it runs mid-failure. User-facing rollback is ``fm switch
         --previous`` (the full pipeline pointed backwards). ``restore_db_dumps``
-        (``rollback_db``) maps SITE to a dump, all imported BEFORE the swap.
+        (``rollback_db``) maps SITE to a dump, all imported BEFORE the swap --
+        ``quiesced`` says whether the CALLER's own dump was taken with the page up
+        (``[switch].maintenance`` ran one) or frappe not running; False only under
+        ``maintenance = never``, where the site kept serving writes through the dump.
         ``nginx_image`` is ``previous_image``'s companion when the caller already knows it
         (``_deploy_impl`` always does); otherwise resolved the same way as everywhere else
         (see ``_resolve_nginx_image``).
@@ -3377,6 +3432,12 @@ class DeployOrchestrator:
         self._pin_workers(previous_image, nginx_image)
         self._refresh_apps_txt(previous_image)
 
+        if restore_db_dumps and not quiesced:
+            self.output.warning(
+                "Restoring dumps taken under \\[switch].maintenance = never: the site kept serving "
+                "writes while they were captured, so this restore may not undo everything written "
+                "since the dump.",
+            )
         for site, dump in (restore_db_dumps or {}).items():
             # Declining the DB import is a decision about someone else's database, not a reason
             # to leave the bench on the image that just failed its health gate. The image

@@ -28,8 +28,24 @@ from frappe_manager.utils.prune import dir_size, rollback_volume_timestamp
 # fm pulled under a tag this version no longer mentions. Anything still backing a container fm is
 # NOT removing is left alone and reported: that container belongs to something else on this host.
 
-GLOBAL_CONTAINERS = ("fm_mariadb", "fm_postgres", "fm_nginx-proxy")
-GLOBAL_NETWORKS = ("fm-frontend-network", "fm-backend-network")
+GLOBAL_CONTAINERS = (
+    "fm_mariadb",
+    "fm_postgres",
+    "fm_nginx-proxy",
+    # Pre-1.0.0 names (migrate_1_0_0.CONTAINER_RENAMES), kept here for the same reason
+    # LEGACY_GLOBAL_DB_VOLUMES exists below: a host still on 0.19.0/0.20.0, or one a migration's
+    # rollback put back, never had these renamed, so a plan built only from the new names left
+    # them running and reported "fmx's state is gone from this host" over them.
+    "fm_global-db",
+    "fm_global-nginx-proxy",
+)
+GLOBAL_NETWORKS = (
+    "fm-frontend-network",
+    "fm-backend-network",
+    # Pre-1.0.0 names (migrate_1_0_0.NETWORK_NAME_RENAMES), same reason as above.
+    "fm-global-frontend-network",
+    "fm-global-backend-network",
+)
 # Only the macOS services template uses named volumes; the Linux one bind-mounts under
 # CLI_SERVICES_DIRECTORY, where the path half of the plan already covers it.
 GLOBAL_VOLUMES = ("fm-mariadb-data", "fm-postgres-data")

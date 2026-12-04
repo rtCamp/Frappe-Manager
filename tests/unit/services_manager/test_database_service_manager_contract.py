@@ -770,13 +770,30 @@ def test_exporting_a_missing_database_is_refused_before_any_docker_call(tmp_path
 
 
 def test_exporting_one_database_dumps_it_to_an_absolute_result_file(tmp_path):
+    """Carries the same single-transaction/routines/events flags as db_export_all, per schema."""
     manager = make_manager(running=True)
     target = tmp_path / "dump.sql"
     with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
         manager.db_export("bench_db", target)
 
     assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
-        f"mariadb-dump {manager.client_flags} bench_db --result-file={target.absolute()}"
+        f"mariadb-dump {manager.client_flags} bench_db "
+        "--single-transaction --quick --routines --events --triggers "
+        f"--result-file={target.absolute()}"
+    )
+
+
+def test_exporting_an_external_database_still_carries_the_consistent_snapshot_flags(tmp_path):
+    """LOCK TABLES is commonly denied on a managed external server; --single-transaction needs none."""
+    manager = make_manager(make_info(host="db.example.com", external=True), running=True)
+    target = tmp_path / "dump.sql"
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        manager.db_export("bench_db", target)
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
+        f"mariadb-dump {manager.client_flags} bench_db "
+        "--single-transaction --quick --routines --events --triggers "
+        f"--result-file={target.absolute()}"
     )
 
 

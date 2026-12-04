@@ -135,3 +135,36 @@ def test_copy_tier_verification_catches_a_missing_version_stamp(step, tmp_path):
 
     with pytest.raises(FrappeManagerException, match="mysql_upgrade_info"):
         step._verify_datadir_copy(src, dest, total_bytes=len(stamp_text))
+
+
+def test_per_file_size_mismatch_is_caught_even_when_the_aggregate_total_still_matches(step, tmp_path):
+    """Two files wrong by the same amount in opposite directions keep the aggregate byte total
+    identical to the source -- the file-count/byte-total check alone would pass this copy."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a").write_bytes(b"x" * 100)
+    (src / "b").write_bytes(b"y" * 100)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"x" * 90)  # 10 bytes short
+    (dest / "b").write_bytes(b"y" * 110)  # 10 bytes long -- same aggregate total (200)
+
+    with pytest.raises(FrappeManagerException, match="the source has it at"):
+        step._verify_datadir_copy(src, dest, total_bytes=200)
+
+
+def test_an_ibd_file_not_aligned_to_a_whole_innodb_page_is_caught(step, tmp_path):
+    """A `.ibd` tablespace file caught mid page-write by the copy has a length that is not a
+    whole number of InnoDB's fixed page size -- a torn write the per-file SIZE check alone
+    cannot see, since the copy can report the SAME (wrong) length on both sides."""
+    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import INNODB_PAGE_SIZE_BYTES
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.ibd").write_bytes(b"x" * (INNODB_PAGE_SIZE_BYTES + 1))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "app.ibd").write_bytes(b"x" * (INNODB_PAGE_SIZE_BYTES + 1))  # same size both sides
+
+    with pytest.raises(FrappeManagerException, match="InnoDB pages"):
+        step._verify_datadir_copy(src, dest, total_bytes=INNODB_PAGE_SIZE_BYTES + 1)

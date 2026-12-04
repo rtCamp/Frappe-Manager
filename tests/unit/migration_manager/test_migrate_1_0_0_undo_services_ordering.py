@@ -92,4 +92,4 @@ def test_the_datadir_is_rolled_back_before_any_full_stack_start(migration, tmp_p
     assert all(content == "10.6.28-MariaDB\n" for _, content in calls)
     # The ladder itself reports success: the ordering fix did not break the happy path.
     printed = " ".join(str(c.args[0]) for c in migration.output.effect.call_args_list if c.args)
-    assert "verified against the pre-upgrade record" in printed
+    assert "database/table list and estimated row counts match the pre-upgrade record" in printed

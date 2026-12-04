@@ -39,6 +39,11 @@ def step(tmp_path, monkeypatch):
     cfm.yml = {"services": {"global-db": {"image": "mariadb:10.6"}}}
     migration.services_manager = MagicMock()
     migration.services_manager.compose_file_manager = cfm
+    # `_confirm_global_db_stopped` asks docker directly, after `compose.stop`, whether
+    # global-db is still running: an empty status list is the "stop worked" default every
+    # existing test here already assumes, so only a test that overrides this is exercising the
+    # "still running" refusal.
+    migration.services_manager.compose.get_all_services_status.return_value = []
 
     monkeypatch.setattr(migrate_mod, "MariaDBManager", MagicMock())
     monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
@@ -82,8 +87,32 @@ def test_a_verified_restore_clears_the_marker_and_reports_success(step, tmp_path
     assert (datadir / "mysql_upgrade_info").read_text() == "10.6.28-MariaDB\n"
     assert read_marker(tmp_path / "services") is None
     printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
-    assert "verified against the pre-upgrade record" in printed
+    assert "database/table list and estimated row counts match the pre-upgrade record" in printed
     assert step._engine_rollback_state is None
+
+
+def test_a_stop_that_did_not_actually_stop_the_container_refuses_rather_than_parking_it_live(step, tmp_path):
+    """`compose.stop` above is wrapped in `contextlib.suppress(DockerException)`, so a stop
+    that times out leaves this rung running anyway -- but running against a CONTAINER docker
+    still reports as `running` must not be treated the same as a successful stop: parking a
+    live datadir would create exactly the hot-copy corruption the pre-upgrade backup's own read
+    lock exists to prevent, just on the way back instead of forward."""
+    from frappe_manager.exceptions import FrappeManagerException
+
+    session_dir = step.backup_manager.backup_dir
+    datadir = _upgraded_datadir(tmp_path)
+    backup_dir = _pre_upgrade_copy(session_dir)
+    step._engine_rollback_state = _state(datadir, backup_dir)
+    step.services_manager.compose_file_manager.get_container_names.return_value = {"global-db": "fm_mariadb"}
+    step.services_manager.compose.get_all_services_status.return_value = [
+        {"Name": "fm_mariadb", "State": "running"}
+    ]
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._rollback_engine_datadir()
+
+    # Refused before touching the live datadir at all.
+    assert (datadir / "mysql_upgrade_info").read_text() == "11.8.9-MariaDB\n"
 
 
 def test_the_ladders_own_stop_and_up_calls_carry_an_exec_timeout(step, tmp_path):

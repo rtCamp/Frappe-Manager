@@ -1134,6 +1134,7 @@ A parked bench skips the lighter **leftovers** check every other bench-changing 
 | `sites` | optional | per-site migrate progress, keyed by site name; a site absent here was never started |
 | `all_sites` | `false` | a custom `[switch].migrate_command` ran once for every site, so one sentinel entry stands in for all of them |
 | `backup_dir` | optional | pre-migrate DB dump directory for this switch, once dumps exist |
+| `backup_quiesced` | `false` | whether the dumps in `backup_dir` were taken with writes actually fenced off: true when the maintenance page went up (or Frappe was not running), false under `[switch].maintenance = never`, where the site kept serving writes while they were captured. Recorded at dump time so a later resume with a different `--maintenance` cannot change what the dumps are, and read when a restore runs so it can say whether it may not undo everything written since |
 | `worker_image` | optional | what the workers compose is pinned to right now, once the workers diverge from `app_image` -- a rollback or abort pins them back while the record still names the target |
 | `worker_nginx_image` | optional | its nginx companion, paired with `worker_image` |
 | `worker_pin_set` | `false` | whether the two above were ever recorded; false means "not yet diverged", so both fall back to `app_image`/`nginx_image` rather than reading an unset `worker_image` as "no image" |

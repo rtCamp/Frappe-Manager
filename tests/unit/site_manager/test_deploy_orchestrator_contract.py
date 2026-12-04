@@ -1671,7 +1671,7 @@ class TestBackgroundTierSwapFailure:
         r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
         with pytest.raises(DeployError, match=f"socketio failed to come up.*rolled back to {OLD_TAG}"):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None, quiesced=True)
         assert r.orch._deploy_outcome == "rolled_back"
         assert r.orch._rollback_reason == "background_tier_failed"
 
@@ -1817,7 +1817,7 @@ class TestHealthGate:
         pattern = rf"failed health check \(last answer: no answer\); rolled back to {OLD_TAG}"
         with pytest.raises(DeployError, match=pattern):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None, quiesced=True)
 
     def test_rollback_db_hands_the_dump_to_the_rollback(self, rig):
         r = rig(
@@ -1827,7 +1827,20 @@ class TestHealthGate:
         )
         with pytest.raises(DeployError):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups, quiesced=True)
+
+    def test_maintenance_never_hands_the_rollback_an_unquiesced_dump(self, rig):
+        """The backup taken under `[switch].maintenance = never` kept the site writing straight
+        through it; the rollback this health-gate failure triggers must say so, not claim the
+        same guarantee a page-protected dump gets."""
+        r = rig(
+            switch=SwitchConfig(backup_db=True, rollback_db=True, maintenance="never"),
+            deployments=_current_state(OLD_TAG),
+            _health_check=False,
+        )
+        with pytest.raises(DeployError):
+            r.orch.deploy(NEW_TAG)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups, quiesced=False)
 
     def test_no_previous_image_halts_the_bench_in_maintenance(self, rig):
         r = rig(_health_check=False)
@@ -2474,6 +2487,19 @@ class TestRollback:
         names = [n for n, _a, _k in manager.mock_calls]
         orch._restore_db.assert_called_once_with(SITE, dump)
         assert names.index("_restore_db") < names.index("compose_up")
+
+    def test_rollback_warns_before_importing_a_dump_that_was_not_quiesced(self, tmp_path):
+        orch, _ = self._rollback_rig(tmp_path)
+        dump = tmp_path / "db.sql"
+        orch.rollback(OLD_TAG, restore_db_dumps={SITE: dump}, quiesced=False)
+        assert any("maintenance = never" in str(c.args) for c in orch.output.warning.call_args_list)
+
+    def test_rollback_with_no_dumps_to_restore_warns_about_nothing(self, tmp_path):
+        """``quiesced=False`` with no dumps to restore (``restore_db_dumps`` empty/None) is not a
+        reason to warn -- there is nothing the warning would be about."""
+        orch, _ = self._rollback_rig(tmp_path)
+        orch.rollback(OLD_TAG, quiesced=False)
+        assert not orch.output.warning.called
 
     def test_a_declined_dump_import_still_rolls_the_image_back(self, tmp_path):
         orch, _ = self._rollback_rig(tmp_path)

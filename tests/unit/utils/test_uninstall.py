@@ -377,6 +377,26 @@ class TestRollbackAndLegacyVolumes:
         assert plan.legacy_volumes == ["services_fm-global-db-data"]
         assert not plan.is_empty()
 
+    def test_services_scope_plans_the_pre_rename_global_db_container_and_networks(self, tmp_path):
+        """A host still on 0.19.0/0.20.0 compose, or one a migration's rollback put back, names
+        its containers and networks `global-db`/`global-nginx-proxy` and the matching
+        `global-frontend-network`/`global-backend-network` -- not `mariadb`/`nginx-proxy`. A plan
+        built only from the post-rename names left them running and reported the host clean."""
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            containers=["fm_global-db", "fm_global-nginx-proxy"],
+            networks=["fm-global-frontend-network", "fm-global-backend-network"],
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert set(plan.containers) == {"fm_global-db", "fm_global-nginx-proxy"}
+        assert set(plan.networks) == {"fm-global-frontend-network", "fm-global-backend-network"}
+
 @pytest.mark.unit
 class TestKeepBackups:
     def test_keep_backups_excludes_backups_but_keeps_rest_of_host_tier(self, tmp_path):

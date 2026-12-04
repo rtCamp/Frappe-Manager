@@ -1816,7 +1816,8 @@ def test_a_halted_half_migration_still_gets_backed_up(v100, services, tmp_path):
     (datadir / "ibdata1").write_bytes(b"x" * 1024)
     _dump_lands_on_host(services)
 
-    with patch(f"{V100}.MariaDBManager"), patch(f"{V100}.DatabaseServerServiceInfo"):
+    with patch(f"{V100}.MariaDBManager") as manager_cls, patch(f"{V100}.DatabaseServerServiceInfo"):
+        manager_cls.return_value._is_service_running.return_value = False
         v100._admin_tools_and_config_services()
 
     services.compose.stop.assert_called_once_with(services=["global-db"], timeout=120)

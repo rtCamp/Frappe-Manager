@@ -508,7 +508,22 @@ class MariaDBManager(DatabaseServiceManager):
         if isinstance(export_file_path, Path):
             export_file_path = str(export_file_path.absolute())
 
-        db_export_command = f"mariadb-dump {self.client_flags} {db_name} --result-file={export_file_path}"
+        # `--single-transaction` is the same fix `db_export_all` already carries two methods
+        # down, applied here: without it mariadb-dump falls back to `--lock-tables`, which
+        # blocks every writer against THIS schema for the whole dump instead of taking a
+        # point-in-time snapshot -- and refuses outright on a managed external server where
+        # `LOCK TABLES` is denied, since `--single-transaction` needs no table lock at all
+        # (SELECT/TRIGGER is enough). The snapshot it buys is consistent for InnoDB only -- a
+        # MyISAM table is still read live mid-dump -- but every table Frappe itself creates is
+        # InnoDB, so this covers every site this reaches in practice. `--routines --events`
+        # carry a site's own stored procedures/functions/events the same way `db_export_all`
+        # already carries the server's; `--triggers` is mariadb-dump's own default and kept
+        # explicit for the same reason `db_export_all` does.
+        db_export_command = (
+            f"mariadb-dump {self.client_flags} {db_name} "
+            "--single-transaction --quick --routines --events --triggers "
+            f"--result-file={export_file_path}"
+        )
 
         try:
             output = retry_on_connection_refused(

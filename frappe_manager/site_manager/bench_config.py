@@ -911,6 +911,14 @@ class InProgressDeploy(BaseModel):
         default=False, description="A custom [switch].migrate_command ran once for every site (one sentinel entry '*')."
     )
     backup_dir: str | None = Field(None, description="Pre-migrate DB dump directory for this switch, once dumps exist.")
+    backup_quiesced: bool = Field(
+        default=True,
+        description="Whether backup_dir's dumps were taken with the maintenance page actually up (or frappe not "
+        "running): false means [switch].maintenance = never kept the site serving writes through the dump, so a "
+        "restore from it can land behind writes made after it was taken. Recorded once, at dump time, so a later "
+        "resume of a parked switch -- which may run with a DIFFERENT --maintenance override -- still reports the "
+        "ORIGINAL dump's guarantee rather than this run's.",
+    )
     maintenance_recorded: bool = Field(
         default=False,
         description="Whether THIS park's own first set_maintenance_mode(1) already captured the "

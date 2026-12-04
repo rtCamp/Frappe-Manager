@@ -133,10 +133,11 @@ class TestReconciling:
     not enough on its own: the container has to be started or removed by name here.
     """
 
-    def _manager(self, tmp_path, *, disabled: set[str]):
+    def _manager(self, tmp_path, *, disabled: set[str], present=("mariadb", "postgres")):
         manager = _manager(tmp_path)
         manager.compose_file_manager = mock.MagicMock()
         manager.compose_file_manager.is_service_profile_disabled.side_effect = lambda s: s in disabled
+        manager.compose_file_manager.get_services_list.return_value = list(present)
         manager.docker_client = mock.MagicMock()
         manager.database_manager = mock.MagicMock()
         return manager
@@ -187,6 +188,30 @@ class TestReconciling:
         manager.reconcile_database_services({"postgres"})
 
         manager.compose_file_manager.set_service_disabled.assert_any_call("postgres", disabled=False)
+
+    def test_a_pre_rename_host_with_no_mariadb_key_is_left_untouched(self, tmp_path):
+        """A host still on 0.19.0/0.20.0 compose, or one a migration's rollback put back, carries
+        `global-db`, not `mariadb` -- and the suppression profile is new as of the rename, so
+        there is no `mariadb` entry here to flip. `fmx delete` reaches this on exactly that host
+        (it now tolerates a broken host, skipping the gate that would otherwise refuse first), and
+        this must not raise `ComposeServiceNotFound` for a key the compose file never had."""
+        manager = self._manager(tmp_path, disabled=set(), present=("global-db", "nginx-proxy"))
+
+        manager.reconcile_database_services(set())
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.rm.assert_not_called()
+
+    def test_a_partly_created_bench_with_neither_engine_present_is_left_untouched(self, tmp_path):
+        """A real state on a partly created install: the services directory exists but neither
+        `mariadb` nor `postgres` (nor their pre-rename names) was ever added. Nothing to reconcile,
+        and nothing to raise about."""
+        manager = self._manager(tmp_path, disabled=set(), present=("nginx-proxy",))
+
+        manager.reconcile_database_services({"mariadb"})
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.up.assert_not_called()
 
 
 class TestThePostgresMajorGuard:

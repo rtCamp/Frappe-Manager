@@ -4,17 +4,19 @@ datadir gets, never the "no host path, nothing to back up" skip the old `_global
 docstring implied.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
+from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
 
 
-def _step(tmp_path):
+def _step(tmp_path, monkeypatch):
     migration = MigrationV100.__new__(MigrationV100)  # bypass __init__: no executor, no backups
     migration.output = MagicMock()
     migration._pre_upgrade_backup_done = False
     migration._pre_upgrade_datadir_backup = None
     migration._pre_upgrade_volume_backup = None
+    migration._pre_upgrade_record = None
 
     compose_path = tmp_path / "services" / "docker-compose.yml"
     compose_path.parent.mkdir(parents=True)
@@ -28,11 +30,20 @@ def _step(tmp_path):
     migration.services_manager.compose_file_manager = cfm
     migration.backup_manager = MagicMock()
     migration.backup_manager.backup_dir = tmp_path / "backups"
+
+    # `_backup_global_db_before_upgrade` now builds a `MariaDBManager` to hold the pre-upgrade
+    # read lock around the copy; these tests are about the datadir/volume branch, not the lock,
+    # so the engine reads as not-running (no real container exists here) and the gate functions
+    # themselves are stubbed below, same as before this existed.
+    monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
+    maria_cls = MagicMock()
+    maria_cls.return_value._is_service_running.return_value = False
+    monkeypatch.setattr(migrate_mod, "MariaDBManager", maria_cls)
     return migration
 
 
 def test_a_named_volume_datadir_gets_a_pre_upgrade_backup(tmp_path, monkeypatch):
-    step = _step(tmp_path)
+    step = _step(tmp_path, monkeypatch)
     # Stamp reads as pre-upgrade (10.6), so the engine-already-upgraded short-circuit does not
     # swallow the call before it reaches the volume branch.
     monkeypatch.setattr(step, "_datadir_version_stamp", lambda _engine: (10, 6))
@@ -41,20 +52,20 @@ def test_a_named_volume_datadir_gets_a_pre_upgrade_backup(tmp_path, monkeypatch)
 
     step._backup_global_db_before_upgrade()
 
-    gate.assert_called_once_with("fm-mariadb-data")
+    gate.assert_called_once_with("fm-mariadb-data", ANY)
     assert step._pre_upgrade_volume_backup == gate.return_value
     assert step._pre_upgrade_datadir_backup is None
 
 
 def test_a_bind_mount_datadir_never_touches_the_volume_backup(tmp_path, monkeypatch):
-    step = _step(tmp_path)
+    step = _step(tmp_path, monkeypatch)
     step.services_manager.compose_file_manager.yml["services"]["global-db"]["volumes"] = ["./mariadb/data:/var/lib/mysql"]
     datadir = tmp_path / "services" / "mariadb" / "data"
     datadir.mkdir(parents=True)
     (datadir / "mysql_upgrade_info").write_text("10.6.28-MariaDB\n")
     volume_gate = MagicMock()
     monkeypatch.setattr(step, "_copy_volume_with_disk_gate", volume_gate)
-    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", lambda _d: {"tier": "copy", "path": tmp_path / "x"})
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", lambda _d, _m: {"tier": "copy", "path": tmp_path / "x"})
 
     step._backup_global_db_before_upgrade()
 
@@ -64,7 +75,7 @@ def test_a_bind_mount_datadir_never_touches_the_volume_backup(tmp_path, monkeypa
 
 
 def test_skip_db_backup_skips_the_volume_backup_too(tmp_path, monkeypatch):
-    step = _step(tmp_path)
+    step = _step(tmp_path, monkeypatch)
     step.migration_executor = MagicMock(skip_backup=True, skip_db_backup=False)
     monkeypatch.setattr(step, "_datadir_version_stamp", lambda _engine: (10, 6))
     gate = MagicMock()
@@ -79,7 +90,7 @@ def test_skip_db_backup_skips_the_volume_backup_too(tmp_path, monkeypatch):
 def test_an_already_upgraded_volume_is_not_backed_up_again(tmp_path, monkeypatch):
     from frappe_manager.migration_manager.migrations.migrate_1_0_0 import _major_minor, upstream_images
 
-    step = _step(tmp_path)
+    step = _step(tmp_path, monkeypatch)
     target_image = upstream_images()["mariadb"]
     step.services_manager.compose_file_manager.yml["services"]["global-db"]["image"] = target_image
     major, minor = _major_minor(target_image.split("@", 1)[0])
@@ -93,7 +104,7 @@ def test_an_already_upgraded_volume_is_not_backed_up_again(tmp_path, monkeypatch
 
 
 def test_the_backup_runs_only_once_per_migration(tmp_path, monkeypatch):
-    step = _step(tmp_path)
+    step = _step(tmp_path, monkeypatch)
     monkeypatch.setattr(step, "_datadir_version_stamp", lambda _engine: (10, 6))
     gate = MagicMock(return_value={"tier": "archive", "path": tmp_path / "x.tar.gz", "total_bytes": 1})
     monkeypatch.setattr(step, "_copy_volume_with_disk_gate", gate)

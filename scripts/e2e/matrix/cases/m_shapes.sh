@@ -139,6 +139,29 @@ case_M13() {
 # (0.19.0/0.20.0 both already bind-mount), so it is built by hand rather than pip-installed --
 # this is what the real thing looked like before fm moved off it, not a mac-only shape: nothing
 # here branches on OS.
+# _ms_wait_bench_quiet <bench> -- polls the bench's own redis-queue for outstanding RQ work
+# (queued, started or still-in-progress) and returns once none has been seen for 3 consecutive
+# checks, rather than assuming a fixed-timeout hard stop always lands after jobs finish. Same
+# scan s_restart_deploy.sh's drain-timeout test uses to detect a job landing, generalised to
+# "queue" keys too so a job still WAITING to be picked up also holds this open. Best-effort: a
+# queue that never quiesces does not block the fixture forever, since the hard stop below is
+# still there as a backstop.
+_ms_wait_bench_quiet() {
+    local container="fm__${1//./_}__redis-queue" clean=0 n
+    for ((i = 0; i < 60; i++)); do
+        n="$(docker exec "$container" sh -c \
+            'for k in $(redis-cli --scan --pattern "rq:*"); do case "$k" in *wip*|*started*|*:queue:*) redis-cli zcard "$k" 2>/dev/null; redis-cli llen "$k" 2>/dev/null;; esac; done' \
+            2>/dev/null | awk '{s+=$1} END {print s+0}')"
+        if [[ "${n:-0}" -eq 0 ]]; then
+            clean=$((clean + 1))
+            ((clean >= 3)) && return 0
+        else
+            clean=0
+        fi
+        sleep 1
+    done
+}
+
 _ms_build_voldb_fixture() {
     local old="$1" compose old_source datadir
     _m_old_run "$old" create "$MS_VOLDB_BENCH" || { fail "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
@@ -150,8 +173,12 @@ _ms_build_voldb_fixture() {
     # choked on `SHOW CREATE SEQUENCE ...`: Table '...flow_knowledge_chunk_id_seq' doesn't
     # exist in engine (1932)` -- a sequence committed with no table behind it, the shape a
     # worker killed between two DDL statements leaves (each autocommits separately; neither is
-    # transactional). The bench holds nothing this fixture snapshots, so taking it down hard
-    # first is enough; the services stop right after can then assume nothing is still writing.
+    # transactional). Taking the bench down hard right after `create` returns is NOT enough on
+    # its own: measured live, the SAME 1932 error reproduced with that hard stop already in
+    # place, because a 30s compose timeout bounds how long a kill can take, never whether a job
+    # was still mid-DDL when it arrived. Waiting for the queue to actually drain first is what
+    # the comment above always assumed; this makes it true before the hard stop runs at all.
+    _ms_wait_bench_quiet "$MS_VOLDB_BENCH"
     (cd "$HOME/frappe/sites/$MS_VOLDB_BENCH" && docker compose down --timeout 30) >>"$CURRENT_LOG" 2>&1
 
     compose="$HOME/frappe/services/docker-compose.yml"
@@ -218,9 +245,11 @@ case_M14() {
     # datadir `mariadb-dump` later refused with `SHOW CREATE SEQUENCE ...: Table
     # '...flow_knowledge_chunk_id_seq' doesn't exist in engine (1932)` -- error 1932 means a
     # table's definition exists with no tablespace behind it, the shape of a datadir copied
-    # mid-write. A graceful stop here flushes everything to disk first, so the snapshot this
-    # case replays twice (half 1 implicitly, half 2 via `_m_restore`) is never a half-written
-    # copy either time.
+    # mid-write. The graceful stop below only protects a mariadb that has nothing left to
+    # write; `_ms_wait_bench_quiet` is what makes that true, the same way it does in
+    # `_ms_build_voldb_fixture` above, rather than trusting `expect_http_until` (which only
+    # proves the site answers, not that its scheduler/workers are idle) to have been enough.
+    _ms_wait_bench_quiet "$MS_VOLDB_BENCH"
     (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
     _m_containers_gone
     _m_snapshot "$snap" || return 1
@@ -252,7 +281,16 @@ case_M14() {
     rm -f "$injected"
 
     fmx start "$MS_VOLDB_BENCH"
-    expect_rc 0 "fmx start after a rolled-back named-volume database migration"
+    # A rollback restores the services config to v0.20.0; `fmx start` correctly refuses until
+    # the host is migrated again -- the SAME refusal M10 documents, not a defect of this case.
+    # The drill proves the host is recoverable, not that it is instantly usable.
+    expect_rc 1 "fmx start on a host whose rollback restored the pre-upgrade services version"
+    expect_out "services & configuration need migration"
+    expect_out "fmx services migrate"
+
+    _m_migrate_tiers
+    fmx start "$MS_VOLDB_BENCH"
+    expect_rc 0 "fmx start after migrating both tiers post-rollback"
     expect_http_until "$MS_VOLDB_BENCH" 200 / 240
 
     rm -rf "$snap"

@@ -36,6 +36,9 @@ def step(tmp_path, monkeypatch):
     cfm.yml = {"services": {"global-db": {"image": "mariadb:10.6"}}}
     migration.services_manager = MagicMock()
     migration.services_manager.compose_file_manager = cfm
+    # Same default as the bind-mount ladder's twin fixture: an empty status list is the "stop
+    # worked" assumption every existing test here already makes.
+    migration.services_manager.compose.get_all_services_status.return_value = []
 
     monkeypatch.setattr(migrate_mod, "MariaDBManager", MagicMock())
     monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
@@ -74,7 +77,7 @@ def test_a_verified_restore_clears_the_marker_and_reports_success(step, tmp_path
     step._restore_volume_backup.assert_called_once_with(backup, VOLUME)
     assert read_marker(tmp_path / "services") is None
     printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
-    assert "verified against the pre-upgrade record" in printed
+    assert "database/table list and estimated row counts match the pre-upgrade record" in printed
     assert step._engine_rollback_state is None
 
 
@@ -92,6 +95,27 @@ def test_the_ladders_own_stop_and_up_calls_carry_an_exec_timeout(step, tmp_path)
     assert stop_kwargs["exec_timeout"] == migrate_mod.ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
     up_kwargs = step.services_manager.compose.up.call_args.kwargs
     assert up_kwargs["exec_timeout"] == migrate_mod.COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS
+
+
+def test_a_stop_that_did_not_actually_stop_the_container_refuses_rather_than_copying_it_live(step):
+    """Same gap as the bind-mount ladder's twin test: a `compose.stop` whose own failure is
+    suppressed must not be read as success when the container is still reported running --
+    copying the live volume would create exactly the hot-copy corruption the pre-upgrade
+    backup's own read lock exists to prevent, just on the way back instead of forward."""
+    from frappe_manager.exceptions import FrappeManagerException
+
+    backup = {"tier": "copy", "volume": f"{VOLUME}-pre-upgrade-TS", "total_bytes": 0}
+    step._engine_rollback_state = _state(backup)
+    step.services_manager.compose_file_manager.get_container_names.return_value = {"global-db": "fm_mariadb"}
+    step.services_manager.compose.get_all_services_status.return_value = [
+        {"Name": "fm_mariadb", "State": "running"}
+    ]
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._rollback_engine_volume(step._engine_rollback_state)
+
+    step._volume_copy.assert_not_called()
+    step._volume_clear.assert_not_called()
 
 
 def test_a_verification_that_raises_falls_through_to_the_dump_rung_like_a_mismatch(step, tmp_path):

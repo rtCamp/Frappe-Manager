@@ -662,6 +662,42 @@ class TestRequestedRestoreThroughDeploy:
         orch._unwind_maintenance.assert_not_called()
 
 
+class TestRestoreWarnsWhenTheDumpWasNotQuiesced:
+    """[switch].maintenance = never raises no page, so the site keeps serving writes straight
+    through the backup -- the insurance restore must say so, not claim the same quiesced-point
+    guarantee a page-protected dump gets."""
+
+    def test_maintenance_never_warns_before_restoring_the_insurance_dump(self, tmp_path):
+        orch = _rig(
+            tmp_path,
+            switch=SwitchConfig(migrate=True, backup_db=True, rollback_db=True, maintenance="never"),
+        )
+        orch._backup_all = _dumped(orch, SITE)
+        orch._migrate.side_effect = _docker_error("patch blew up")
+        with pytest.raises(DeployError, match="Migration failed"):
+            orch.deploy(NEW_TAG)
+        orch._restore_db.assert_called_once()
+        assert "maintenance = never" in _warnings(orch)
+
+    def test_the_default_maintenance_window_restores_with_no_such_warning(self, tmp_path):
+        orch = _rig(tmp_path, switch=PROMISED)
+        orch._backup_all = _dumped(orch, SITE)
+        orch._migrate.side_effect = _docker_error("patch blew up")
+        with pytest.raises(DeployError, match="Migration failed"):
+            orch.deploy(NEW_TAG)
+        orch._restore_db.assert_called_once()
+        assert "maintenance = never" not in _warnings(orch)
+
+    def test_record_backup_dir_persists_whether_the_dump_was_quiesced(self, tmp_path):
+        """A later resume's own warning must read THIS attempt's own guarantee, not whatever
+        ``--maintenance`` override that later run happens to pass -- recorded once, here, at
+        dump time, onto the park."""
+        orch = _rig(tmp_path, switch=PROMISED)
+        orch._begin_in_progress(NEW_TAG, None, None)
+        orch._record_backup_dir(tmp_path / "backups" / "x", False)
+        assert orch._in_progress().backup_quiesced is False
+
+
 # ============================================================== the CLI surface
 
 
