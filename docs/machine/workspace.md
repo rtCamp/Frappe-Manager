@@ -118,4 +118,4 @@ Deleting a marker strands the block permanently: fmx can no longer find what it 
 
 ---
 
-**See also:** [Configuration files](../reference/configuration/index.md), [When fmx writes to your files](../reference/state-changes.md), [Reconcile vs migration](../concepts/reconcile-vs-migration.md), [Logs and debugging](../reference/logs.md)
+**See also:** [Configuration files](../reference/configuration/index.md), [When fmx writes to your files](../reference/state-changes.md), [Logs and debugging](../reference/logs.md)

@@ -979,6 +979,15 @@ def main():
         type=str,
         help="Output directory for generated docs (overrides WIKI_DIR env var)",
     )
+    parser.add_argument(
+        "--format",
+        choices=["md", "mdx"],
+        default="md",
+        help=(
+            "'md' (default): mkdocs-material dialect, bridged to the site by scripts/docs_to_mdx.py. "
+            "'mdx': Fumadocs components directly -- the post-bake format, once docs/ is the real source."
+        ),
+    )
     args = parser.parse_args()
 
     if args.output_dir:
@@ -1001,7 +1010,7 @@ def main():
                 console.print(f"[yellow]No WIKI_DIR/DOCS_COMMANDS_DIR found, using: {output_dir}[/yellow]")
 
     try:
-        generate_all_docs(output_dir, update_readme=args.update_readme)
+        generate_all_docs(output_dir, update_readme=args.update_readme, fmt=args.format)
     except Exception as e:
         console.print(f"[bold red]Error: {e}[/bold red]")
         import traceback
