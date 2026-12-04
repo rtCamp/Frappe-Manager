@@ -1569,6 +1569,43 @@ def test_a_datadir_already_ahead_of_its_own_image_refuses_to_start_it(step, tmp_
     cfm.write_to_file.assert_not_called()
 
 
+def test_the_copy_runs_after_the_stop_is_confirmed_and_before_the_rewrite(step, tmp_path, monkeypatch):
+    """The whole point of the fix: the pre-upgrade copy is cold, taken with the engine
+    confirmed down and the compose file still naming the OLD image -- never hot, and never
+    after the image has already been rewritten."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", lambda _cfm: events.append("confirm"))
+
+    def fake_copy(_datadir):
+        events.append("copy")
+        return {"tier": "copy", "path": tmp_path / "mariadb-datadir", "total_bytes": 0}
+
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", fake_copy)
+
+    step._upgrade_global_db_engine()
+
+    assert events.index("stop") < events.index("confirm") < events.index("copy") < events.index("write")
+
+
+def test_the_copy_is_refused_while_the_engine_is_still_running(step, tmp_path, monkeypatch):
+    """`_confirm_global_db_stopped` raising mid-sequence aborts before the copy, and before
+    the image is rewritten -- exactly what a stop that silently did not take needs."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+
+    def refuse(_cfm):
+        raise FrappeManagerException("global-db is still running")
+
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", refuse)
+    copy_gate = MagicMock()
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", copy_gate)
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._upgrade_global_db_engine()
+
+    copy_gate.assert_not_called()
+    cfm.write_to_file.assert_not_called()
+
+
 def test_the_datadir_stamp_is_read_from_the_renamed_upgrade_info_file(step, tmp_path):
     """MariaDB 11.0 renamed `mysql_upgrade_info` to `mariadb_upgrade_info`; fm's own target
     engine is 11.8, so any datadir this migration (or a halted prior run of it) already

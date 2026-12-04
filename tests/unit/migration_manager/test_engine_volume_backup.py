@@ -4,9 +4,8 @@ datadir gets, never the "no host path, nothing to back up" skip the old `_global
 docstring implied.
 """
 
-from unittest.mock import ANY, MagicMock
+from unittest.mock import MagicMock
 
-from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
 
 
@@ -31,14 +30,10 @@ def _step(tmp_path, monkeypatch):
     migration.backup_manager = MagicMock()
     migration.backup_manager.backup_dir = tmp_path / "backups"
 
-    # `_backup_global_db_before_upgrade` now builds a `MariaDBManager` to hold the pre-upgrade
-    # read lock around the copy; these tests are about the datadir/volume branch, not the lock,
-    # so the engine reads as not-running (no real container exists here) and the gate functions
-    # themselves are stubbed below, same as before this existed.
-    monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
-    maria_cls = MagicMock()
-    maria_cls.return_value._is_service_running.return_value = False
-    monkeypatch.setattr(migrate_mod, "MariaDBManager", maria_cls)
+    # `_backup_global_db_before_upgrade` now refuses outright unless the engine is confirmed
+    # stopped (`_confirm_global_db_stopped`): no container exists here, so the MagicMock status
+    # list it asks `compose.get_all_services_status()` for is empty and the check passes.
+    monkeypatch.setattr(migration, "_confirm_global_db_stopped", lambda _cfm: None)
     return migration
 
 
@@ -52,7 +47,7 @@ def test_a_named_volume_datadir_gets_a_pre_upgrade_backup(tmp_path, monkeypatch)
 
     step._backup_global_db_before_upgrade()
 
-    gate.assert_called_once_with("fm-mariadb-data", ANY)
+    gate.assert_called_once_with("fm-mariadb-data")
     assert step._pre_upgrade_volume_backup == gate.return_value
     assert step._pre_upgrade_datadir_backup is None
 
@@ -65,7 +60,7 @@ def test_a_bind_mount_datadir_never_touches_the_volume_backup(tmp_path, monkeypa
     (datadir / "mysql_upgrade_info").write_text("10.6.28-MariaDB\n")
     volume_gate = MagicMock()
     monkeypatch.setattr(step, "_copy_volume_with_disk_gate", volume_gate)
-    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", lambda _d, _m: {"tier": "copy", "path": tmp_path / "x"})
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", lambda _d: {"tier": "copy", "path": tmp_path / "x"})
 
     step._backup_global_db_before_upgrade()
 
@@ -113,3 +108,26 @@ def test_the_backup_runs_only_once_per_migration(tmp_path, monkeypatch):
     step._backup_global_db_before_upgrade()
 
     gate.assert_called_once()
+
+
+def test_a_running_engine_refuses_the_backup_outright(tmp_path, monkeypatch):
+    """The guard this function exists for: a copy taken while the engine still answers cannot
+    be trusted, lock or no lock -- so it refuses before ever reaching a disk-tier decision."""
+    import pytest
+
+    from frappe_manager.migration_manager.migration_exceptions import FrappeManagerException
+
+    step = _step(tmp_path, monkeypatch)
+    monkeypatch.setattr(step, "_datadir_version_stamp", lambda _engine: (10, 6))
+
+    def _refuse(_cfm):
+        raise FrappeManagerException("global-db is still running")
+
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", _refuse)
+    gate = MagicMock()
+    monkeypatch.setattr(step, "_copy_volume_with_disk_gate", gate)
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._backup_global_db_before_upgrade()
+
+    gate.assert_not_called()

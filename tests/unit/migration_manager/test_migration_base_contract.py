@@ -30,6 +30,7 @@ from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     ADMINER_VOLUMES,
+    ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
     MigrationV100,
     _EngineUpgradeRollbackState,
     _major_minor,
@@ -1820,7 +1821,9 @@ def test_a_halted_half_migration_still_gets_backed_up(v100, services, tmp_path):
         manager_cls.return_value._is_service_running.return_value = False
         v100._admin_tools_and_config_services()
 
-    services.compose.stop.assert_called_once_with(services=["global-db"], timeout=120)
+    services.compose.stop.assert_called_once_with(
+        services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
+    )
     services.compose_file_manager.write_to_file.assert_called_once()
     copied = v100.backup_manager.backup_dir / "mariadb-datadir" / "ibdata1"
     assert copied.read_bytes() == b"x" * 1024
@@ -1851,7 +1854,11 @@ def test_the_engine_is_dumped_before_it_is_stopped_rewritten_and_restarted(v100,
         "wait",
     ]
     stop_kwargs = next(step[1] for step in order if not isinstance(step, str) and step[0] == "stop")
-    assert stop_kwargs == {"services": ["global-db"], "timeout": 120}
+    assert stop_kwargs == {
+        "services": ["global-db"],
+        "timeout": 120,
+        "exec_timeout": ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
+    }
     up_kwargs = next(step[1] for step in order if not isinstance(step, str) and step[0] == "up")
     assert up_kwargs == {"services": ["global-db"], "force_recreate": True, "detach": True, "pull": "missing"}
 

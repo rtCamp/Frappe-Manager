@@ -122,7 +122,6 @@ import zlib
 from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass
 from pathlib import Path
-from queue import Empty, Queue
 from typing import Any, cast
 
 import tomlkit
@@ -215,13 +214,14 @@ RESTORE_HEADROOM_OTHER_BYTES = 256 * 1024 * 1024
 # (database list, tables, row counts) excludes them rather than failing on engine-internal drift.
 ENGINE_SYSTEM_SCHEMAS = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
 
-# Bounds the SUBPROCESS CALL for `compose.stop(services=["global-db"], timeout=120)` in the
-# rollback ladder: `timeout` above is compose's OWN `--timeout` grace period for the container;
-# this is the wall clock fmx itself waits for `docker compose stop` to return. Set comfortably
-# ABOVE that grace, not equal to it, so a stop that genuinely takes the full 120s to shut down
-# cleanly is never mistaken for a hang -- only a `docker compose stop` that never returns at
-# all is, which is exactly the shape M10 proved can happen against a crash-looping container.
-ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS = 150
+# Bounds the SUBPROCESS CALL for `compose.stop(services=["global-db"], timeout=120)`, forward
+# (the engine-upgrade stop, ahead of the pre-upgrade copy) and in the rollback ladder alike:
+# `timeout` above is compose's OWN `--timeout` grace period for the container; this is the wall
+# clock fmx itself waits for `docker compose stop` to return. Set comfortably ABOVE that grace,
+# not equal to it, so a stop that genuinely takes the full 120s to shut down cleanly is never
+# mistaken for a hang -- only a `docker compose stop` that never returns at all is, which is
+# exactly the shape M10 proved can happen against a crash-looping container.
+ENGINE_STOP_EXEC_TIMEOUT_SECONDS = 150
 
 # Bounds `compose.up(..., force_recreate=True, pull="missing")` wherever the rollback ladder
 # recreates the engine: a cache miss on `old_image` pulls it from the registry first, which can
@@ -261,26 +261,6 @@ LIVE_ENGINE_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS = 15
 # standing in for that growth, not a derivation: prefer the real measurement whenever it exists.
 DUMP_RELOAD_SIZE_FALLBACK_MULTIPLIER = 3
 
-# Marker printed by the lock session's OWN client once FLUSH TABLES WITH READ LOCK actually
-# RETURNS, not merely once it is sent: stdin is a pipe (batch mode), so a statement with no
-# result set prints nothing at all, and "sent the statement" and "the lock is held" would
-# otherwise be indistinguishable from the python side watching its stdout.
-_GLOBAL_DB_LOCK_ACQUIRED_MARKER = "FM_PRE_UPGRADE_LOCK_ACQUIRED"
-
-# How long `_held_global_db_read_lock` waits for FLUSH TABLES WITH READ LOCK to actually
-# return before giving up. Unlike every other query bound in this file
-# (DB_SHORT_QUERY_TIMEOUT_SECONDS, DB_PING_PROBE_TIMEOUT_SECONDS), blocking here is not a bug
-# to route around: MariaDB's own FLUSH TABLES WITH READ LOCK waits for in-flight writes to
-# finish before granting the lock, which an undrained worker, a long report query, or a run
-# started with --no-drain/--no-maintenance (both supported) can legitimately hold open for a
-# while. Minutes, bounded only so a genuinely stuck writer does not hang the whole migration.
-GLOBAL_DB_READ_LOCK_ACQUIRE_TIMEOUT_SECONDS = 300
-
-# How long the release half waits for the lock session's own client process to exit, once
-# UNLOCK TABLES has been sent and its stdin closed. A clean exit is near-instant; this only
-# guards against a wedged client leaving the session -- and the lock it holds -- open forever.
-GLOBAL_DB_READ_LOCK_RELEASE_TIMEOUT_SECONDS = 30
-
 # InnoDB's page size absent an explicit innodb_page_size override (none of the engine images
 # fmx pins sets one): every `.ibd` tablespace file is therefore a whole number of pages, so a
 # length that is not a multiple of this is a file the copy caught mid page-write, not a
@@ -303,11 +283,12 @@ def _major_minor(text: str) -> tuple[int, int] | None:
 
 @dataclass
 class _EngineUpgradeRollbackState:
-    """Captured before touching the live engine, read back by the rollback ladder. `datadir`/
-    `datadir_backup` is the bind-mount shape, `volume`/`volume_backup` the named-volume one
-    (macOS, or a legacy Linux install predating the bind mount); only one pair is ever set. A
-    backup field is None exactly when `--skip-db-backup` was in effect, the one case the
-    ladder has nothing to restore from.
+    """Set as soon as the engine is confirmed stopped, read back by the rollback ladder.
+    `datadir`/`datadir_backup` is the bind-mount shape, `volume`/`volume_backup` the
+    named-volume one (macOS, or a legacy Linux install predating the bind mount); only one
+    pair is ever set. A backup field is None when `--skip-db-backup` was in effect, OR when
+    the engine is already stopped but the pre-upgrade copy itself has not completed (or
+    failed) yet -- the ladder's dump-reload rung exists for exactly that gap.
     """
 
     datadir: Path | None
@@ -619,15 +600,15 @@ class MigrationV100(MigrationBase):
         self._old_subnets: dict[str, str | None] = {}
         # The proxy's address before the rename; every bench's `extra_hosts` already names it.
         self._old_proxy_ip: str | None = None
-        # Guards _backup_global_db_before_upgrade() against running twice: migrate_services calls
-        # it first, _upgrade_global_db_engine calls it again on a direct invocation (tests, or a
-        # retry), and only the first call should touch the filesystem.
+        # Guards _backup_global_db_before_upgrade() against running twice: _upgrade_global_db_engine
+        # is its only caller on a real run, but a direct invocation (tests, or a retry) calls it
+        # again and only the first call should touch the filesystem.
         self._pre_upgrade_backup_done = False
         self._pre_upgrade_datadir_backup: dict | None = None
         self._pre_upgrade_volume_backup: dict | None = None
-        # Captured inside the SAME FLUSH TABLES WITH READ LOCK window as the datadir/volume
-        # copy, so it describes the identical instant -- not a later one, taken after the lock
-        # is released and benches may already be writing again.
+        # Taken from the still-running engine, immediately before it is stopped for the
+        # pre-upgrade copy -- not after, when the copy itself runs cold against a datadir/volume
+        # no query can reach any more.
         self._pre_upgrade_record: dict | None = None
         # Set only once the engine step actually stops the live container; None means the
         # rollback has nothing of this migration's to undo at the datadir level.
@@ -670,13 +651,11 @@ class MigrationV100(MigrationBase):
         site_bench.republish_site_map()
 
     def migrate_services(self):
-        # FIRST, ahead of everything else below (an insertion, not a reshuffle -- every step
-        # after this one is order-load-bearing already): when the datadir is a named volume,
-        # the rename step's own volume copy (_copy_data_volume, inside
-        # _service_rename_services) runs AFTER the engine upgrade and so no longer holds
-        # pre-upgrade data by the time it copies. This is the one copy that still does
-        # (B129/B132).
-        self._backup_global_db_before_upgrade()
+        # `_admin_tools_and_config_services` reaches `_upgrade_global_db_engine`, which takes
+        # the pre-upgrade datadir/volume copy itself -- cold, right after its own engine stop
+        # and before rewriting the image -- ahead of `_service_rename_services`'s own volume
+        # copy (`_copy_data_volume`), which runs on the already-upgraded volume and holds no
+        # pre-upgrade data by the time it copies.
         self._admin_tools_and_config_services()
         # Before the rename: that step ends in a `compose up`, which is what puts a changed
         # environment into the running proxy. Docker reads env once, at container creation, so a
@@ -2644,30 +2623,31 @@ class MigrationV100(MigrationBase):
         return stamp is not None and target_version is not None and stamp >= target_version
 
     def _backup_global_db_before_upgrade(self) -> None:
-        """The pre-upgrade datadir/volume copy, taken before anything touches the live engine.
+        """The pre-upgrade datadir/volume copy, taken with the engine already stopped.
 
-        Idempotent per migration run: `migrate_services` calls this FIRST, ahead of
-        `_admin_tools_and_config_services` -- so when the datadir is a named volume, the
-        rename step's own volume copy, taken later, is no longer the only pre-upgrade state
-        on disk; this one still holds pre-upgrade data once the engine step has run. A direct
-        call into `_upgrade_global_db_engine` (a retry, or a test) calls it again and gets the
-        cached result instead of a second copy.
+        Measured live, 10.6 and 11.8 alike: an IDLE engine under `FLUSH TABLES WITH READ LOCK`
+        leaves its redo log sequence number frozen solid for the whole lock, but a DIRTY buffer
+        pool (writes made just before the lock) keeps the sequence number climbing, and a
+        `.ibd` file's checksum keeps changing at every sample -- same byte size throughout --
+        WHILE THE LOCK IS STILL HELD. The lock blocks new CLIENT writes; it does nothing to
+        InnoDB's own purge and page-cleaner threads, which keep rewriting already-allocated
+        pages from that backlog for as long as it takes to drain, open-ended on a loaded host.
+        Those rewrites are not tied to any write the lock can see, so no redo/LSN comparison
+        can tell one apart from a torn page either -- an e2e run caught exactly this: a
+        `tabCommunication.ibd` at 72.0 KB, not a whole number of 16384-byte InnoDB pages, under
+        a held lock. A lock around a copy of a STOPPED engine protects nothing further, so this
+        refuses outright unless the engine is actually down (`_confirm_global_db_stopped`)
+        rather than racing a backlog that may still be draining.
 
-        At this point in the sequence the engine is still live and every bench on the host may
-        still be: benches are only stopped much later, in `_service_rename_services`, and the
-        migration guard that wraps the whole run (fmx's maintenance page plus a worker drain)
-        only fences what goes through fmx's own front door -- never an external cron, a direct
-        client, or a run started with --no-drain/--no-maintenance (both supported). None of
-        that is refused here: `_copy_datadir_with_disk_gate`/`_copy_volume_with_disk_gate` hold
-        FLUSH TABLES WITH READ LOCK across the copy instead, which covers every writer alike,
-        guard or no guard.
+        Idempotent per migration run: `_upgrade_global_db_engine` calls this once, right after
+        confirming the stop and before rewriting the compose file's image. A direct call into
+        it (a retry, or a test) gets the cached result instead of a second copy.
         """
         if getattr(self, "_pre_upgrade_backup_done", False):
             return
         self._pre_upgrade_backup_done = True
         self._pre_upgrade_datadir_backup = None
         self._pre_upgrade_volume_backup = None
-        self._pre_upgrade_record = None
 
         engine = self._global_db_engine()
         if engine is None:
@@ -2687,136 +2667,15 @@ class MigrationV100(MigrationBase):
         if datadir is None and volume is None:
             return
 
-        database_manager = MariaDBManager(
-            DatabaseServerServiceInfo.import_from_compose_file(
-                "global-db", self.services_manager.compose_file_manager
-            ),
-            self.services_manager.compose_file_manager,
-            self.services_manager.docker,
-            output_handler=self.output,
-        )
+        # The guard this whole function exists for: refuses rather than silently taking a
+        # cold-copy-shaped read of files a live engine can still be rewriting. Protects a
+        # direct/retry call into this function too, not just a caller that forgot to stop first.
+        self._confirm_global_db_stopped(self.services_manager.compose_file_manager)
+
         if datadir is not None:
-            self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir, database_manager)
+            self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir)
             return
-        self._pre_upgrade_volume_backup = self._copy_volume_with_disk_gate(volume, database_manager)
-
-    @contextlib.contextmanager
-    def _held_global_db_read_lock(self, database_manager: MariaDBManager):
-        """Holds FLUSH TABLES WITH READ LOCK on the live engine for the whole `with` block, so
-        the datadir/volume copy -- and the pre-upgrade state snapshot taken alongside it --
-        read the engine at ONE consistent instant instead of across however long the copy
-        actually takes. Without this, the fixture that found this bug (a volume snapshot taken
-        mid-DDL, refused later by `mariadb-dump` with "Table ... doesn't exist in engine
-        (1932)") is exactly what a hot `cp -a`/`tar` can reproduce here -- and
-        `_verify_datadir_copy`'s file-count/byte-total check passes it anyway, since every file
-        that will ever exist is already the right SIZE the instant the engine finishes
-        extending it, well before it finishes writing into it.
-
-        Every other query in this file goes through `db_run_query`, which opens a FRESH
-        one-shot `docker exec`/`compose run`, runs one statement, and exits -- closing its
-        connection, and any lock that connection held, before the next line of python even
-        runs. The only way to hold a lock across the copy below is to keep ONE client process,
-        and the one SQL session that comes with it, alive as a long-running subprocess for the
-        whole `with` block: this execs `mariadb` directly into the SAME running container via
-        `docker compose exec -T`, with its stdin kept open as a pipe this method writes to --
-        never any of `db_run_query`'s one-shot helpers. FLUSH TABLES WITH READ LOCK is sent the
-        moment the process starts; the client then sits there holding it, doing nothing else,
-        for as long as the block takes. UNLOCK TABLES is sent and stdin is closed only in
-        `finally`, so a release always runs even when the copy inside the block raises -- a
-        lock leaked by a failure would otherwise leave the WHOLE engine (every bench on the
-        host, not just the one this copy is for) read-only until something notices and restarts
-        it.
-
-        A no-op when the engine container is not actually running: nothing can be mid-write
-        against a stopped server, so there is nothing to lock, and an attempt would just fail
-        to connect.
-        """
-        # Same check `_compose_exec_or_run` makes before choosing `exec` over `run`: a container
-        # docker does not report as running has no live session to lock.
-        if not database_manager._is_service_running(database_manager.run_on_compose_service):
-            yield
-            return
-
-        info = database_manager.database_server_info
-        argv = [
-            *database_manager.docker_client.compose.docker_compose_cmd,
-            "exec",
-            "-T",  # stdin is a pipe, not a terminal
-            database_manager.run_on_compose_service,
-            "/usr/bin/mariadb",
-            "-u",
-            info.user,
-            f"-p{info.password}",
-            "-h",
-            info.host,
-            "-P",
-            str(info.port),
-            # Flush stdout after each statement: batch mode (stdin is a pipe) would otherwise
-            # sit on the acquire-confirmation line until its own internal buffer fills, and this
-            # method is watching for that line to arrive promptly.
-            "--unbuffered",
-        ]
-        process = subprocess.Popen(  # noqa: S603
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
-        )
-        lines: Queue = Queue()
-
-        def _pump() -> None:
-            assert process.stdout is not None  # opened with PIPE above
-            for line in process.stdout:
-                lines.put(line)
-            lines.put(None)  # EOF: the client exited
-
-        reader = threading.Thread(target=_pump, daemon=True)
-        reader.start()
-
-        try:
-            assert process.stdin is not None  # opened with PIPE above
-            process.stdin.write(f"FLUSH TABLES WITH READ LOCK;\nSELECT '{_GLOBAL_DB_LOCK_ACQUIRED_MARKER}';\n")
-            process.stdin.flush()
-
-            deadline = time.monotonic() + GLOBAL_DB_READ_LOCK_ACQUIRE_TIMEOUT_SECONDS
-            seen: list[str] = []
-            acquired = False
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                try:
-                    line = lines.get(timeout=remaining)
-                except Empty:
-                    break
-                if line is None:  # the client exited before confirming -- FLUSH TABLES itself failed
-                    break
-                seen.append(line)
-                if _GLOBAL_DB_LOCK_ACQUIRED_MARKER in line:
-                    acquired = True
-                    break
-
-            if not acquired:
-                process.kill()
-                process.wait()
-                detail = "".join(seen).strip() or "no output from the lock session"
-                raise FrappeManagerException(
-                    "Could not take FLUSH TABLES WITH READ LOCK on the global database within "
-                    f"{GLOBAL_DB_READ_LOCK_ACQUIRE_TIMEOUT_SECONDS}s ({detail}). A long-running "
-                    "write elsewhere may be holding it off. Refusing to take the pre-upgrade copy "
-                    "without the lock: a copy taken without it can be torn across an in-flight write."
-                )
-            yield
-        finally:
-            if process.poll() is None:
-                with contextlib.suppress(Exception):
-                    process.stdin.write("UNLOCK TABLES;\n")  # type: ignore[union-attr]
-                    process.stdin.flush()  # type: ignore[union-attr]
-                with contextlib.suppress(Exception):
-                    process.stdin.close()  # type: ignore[union-attr]
-                try:
-                    process.wait(timeout=GLOBAL_DB_READ_LOCK_RELEASE_TIMEOUT_SECONDS)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-            reader.join(timeout=5)
+        self._pre_upgrade_volume_backup = self._copy_volume_with_disk_gate(volume)
 
     def _choose_disk_tier(self, datadir: Path, session_dir: Path) -> dict:
         """Three tiers, decided before anything is written: room for a full copy (reflink makes
@@ -2843,8 +2702,8 @@ class MigrationV100(MigrationBase):
             }
 
         raise FrappeManagerException(
-            "Not enough disk space to safely back up the global database before the engine "
-            f"upgrade: the datadir is {format_size(total_bytes)}, an archive would be about "
+            "Not enough disk space to safely take the stopped-engine pre-upgrade copy: the "
+            f"datadir is {format_size(total_bytes)}, an archive would be about "
             f"{format_size(estimated_archive_bytes)}, and only {format_size(free_bytes)} is free "
             f"at {session_dir}. Free up space, or accept an upgrade with no way back by "
             "re-running with --skip-db-backup."
@@ -2901,10 +2760,8 @@ class MigrationV100(MigrationBase):
     @staticmethod
     def _run_with_disk_watch(cmd: list[str], watch_path: Path) -> None:
         """Runs `cmd`, polling free space at `watch_path`; kills it and raises if free space
-        drops below the floor. Aborting mid-write is still safe here even though the engine may
-        be holding FLUSH TABLES WITH READ LOCK for the caller by this point: the lock is
-        released by the caller's own `finally` regardless of how this raises, and nothing else
-        in this function touches the engine directly.
+        drops below the floor. The engine is confirmed stopped before this ever runs (the
+        caller's job, not this function's), so there is no live connection for a kill to race.
         """
         # Popen, not the shared run_command_with_exit_code helper: free space must be polled
         # WHILE this runs, which a blocking wrapper cannot do. `cmd` is always one of the two
@@ -2917,8 +2774,10 @@ class MigrationV100(MigrationBase):
                     process.wait()
                     raise FrappeManagerException(
                         f"Aborted the pre-upgrade backup: free space at {watch_path} dropped below the "
-                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. Nothing has "
-                        "touched the live database; free up space and re-run, or pass --skip-db-backup."
+                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. The engine "
+                        "is stopped for this copy and its datadir is untouched; free up space and re-run "
+                        "(the migration's own rollback already restarts the engine on the old image), or "
+                        "pass --skip-db-backup."
                     )
                 time.sleep(2)
         finally:
@@ -2927,49 +2786,28 @@ class MigrationV100(MigrationBase):
         if process.returncode != 0:
             raise FrappeManagerException(f"Command failed (exit {process.returncode}): {' '.join(cmd)}")
 
-    def _copy_datadir_with_disk_gate(self, datadir: Path, database_manager: MariaDBManager) -> dict:
+    def _copy_datadir_with_disk_gate(self, datadir: Path) -> dict:
+        """Caller's job to confirm the engine is stopped first (`_backup_global_db_before_upgrade`
+        does, via `_confirm_global_db_stopped`): nothing here checks again, and nothing here
+        needs a lock -- a stopped engine has no writer, live or backlogged, left to race.
+        """
         session_dir = self.backup_manager.backup_dir
         decision = self._choose_disk_tier(datadir, session_dir)
 
-        # Both tiers below read every byte of a LIVE datadir; the lock is what makes that read
-        # describe one instant instead of however long the write actually takes. Hold time
-        # differs sharply by tier: the copy tier is `cp -a`, reflink-backed where available
-        # (near-instant, extents shared rather than copied) and otherwise bounded by disk
-        # throughput; the archive tier is `tar -czf`, a full read-and-gzip pass over the whole
-        # datadir that is CPU-bound on the compression, not disk -- measured in minutes on a
-        # large datadir, not seconds. A multi-minute global read lock is a real operational cost
-        # an operator should be told about before choosing (or falling back to) that tier; see
-        # the migration's own plan output for where that belongs.
-        #
-        # `decision["total_bytes"]` was read BEFORE the lock, so a write landing in the gap
-        # between that read and FLUSH TABLES actually taking hold leaves it stale. The tier
-        # choice above tolerates that fine -- a few MB of drift changes nothing about copy vs.
-        # archive vs. refuse, and the safety floor already has headroom for exactly this -- but
-        # verification cannot: it must match the instant the copy actually ran, so the copy
-        # tier re-measures the source fresh, inside the lock, right after the copy, and THAT is
-        # what gets verified, never the gate-time figure. The gate's free-space read is stale
-        # the same way, but a tier chosen on it cannot strand the copy midway: `_run_with_disk_watch`
-        # polls real free space for the whole write and kills it before the floor is breached,
-        # independent of what the gate predicted.
-        with self._held_global_db_read_lock(database_manager):
-            if decision["tier"] == "copy":
-                dest = session_dir / "mariadb-datadir"
-                dest.mkdir(parents=True, exist_ok=True)
-                cmd = ["cp", "-a"]
-                if decision["reflink"]:
-                    cmd.append("--reflink=auto")
-                cmd += [f"{datadir}/.", str(dest)]
-                self._run_with_disk_watch(cmd, session_dir)
-                verify_total_bytes = dir_size(datadir)
-            else:
-                dest = session_dir / "mariadb-datadir.tar.gz"
-                self._run_with_disk_watch(
-                    ["tar", "-czf", str(dest), "-C", str(datadir.parent), datadir.name], session_dir
-                )
-            # Taken here, still inside the lock, so it describes the SAME instant as the
-            # copy/archive above -- not a later one, after the lock is released and benches may
-            # already be writing again.
-            self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
+        if decision["tier"] == "copy":
+            dest = session_dir / "mariadb-datadir"
+            dest.mkdir(parents=True, exist_ok=True)
+            cmd = ["cp", "-a"]
+            if decision["reflink"]:
+                cmd.append("--reflink=auto")
+            cmd += [f"{datadir}/.", str(dest)]
+            self._run_with_disk_watch(cmd, session_dir)
+            verify_total_bytes = dir_size(datadir)
+        else:
+            dest = session_dir / "mariadb-datadir.tar.gz"
+            self._run_with_disk_watch(
+                ["tar", "-czf", str(dest), "-C", str(datadir.parent), datadir.name], session_dir
+            )
 
         if decision["tier"] == "copy":
             self._verify_datadir_copy(datadir, dest, verify_total_bytes)
@@ -2983,16 +2821,14 @@ class MigrationV100(MigrationBase):
 
     @staticmethod
     def _verify_datadir_copy(src: Path, dest: Path, total_bytes: int) -> None:
-        """Three checks, cheapest and weakest first. A copy taken while the engine was WRITING
-        passes the first two trivially: the engine extends a tablespace file to its new size
-        BEFORE filling it with data, so every file that will ever exist is already present and
-        the right size well before its contents settle -- file count and an aggregate byte
-        total cannot tell "complete" from "mid-write" apart. Per-file size catches a torn read
-        the aggregate can hide (one file short by exactly as much as another is long still
-        totals right); InnoDB's fixed page size catches a `.ibd` caught mid page-write, whose
-        length is then not a whole number of pages. None of this proves the copy is consistent
-        ACROSS files -- only `FLUSH TABLES WITH READ LOCK`, held for the whole copy, does that --
-        so a pass here means "no missing or torn file", never "verified consistent".
+        """Three checks, cheapest and weakest first. The engine is confirmed stopped before
+        this ever runs, so the copy is already consistent across files by construction --
+        nothing was writing to ANY of them. What these catch instead is the copy MECHANISM
+        going wrong (disk exhaustion, a killed `cp`, a crash mid-write): file count and an
+        aggregate byte total alone can still hide that, since a file short by exactly as much
+        as another is long still totals right. Per-file size catches that; InnoDB's fixed page
+        size additionally catches a `.ibd` left mid page-write, whose length is then not a
+        whole number of pages -- an e2e run caught exactly this.
         """
         src_files = sum(1 for p in src.rglob("*") if p.is_file())
         dest_files = sum(1 for p in dest.rglob("*") if p.is_file())
@@ -3065,8 +2901,8 @@ class MigrationV100(MigrationBase):
             }
 
         raise FrappeManagerException(
-            "Not enough disk space to safely back up the global database before the engine "
-            f"upgrade: the volume {volume} holds {format_size(total_bytes)}, an archive would be "
+            "Not enough disk space to safely take the stopped-engine pre-upgrade copy: the "
+            f"volume {volume} holds {format_size(total_bytes)}, an archive would be "
             f"about {format_size(estimated_archive_bytes)} at {session_dir} ({format_size(archive_free_bytes)} "
             f"free there), and a full copy would need {format_size(copy_free_bytes)} free where docker "
             "keeps its volumes. Free up space, or accept an upgrade with no way back by "
@@ -3147,8 +2983,10 @@ class MigrationV100(MigrationBase):
                     process.wait()
                     raise FrappeManagerException(
                         "Aborted the pre-upgrade volume backup: free space dropped below the "
-                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. Nothing has "
-                        "touched the live database; free up space and re-run, or pass --skip-db-backup."
+                        f"{format_size(DISK_SAFETY_FLOOR_BYTES)} safety floor while writing. The engine "
+                        "is stopped for this copy and its volume is untouched; free up space and re-run "
+                        "(the migration's own rollback already restarts the engine on the old image), or "
+                        "pass --skip-db-backup."
                     )
                 time.sleep(2)
         finally:
@@ -3158,37 +2996,30 @@ class MigrationV100(MigrationBase):
         if process.returncode != 0:
             raise FrappeManagerException(f"Volume backup command failed (exit {process.returncode}): {command}")
 
-    def _copy_volume_with_disk_gate(self, volume: str, database_manager: MariaDBManager) -> dict:
+    def _copy_volume_with_disk_gate(self, volume: str) -> dict:
+        """Caller's job to confirm the engine is stopped first (`_backup_global_db_before_upgrade`
+        does, via `_confirm_global_db_stopped`): nothing here checks again, and nothing here
+        needs a lock -- a stopped engine has no writer, live or backlogged, left to race.
+        """
         session_dir = self.backup_manager.backup_dir
         session_dir.mkdir(parents=True, exist_ok=True)
         decision = self._choose_volume_disk_tier(volume, session_dir)
 
-        # Same lock/hold-time/staleness reasoning as `_copy_datadir_with_disk_gate`'s twin
-        # comment: the copy tier is a `cp -a` between two volumes inside a throwaway container,
-        # the archive tier a full `tar -czf` over the whole volume -- CPU-bound on gzip, not
-        # disk, and measured in minutes on a large one, not seconds. `decision["total_bytes"]`
-        # is read before the lock and may be stale by verification time; `verify_total_bytes`
-        # below is measured fresh, inside the lock, right after the copy, and is what the copy
-        # is verified against.
-        with self._held_global_db_read_lock(database_manager):
-            if decision["tier"] == "copy":
-                backup_volume = f"{volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
-                self._run_container_with_disk_watch(
-                    volume=[f"{volume}:/from:ro", f"{backup_volume}:/to"],
-                    command="cp -a /from/. /to/",
-                    watch_free_bytes=self._volume_free_bytes,
-                )
-                verify_total_bytes = self._volume_total_bytes(volume)
-            else:
-                dest = session_dir / "mariadb-volume.tar.gz"
-                self._run_container_with_disk_watch(
-                    volume=[f"{volume}:/data:ro", f"{session_dir}:/backup"],
-                    command=f"tar -czf /backup/{dest.name} -C /data .",
-                    watch_free_bytes=lambda: shutil.disk_usage(session_dir).free,
-                )
-            # Same reasoning as the datadir gate: captured here, still inside the lock, so it
-            # describes the same instant as the copy/archive above.
-            self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
+        if decision["tier"] == "copy":
+            backup_volume = f"{volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
+            self._run_container_with_disk_watch(
+                volume=[f"{volume}:/from:ro", f"{backup_volume}:/to"],
+                command="cp -a /from/. /to/",
+                watch_free_bytes=self._volume_free_bytes,
+            )
+            verify_total_bytes = self._volume_total_bytes(volume)
+        else:
+            dest = session_dir / "mariadb-volume.tar.gz"
+            self._run_container_with_disk_watch(
+                volume=[f"{volume}:/data:ro", f"{session_dir}:/backup"],
+                command=f"tar -czf /backup/{dest.name} -C /data .",
+                watch_free_bytes=lambda: shutil.disk_usage(session_dir).free,
+            )
 
         if decision["tier"] == "copy":
             self._verify_volume_copy(volume, backup_volume, verify_total_bytes)
@@ -3317,12 +3148,11 @@ class MigrationV100(MigrationBase):
         return {"databases": databases, "tables": tables}
 
     def _write_pre_upgrade_record(self) -> dict | None:
-        """Persists the snapshot `_backup_global_db_before_upgrade` already captured -- while
-        the SAME `FLUSH TABLES WITH READ LOCK` that protected the datadir/volume copy was still
-        held -- rather than querying the engine again here. A second query, run after the lock
-        is released (and after benches may already be writing again), would describe a
-        DIFFERENT instant than the copy it exists to be compared against. None when the backup
-        step never reached a copy at all (no engine, already upgraded, --skip-db-backup, or
+        """Persists the snapshot `_upgrade_global_db_engine` takes from the still-running
+        engine, immediately before stopping it for the pre-upgrade copy -- rather than
+        querying again here, which would run against a datadir/volume the copy has since taken
+        cold, or (worse) after the engine is back up and benches writing again. None when the
+        run never reached that point at all (no engine, already upgraded, --skip-db-backup, or
         neither a datadir nor a volume could be identified) -- there is nothing to compare a
         restore against in that case either.
         """
@@ -3421,15 +3251,27 @@ class MigrationV100(MigrationBase):
                 "upgrade is one-way and these are the only route back. Proceeding WITHOUT a rollback path."
             )
         else:
-            self._backup_global_db_before_upgrade()
+            # Both need the engine RUNNING: the dump is a logical client-side backup, and this
+            # snapshot is a SQL query against information_schema. The pre-upgrade datadir/volume
+            # copy itself does NOT -- it is taken cold, after the stop below -- which is why it
+            # is the one piece of "before anything touches the live engine" that now runs AFTER
+            # the stop, deliberately: see `_backup_global_db_before_upgrade`'s own docstring for
+            # why a copy taken hot cannot be trusted even under a read lock.
+            self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
             pre_upgrade_record = self._write_pre_upgrade_record()
             dump_path = self._dump_whole_engine(database_manager)
 
+        # Recorded before the stop below, not after the pre-upgrade copy that now follows it:
+        # `undo_services_migrate` reads `_engine_rollback_state is not None` alone to decide
+        # whether the live container was ever actually stopped and needs restarting on a
+        # failure -- true the moment the stop below succeeds, regardless of whether the copy
+        # that follows it does too. `datadir_backup`/`volume_backup` start None and are filled
+        # in once that copy succeeds.
         self._engine_rollback_state = _EngineUpgradeRollbackState(
             datadir=datadir,
-            datadir_backup=getattr(self, "_pre_upgrade_datadir_backup", None),
+            datadir_backup=None,
             volume=volume,
-            volume_backup=getattr(self, "_pre_upgrade_volume_backup", None),
+            volume_backup=None,
             pre_upgrade_record=pre_upgrade_record,
             dump_path=dump_path,
             old_image=current_image,
@@ -3439,7 +3281,21 @@ class MigrationV100(MigrationBase):
         # engine versions is not supported. compose stop sends SIGTERM, which is what
         # the server treats as a graceful shutdown request.
         with spinner(self.output, "Stopping global-db for the engine upgrade"):  # type: ignore[arg-type]
-            self.services_manager.compose.stop(services=["global-db"], timeout=120)
+            self.services_manager.compose.stop(
+                services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
+            )
+        self._confirm_global_db_stopped(compose_file_manager)
+
+        # The pre-upgrade copy itself: taken HERE, with the engine confirmed down and the
+        # compose file still naming the OLD image -- cold, not a race against InnoDB's own
+        # purge/page-cleaner backlog the way a hot copy under a read lock still was (measured:
+        # the backlog keeps rewriting already-allocated pages, and the redo log keeps climbing,
+        # for as long as it takes to drain, lock held or not). Costs no extra downtime: the
+        # stop above is the same one the image swap below needs regardless.
+        if not skip_dump:
+            self._backup_global_db_before_upgrade()
+            self._engine_rollback_state.datadir_backup = self._pre_upgrade_datadir_backup
+            self._engine_rollback_state.volume_backup = self._pre_upgrade_volume_backup
 
         rewrite_global_db_service(engine, image=target_image)
 
@@ -3665,7 +3521,6 @@ class MigrationV100(MigrationBase):
         else:
             location = str(self.backup_manager.backup_dir / "mariadb-volume.tar.gz")
         facts.append(Fact("location", location))
-        facts.append(Fact("writes", self._backup_write_pause(decision)))
 
         try:
             headroom_inputs: tuple[bool, int] | None = self._restore_headroom_inputs(target_image)
@@ -3720,29 +3575,6 @@ class MigrationV100(MigrationBase):
 
         facts.extend(self._restore_headroom_facts(decision, target_image, headroom, headroom_error))
         return facts
-
-    # Throughput floors, MEASURED on an 8-core EPYC with an ext4 root rather than assumed, and
-    # deliberately the slow end of what was seen: a plain `cp -a` ran at 1.5 GB/s and gzip at
-    # 104-140 MB/s over a real datadir, 42 MB/s over incompressible bytes. An estimate that runs
-    # under is worse than one that runs over, because the operator plans an outage around it.
-    _COPY_BYTES_PER_SECOND = 400_000_000
-    _ARCHIVE_BYTES_PER_SECOND = 45_000_000
-
-    @classmethod
-    def _backup_write_pause(cls, decision: dict) -> str:
-        """How long writes are frozen while the pre-upgrade copy is taken.
-
-        The copy runs under FLUSH TABLES WITH READ LOCK, so this is a real outage for every site
-        on the host and the operator has to be told BEFORE committing to the run. Reads keep
-        working, which is why the wording says writes and not the whole database.
-        """
-        rate = cls._COPY_BYTES_PER_SECOND if decision["tier"] == "copy" else cls._ARCHIVE_BYTES_PER_SECOND
-        seconds = max(1, int(decision["total_bytes"] / rate))
-        if seconds < 90:
-            spell = f"about {max(5, round(seconds / 5) * 5)} seconds"
-        else:
-            spell = f"about {max(2, round(seconds / 60))} minutes"
-        return f"paused {spell} while the backup is taken -- every site on this host; reads keep working"
 
     def on_migration_success(self) -> None:
         """Tier one's copy is kept UNCOMPRESSED only for as long as a rollback might need it --
@@ -3890,13 +3722,14 @@ class MigrationV100(MigrationBase):
             self._rollback_engine_volume(state)
 
     def _confirm_global_db_stopped(self, compose_file_manager) -> None:
-        """`compose.stop` above is wrapped in `contextlib.suppress(DockerException)`: a stop
-        that times out or errors must not abort this rung, since every rung here exists to
-        recover when something upstream already failed. But suppressing the STOP CALL's own
-        exception is not the same as the CONTAINER actually being down, and parking a datadir
-        or copying a volume while it is still live hot-copies data a running engine can still
-        be writing to -- the same live-copy corruption the pre-upgrade backup's own read lock
-        exists to close on the way forward, just reached on the way back instead. This asks
+        """`compose.stop` is often wrapped in `contextlib.suppress(DockerException)` by its
+        caller: a stop that times out or errors must not abort a rollback rung, since every rung
+        here exists to recover when something upstream already failed. But suppressing the STOP
+        CALL's own exception is not the same as the CONTAINER actually being down, and parking a
+        datadir, copying a volume, or taking the pre-upgrade copy while it is still live hot-copies
+        data a running engine can still be writing to. Shared by the forward engine-upgrade stop
+        (ahead of the pre-upgrade copy and the image rewrite), `_backup_global_db_before_upgrade`'s
+        own defensive check, and every rollback rung's stop before touching data -- this asks
         docker directly, after the attempt, instead of trusting `stop`'s exit code.
         """
         container = compose_file_manager.get_container_names().get("global-db")
@@ -3905,17 +3738,17 @@ class MigrationV100(MigrationBase):
         try:
             statuses = self.services_manager.compose.get_all_services_status()
         except DockerException:
-            # Cannot even ask the daemon: no worse off than the existing suppress already
+            # Cannot even ask the daemon: no worse off than an exit-code check already
             # accepted -- "stop's outcome is unknown" -- so this falls through rather than
-            # aborting the rollback over a daemon that will not answer either question.
+            # raising over a daemon that will not answer either question.
             return
         for status in statuses:
             if status.get("Name") == container and status.get("State") == "running":
                 raise FrappeManagerException(
-                    "Refusing to continue the rollback: global-db is still running after "
-                    "`docker compose stop`. Its datadir/volume cannot be parked or copied while "
-                    "it is live. Stop it by hand (`docker stop`/`docker kill` the container) and "
-                    "re-run the rollback."
+                    "Refusing to continue: global-db is still running after `docker compose "
+                    "stop`. Its datadir/volume cannot be parked, copied or backed up while it "
+                    "is live. Stop it by hand (`docker stop`/`docker kill` the container) and "
+                    "re-run."
                 )
 
     def _rollback_datadir_bind_mount(self, state: _EngineUpgradeRollbackState) -> None:
@@ -3962,7 +3795,7 @@ class MigrationV100(MigrationBase):
                 contextlib.suppress(DockerException),
             ):
                 self.services_manager.compose.stop(
-                    services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                    services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                 )
             self._confirm_global_db_stopped(compose_file_manager)
 
@@ -4013,7 +3846,7 @@ class MigrationV100(MigrationBase):
                 parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
                 with contextlib.suppress(DockerException):
                     self.services_manager.compose.stop(
-                        services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                        services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                     )
                 self._confirm_global_db_stopped(compose_file_manager)
                 self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
@@ -4113,7 +3946,7 @@ class MigrationV100(MigrationBase):
                 contextlib.suppress(DockerException),
             ):
                 self.services_manager.compose.stop(
-                    services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                    services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                 )
             self._confirm_global_db_stopped(compose_file_manager)
 
@@ -4165,7 +3998,7 @@ class MigrationV100(MigrationBase):
                 parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
                 with contextlib.suppress(DockerException):
                     self.services_manager.compose.stop(
-                        services=["global-db"], timeout=120, exec_timeout=ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+                        services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                     )
                 self._confirm_global_db_stopped(compose_file_manager)
                 self._volume_copy(state.volume, parked_mismatch_volume)
@@ -4493,6 +4326,12 @@ class MigrationV100(MigrationBase):
             # the same subnet. Best-effort, because compose down normally removed them.
             with contextlib.suppress(Exception):
                 run_command_with_exit_code(["docker", "network", "rm", network], stream=False)
+
+        # `compose down` removes the containers it owns and reports nothing about one it does
+        # not -- a container started by hand, or under a stale project name, is still writing.
+        # The copy below is the volume the renamed compose reads FOREVER, so a torn one here is
+        # a corrupt database that only surfaces when mariadb or a later dump trips over it.
+        self._confirm_global_db_stopped(compose_file_manager)
 
         # 3. If the datadir is a named volume rather than a bind mount, copy it to the new
         #    name while everything is stopped -- `_copy_data_volume` itself is the guard: it

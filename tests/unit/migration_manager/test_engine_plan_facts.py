@@ -237,32 +237,3 @@ class TestRestoreHeadroom:
         assert free.document()["value"]["bytes"] == decision["free_bytes"]
         assert isinstance(free.document()["value"]["bytes"], int)
 
-
-class TestWritePauseIsNamedBeforeTheRun:
-    """The copy runs under a global read lock, so the plan has to say how long writes stop --
-    the archive tier is minutes on a large database and the operator plans an outage around it.
-    """
-
-    def _pause(self, tier, total_bytes):
-        from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
-
-        return MigrationV100._backup_write_pause({"tier": tier, "total_bytes": total_bytes})
-
-    def test_a_copy_tier_backup_names_seconds_and_says_reads_survive(self):
-        pause = self._pause("copy", 48 * 1024**3)
-
-        assert "seconds" in pause or "minutes" in pause
-        assert "reads keep working" in pause
-
-    def test_the_archive_tier_is_minutes_on_a_large_database_not_seconds(self):
-        pause = self._pause("archive", 50 * 1000**3)
-
-        assert "minutes" in pause
-        assert "every site on this host" in pause
-
-    def test_the_archive_tier_is_slower_than_the_copy_tier_for_the_same_data(self):
-        """Compression is CPU-bound and a plain copy is not; an estimate that said otherwise
-        would send an operator into a far longer outage than they planned for."""
-        size = 50 * 1000**3
-
-        assert self._pause("copy", size) != self._pause("archive", size)

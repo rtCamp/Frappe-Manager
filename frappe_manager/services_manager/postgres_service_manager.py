@@ -279,6 +279,16 @@ class PostgresManager(DatabaseServiceManager):
             raise DatabaseServiceDBNotFoundError(db_name, self.run_on_compose_service)
 
         destination = str(Path(export_file_path).absolute())
+        # No `--single-transaction`-equivalent flag to carry here: `pg_dump` always runs inside
+        # one transaction-snapshot-mode transaction by default, so the consistent-read guarantee
+        # mariadb-dump needs an explicit flag for is unconditional here. A concurrent ALTER/DROP
+        # on a table this dump will touch either blocks (pg_dump takes an ACCESS SHARE lock on
+        # every table up front, before reading any of them, and that lock holds until the dump's
+        # own transaction ends) or, in the brief window before that lock is taken, surfaces as a
+        # visible "cache lookup failed" error -- never silently wrong data the way mariadb-dump's
+        # own manual documents for `--single-transaction`. The exit-code check already below is
+        # therefore the whole consistency guarantee this dump can make; there is no silent-corruption
+        # gap here for a separate counter check to close.
         # `--clean --if-exists` so the dump can be restored OVER an existing database, which is
         # what a rollback does. Plain SQL rather than -Fc: psql restores it, Frappe's own backups
         # produce it, and an operator can read it.
@@ -301,6 +311,13 @@ class PostgresManager(DatabaseServiceManager):
         `pg_dump` covers one database and emits no `CREATE ROLE` at all, so a restore from it
         comes back with databases nobody can log into. That is the same reason the MariaDB side
         dumps the `mysql` schema rather than just the site schemas.
+
+        What this does NOT carry, unlike the MariaDB twin: `pg_dumpall` is not one transaction
+        across every database, it runs a separate `pg_dump` -- and a separate snapshot -- per
+        database in turn. Each database's own dump is internally consistent for the reason
+        `db_export` documents; the set of them together describes each database as of a
+        slightly different instant, not one shared instant across the cluster. Grant tables
+        (roles, not data) are the one thing genuinely shared across every database in the dump.
         """
         destination = str(Path(export_file_path).absolute())
         command = f"/usr/bin/pg_dumpall {self.client_flags} --clean --file={destination}"

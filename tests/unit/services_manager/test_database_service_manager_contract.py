@@ -37,6 +37,7 @@ from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.database_service_manager import (
     DB_PING_PROBE_TIMEOUT_SECONDS,
     DB_SHORT_QUERY_TIMEOUT_SECONDS,
+    DDL_STATEMENT_COUNTERS,
     DatabaseServerServiceInfo,
     MariaDBManager,
 )
@@ -770,13 +771,17 @@ def test_exporting_a_missing_database_is_refused_before_any_docker_call(tmp_path
 
 
 def test_exporting_one_database_dumps_it_to_an_absolute_result_file(tmp_path):
-    """Carries the same single-transaction/routines/events flags as db_export_all, per schema."""
+    """Carries the same single-transaction/routines/events flags as db_export_all, per schema.
+
+    `db_export` now brackets the dump with two DDL-counter queries of its own (see
+    `DDL_STATEMENT_COUNTERS`), so the dump command is the SECOND of three exec calls, not the last.
+    """
     manager = make_manager(running=True)
     target = tmp_path / "dump.sql"
     with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
         manager.db_export("bench_db", target)
 
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
         f"mariadb-dump {manager.client_flags} bench_db "
         "--single-transaction --quick --routines --events --triggers "
         f"--result-file={target.absolute()}"
@@ -790,7 +795,7 @@ def test_exporting_an_external_database_still_carries_the_consistent_snapshot_fl
     with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
         manager.db_export("bench_db", target)
 
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
         f"mariadb-dump {manager.client_flags} bench_db "
         "--single-transaction --quick --routines --events --triggers "
         f"--result-file={target.absolute()}"
@@ -814,7 +819,7 @@ def test_an_engine_wide_export_includes_the_grant_tables_and_a_consistent_snapsh
 
     manager.db_export_all(target)
 
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
         f"mariadb-dump {manager.client_flags} "
         "--all-databases --single-transaction --quick --routines --events --triggers "
         f"--result-file={target.absolute()}"
@@ -829,6 +834,74 @@ def test_a_failed_engine_wide_export_names_all_databases_as_the_subject(tmp_path
         manager.db_export_all(tmp_path / "all.sql")
 
     assert "--all-databases" in str(excinfo.value)
+
+
+def _counters_output(**overrides: int) -> SubprocessOutput:
+    """A `SHOW GLOBAL STATUS`-shaped response for `DDL_STATEMENT_COUNTERS`, all zero unless
+    `overrides` names one by its counter name."""
+    values = dict.fromkeys(DDL_STATEMENT_COUNTERS, 0)
+    values.update(overrides)
+    return make_output(stdout=[f"{name}\t{value}" for name, value in values.items()])
+
+
+def test_a_clean_export_reports_no_ddl_activity(tmp_path):
+    """Both counter snapshots agree -- nothing in `DDL_STATEMENT_COUNTERS` moved during the dump,
+    the most `db_export` can ever honestly attest to about its own `--single-transaction`
+    snapshot."""
+    manager = make_manager(running=True)
+    target = tmp_path / "dump.sql"
+    counters = _counters_output(Com_alter_table=3)
+    manager.docker_client.compose.exec.side_effect = [counters, make_output(), counters]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result == {}
+
+
+def test_ddl_activity_during_the_dump_is_recorded_and_warned_about(tmp_path):
+    """A statement `DDL_STATEMENT_COUNTERS` names as unsafe ran somewhere on the server while the
+    dump was in flight: the one case mariadb-dump's own exit code cannot see."""
+    manager = make_manager(running=True)
+    manager.logger = mock.MagicMock()
+    target = tmp_path / "dump.sql"
+    before = _counters_output(Com_alter_table=3)
+    after = _counters_output(Com_alter_table=4)
+    manager.docker_client.compose.exec.side_effect = [before, make_output(), after]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result == {"Com_alter_table": 1}
+    manager.logger.warning.assert_called_once()
+
+
+def test_unreadable_ddl_counters_return_none_without_blocking_the_dump(tmp_path):
+    """A stricter external server (or a mid-dump hiccup) refusing the counter query must not
+    retry, delay or fail the dump itself -- it is a nice-to-have, never a gate."""
+    manager = make_manager(running=True)
+    target = tmp_path / "dump.sql"
+    manager.docker_client.compose.exec.side_effect = [docker_error(stderr=["access denied"]), make_output()]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result is None
+    # the "before" snapshot failed, so the "after" one is never even attempted: dump + one counter query.
+    assert manager.docker_client.compose.exec.call_count == 2
+
+
+def test_an_engine_wide_export_also_reports_ddl_activity_observed_during_it(tmp_path):
+    """Same mechanism as `db_export`, pinned separately because `db_export_all` builds its own
+    command string and is the rollback ladder's last rung -- the one dump this matters most for."""
+    manager = make_manager(running=True)
+    before = _counters_output(Com_truncate=1)
+    after = _counters_output(Com_truncate=2)
+    manager.docker_client.compose.exec.side_effect = [before, make_output(), after]
+
+    result = manager.db_export_all(tmp_path / "all.sql")
+
+    assert result == {"Com_truncate": 1}
 
 
 def test_importing_into_a_missing_database_is_refused_before_anything_is_staged(tmp_path):
@@ -932,15 +1005,20 @@ def test_a_refused_connection_is_retried_until_the_query_gets_through():
 def test_a_refused_db_export_all_is_retried_until_it_gets_through(tmp_path):
     """Pins the exact failure measured in a real upgrade: `mariadb-dump --all-databases` hit
     "Can't connect ... (115)" ~0.3s after the server started, because the wait that preceded it
-    had no-op'd (gap a) -- this is the second, independent guard."""
+    had no-op'd (gap a) -- this is the second, independent guard.
+
+    The DDL-counter queries bracketing the dump (see `DDL_STATEMENT_COUNTERS`) do not retry on
+    their own -- only the dump's own connection-refused retry sleeps -- so they get their own
+    successful responses either side of the refused/retried pair.
+    """
     manager = make_manager(running=True)
     refused = docker_error(stderr=["Can't connect to server on 'global-db' (115)"])
-    manager.docker_client.compose.exec.side_effect = [refused, make_output()]
+    manager.docker_client.compose.exec.side_effect = [make_output(), refused, make_output(), make_output()]
 
     with mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep:
         manager.db_export_all(tmp_path / "all.sql")
 
-    assert manager.docker_client.compose.exec.call_count == 2
+    assert manager.docker_client.compose.exec.call_count == 4
     sleep.assert_called_once()
 
 

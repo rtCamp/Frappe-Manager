@@ -168,3 +168,106 @@ def test_an_ibd_file_not_aligned_to_a_whole_innodb_page_is_caught(step, tmp_path
 
     with pytest.raises(FrappeManagerException, match="InnoDB pages"):
         step._verify_datadir_copy(src, dest, total_bytes=INNODB_PAGE_SIZE_BYTES + 1)
+
+
+def test_a_datadir_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
+    """`decision["total_bytes"]` is read at gate time; a write landing between that read and
+    the real `cp` (simulated here as the moment the fake copy itself runs) must not make a
+    correct copy look short against that now-stale figure -- verification re-measures the
+    source fresh, after the copy, and checks against THAT.
+    """
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        (datadir / "b").write_bytes(b"y" * 50)  # lands after the gate measured, before the copy
+        shutil.copytree(datadir, Path(cmd[-1]), dirs_exist_ok=True)
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+
+    result = step._copy_datadir_with_disk_gate(datadir)  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_datadir_copy_still_fails(step, tmp_path, monkeypatch):
+    """No growth here: re-measuring fresh is not a loophole that waves a real short copy
+    through just because it stopped trusting the stale gate-time number.
+    """
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)  # copies nothing: a genuinely short copy
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_datadir_with_disk_gate(datadir)
+
+
+def test_a_volume_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    # Both the source re-measurement and `_verify_volume_copy`'s own destination read go
+    # through this same name; one fixed value for both stands in for "the copy actually
+    # matches the grown source", regardless of which volume name asks.
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 150))
+
+    result = step._copy_volume_with_disk_gate("fm-mariadb-data")  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_volume_copy_still_fails(step, tmp_path, monkeypatch):
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+    backup_volume = "fm-mariadb-data-pre-upgrade-20260101010101"
+
+    def total_bytes_for(volume_name):
+        return 100 if volume_name == backup_volume else 150  # the destination is genuinely short
+
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(total_bytes_for))
+
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_volume_with_disk_gate("fm-mariadb-data")
+
+
+def test_a_copy_attempted_while_the_engine_is_running_is_refused(step, tmp_path, monkeypatch):
+    """`_copy_datadir_with_disk_gate`/`_copy_volume_with_disk_gate` trust their caller to have
+    confirmed the engine stopped already (`_backup_global_db_before_upgrade` does); this pins
+    that `_confirm_global_db_stopped` itself -- shared by both the forward stop and these
+    copies -- is what actually refuses a still-running container.
+    """
+    compose_file_manager = MagicMock()
+    compose_file_manager.get_container_names.return_value = {"global-db": "fm_global-db"}
+    step.services_manager = MagicMock()
+    step.services_manager.compose.get_all_services_status.return_value = [
+        {"Name": "fm_global-db", "State": "running"}
+    ]
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._confirm_global_db_stopped(compose_file_manager)

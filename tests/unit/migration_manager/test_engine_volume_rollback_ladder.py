@@ -92,7 +92,7 @@ def test_the_ladders_own_stop_and_up_calls_carry_an_exec_timeout(step, tmp_path)
     step._rollback_engine_volume(step._engine_rollback_state)
 
     stop_kwargs = step.services_manager.compose.stop.call_args.kwargs
-    assert stop_kwargs["exec_timeout"] == migrate_mod.ENGINE_ROLLBACK_STOP_EXEC_TIMEOUT_SECONDS
+    assert stop_kwargs["exec_timeout"] == migrate_mod.ENGINE_STOP_EXEC_TIMEOUT_SECONDS
     up_kwargs = step.services_manager.compose.up.call_args.kwargs
     assert up_kwargs["exec_timeout"] == migrate_mod.COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS
 
