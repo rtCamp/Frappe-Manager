@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from frappe_manager.logger import bind, get_logger
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.utils.helpers import capture_and_format_exception
 
 if TYPE_CHECKING:
@@ -36,6 +36,11 @@ class RollbackSummary:
 
     reverted: list[str] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    # Set when some migration's `down()` raised `TerminalRollbackFailure`: `rollback_migrations()`
+    # still finishes every OLDER migration still on the undo stack rather than raising on the
+    # spot, so `_rollback_all` can do its own remaining work (ledger rewind, outcome line) before
+    # displaying this and exiting -- the one place in the chain that actually prints it.
+    pending_failure: TerminalRollbackFailure | None = None
 
     def record(self, migration: "MigrationBase") -> None:
         self.reverted.extend(_outcome_list(migration, "rollback_reverted"))
@@ -140,6 +145,12 @@ class MigrationOrchestrator:
                 self.logger.info(f"[{migration.version}] : Rollback starting")
                 try:
                     migration.down()
+                except TerminalRollbackFailure as e:
+                    # A ladder exhausted correctly -- keep undoing any OLDER migration still on
+                    # the stack instead of abandoning it, and keep the first terminal failure
+                    # rather than letting a later one replace it.
+                    self.logger.error(f"[{migration.version}] : Rollback Failed\n{e}")
+                    summary.pending_failure = summary.pending_failure.combine(e) if summary.pending_failure else e
                 except Exception as e:
                     self.logger.error(f"[{migration.version}] : Rollback Failed\n{e}")
                     raise e

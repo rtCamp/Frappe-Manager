@@ -27,7 +27,7 @@ from ruamel.yaml import YAML
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     ADMINER_VOLUMES,
     ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
@@ -145,6 +145,22 @@ class _PartialRollbackMigration(_LifecycleMigration):
         self.calls.append("undo_services_migrate")
         self.rollback_incomplete.extend(self._incomplete)
         self.rollback_reverted.extend(self._reverted)
+
+
+class _TerminalRollbackMigration(_LifecycleMigration):
+    """`undo_services_migrate` mirrors a real ladder's own contract: it appends to
+    `rollback_incomplete` (what the generic report below reads) and THEN raises
+    `TerminalRollbackFailure`, same as a real exhausted rung never getting to call
+    `display_error` itself."""
+
+    def __init__(self, output_handler, calls, incomplete=()):
+        super().__init__(output_handler=output_handler, calls=calls)
+        self._incomplete = list(incomplete)
+
+    def undo_services_migrate(self):
+        self.calls.append("undo_services_migrate")
+        self.rollback_incomplete.extend(self._incomplete)
+        raise TerminalRollbackFailure("Nothing destroyed: recover by hand.")
 
 
 class _BenchLoopMigration(MigrationBase):
@@ -449,6 +465,26 @@ def test_down_reports_failure_when_nothing_could_be_reverted(output, calls):
     message = output.display_error.call_args.args[0]
     assert "failed" in message
     assert "nothing could be restored" in message
+
+
+def test_down_prints_its_own_report_then_reraises_a_terminal_ladder_failure(output, calls):
+    """A ladder that exhausts every rung raises `TerminalRollbackFailure` -- correctly -- but
+    this migration's own success/incomplete/failed line is still owed to the operator and must
+    not be skipped by the exception escaping first; the raise itself still propagates after."""
+    migration = _TerminalRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database engine (ladder exhausted, see below)"],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    with pytest.raises(TerminalRollbackFailure):
+        migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "failed" in message
+    assert "the global database engine (ladder exhausted, see below)" in message
 
 
 def test_missing_services_compose_refuses_the_service_migration(output, tmp_path):

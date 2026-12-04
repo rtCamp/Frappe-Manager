@@ -141,7 +141,7 @@ from frappe_manager.docker import DockerClient, DockerException
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.migration_manager.migration_base import MigrationBase, step
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migration_helpers import MigrationBench
 from frappe_manager.migration_manager.restore_manifest import (
     record_datadir_backup,
@@ -1239,9 +1239,25 @@ class MigrationV100(MigrationBase):
         rename_started = getattr(self, "_rename_started", False)
         if rename_started:
             self._undo_service_rename_services()
-        self._undo_admin_tools_and_config_services()
+        # A ladder that exhausted every rung still raises -- correctly, nothing left to try --
+        # but the stack restart below is independent unwinding, not a retry of the engine
+        # rollback: skipping it over an engine failure is what used to leave a halted engine,
+        # every bench still down and the proxy unreloaded on top of the one thing already
+        # irrecoverable without manual help. `TerminalRollbackFailure` is deferred and combined
+        # rather than displayed here, so neither failure hides the other and the operator still
+        # reads the ladder's own message LAST, after this method's remaining work is done.
+        pending_failure: TerminalRollbackFailure | None = None
+        try:
+            self._undo_admin_tools_and_config_services()
+        except TerminalRollbackFailure as e:
+            pending_failure = e
         if rename_started or engine_was_stopped:
-            self._start_restored_global_stack()
+            try:
+                self._start_restored_global_stack()
+            except TerminalRollbackFailure as e:
+                pending_failure = pending_failure.combine(e) if pending_failure is not None else e
+        if pending_failure is not None:
+            raise pending_failure
 
     def undo_bench_migrate(self, bench: MigrationBench):
         compose_path = bench.path / "docker-compose.admin-tools.yml"
@@ -3978,6 +3994,25 @@ class MigrationV100(MigrationBase):
         else:
             self._rollback_engine_volume(state)
 
+    def _repoint_compose_at_new_engine_image(self) -> None:
+        """Called only when the datadir/volume rollback has nothing to restore FROM
+        (`--skip-db-backup`): the data is staying on the new engine no matter what, so the
+        compose a prior restore just put back must be re-pointed there too, reusing the exact
+        rewrite `_upgrade_global_db_engine` applied forward -- this IS the "compose image needs
+        to be advanced to match" resolution that guard's own refusal message names, applied here
+        instead of left for an operator to hit on the next `fmx migrate`. A missing service
+        (restored compose carries no global-db at all) leaves the compose as the generic
+        restore put it; `_rollback_engine_datadir`'s callers already warn when the datadir/volume
+        itself cannot be found either, and this failure mode is no worse than that one.
+        """
+        compose_file_manager = self.services_manager.compose_file_manager
+        compose_file_manager.reload()
+        engine = (compose_file_manager.yml.get("services") or {}).get("global-db")
+        if engine is None:
+            return
+        rewrite_global_db_service(engine, image=upstream_images()["mariadb"])
+        compose_file_manager.write_to_file()
+
     def _confirm_global_db_stopped(self, compose_file_manager) -> None:
         """`compose.stop` is often wrapped in `contextlib.suppress(DockerException)` by its
         caller: a stop that times out or errors must not abort a rollback rung, since every rung
@@ -4063,9 +4098,19 @@ class MigrationV100(MigrationBase):
         """
 
         if state.datadir_backup is None and state.dump_path is None:
+            # The restore loops above (down()'s generic one and this run's own compose/config
+            # restore) already put the OLD-image compose back on disk, unconditionally, before
+            # this ladder ever learns whether there is anything to roll the datadir back FROM.
+            # Left alone, that pairs the old engine with a datadir already moved to the new
+            # redo log format -- exactly the mismatch `_upgrade_global_db_engine`'s own
+            # version-stamp guard refuses to start on next run ("Unsupported redo log format").
+            # Re-pointing the compose at the new image now keeps the WORKING pair the forward
+            # run actually produced (new image, new data) instead of splitting it back apart.
+            self._repoint_compose_at_new_engine_image()
             self.output.warning(
                 "The global database datadir was upgraded in place and there is no pre-upgrade "
-                "backup (--skip-db-backup was in effect). It is NOT rolled back."
+                "backup (--skip-db-backup was in effect). It is NOT rolled back: the datadir stays "
+                "on the new engine, and the compose was left pointing at that image to match."
             )
             self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
@@ -4175,7 +4220,13 @@ class MigrationV100(MigrationBase):
                     self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
 
             if state.dump_path is None:
-                self.output.display_error(
+                self.rollback_incomplete.append("the global database engine (ladder exhausted, see below)")
+                # Built, not printed: the rest of the unwind (the stack restart, the
+                # per-migration report, any older migration still on the undo stack, the
+                # ledger rewind) still has to run and must not scroll past this message --
+                # `TerminalRollbackFailure` carries it to `_rollback_all`, the one place that
+                # displays it, as the true last line.
+                raise TerminalRollbackFailure(
                     "The restored datadir copy did not verify, and there is no pre-upgrade dump to "
                     f"fall back to. Nothing destroyed: the upgraded datadir is at {parked_upgraded_dir}"
                     + (
@@ -4187,7 +4238,6 @@ class MigrationV100(MigrationBase):
                     )
                     + ". Restore one of them by hand."
                 )
-                raise typer.Exit(1)
 
             state.datadir.mkdir(parents=True, exist_ok=True)
             try:
@@ -4218,7 +4268,8 @@ class MigrationV100(MigrationBase):
                     ),
                 )
             except Exception as e:
-                self.output.display_error(
+                self.rollback_incomplete.append("the global database engine (ladder exhausted, see below)")
+                raise TerminalRollbackFailure(
                     "Loading the pre-upgrade dump into a fresh datadir ALSO failed "
                     f"({e}). Nothing destroyed. Recover from by hand: the upgraded datadir at "
                     f"{parked_upgraded_dir}, "
@@ -4230,8 +4281,7 @@ class MigrationV100(MigrationBase):
                         else ""
                     )
                     + f"and the pre-upgrade dump at {state.dump_path}."
-                )
-                raise typer.Exit(1) from e
+                ) from e
 
             clear_marker(services_dir)
             self.output.effect(
@@ -4304,9 +4354,15 @@ class MigrationV100(MigrationBase):
         already kept.
         """
         if state.volume_backup is None and state.dump_path is None:
+            # Same trap as `_rollback_datadir_bind_mount`'s twin branch: the restore loops
+            # above already put the OLD-image compose back on disk before this ladder learns
+            # there is nothing to restore the volume FROM. Re-point it at the new image so
+            # compose and volume stay the working pair the forward run produced.
+            self._repoint_compose_at_new_engine_image()
             self.output.warning(
                 "The global database volume was upgraded in place and there is no pre-upgrade "
-                "backup (--skip-db-backup was in effect). It is NOT rolled back."
+                "backup (--skip-db-backup was in effect). It is NOT rolled back: the volume stays "
+                "on the new engine, and the compose was left pointing at that image to match."
             )
             self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
@@ -4418,7 +4474,8 @@ class MigrationV100(MigrationBase):
             upgraded_source = parked_upgraded_archive if parked_upgraded_archive is not None else parked_upgraded_volume
 
             if state.dump_path is None:
-                self.output.display_error(
+                self.rollback_incomplete.append("the global database engine (ladder exhausted, see below)")
+                raise TerminalRollbackFailure(
                     "The restored volume did not verify, and there is no pre-upgrade dump to fall "
                     f"back to. Nothing destroyed: the upgraded one is at {upgraded_source}"
                     + (
@@ -4430,7 +4487,6 @@ class MigrationV100(MigrationBase):
                     )
                     + f". Restore it by hand: {self._volume_hand_restore_hint(upgraded_source, state.volume)}."
                 )
-                raise typer.Exit(1)
 
             try:
                 with spinner(self.output, f"Starting a fresh {state.old_image} to load the pre-upgrade dump"):  # type: ignore[arg-type]
@@ -4457,7 +4513,8 @@ class MigrationV100(MigrationBase):
                     ),
                 )
             except Exception as e:
-                self.output.display_error(
+                self.rollback_incomplete.append("the global database engine (ladder exhausted, see below)")
+                raise TerminalRollbackFailure(
                     "Loading the pre-upgrade dump into a fresh volume ALSO failed "
                     f"({e}). Nothing destroyed. Recover from by hand: the upgraded one at "
                     f"{upgraded_source}, "
@@ -4469,8 +4526,7 @@ class MigrationV100(MigrationBase):
                         else ""
                     )
                     + f"and the pre-upgrade dump at {state.dump_path}."
-                )
-                raise typer.Exit(1) from e
+                ) from e
 
             clear_marker(services_dir)
             self.output.effect(
@@ -5317,11 +5373,11 @@ class MigrationV100(MigrationBase):
         try:
             self.services_manager.compose.up(services=[], detach=True, pull="missing", stream=False)
         except DockerException as e:
-            self.output.display_error(
+            self.rollback_incomplete.append("the global stack (would not start)")
+            raise TerminalRollbackFailure(
                 f"The datadir and {compose_path} are restored, but the global stack would not "
                 f"start ({e}). Check docker, then run 'fmx services start all'."
-            )
-            raise typer.Exit(1) from e
+            ) from e
 
         for bench_name in self._was_running:
             bench_path = CLI_BENCHES_DIRECTORY / bench_name

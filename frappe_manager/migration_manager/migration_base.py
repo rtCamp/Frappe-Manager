@@ -11,6 +11,7 @@ from frappe_manager.migration_manager.bench_migration_state import get_bench_mig
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import (
     MigrationExceptionInBench,
+    TerminalRollbackFailure,
 )
 from frappe_manager.migration_manager.migration_helpers import (
     MigrationBench,
@@ -316,7 +317,15 @@ class MigrationBase(ABC):
 
         self.backup_manager.cleanup_new_files()
 
-        self.undo_services_migrate()
+        # A ladder that exhausted every rung raises `TerminalRollbackFailure` -- correctly,
+        # there is nothing left to retry -- but this migration's own success/incomplete/failed
+        # line below is still true and still owed to the operator; deferring the raise past it
+        # is what lets it print instead of being skipped by the exception escaping first.
+        pending_failure: TerminalRollbackFailure | None = None
+        try:
+            self.undo_services_migrate()
+        except TerminalRollbackFailure as e:
+            pending_failure = e
 
         if not self.rollback_incomplete:
             self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
@@ -328,6 +337,9 @@ class MigrationBase(ABC):
         else:
             named = ", ".join(dict.fromkeys(self.rollback_incomplete))
             self.output.display_error(f"[bold]v{self.version!s}[/bold] rollback failed: nothing could be restored ({named})")
+
+        if pending_failure is not None:
+            raise pending_failure
 
     def _restore_and_track(self, backup, label: str) -> None:
         """Restore `backup` and record what actually happened, rather than printing "restored"

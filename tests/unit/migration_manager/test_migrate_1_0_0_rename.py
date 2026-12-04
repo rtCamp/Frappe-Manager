@@ -19,12 +19,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import tomlkit
-import typer
 from ruamel.yaml import YAML
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     MigrationV100,
@@ -539,10 +538,11 @@ class TestRollbackPath:
         m._start_bench = MagicMock()
         m.services_manager.compose.up.side_effect = _docker_exception()
 
-        with pytest.raises(typer.Exit):
+        with pytest.raises(TerminalRollbackFailure):
             m._start_restored_global_stack()
 
-        m.output.display_error.assert_called_once()
+        # Not yet displayed: the message rides the exception until the end of the whole unwind.
+        m.output.display_error.assert_not_called()
         m.output.warning.assert_not_called()
         m._start_bench.assert_not_called()
 

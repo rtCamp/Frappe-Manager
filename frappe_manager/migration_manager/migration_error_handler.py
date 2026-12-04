@@ -8,6 +8,8 @@ archive operations, rollback coordination, and user-facing error reports.
 import shutil
 from typing import TYPE_CHECKING
 
+import typer
+
 from frappe_manager import CLI_DIR, CLI_SITES_ARCHIVE
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 
@@ -295,6 +297,15 @@ class MigrationErrorHandler:
                 f"  uv tool install frappe-manager=={self.executor.rollback_version.version!s}",
                 emoji_code="",
             )
+
+        if summary.pending_failure is not None:
+            # The whole unwind is finished -- every migration's `down()` ran, the ledger is
+            # rewound, the outcome line above is printed -- so this is the one place in the
+            # chain that actually displays a ladder's own terminal message, as the true LAST
+            # thing the operator reads, with the exit code the exhausted ladder always meant.
+            for message in summary.pending_failure.messages:
+                self.executor.output.display_error(message, emoji_code="")
+            raise typer.Exit(1)
 
     def finalize_success(self):
         """

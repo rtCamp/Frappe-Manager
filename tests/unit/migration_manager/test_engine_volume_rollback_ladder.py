@@ -8,14 +8,15 @@ import contextlib
 from unittest.mock import MagicMock, call
 
 import pytest
-import typer
 
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.migration_manager.backup_manager import BackupManager
+from frappe_manager.migration_manager.migration_exceptions import TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _EngineUpgradeRollbackState
 from frappe_manager.utils.datadir_park import read_marker
+from frappe_manager.utils.helpers import upstream_images
 
 PRE_UPGRADE_RECORD = {"databases": ["shop"], "tables": {"shop": {"tabUser": 3}}}
 VOLUME = "fm-mariadb-data"
@@ -206,7 +207,7 @@ def test_a_second_failure_stops_destroys_nothing_and_names_all_three_paths(step,
     step._engine_state_snapshot = MagicMock(return_value={"databases": [], "tables": {}})
     step._restore_dump_into_server = MagicMock(side_effect=RuntimeError("source failed"))
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(TerminalRollbackFailure) as exc_info:
         step._rollback_engine_volume(step._engine_rollback_state)
 
     timestamp = step.backup_manager.migration_timestamp
@@ -216,13 +217,19 @@ def test_a_second_failure_stops_destroys_nothing_and_names_all_three_paths(step,
     # must keep refusing rather than silently starting over whatever is at the canonical name.
     marker = read_marker(tmp_path / "services")
     assert marker is not None
-    named = step.output.display_error.call_args.args[0]
+    # Not yet displayed: the message rides the exception until the end of the whole unwind.
+    named = exc_info.value.messages[0]
     assert upgraded_volume in named
     assert mismatch_volume in named
     assert str(dump_path) in named
+    step.output.display_error.assert_not_called()
 
 
-def test_skip_db_backup_leaves_a_warning_and_does_not_touch_the_volume(step, tmp_path):
+def test_skip_db_backup_leaves_a_warning_and_repoints_compose_at_the_new_image(step, tmp_path):
+    """Same trap as the bind-mount ladder's twin test: no backup to restore the volume from,
+    so the compose must be re-pointed at the new image rather than left on the old one.
+    """
+    cfm = step.services_manager.compose_file_manager
     step._engine_rollback_state = _EngineUpgradeRollbackState(
         datadir=None, datadir_backup=None, volume=VOLUME, volume_backup=None, dump_path=None, old_image="mariadb:10.6"
     )
@@ -233,6 +240,9 @@ def test_skip_db_backup_leaves_a_warning_and_does_not_touch_the_volume(step, tmp
     step._volume_clear.assert_not_called()
     assert read_marker(tmp_path / "services") is None  # never parked: nothing was touched
     assert "NOT rolled back" in step.output.warning.call_args.args[0]
+    cfm.reload.assert_called_once()
+    cfm.write_to_file.assert_called_once()
+    assert cfm.yml["services"]["global-db"]["image"] == upstream_images()["mariadb"]
 
 
 def test_no_rollback_state_at_all_is_a_silent_no_op(step):
@@ -318,10 +328,10 @@ def test_archive_tier_second_failure_names_the_kept_archive_for_the_skipped_mism
     step._engine_state_snapshot = MagicMock(return_value={"databases": [], "tables": {}})
     step._restore_dump_into_server = MagicMock(side_effect=RuntimeError("source failed"))
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(TerminalRollbackFailure) as exc_info:
         step._rollback_engine_volume(step._engine_rollback_state)
 
-    named = step.output.display_error.call_args.args[0]
+    named = exc_info.value.messages[0]
     assert str(step.backup_manager.backup_dir / "mariadb-volume-upgraded.tar.gz") in named
     assert str(archive_path) in named  # where the skipped mismatch park's evidence still lives
     assert str(dump_path) in named
