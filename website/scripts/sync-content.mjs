@@ -23,10 +23,27 @@ const root = path.join(import.meta.dirname, '..');
 const src = path.resolve(root, '..', process.env.DOCS_SRC ?? 'docs');
 const dest = path.join(root, 'content', 'docs');
 
+// Files the site serves as files rather than pages, so `curl -fsSL <site>/install.sh | bash`
+// is short enough to say out loud and put on a slide, where the raw.githubusercontent URL is
+// not. The `.sh` is load-bearing: `trailingSlash: true` redirects an extensionless path to
+// `/install/`, which a bare `curl` does not follow. Copied rather than hand-maintained so the
+// published installer is always the one in scripts/.
+const publicFiles = [
+  ['scripts/install.sh', 'install.sh'],
+  ['docs/lookup/configuration/bench_config.example.toml', 'reference/bench_config.example.toml'],
+  ['docs/lookup/configuration/fm_config.example.toml', 'reference/fm_config.example.toml'],
+];
+
 async function sync() {
   await rm(dest, { recursive: true, force: true });
   await mkdir(path.dirname(dest), { recursive: true });
   await cp(src, dest, { recursive: true });
+
+  for (const [from, to] of publicFiles) {
+    const target = path.join(root, 'public', to);
+    await mkdir(path.dirname(target), { recursive: true });
+    await cp(path.resolve(root, '..', from), target);
+  }
 }
 
 await sync();
