@@ -199,6 +199,17 @@ DISK_SAFETY_FLOOR_BYTES = 512 * 1024 * 1024
 # property of the actual data, not something safe to guess.
 ARCHIVE_SAMPLE_BYTES = 64 * 1024 * 1024
 
+# Hundreds of megabytes of real disk, measured against the published mariadb manifests -- the
+# one figure a LOCAL `docker image inspect` cannot give for an image this host has never
+# pulled: its real size lives in the registry, and building a plan must never call out to it.
+ESTIMATED_MISSING_IMAGE_BYTES = 400 * 1024 * 1024
+
+# Container writable layers, fmx's own logs, index-rebuild temp space while a dump reloads --
+# unbounded in principle (a bigger schema rebuilds bigger indexes), small in practice. A
+# constant headroom, not a measurement: none of this is cheap or reliable to measure ahead of
+# the restore that would actually need it.
+RESTORE_HEADROOM_OTHER_BYTES = 256 * 1024 * 1024
+
 # information_schema.tables rows for these are expected to differ across a major-version
 # upgrade even when every bench database is untouched, so the rollback's pre/post comparison
 # (database list, tables, row counts) excludes them rather than failing on engine-internal drift.
@@ -2929,6 +2940,17 @@ class MigrationV100(MigrationBase):
         # large datadir, not seconds. A multi-minute global read lock is a real operational cost
         # an operator should be told about before choosing (or falling back to) that tier; see
         # the migration's own plan output for where that belongs.
+        #
+        # `decision["total_bytes"]` was read BEFORE the lock, so a write landing in the gap
+        # between that read and FLUSH TABLES actually taking hold leaves it stale. The tier
+        # choice above tolerates that fine -- a few MB of drift changes nothing about copy vs.
+        # archive vs. refuse, and the safety floor already has headroom for exactly this -- but
+        # verification cannot: it must match the instant the copy actually ran, so the copy
+        # tier re-measures the source fresh, inside the lock, right after the copy, and THAT is
+        # what gets verified, never the gate-time figure. The gate's free-space read is stale
+        # the same way, but a tier chosen on it cannot strand the copy midway: `_run_with_disk_watch`
+        # polls real free space for the whole write and kills it before the floor is breached,
+        # independent of what the gate predicted.
         with self._held_global_db_read_lock(database_manager):
             if decision["tier"] == "copy":
                 dest = session_dir / "mariadb-datadir"
@@ -2938,6 +2960,7 @@ class MigrationV100(MigrationBase):
                     cmd.append("--reflink=auto")
                 cmd += [f"{datadir}/.", str(dest)]
                 self._run_with_disk_watch(cmd, session_dir)
+                verify_total_bytes = dir_size(datadir)
             else:
                 dest = session_dir / "mariadb-datadir.tar.gz"
                 self._run_with_disk_watch(
@@ -2949,7 +2972,7 @@ class MigrationV100(MigrationBase):
             self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
 
         if decision["tier"] == "copy":
-            self._verify_datadir_copy(datadir, dest, decision["total_bytes"])
+            self._verify_datadir_copy(datadir, dest, verify_total_bytes)
             return {"tier": "copy", "path": dest, "total_bytes": decision["total_bytes"]}
         return {
             "tier": "archive",
@@ -3140,10 +3163,13 @@ class MigrationV100(MigrationBase):
         session_dir.mkdir(parents=True, exist_ok=True)
         decision = self._choose_volume_disk_tier(volume, session_dir)
 
-        # Same lock/hold-time reasoning as `_copy_datadir_with_disk_gate`'s twin comment: the
-        # copy tier is a `cp -a` between two volumes inside a throwaway container, the archive
-        # tier a full `tar -czf` over the whole volume -- CPU-bound on gzip, not disk, and
-        # measured in minutes on a large one, not seconds.
+        # Same lock/hold-time/staleness reasoning as `_copy_datadir_with_disk_gate`'s twin
+        # comment: the copy tier is a `cp -a` between two volumes inside a throwaway container,
+        # the archive tier a full `tar -czf` over the whole volume -- CPU-bound on gzip, not
+        # disk, and measured in minutes on a large one, not seconds. `decision["total_bytes"]`
+        # is read before the lock and may be stale by verification time; `verify_total_bytes`
+        # below is measured fresh, inside the lock, right after the copy, and is what the copy
+        # is verified against.
         with self._held_global_db_read_lock(database_manager):
             if decision["tier"] == "copy":
                 backup_volume = f"{volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
@@ -3152,6 +3178,7 @@ class MigrationV100(MigrationBase):
                     command="cp -a /from/. /to/",
                     watch_free_bytes=self._volume_free_bytes,
                 )
+                verify_total_bytes = self._volume_total_bytes(volume)
             else:
                 dest = session_dir / "mariadb-volume.tar.gz"
                 self._run_container_with_disk_watch(
@@ -3164,7 +3191,7 @@ class MigrationV100(MigrationBase):
             self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
 
         if decision["tier"] == "copy":
-            self._verify_volume_copy(volume, backup_volume, decision["total_bytes"])
+            self._verify_volume_copy(volume, backup_volume, verify_total_bytes)
             return {"tier": "copy", "volume": backup_volume, "total_bytes": decision["total_bytes"]}
         return {
             "tier": "archive",
@@ -3443,6 +3470,113 @@ class MigrationV100(MigrationBase):
             "own database server instead of the shared one.",
         )
 
+    @staticmethod
+    def _image_present_locally(image: str) -> bool:
+        """`docker image inspect` against the LOCAL daemon only -- never `docker manifest
+        inspect` or a pull, which would need the registry and block a plan on the network.
+        """
+        try:
+            output = run_command_with_exit_code(
+                ["docker", "image", "inspect", image], stream=False, expected_failure=True
+            )
+        except Exception:
+            return False
+        return output.exit_code == 0  # type: ignore[union-attr]
+
+    @staticmethod
+    def _innodb_log_file_size_bytes(database_manager: MariaDBManager) -> int:
+        """Read off the LIVE engine rather than assumed: an operator may have tuned this, and
+        the engine a restore brings back writes up to whatever it is actually configured
+        with, not whatever fmx's own default happens to be.
+        """
+        output = database_manager.db_run_query("'SHOW VARIABLES LIKE \"innodb_log_file_size\";'", capture_output=True)
+        for line in output.stdout:  # type: ignore[union-attr]
+            name, _, value = line.partition("\t")
+            if name == "innodb_log_file_size":
+                return int(value)
+        raise FrappeManagerException("innodb_log_file_size not reported by the live engine")
+
+    def _restore_headroom_inputs(self, target_image: str) -> tuple[bool, int]:
+        """The two restore-headroom inputs the disk-tier decision alone cannot answer: whether
+        `target_image` still needs pulling, and how large the engine's own redo log is
+        actually configured to grow. Either can legitimately fail (the engine may not answer,
+        a malformed reference refuses `inspect` outright); callers degrade the whole estimate
+        to "could not be measured" rather than show a figure built on half of it.
+        """
+        image_missing = not self._image_present_locally(target_image)
+        compose_file_manager = self.services_manager.compose_file_manager
+        database_manager = MariaDBManager(
+            DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+            compose_file_manager,
+            self.services_manager.docker,
+            output_handler=self.output,
+        )
+        return image_missing, self._innodb_log_file_size_bytes(database_manager)
+
+    def _restore_headroom_facts(
+        self, decision: dict, target_image: str, headroom: dict | None, error: Exception | None
+    ) -> list[Fact]:
+        """What a FAILED migration's rollback needs beyond the backup's own bytes: the target
+        engine image if this host has not pulled it yet, the redo log the restarted engine
+        writes up to, and a constant for the rest (container writable layers, fmx's own logs,
+        index-rebuild temp space). The disk-tier gate above already refused a run whose BACKUP
+        does not fit; this is whether the backup, once actually needed, can be put back
+        without running out of disk partway through -- with the database down, the worst
+        place to stop.
+        """
+        free_bytes = decision["free_bytes"]
+        if headroom is None:
+            return [
+                Fact(
+                    "restore headroom",
+                    "could not be measured",
+                    hints=(Hint(achieves="a safe rollback estimate", cost=str(error), action=None),),
+                )
+            ]
+
+        needed = headroom["needed"]
+        items = [
+            f"{format_size(headroom['copy_floor'])} to re-extract the backup"
+            if decision["tier"] != "copy"
+            else f"{format_size(headroom['copy_floor'])} safety floor"
+        ]
+        if headroom["image_missing"]:
+            items.append(f"{format_size(headroom['image_bytes'])} to pull {target_image}, not on this host yet")
+        items.append(f"{format_size(headroom['redo_log_bytes'])} for the engine's own redo log")
+        items.append(f"{format_size(RESTORE_HEADROOM_OTHER_BYTES)} for everything else a restart writes")
+        breakdown = "; ".join(items)
+
+        facts = [
+            Fact("restore needs", Size(needed, estimated=True)),
+            Fact("free space", Size(free_bytes, estimated=False)),
+        ]
+
+        if free_bytes >= needed:
+            facts.append(
+                Fact(
+                    "restore headroom",
+                    f"{format_size(needed)} keeps a failed migration's rollback from running out of disk "
+                    f"with the database down ({breakdown})",
+                )
+            )
+            return facts
+
+        # Freeing exactly the shortfall reaches zero spare bytes the moment the restore
+        # finishes computing it -- another floor's worth on top is the difference between
+        # "fits" and "fits with room to still be working when it matters".
+        action_free_bytes = (needed - free_bytes) + DISK_SAFETY_FLOOR_BYTES
+        facts.append(
+            Fact(
+                "restore headroom",
+                f"cannot be safely restored on this host: a rollback needs {format_size(needed)} free to "
+                f"finish ({breakdown}) and only {format_size(free_bytes)} is free. Free at least "
+                f"{format_size(action_free_bytes)} before relying on this backup -- enough to finish with "
+                "room to work, not just enough to reach zero.",
+                level="warning",
+            )
+        )
+        return facts
+
     def _engine_plan_facts(self) -> list[Fact] | None:
         """Read-only twin of `_upgrade_global_db_engine`'s own "would I run" check: the same
         two early returns (no global-db, already upgraded) decide whether the database block
@@ -3462,7 +3596,18 @@ class MigrationV100(MigrationBase):
         if self._engine_already_upgraded(engine, target_image):
             return None
 
-        facts = [Fact("engine", f"{engine['image']} -> {target_image}")]
+        current_label = _major_minor(str(engine["image"]).split("@", 1)[0])
+        target_label = _major_minor(target_image.split("@", 1)[0])
+        # Versions, never the 64-character digest fmx pins by: an operator reads "10.6 -> 11.8",
+        # nobody reads a sha256.
+        facts = [
+            Fact(
+                "engine",
+                f"{current_label[0]}.{current_label[1]} -> {target_label[0]}.{target_label[1]}"
+                if current_label and target_label
+                else f"{engine['image']} -> {target_image}",
+            )
+        ]
 
         datadir = self._global_db_datadir(engine)
         volume = self._global_db_volume(engine) if datadir is None else None
@@ -3503,7 +3648,14 @@ class MigrationV100(MigrationBase):
             )
             return facts
 
-        facts.append(Fact("backup", Size(decision["total_bytes"], estimated=False)))
+        # The artifact a restore would actually read, not the live datadir the gate measured
+        # to pick a tier: a copy is byte-for-byte that size (measured), an archive is a
+        # SAMPLED prediction of what gzip will produce -- never exact until it has actually run.
+        if decision["tier"] == "copy":
+            backup_size = Size(decision["total_bytes"], estimated=False)
+        else:
+            backup_size = Size(decision["estimated_archive_bytes"], estimated=True)
+        facts.append(Fact("backup", backup_size))
 
         if datadir is not None:
             name = "mariadb-datadir" if decision["tier"] == "copy" else "mariadb-datadir.tar.gz"
@@ -3515,29 +3667,45 @@ class MigrationV100(MigrationBase):
         facts.append(Fact("location", location))
         facts.append(Fact("writes", self._backup_write_pause(decision)))
 
+        try:
+            headroom_inputs: tuple[bool, int] | None = self._restore_headroom_inputs(target_image)
+            headroom_error = None
+        except Exception as e:
+            headroom_inputs = None
+            headroom_error = e
+
+        headroom: dict | None = None
+        if headroom_inputs is not None:
+            image_missing, redo_log_bytes = headroom_inputs
+            copy_floor = (
+                DISK_SAFETY_FLOOR_BYTES if decision["tier"] == "copy" else decision["total_bytes"] + DISK_SAFETY_FLOOR_BYTES
+            )
+            image_bytes = ESTIMATED_MISSING_IMAGE_BYTES if image_missing else 0
+            other_headroom = image_bytes + redo_log_bytes + RESTORE_HEADROOM_OTHER_BYTES
+            headroom = {
+                "needed": copy_floor + other_headroom,
+                "other_headroom": other_headroom,
+                "image_missing": image_missing,
+                "image_bytes": image_bytes,
+                "redo_log_bytes": redo_log_bytes,
+                "copy_floor": copy_floor,
+            }
+
         hints: list[Hint] = []
         if decision["tier"] == "copy":
             restore_cost = "near-instant (reflink copy)" if decision.get("reflink") else "a fast copy, not an extraction"
         else:
             restore_cost = "minutes of archive extraction"
-            if datadir is not None:
-                copy_floor = (
-                    DISK_SAFETY_FLOOR_BYTES
-                    if decision["reflink"]
-                    else decision["total_bytes"] + DISK_SAFETY_FLOOR_BYTES
-                )
+            faster_tier_floor = (
+                DISK_SAFETY_FLOOR_BYTES if decision.get("reflink") else decision["total_bytes"] + DISK_SAFETY_FLOOR_BYTES
+            )
+            if headroom is not None:
                 hints = [
                     Hint(
                         achieves="an instant restore instead of an extraction",
-                        cost=format_size(max(0, copy_floor - decision["free_bytes"])),
-                        action=None,
-                    )
-                ]
-            else:
-                hints = [
-                    Hint(
-                        achieves="an instant restore instead of an extraction",
-                        cost="more free space inside Docker's own disk",
+                        cost=format_size(
+                            max(0, faster_tier_floor + headroom["other_headroom"] - decision["free_bytes"])
+                        ),
                         action=None,
                     )
                 ]
@@ -3549,6 +3717,8 @@ class MigrationV100(MigrationBase):
                 hints=tuple(hints),
             )
         )
+
+        facts.extend(self._restore_headroom_facts(decision, target_image, headroom, headroom_error))
         return facts
 
     # Throughput floors, MEASURED on an 8-core EPYC with an ext4 root rather than assumed, and

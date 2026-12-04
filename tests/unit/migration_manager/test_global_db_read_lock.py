@@ -11,8 +11,10 @@ only the "is this actually `mariadb`" part is faked.
 """
 
 import contextlib
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -219,6 +221,7 @@ def test_copy_volume_with_disk_gate_holds_the_lock_across_the_copy_and_the_snaps
     monkeypatch.setattr(step, "_held_global_db_read_lock", fake_lock)
     monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 10})
     monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: events.append("copy"))
+    monkeypatch.setattr(step, "_volume_total_bytes", lambda _v: 10)
     monkeypatch.setattr(step, "_verify_volume_copy", lambda *a, **k: events.append("verify"))
     monkeypatch.setattr(step, "_engine_state_snapshot", lambda _m: events.append("snapshot") or {"databases": []})
 
@@ -228,3 +231,120 @@ def test_copy_volume_with_disk_gate_holds_the_lock_across_the_copy_and_the_snaps
     assert events == ["lock", "copy", "snapshot", "unlock", "verify"]
     assert result["tier"] == "copy"
     assert step._pre_upgrade_record == {"databases": []}
+
+
+def test_a_datadir_that_grows_between_the_tier_decision_and_the_lock_still_verifies(tmp_path, monkeypatch):
+    """`decision["total_bytes"]` is read before the lock; a write landing in the gap (simulated
+    here as the moment the fake lock itself takes hold, mirroring the real FLUSH TABLES race)
+    must not make a correct copy look short against that now-stale figure.
+    """
+    step = _step()
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    @contextlib.contextmanager
+    def fake_lock(_manager):
+        (datadir / "b").write_bytes(b"y" * 50)  # lands after the gate measured, before the copy
+        yield
+
+    monkeypatch.setattr(step, "_held_global_db_read_lock", fake_lock)
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        shutil.copytree(datadir, Path(cmd[-1]), dirs_exist_ok=True)
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+    monkeypatch.setattr(step, "_engine_state_snapshot", lambda _m: {"databases": []})
+
+    manager = MagicMock()
+    result = step._copy_datadir_with_disk_gate(datadir, manager)  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_datadir_copy_still_fails(tmp_path, monkeypatch):
+    """No growth here: re-measuring fresh is not a loophole that waves a real short copy
+    through just because it stopped trusting the stale gate-time number.
+    """
+    step = _step()
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    @contextlib.contextmanager
+    def fake_lock(_manager):
+        yield
+
+    monkeypatch.setattr(step, "_held_global_db_read_lock", fake_lock)
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)  # copies nothing: a genuinely short copy
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+    monkeypatch.setattr(step, "_engine_state_snapshot", lambda _m: {"databases": []})
+
+    manager = MagicMock()
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_datadir_with_disk_gate(datadir, manager)
+
+
+def test_a_volume_that_grows_between_the_tier_decision_and_the_lock_still_verifies(tmp_path, monkeypatch):
+    step = _step()
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+
+    @contextlib.contextmanager
+    def fake_lock(_manager):
+        yield
+
+    monkeypatch.setattr(step, "_held_global_db_read_lock", fake_lock)
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    # Both the source re-measurement and `_verify_volume_copy`'s own destination read go
+    # through this same name; one fixed value for both stands in for "the copy actually
+    # matches the grown source", regardless of which volume name asks.
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 150))
+    monkeypatch.setattr(step, "_engine_state_snapshot", lambda _m: {"databases": []})
+
+    manager = MagicMock()
+    result = step._copy_volume_with_disk_gate("fm-mariadb-data", manager)  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_volume_copy_still_fails(tmp_path, monkeypatch):
+    step = _step()
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+    backup_volume = "fm-mariadb-data-pre-upgrade-20260101010101"
+
+    @contextlib.contextmanager
+    def fake_lock(_manager):
+        yield
+
+    def total_bytes_for(volume_name):
+        return 100 if volume_name == backup_volume else 150  # the destination is genuinely short
+
+    monkeypatch.setattr(step, "_held_global_db_read_lock", fake_lock)
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(total_bytes_for))
+    monkeypatch.setattr(step, "_engine_state_snapshot", lambda _m: {"databases": []})
+
+    manager = MagicMock()
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_volume_with_disk_gate("fm-mariadb-data", manager)
