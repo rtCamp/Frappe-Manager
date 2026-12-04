@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scrip
 Or, with `uv` already in the distro:
 
 ```bash
-uv tool install --python 3.13 frappe-manager
+uv tool install --python 3.14 frappe-manager
 ```
 
 Run it in the distro's shell, never in PowerShell: a Windows-side `uv` installs a Windows-side fmx that cannot reach the Docker socket, and the failure looks exactly like Docker being down.

@@ -8,7 +8,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/frappe-manager?style=flat-square&color=ff6e42&label=pypi)](https://pypi.org/project/frappe-manager/) [![Python](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue?style=flat-square)](https://www.python.org/downloads/) [![Tests](https://img.shields.io/github/actions/workflow/status/rtCamp/Frappe-Manager/pytest.yml?style=flat-square&label=tests)](../../actions/workflows/pytest.yml) [![License](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](https://opensource.org/licenses/MIT)
 
-[**Documentation**](https://opensource.rtcamp.com/Frappe-Manager/dev/) · [Install](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/) · [First bench](https://opensource.rtcamp.com/Frappe-Manager/dev/start/first-bench/) · [Commands](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/) · [Troubleshooting](https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/)
+[**Documentation**](https://opensource.rtcamp.com/Frappe-Manager/dev/) · [Guides](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/) · [Reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/) · [Changelog](https://opensource.rtcamp.com/Frappe-Manager/dev/changelog/) · [Discussions](../../discussions)
 
 <br>
 
@@ -32,14 +32,14 @@ The bench answers at `http://mybench.localhost` and fmx prints the administrator
 Already have Docker?
 
 ```bash
-# install it (pipx works the same: pipx install --python 3.13 frappe-manager)
-uv tool install --python 3.13 frappe-manager
+# install it (pipx works the same: pipx install --python 3.14 frappe-manager)
+uv tool install --python 3.14 frappe-manager
 
 # or run it once, installing nothing
-uvx --python 3.13 --from frappe-manager fmx --help
+uvx --python 3.14 --from frappe-manager fmx --help
 
 # straight from source, add @develop or @v1.0.0 to pin
-uv tool install --python 3.13 git+https://github.com/rtCamp/Frappe-Manager
+uv tool install --python 3.14 git+https://github.com/rtCamp/Frappe-Manager
 ```
 
 [Installing fmx](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/) covers pip, WSL 2, dev builds and upgrades.
@@ -47,37 +47,93 @@ uv tool install --python 3.13 git+https://github.com/rtCamp/Frappe-Manager
 > [!IMPORTANT]
 > The CLI installs under two names, `fmx` and `fm`, which run the same program. Write `fmx` in scripts and cron jobs. `fm` still works but prints a deprecation warning on every run and will be withdrawn in a later release, because macOS 27 ships Apple's own `/usr/bin/fm`.
 
+---
+
 ## Then what
 
-| You want to | Start here |
-|---|---|
-| Put a bench on a server with a real domain | [Deploying your first bench to a server](https://opensource.rtcamp.com/Frappe-Manager/dev/start/deploy-to-a-server/) |
-| Do one specific thing: add an app, issue a certificate, attach an external database, roll back a release | [Guides](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/) |
-| Fix what you are seeing right now | [When something is broken](https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/) |
-| Understand the model behind the commands | [How fmx works](https://opensource.rtcamp.com/Frappe-Manager/dev/understand/) |
-| Look up a command, a flag or a config key | [Reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/) |
+<table>
+<tr>
+<td width="50%" valign="top">
 
-Docs are versioned: [`/latest/`](https://opensource.rtcamp.com/Frappe-Manager/latest/) matches the release on PyPI, [`/dev/`](https://opensource.rtcamp.com/Frappe-Manager/dev/) matches `develop`.
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/start/deploy-to-a-server/">Put it on a server</a></h4>
+One domain, HTTPS, immutable deploys. The tutorial above, written down.
 
-## What makes it different
+</td>
+<td width="50%" valign="top">
 
-**Many benches, one host.** Each owns its containers, apps and database; they share one database server and one proxy instead of each carrying its own.
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/">Do one specific thing</a></h4>
+Add an app, issue a certificate, attach an external database, roll back a release.
 
-**The runtime is a choice, not a default.** A `mount` bench runs editable code on disk. An `image` bench runs a built image, which is what makes `fmx switch` and a one-flag rollback possible.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-**Production is a command, not a runbook.** `fmx ssl add` issues and installs a Let's Encrypt certificate; `fmx switch` deploys with a rolling web swap and refuses to leave a half-migrated site behind.
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/">Something is broken</a></h4>
+Symptom first: find what you are seeing, then the fix.
 
-**It answers as data.** `fmx --help --json` publishes the whole CLI, commands return a stable JSON envelope, and `fmx self skill` prints a skill file that teaches an AI agent the address grammar and the traps.
+</td>
+<td width="50%" valign="top">
 
-## Contributing and support
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/understand/">How fmx works</a></h4>
+The model behind the commands: runtimes, environments, deploys.
 
-- [Report a bug or request a feature](../../issues)
-- [Ask a question in Discussions](../../discussions)
+</td>
+</tr>
+</table>
+
+Every command, flag and config key lives in the [reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/), generated from the live CLI. Docs are versioned: [`/latest/`](https://opensource.rtcamp.com/Frappe-Manager/latest/) matches the release on PyPI, [`/dev/`](https://opensource.rtcamp.com/Frappe-Manager/dev/) matches `develop`.
+
+---
+
+## Why fmx
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Many benches, one host**
+
+Each owns its containers, apps and database. They share one database server and one proxy instead of each carrying its own.
+
+</td>
+<td width="50%" valign="top">
+
+**The runtime is a choice**
+
+A `mount` bench runs editable code on disk. An `image` bench runs a built image, which is what makes `fmx switch` and a one-flag rollback possible.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Production is a command**
+
+`fmx ssl add` issues and installs a Let's Encrypt certificate. `fmx switch` deploys with a rolling web swap and refuses to leave a half-migrated site behind.
+
+</td>
+<td width="50%" valign="top">
+
+**It answers as data**
+
+`fmx --help --json` publishes the whole CLI, commands return a stable JSON envelope, and `fmx self skill` teaches an AI agent the address grammar and the traps.
+
+</td>
+</tr>
+</table>
+
+---
+
+<details>
+<summary><b>Contributing, support and license</b></summary>
+
+<br>
+
+[Report a bug or request a feature](../../issues) · [Ask a question in Discussions](../../discussions)
 
 Working on `fmx` itself: clone the repo, `uv sync`, run the CLI with `uv run fmx`. `just test` runs the suite, `just docs-next-dev` serves the documentation locally, and `just` lists every recipe.
 
-## Credits and license
+Built on the official [Frappe Docker](https://github.com/frappe/frappe_docker) images, and maintained by [rtCamp](https://rtcamp.com/). MIT, see [LICENSE](LICENSE).
 
-Built on the official [Frappe Docker](https://github.com/frappe/frappe_docker) images, and maintained by [rtCamp](https://rtcamp.com/).
-
-MIT, see [LICENSE](LICENSE).
+</details>
