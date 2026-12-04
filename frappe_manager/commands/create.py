@@ -1572,10 +1572,7 @@ def create(
                 output.display_error(result.display_message, emoji_code=":cross_mark:")
 
         if not validation_result.all_valid:
-            output.display_error(
-                f"\n⚠️  {validation_result.failure_count}/{len(apps_to_check)} repositories failed validation",
-            )
-            output.display_error("Please check the repository names, branches, and authentication")
+            output.display_error(f"\n⚠️  {validation_result.failure_summary}")
             raise typer.Exit(1)
 
     if bench_config.restart_policy == RestartPolicyEnum.no and bench_config.environment_type == FMBenchEnvType.prod:

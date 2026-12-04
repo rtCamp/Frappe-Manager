@@ -141,10 +141,7 @@ def add_apps(
         else:
             output.display_error(result.display_message, emoji_code=":cross_mark:")
     if not validation_result.all_valid:
-        output.display_error(
-            f"\n⚠️  {validation_result.failure_count}/{len(apps_overrides)} repositories failed validation",
-        )
-        output.display_error("Please check the repository names, branches, and authentication")
+        output.display_error(f"\n⚠️  {validation_result.failure_summary}")
         raise typer.Exit(1)
 
     # `rq_suspended` owns the resume, including when a signal ends the run: `rq:suspended` is a

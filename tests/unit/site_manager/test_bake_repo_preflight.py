@@ -61,7 +61,7 @@ def test_an_unreachable_or_missing_repo_refuses_before_the_build_context_is_touc
         AppConfig, "validate_repos_batch", classmethod(lambda cls, apps, token, max_workers=10: failure)
     )
 
-    with pytest.raises(BakeError, match="1/1 repositories failed validation"):
+    with pytest.raises(BakeError, match="1/1 repositories could not be checked"):
         mgr.bake()
 
     assert seeded == []  # refused before the skeleton (and everything after it) was touched

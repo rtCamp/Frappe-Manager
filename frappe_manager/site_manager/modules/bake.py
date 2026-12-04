@@ -683,10 +683,7 @@ class BakeManager:
                     else:
                         self.output.display_error(result.display_message, emoji_code=":cross_mark:")
                 if not validation_result.all_valid:
-                    raise BakeError(
-                        f"{validation_result.failure_count}/{len(apps)} repositories failed validation -- "
-                        f"check the repository names, branches, and authentication"
-                    )
+                    raise BakeError(validation_result.failure_summary)
 
                 self.output.change_head("Preparing build context")
                 self._seed_bench_skeleton(frappe_bench_dir, base_image)

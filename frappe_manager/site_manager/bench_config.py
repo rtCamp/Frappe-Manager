@@ -431,6 +431,11 @@ class AppBatchValidationResult:
         """Get all display messages (success + error)."""
         return [r.display_message for r in self.results]
 
+    @property
+    def failure_summary(self) -> str:
+        """The one summary all three callers print; the access hint lives only on auth-failure lines."""
+        return f"{self.failure_count}/{len(self.results)} repositories could not be checked; each reason is above"
+
 
 class AppConfig(BaseModel):
     """
