@@ -5,6 +5,8 @@ Tests the parsing and validation of app configuration strings.
 """
 
 
+import subprocess
+
 import pytest
 
 from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppConfig, AppValidationResult
@@ -382,3 +384,179 @@ class TestAppBatchValidationResult:
         assert len(messages) == 2
         assert any("app1" in msg and "https" in msg for msg in messages)
         assert any("app2" in msg and "Failed" in msg for msg in messages)
+
+
+# --------------------------------------------------------------------------- validate_repo_exists: B158
+#
+# `validate_repo_exists` classifies a `git ls-remote` failure the same way `AppCloner`
+# classifies a clone failure (`site_manager/clone_errors.py`): a transient blip is retried on
+# the SAME method, SSH is only tried after an auth/permission failure on HTTPS, and the final
+# message names which of network/not-found/auth actually happened instead of always guessing
+# "may be private".
+
+
+def _ls_remote_calls(monkeypatch, responses: dict[str, list]):
+    """Fake `subprocess.run` for `git ls-remote`, replaying `responses[url]` in order per URL --
+    each retry on that URL pops the next queued outcome -- and recording every URL actually
+    invoked (so a test can assert both the retry count and that a method was never reached).
+
+    An outcome is `"timeout"`, or an `(returncode, stdout, stderr)` tuple.
+    """
+    calls: list[str] = []
+    queues = {url: list(outcomes) for url, outcomes in responses.items()}
+
+    def fake_run(cmd, **kwargs):
+        url = next(arg for arg in cmd if arg in queues)
+        calls.append(url)
+        outcome = queues[url].pop(0)
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 10)
+        returncode, stdout, stderr = outcome
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr("frappe_manager.site_manager.bench_config.subprocess.run", fake_run)
+    return calls
+
+
+def _no_sleep(monkeypatch) -> list[float]:
+    sleeps: list[float] = []
+    monkeypatch.setattr("frappe_manager.site_manager.bench_config.time.sleep", sleeps.append)
+    return sleeps
+
+
+class TestValidateRepoExistsNetworkFailures:
+    def test_an_exhausted_timeout_is_reported_as_could_not_reach_with_no_token_or_ssh_hint(self, monkeypatch):
+        calls = _ls_remote_calls(monkeypatch, {"https://192.0.2.1/x/y.git": ["timeout", "timeout", "timeout"]})
+        sleeps = _no_sleep(monkeypatch)
+        config = AppConfig.from_string("https://192.0.2.1/x/y.git")  # a Full URL repo: no SSH fallback exists
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == ["https://192.0.2.1/x/y.git"] * 3  # retried on the SAME method, never SSH
+        assert len(sleeps) == 2  # a backoff between each retry, none after the last
+        assert result.error_message == (
+            "y (https://192.0.2.1/x/y.git): could not reach https://192.0.2.1/x/y.git: "
+            "Timeout while checking repository (network issue?) (after 3 attempts)"
+        )
+        assert "token" not in result.error_message.lower()
+        assert "ssh" not in result.error_message.lower()
+
+    def test_a_connect_phase_failure_is_not_retried(self, monkeypatch):
+        """Deliberate: a blackholed connect costs real time per attempt, so unlike a timeout it
+        gets exactly one try, not three."""
+        stderr = "fatal: Could not resolve host: github.com"
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {
+                "https://github.com/frappe/erpnext.git": [(128, "", stderr)],
+                "git@github.com:frappe/erpnext.git": [(128, "", stderr)],
+            },
+        )
+        sleeps = _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/erpnext")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == ["https://github.com/frappe/erpnext.git"]  # one attempt, SSH never tried
+        assert sleeps == []
+        assert result.error_message == (
+            "erpnext (frappe/erpnext): could not reach https://github.com/frappe/erpnext.git: "
+            "Could not resolve host: github.com"
+        )
+
+    def test_a_transient_error_that_recovers_on_retry_still_succeeds(self, monkeypatch):
+        ok = (0, "abc123\trefs/heads/main\n", "")
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {"https://github.com/frappe/erpnext.git": [(128, "", "fatal: Connection reset by peer"), ok]},
+        )
+        sleeps = _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/erpnext")
+
+        result = config.validate_repo_exists()
+
+        assert result.success
+        assert result.auth_method == "HTTPS"
+        assert len(calls) == 2
+        assert sleeps == [2.0]
+
+
+class TestValidateRepoExistsNotFound:
+    def test_repository_not_found_is_reported_as_such_and_ssh_is_never_tried(self, monkeypatch):
+        stderr = "remote: Repository not found.\nfatal: repository 'https://github.com/frappe/ghost.git/' not found"
+        calls = _ls_remote_calls(monkeypatch, {"https://github.com/frappe/ghost.git": [(128, "", stderr)]})
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/ghost")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == ["https://github.com/frappe/ghost.git"]  # SSH skipped: not an auth failure
+        assert result.error_message == "ghost (frappe/ghost): Repository not found on GitHub"
+
+    def test_a_branch_miss_reports_the_branch_specifically_not_the_generic_not_found_message(self, monkeypatch):
+        """Both messages contain the words "not found"; the specific one must win."""
+        calls = _ls_remote_calls(monkeypatch, {"https://github.com/frappe/erpnext.git": [(0, "", "")]})
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/erpnext:no-such-branch")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == ["https://github.com/frappe/erpnext.git"]  # SSH skipped: not an auth failure
+        assert result.error_message == (
+            "erpnext (frappe/erpnext): Branch/tag 'no-such-branch' not found\n"
+            "   Check branch name or use a valid tag/commit"
+        )
+
+
+class TestValidateRepoExistsAuthFailures:
+    def test_an_auth_failure_on_https_tries_ssh_and_suggests_token_or_ssh_key(self, monkeypatch):
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {
+                "https://github.com/frappe/erpnext.git": [
+                    (128, "", "fatal: Authentication failed for 'https://github.com/frappe/erpnext.git/'"),
+                ],
+                "git@github.com:frappe/erpnext.git": [(128, "", "git@github.com: Permission denied (publickey).")],
+            },
+        )
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("frappe/erpnext")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == [
+            "https://github.com/frappe/erpnext.git",
+            "git@github.com:frappe/erpnext.git",
+        ]  # auth failure on HTTPS is the one case SSH IS worth trying
+        assert result.error_message == (
+            "erpnext (frappe/erpnext): Could not access repository\n"
+            "   • HTTPS: refused (Authentication failed for 'https://github.com/frappe/erpnext.git/')\n"
+            "   • SSH: refused (git@github.com: Permission denied (publickey).)\n"
+            "   💡 If private repo: use --github-token or configure SSH keys"
+        )
+
+    def test_a_full_url_repo_never_names_a_method_it_never_tried(self, monkeypatch):
+        """A repo given as a bare URL has no Token/SSH alternative at all (`get_auth_methods`
+        returns only "Full URL"); the bullet list must not claim HTTPS/SSH were tried when they
+        never were."""
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {"https://git.example.com/team/private.git": [(128, "", "remote: 403 Forbidden")]},
+        )
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("https://git.example.com/team/private.git")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        assert calls == ["https://git.example.com/team/private.git"]
+        assert result.error_message == (
+            "private (https://git.example.com/team/private.git): Could not access repository\n"
+            "   • HTTPS: refused (remote: 403 Forbidden)\n"
+            "   💡 If private repo: use --github-token or configure SSH keys"
+        )

@@ -90,12 +90,13 @@ case_C4() {
     local bench_notapp=e2ec4notapp
 
     # Caught by the repo-existence preflight before bench_service.create_bench ever runs.
-    # fmx probes git access over HTTPS/SSH and cannot tell "does not exist" from "private":
-    # both end up here, never at the "not found" wording a branch/tag lookup would use.
+    # B158: GitHub answers an anonymous HTTPS probe of a missing OR private repo identically
+    # ("not found"), so fmx still cannot tell those two apart -- but it no longer tries SSH on
+    # that answer (SSH is only worth it after an auth/permission failure) and so no longer
+    # overwrites that answer with SSH's unrelated "Permission denied (publickey)".
     fmx create "$bench_missing" --apps e2ec4-missing-org/e2ec4-does-not-exist-xyz --remove-on-failure
     expect_rc 1 "nonexistent repo"
-    expect_out 'Could not access repository'
-    expect_out 'repo may be private'
+    expect_out 'Repository not found'
     expect_absent "$HOME/frappe/sites/$bench_missing"
     cleanup_bench "$bench_missing"
 

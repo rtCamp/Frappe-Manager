@@ -671,6 +671,23 @@ class BakeManager:
                 self.bench_config.apps_list = apps
                 self.output.info(f"Baking apps: {', '.join(a.name for a in apps)}")
 
+                # B158: every one of these gets a fresh clone below (the build context is a brand
+                # new temp dir, never a workspace with apps already on disk), so all of them need
+                # checking -- an unreachable or private repo must refuse here, before the base
+                # image is pulled apart for .uv/.fnm or any container runs.
+                self.output.change_head(f"Validating {len(apps)} app repositories")
+                validation_result = AppConfig.validate_repos_batch(apps, self.bench_config.github_token)
+                for result in validation_result.results:
+                    if result.success:
+                        self.output.info(result.display_message, emoji_code=":white_check_mark:")
+                    else:
+                        self.output.display_error(result.display_message, emoji_code=":cross_mark:")
+                if not validation_result.all_valid:
+                    raise BakeError(
+                        f"{validation_result.failure_count}/{len(apps)} repositories failed validation -- "
+                        f"check the repository names, branches, and authentication"
+                    )
+
                 self.output.change_head("Preparing build context")
                 self._seed_bench_skeleton(frappe_bench_dir, base_image)
 

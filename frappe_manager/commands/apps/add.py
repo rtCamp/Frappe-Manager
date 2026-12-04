@@ -130,6 +130,23 @@ def add_apps(
     if github_token:
         bench.bench_config.github_token = github_token
 
+    # B158: `graft_apps` always clones into a fresh temp dir (it never reuses an on-disk
+    # checkout), so every override here gets cloned -- an unreachable or private repo must
+    # refuse before anything is replaced: no stash, no app removed, no container touched.
+    with spinner(output, f"Validating {len(apps_overrides)} app repositories"):
+        validation_result = AppConfig.validate_repos_batch(apps_overrides, bench.bench_config.github_token)
+    for result in validation_result.results:
+        if result.success:
+            output.info(result.display_message, emoji_code=":white_check_mark:")
+        else:
+            output.display_error(result.display_message, emoji_code=":cross_mark:")
+    if not validation_result.all_valid:
+        output.display_error(
+            f"\n⚠️  {validation_result.failure_count}/{len(apps_overrides)} repositories failed validation",
+        )
+        output.display_error("Please check the repository names, branches, and authentication")
+        raise typer.Exit(1)
+
     # `rq_suspended` owns the resume, including when a signal ends the run: `rq:suspended` is a
     # redis key that outlives this process, so a leaked one leaves workers alive and consuming
     # nothing. `nullcontext` for --no-drain, so the body below has one shape.

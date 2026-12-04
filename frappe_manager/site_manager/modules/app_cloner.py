@@ -13,7 +13,6 @@ Key Features:
 """
 
 import os
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -22,81 +21,14 @@ from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.logger import ctx_submit, get_logger
 from frappe_manager.output_manager import OutputHandler
 from frappe_manager.site_manager.bench_config import AppConfig, extract_app_python_module_name
+from frappe_manager.site_manager.clone_errors import (
+    _CLONE_MAX_ATTEMPTS,
+    _CLONE_RETRY_BACKOFF_SECONDS,
+    _clone_failure_detail,
+    _is_auth_clone_error,
+    _is_transient_clone_error,
+)
 from frappe_manager.utils.helpers import redact_credentials_in_text, strip_url_credentials
-
-# B156: an HTTPS clone reset mid-transfer was never retried -- it fell straight through to SSH
-# (no key configured) and the operator saw an opaque python-env install failure instead of "the
-# network dropped the HTTPS clone". A small bounded retry absorbs a single bad connection without
-# retrying a clone that will never succeed (bad credentials, repo doesn't exist).
-_CLONE_MAX_ATTEMPTS = 3
-_CLONE_RETRY_BACKOFF_SECONDS = 2.0
-
-# Substrings (matched case-insensitively against the raised error's text) that mark a clone
-# failure as transient -- worth retrying -- versus permanent.
-_TRANSIENT_CLONE_ERROR_PATTERNS = (
-    "connection reset",
-    "connection timed out",
-    "timed out",
-    "timeout",
-    "early eof",
-    "unexpected eof",
-    "the remote end hung up unexpectedly",
-    "rpc failed",
-)
-_HTTP_5XX_RE = re.compile(r"\b5\d{2}\b")
-
-# Substrings that mark a failure as credentials/permission related. SSH is only worth trying
-# after one of these -- not after a missing repository or a network blip, which SSH would just
-# fail at too, slower and with a more confusing message.
-_AUTH_CLONE_ERROR_PATTERNS = (
-    "authentication failed",
-    "could not read username",
-    "could not read password",
-    "permission denied",
-    "access denied",
-    " 403",
-    " 401",
-)
-
-
-def _is_transient_clone_error(error: BaseException) -> bool:
-    text = str(error).lower()
-    if any(pattern in text for pattern in _TRANSIENT_CLONE_ERROR_PATTERNS):
-        return True
-    return bool(_HTTP_5XX_RE.search(text))
-
-
-def _is_auth_clone_error(error: BaseException) -> bool:
-    text = str(error).lower()
-    return any(pattern in text for pattern in _AUTH_CLONE_ERROR_PATTERNS)
-
-
-def _clone_error_reason(text: str) -> str:
-    """git's own failure line (``fatal: ...`` or ``error: ...``) out of GitPython's multi-line
-    ``Cmd('git') failed ... cmdline: ... stderr: '...'`` dump, which is unreadable on one line.
-
-    GitPython wraps the real reason inside its own ``stderr: '...'`` line rather than starting
-    the line with it, so this searches for ``fatal:``/``error:`` anywhere in each line, and trims
-    only GitPython's own closing quote -- not one git's own message may legitimately end with.
-    """
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    for prefix in ("fatal:", "error:"):
-        for line in lines:
-            idx = line.find(prefix)
-            if idx != -1:
-                reason = line[idx + len(prefix) :].strip()
-                return reason[:-1] if reason.endswith("'") else reason
-    last = lines[-1] if lines else text
-    return last[:-1] if last.endswith("'") else last
-
-
-def _clone_failure_detail(error: Exception) -> str:
-    """The reason to show the operator for a failed clone attempt, with ``(after N attempts)``
-    appended when `_git_clone_with_retry` actually exhausted its retries on a transient error."""
-    reason = _clone_error_reason(redact_credentials_in_text(str(error)))
-    if _is_transient_clone_error(error):
-        reason += f" (after {_CLONE_MAX_ATTEMPTS} attempts)"
-    return reason
 
 
 class AppClonerError(FrappeManagerException):

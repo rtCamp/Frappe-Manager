@@ -30,7 +30,7 @@ from frappe_manager.commands.apps.add import add_apps
 from frappe_manager.commands.apps.list import list_apps
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
-from frappe_manager.site_manager.bench_config import BenchRuntime
+from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppConfig, AppValidationResult, BenchRuntime
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.modules.deploy_orchestrator import DrainUnavailable
 
@@ -83,10 +83,36 @@ class AppsWorld:
         self.orchestrator.workers_config.drain_timeout = 300
         orchestrator_cls = MagicMock(name="DeployOrchestrator class", return_value=self.orchestrator)
         self.orchestrator_cls = orchestrator_cls
+
+        # B158: the repo-existence preflight now runs ahead of `graft_apps` too. These tests are
+        # about the drain gate / address scope / interrupt handling, not the preflight itself
+        # (see test_apps_add_repo_preflight.py), so it is stubbed to pass every app through.
+        def _validate_all_ok(apps, github_token=None, max_workers=10):
+            return AppBatchValidationResult(
+                results=[
+                    AppValidationResult(
+                        app_name=a.name,
+                        repo=a.repo,
+                        ref=getattr(a, "ref", None),
+                        success=True,
+                        auth_method="HTTPS",
+                        validated_url=f"https://github.com/{a.repo}.git",
+                    )
+                    for a in apps
+                ],
+            )
+
         p = stack.enter_context
         p(patch("frappe_manager.commands.apps.add.Bench", bench_cls))
         p(patch("frappe_manager.commands.apps.add.check_bench_migration_required", self.check_migration))
         p(patch("frappe_manager.commands.apps.add.DeployOrchestrator", orchestrator_cls))
+        p(
+            patch.object(
+                AppConfig,
+                "validate_repos_batch",
+                classmethod(lambda cls, apps, github_token=None, max_workers=10: _validate_all_ok(apps)),
+            )
+        )
 
 
     @property

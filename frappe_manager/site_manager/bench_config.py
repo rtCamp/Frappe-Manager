@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -17,6 +18,15 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, fi
 from tomlkit.items import Array as TOMLArray
 
 from frappe_manager import COMMON_SITE_CONFIG_FILE
+from frappe_manager.site_manager.clone_errors import (
+    _CLONE_MAX_ATTEMPTS,
+    _CLONE_RETRY_BACKOFF_SECONDS,
+    _clone_error_reason,
+    _clone_failure_detail,
+    _is_auth_clone_error,
+    _is_connect_clone_error,
+    _is_transient_clone_error,
+)
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
@@ -28,6 +38,7 @@ from frappe_manager.utils.helpers import (
     get_bench_connection_config,
     get_container_name_prefix,
     get_current_fm_version,
+    strip_url_credentials,
 )
 from frappe_manager.utils.site import host_bench_dir
 
@@ -76,6 +87,36 @@ def extract_app_python_module_name(app_path: Path) -> str:
             pass
 
     return app_path.name
+
+
+def _ls_remote_with_retry(cmd: list[str], env: dict[str, str]) -> tuple[bool, str, str]:
+    """Run one `git ls-remote` auth-method attempt, retrying a transient failure (reset, timeout,
+    5xx, early EOF) up to `_CLONE_MAX_ATTEMPTS` times with the same backoff
+    `AppCloner._git_clone_with_retry` uses, so a blip during validation gets exactly as many
+    chances as the clone that follows it (B158). A connect-phase failure never matches
+    `_is_transient_clone_error` and so gets no extra attempt: it is a NETWORK failure, not a
+    repository fact that might change in 2s. `FileNotFoundError` (no `git` binary) is not caught
+    here -- it would fail identically on every attempt and every method, so the caller lets it
+    propagate straight out instead of retrying or trying SSH after it.
+
+    Returns (success, stdout, error_text); error_text is "" on success.
+    """
+    error_text = ""
+    for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
+        except subprocess.TimeoutExpired:
+            error_text = "Timeout while checking repository (network issue?)"
+        else:
+            if result.returncode == 0:
+                return True, result.stdout, ""
+            error_text = result.stderr.strip()
+
+        if attempt >= _CLONE_MAX_ATTEMPTS or not _is_transient_clone_error(error_text):
+            return False, "", error_text
+        time.sleep(_CLONE_RETRY_BACKOFF_SECONDS * attempt)
+
+    return False, "", error_text
 
 
 def extract_python_version_requirement(frappe_app_path: Path) -> str | None:
@@ -623,11 +664,21 @@ class AppConfig(BaseModel):
         """
         Validate that this app's repository exists and is accessible.
 
-        Uses git ls-remote to check repository without cloning.
-        Tries authentication methods in priority order:
+        Uses git ls-remote to check repository without cloning. Tries authentication methods in
+        priority order:
         - With token: Token → HTTPS → SSH
         - Without token: HTTPS → SSH
+        - Repo given as a full URL: that URL only, no fallback
         Validates GitHub token before attempting to use it.
+
+        Classifies a failure the same way `AppCloner` classifies a clone failure, so the two
+        never disagree about what went wrong (B158): a transient blip (reset, timeout, 5xx,
+        early EOF) is retried a bounded number of times on the SAME method before moving on; SSH
+        is only tried once HTTPS itself failed for an auth/permission reason, never for a
+        network failure or a missing repository, which SSH would just fail at too, slower and
+        with a more confusing message; and the final error names which of "could not reach the
+        host", "repository not found" or "access denied" actually happened, instead of always
+        guessing "may be private".
 
         Args:
             github_token: Optional GitHub token for private repos
@@ -646,62 +697,35 @@ class AppConfig(BaseModel):
                 logger.warning(f"Will attempt to validate {self.name} without token authentication")
 
         auth_methods = self.get_auth_methods(github_token)
-        last_error = None
-        last_method = None
+        attempted: list[str] = []
+        last_error = ""
+        last_method: str | None = None
+        last_url: str | None = None
+        ref_miss = False
+        # Set only by the "HTTPS" method, matching `AppCloner`'s B156 gate exactly: an auth
+        # failure on the GitHub Token attempt alone does not open SSH, because HTTPS (which
+        # carries no credentials of its own) answering "not found" is GitHub deliberately hiding
+        # whether a private repo exists -- not a reason to believe SSH would fare any better.
+        https_error = ""
 
         for method_name, url in auth_methods:
+            if method_name == "SSH" and not (https_error and _is_auth_clone_error(https_error)):
+                logger.debug(f"Skipping SSH for {self.name}: HTTPS did not fail for an auth reason")
+                continue
+
+            if self.is_commit:
+                cmd = ["git", "ls-remote", url, "HEAD"]
+            else:
+                cmd = ["git", "ls-remote", "--heads", "--tags", url]
+                if self.ref:
+                    cmd.extend([self.ref])
+
+            env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_ASKPASS"] = "echo"
+
             try:
-                if self.is_commit:
-                    cmd = ["git", "ls-remote", url, "HEAD"]
-                else:
-                    cmd = ["git", "ls-remote", "--heads", "--tags", url]
-                    if self.ref:
-                        cmd.extend([self.ref])
-
-                env = os.environ.copy()
-                env["GIT_TERMINAL_PROMPT"] = "0"
-                env["GIT_ASKPASS"] = "echo"
-
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
-
-                if result.returncode == 0:
-                    if self.is_commit:
-                        if result.stdout:
-                            self.repo_url = url
-                            logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
-                            return AppValidationResult(
-                                app_name=self.name,
-                                repo=self.repo,
-                                ref=self.ref,
-                                success=True,
-                                auth_method=method_name,
-                                validated_url=url,
-                            )
-                        last_error = "Repository exists but appears empty or inaccessible"
-                        last_method = method_name
-                    elif self.ref and not result.stdout:
-                        last_error = f"Branch/tag '{self.ref}' not found"
-                        last_method = method_name
-                    else:
-                        self.repo_url = url
-                        logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
-                        return AppValidationResult(
-                            app_name=self.name,
-                            repo=self.repo,
-                            ref=self.ref,
-                            success=True,
-                            auth_method=method_name,
-                            validated_url=url,
-                        )
-                else:
-                    last_error = result.stderr.strip()
-                    last_method = method_name
-                    logger.debug(f"Validation failed for {self.name} using {method_name}: {last_error}")
-
-            except subprocess.TimeoutExpired:
-                last_error = "Timeout while checking repository (network issue?)"
-                last_method = method_name
-                logger.debug(f"Timeout validating {self.name} using {method_name}")
+                ok, stdout, error_text = _ls_remote_with_retry(cmd, env)
             except FileNotFoundError:
                 logger.error("Git is not installed or not in PATH")
                 return AppValidationResult(
@@ -713,36 +737,69 @@ class AppConfig(BaseModel):
                     validated_url=None,
                     error_message="Git is not installed or not in PATH",
                 )
-            except Exception as e:
-                last_error = str(e)
-                last_method = method_name
-                logger.debug(f"Exception validating {self.name} using {method_name}: {e}")
+
+            method_ref_miss = False
+            if ok and self.is_commit and not stdout:
+                ok = False
+                error_text = "Repository exists but appears empty or inaccessible"
+            elif ok and self.ref and not self.is_commit and not stdout:
+                ok = False
+                error_text = f"Branch/tag '{self.ref}' not found"
+                method_ref_miss = True
+
+            if ok:
+                self.repo_url = url
+                logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
+                return AppValidationResult(
+                    app_name=self.name,
+                    repo=self.repo,
+                    ref=self.ref,
+                    success=True,
+                    auth_method=method_name,
+                    validated_url=url,
+                )
+
+            logger.debug(f"Validation failed for {self.name} using {method_name}: {error_text}")
+            if url.startswith(("git@", "ssh://")):
+                protocol = "SSH"
+            elif method_name in ("Full URL", "Validated URL"):
+                protocol = "HTTPS"
+            else:
+                protocol = method_name
+            attempted.append(f"{protocol}: refused ({_clone_error_reason(error_text)})")
+            last_error = error_text
+            last_method = method_name
+            last_url = url
+            ref_miss = method_ref_miss
+            if method_name == "HTTPS":
+                https_error = error_text
 
         ref_info = f" (ref: {self.ref})" if self.ref else ""
+        display_url = strip_url_credentials(last_url) if last_url else self.repo
 
-        if last_error and "not found" in last_error.lower():
-            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found on GitHub"
-        elif last_error and self.ref and "branch/tag" in last_error.lower():
+        if ref_miss:
             error_msg = (
                 f"{self.name} ({self.repo}): Branch/tag '{self.ref}' not found\n"
                 f"   Check branch name or use a valid tag/commit"
             )
-        elif github_token:
-            logger.warning(f"GitHub token provided but failed for {self.name}")
+        elif "not found" in last_error.lower():
+            suffix = " on GitHub" if self._is_github_repo() else ""
+            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found{suffix}"
+        elif _is_auth_clone_error(last_error):
+            logger.warning(f"Auth/permission failure validating {self.name}: {last_error}")
+            lines = [f"{self.name} ({self.repo}{ref_info}): Could not access repository"]
+            lines.extend(f"   • {attempt}" for attempt in attempted)
+            lines.append("   💡 If private repo: use --github-token or configure SSH keys")
+            error_msg = "\n".join(lines)
+        elif _is_connect_clone_error(last_error) or _is_transient_clone_error(last_error):
             error_msg = (
-                f"{self.name} ({self.repo}{ref_info}): Could not access repository\n"
-                f"   • HTTPS: Failed\n"
-                f"   • GitHub Token: Failed (token may be invalid/expired/insufficient permissions)\n"
-                f"   • SSH: Failed\n"
-                f"   Last error ({last_method}): {last_error}"
+                f"{self.name} ({self.repo}{ref_info}): could not reach {display_url}: "
+                f"{_clone_failure_detail(last_error)}"
             )
         else:
             error_msg = (
-                f"{self.name} ({self.repo}{ref_info}): Could not access repository\n"
-                f"   • HTTPS: Failed (repo may be private)\n"
-                f"   • SSH: Failed\n"
-                f"   💡 If private repo: use --github-token or configure SSH keys\n"
-                f"   Last error ({last_method}): {last_error}"
+                f"{self.name} ({self.repo}{ref_info}): could not access {display_url}: "
+                f"{_clone_failure_detail(last_error)}"
             )
 
         logger.error(f"Failed to validate {self.name}: {last_error}")
