@@ -23,6 +23,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServicePasswordNotFound,
     DatabaseServiceQueryAccessDenied,
     DatabaseServiceStartTimeout,
+    dump_tool_reason,
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.exceptions import BenchException
@@ -525,7 +526,7 @@ class MariaDBManager(DatabaseServiceManager):
             # mariadb-dump's own stderr -- disk full, access denied, unknown database -- is the
             # answer to "why did my dump fail?", and it was dropped on the floor here.
             self.logger.debug(f"db export failed for {db_name}: {e}")
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name, dump_tool_reason(e)) from e
 
     def db_export_all(self, export_file_path: str | Path):
         """Dump every database, including the mysql schema, into one file.
@@ -557,7 +558,7 @@ class MariaDBManager(DatabaseServiceManager):
             )
         except DockerException as e:
             self.logger.debug(f"db export (all databases) failed: {e}")
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
 
     def db_create(self, db_name):
         create_db_command = f"'CREATE DATABASE IF NOT EXISTS `{db_name}`';"

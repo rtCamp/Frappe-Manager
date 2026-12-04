@@ -67,7 +67,7 @@ Schema ledger:
 - the global side additionally folds a leftover `system_migrated_to` into `version`
 
 Global service rename: the compose service `global-db` becomes `mariadb` and
-`global-nginx-proxy` becomes `nginx-proxy`; the shared networks and the macOS data volume
+`global-nginx-proxy` becomes `nginx-proxy`; the shared networks and a named data volume
 drop the `global` token the same way. Engine names are the point: a postgres or traefik
 sibling can then arrive as a new service instead of forcing another rename. Nothing legacy
 survives -- fm after this migration only knows the new names.
@@ -82,9 +82,11 @@ What has to move together, and why the order is what it is:
   containers are what frees the old networks), the old stack and its networks are
   removed, and the new stack recreates the networks with the SAME subnets read off the
   old compose (bench `real-ip.conf` trusts that subnet; it must not drift).
-- On macOS the databases live in the `services_fm-global-db-data` volume; its content is
-  copied into `fm-mariadb-data` while everything is stopped. The old volume is left in
-  place as the rollback path and reported, never deleted here.
+- If the datadir is a named volume rather than a bind mount (new macOS installs by
+  default, or a legacy pre-bind-mount install on either OS) it lives in the
+  `services_fm-global-db-data` volume; its content is copied into `fm-mariadb-data` while
+  everything is stopped. The old volume is left in place as the rollback path and
+  reported, never deleted here.
 - Every bench's compose files reference the shared networks as `external`, so they are
   rewritten in the same window; benches that were running are brought back up on the
   new names.
@@ -616,10 +618,11 @@ class MigrationV100(MigrationBase):
 
     def migrate_services(self):
         # FIRST, ahead of everything else below (an insertion, not a reshuffle -- every step
-        # after this one is order-load-bearing already): on a mac, the rename step's own volume
-        # copy (_copy_data_volume, inside _service_rename_services) runs AFTER the engine
-        # upgrade and so no longer holds pre-upgrade data by the time it copies. This is the one
-        # copy that still does (B129/B132).
+        # after this one is order-load-bearing already): when the datadir is a named volume,
+        # the rename step's own volume copy (_copy_data_volume, inside
+        # _service_rename_services) runs AFTER the engine upgrade and so no longer holds
+        # pre-upgrade data by the time it copies. This is the one copy that still does
+        # (B129/B132).
         self._backup_global_db_before_upgrade()
         self._admin_tools_and_config_services()
         # Before the rename: that step ends in a `compose up`, which is what puts a changed
@@ -2587,11 +2590,11 @@ class MigrationV100(MigrationBase):
         """The pre-upgrade datadir/volume copy, taken before anything touches the live engine.
 
         Idempotent per migration run: `migrate_services` calls this FIRST, ahead of
-        `_admin_tools_and_config_services` -- so on a mac the rename step's own volume copy,
-        taken later, is no longer the only pre-upgrade state on disk; this one still holds
-        pre-upgrade data once the engine step has run. A direct call into
-        `_upgrade_global_db_engine` (a retry, or a test) calls it again and gets the cached
-        result instead of a second copy.
+        `_admin_tools_and_config_services` -- so when the datadir is a named volume, the
+        rename step's own volume copy, taken later, is no longer the only pre-upgrade state
+        on disk; this one still holds pre-upgrade data once the engine step has run. A direct
+        call into `_upgrade_global_db_engine` (a retry, or a test) calls it again and gets the
+        cached result instead of a second copy.
         """
         if getattr(self, "_pre_upgrade_backup_done", False):
             return
@@ -3966,11 +3969,17 @@ class MigrationV100(MigrationBase):
             with contextlib.suppress(Exception):
                 run_command_with_exit_code(["docker", "network", "rm", network], stream=False)
 
-        # 3. macOS: the databases live in a named volume; copy them to the new name
-        #    while everything is stopped. Linux bind-mounts services/mariadb/data and
-        #    needs nothing.
-        if platform.system() == "Darwin":
-            self._copy_data_volume()
+        # 3. If the datadir is a named volume rather than a bind mount, copy it to the new
+        #    name while everything is stopped -- `_copy_data_volume` itself is the guard: it
+        #    no-ops when `OLD_VOLUME_CANDIDATES` names nothing, which is the ordinary Linux
+        #    bind-mount shape. This used to run only `if platform.system() == "Darwin"`, on
+        #    the assumption that only macOS installs ever used a named volume; a legacy
+        #    install built before fm's bind-mount default (0.19.0/0.20.0 predate it) can carry
+        #    one on Linux too, and skipping the copy there left the renamed compose pointing
+        #    at a brand-new EMPTY volume -- which an unprivileged mariadb entrypoint cannot
+        #    even initialize (`Can't create/write to file './ddl_recovery.log' (Errcode: 13
+        #    "Permission denied")`), so the renamed container crash-loops forever.
+        self._copy_data_volume()
 
         # 4. Rewrite the services compose in place (secrets, envs and user edits travel
         #    untouched), then NORMALIZE network ownership: the services compose owns the
@@ -4396,8 +4405,8 @@ class MigrationV100(MigrationBase):
         Restores STATE ONLY -- nothing here is started. The services compose is additionally
         restored EXPLICITLY (the same defense `_undo_admin_tools_and_config_services` carries):
         the framework's restore loop is not something this rollback can afford to assume ran
-        first. The macOS data needs nothing -- the old volume was never touched. On a legacy
-        install the restored compose declares the networks `external`, so nothing would recreate
+        first. The named-volume data needs nothing -- the old volume was never touched. On a
+        legacy install the restored compose declares the networks `external`, so nothing would recreate
         them on up: they are recreated here from the subnets captured before deletion.
 
         Starting anything -- the global stack, the benches that were running -- is deliberately

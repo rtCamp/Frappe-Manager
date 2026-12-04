@@ -44,6 +44,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBRemoveFailError,
     DatabaseServiceException,
     DatabaseServiceStartTimeout,
+    dump_tool_reason,
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
@@ -292,7 +293,7 @@ class PostgresManager(DatabaseServiceManager):
                 service_name=self.run_on_compose_service,
             )
         except DockerException as e:
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name, dump_tool_reason(e)) from e
 
     def db_export_all(self, export_file_path: str | Path):
         """`pg_dumpall`, because an engine-level dump has to carry the ROLES.
@@ -310,7 +311,7 @@ class PostgresManager(DatabaseServiceManager):
                 service_name=self.run_on_compose_service,
             )
         except DockerException as e:
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
 
     def db_import(self, db_name: str, host_db_file_path: Path, force: bool = False):
         if not self.check_db_exists(db_name):

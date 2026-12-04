@@ -143,6 +143,17 @@ _ms_build_voldb_fixture() {
     local old="$1" compose old_source datadir
     _m_old_run "$old" create "$MS_VOLDB_BENCH" || { fail "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
 
+    # The bench's own workers (scheduler, short/long-worker) keep running after `create`
+    # returns -- queued jobs from site install finish asynchronously, not inside that command.
+    # Stopping ONLY the services tier below, with a worker still mid-DDL, can split a
+    # multi-statement schema change: measured live, `mariadb-dump --all-databases` later
+    # choked on `SHOW CREATE SEQUENCE ...`: Table '...flow_knowledge_chunk_id_seq' doesn't
+    # exist in engine (1932)` -- a sequence committed with no table behind it, the shape a
+    # worker killed between two DDL statements leaves (each autocommits separately; neither is
+    # transactional). The bench holds nothing this fixture snapshots, so taking it down hard
+    # first is enough; the services stop right after can then assume nothing is still writing.
+    (cd "$HOME/frappe/sites/$MS_VOLDB_BENCH" && docker compose down --timeout 30) >>"$CURRENT_LOG" 2>&1
+
     compose="$HOME/frappe/services/docker-compose.yml"
     (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
 
@@ -202,6 +213,15 @@ case_M14() {
         { fail "the fixture does not carry a services_fm-global-db-data volume"; return 1; }
     _m_old_run "$old" start "$MS_VOLDB_BENCH" || fail "the old fmx could not start $MS_VOLDB_BENCH on the converted database"
     expect_http_until "$MS_VOLDB_BENCH" 200
+    # `_m_containers_gone` force-kills (no graceful stop) and `_m_snapshot` then tars the
+    # live volume as-is: measured live, that raced a still-writing InnoDB and produced a
+    # datadir `mariadb-dump` later refused with `SHOW CREATE SEQUENCE ...: Table
+    # '...flow_knowledge_chunk_id_seq' doesn't exist in engine (1932)` -- error 1932 means a
+    # table's definition exists with no tablespace behind it, the shape of a datadir copied
+    # mid-write. A graceful stop here flushes everything to disk first, so the snapshot this
+    # case replays twice (half 1 implicitly, half 2 via `_m_restore`) is never a half-written
+    # copy either time.
+    (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
     _m_containers_gone
     _m_snapshot "$snap" || return 1
 

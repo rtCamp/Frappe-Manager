@@ -967,3 +967,30 @@ def test_exhausting_the_retry_window_raises_the_same_timeout_wait_till_db_start_
             interval=0,
         )
 
+
+
+def test_a_failed_dump_names_the_tool_s_own_error_not_just_that_it_failed(tmp_path):
+    """"DB export failed for db name --all-databases" names nothing an operator can act on.
+
+    Measured live during a migration: the real cause sat in the debug log while the console
+    showed only the summary, so the run looked like a mystery instead of a version refusal.
+    """
+    from frappe_manager.docker.docker_exceptions import DockerException
+    from frappe_manager.docker.subprocess_output import SubprocessOutput
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceDBExportFailed, dump_tool_reason
+
+    refusal = "mariadb-dump: Got error: 1045: Access denied for user 'root'@'localhost'"
+    error = DockerException(
+        ["docker", "compose", "run", "global-db"],
+        SubprocessOutput(stdout=[], stderr=["connecting", refusal], combined=[], exit_code=2),
+    )
+
+    assert dump_tool_reason(error) == f"connecting\n{refusal}"
+    assert refusal in str(DatabaseServiceDBExportFailed("global-db", "--all-databases", dump_tool_reason(error)))
+
+
+def test_a_dump_failure_with_nothing_on_stderr_still_reads_as_a_sentence():
+    """No stderr must not produce a dangling colon."""
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceDBExportFailed
+
+    assert str(DatabaseServiceDBExportFailed("global-db", "bench_db")).endswith("bench_db.")

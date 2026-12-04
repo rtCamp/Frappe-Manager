@@ -4,8 +4,10 @@ The decisions defended here are the ones whose failure mode is data loss or a da
 
 * Subnets must travel UNCHANGED through the network rename: bench `real-ip.conf` trusts
   the frontend subnet, and a drifted subnet silently mislabels every visitor.
-* The macOS volume rename must keep pointing compose at the COPIED data via an explicit
-  `name:`; a bare key rename makes docker create a fresh empty volume.
+* A named-volume datadir (not mac-only -- a legacy Linux install can carry one too) must
+  keep pointing compose at the COPIED data via an explicit `name:`; a bare key rename makes
+  docker create a fresh empty volume, which an unprivileged mariadb entrypoint cannot even
+  initialize.
 * Only the exact `db_host: global-db` is rewritten: an external endpoint (RDS, IP) is
   someone else's server and must never be touched.
 * The rewrite is idempotent, because dev builds re-run migrations.
@@ -706,6 +708,123 @@ class TestBenchTierImagePreflight:
 
         m.benches_manager.get_all_benches.assert_called_once()
         m.output.display_error.assert_not_called()
+
+
+class TestNamedVolumeCopyIsNotMacOnly:
+    """`_copy_data_volume` used to run only `if platform.system() == "Darwin"`, on the
+    assumption that a named-volume datadir only ever happens on macOS. A legacy install
+    (0.19.0/0.20.0 predate fm's bind-mount default) can carry one on Linux too, and skipping
+    the copy there left the renamed compose pointing at a brand-new EMPTY volume -- which an
+    unprivileged mariadb entrypoint cannot even initialize (`Errcode: 13 "Permission
+    denied"` on `./ddl_recovery.log`), so the renamed container crash-loops forever. Measured
+    live on a Linux host: `docker logs` on the crash-looping container showed exactly that
+    permission error on a freshly auto-created, empty, root-owned volume."""
+
+    def _migration(self):
+        m = MigrationV100(output_handler=MagicMock())
+        m.is_dev_environment = False
+        m.effective_image_tag = "v1.0.0"
+        m.backup_manager = MagicMock()
+        m.services_manager = MagicMock()
+        m.services_manager.compose_file_manager.exists.return_value = True
+        m.services_manager.compose_file_manager.yml = {
+            "services": {"global-db": {}, "global-nginx-proxy": {}}
+        }
+        m.benches_manager = MagicMock()
+        m.benches_manager.get_all_benches.return_value = {}
+        return m
+
+    def test_the_copy_runs_on_linux_once_the_stack_is_down(self, monkeypatch):
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        m._copy_data_volume = MagicMock(side_effect=_StopHereError())
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+            ),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value="Linux",
+            ),
+            pytest.raises(_StopHereError),
+        ):
+            m._service_rename_services()
+
+        # Reached AFTER both stacks came down, not skipped for being on the "wrong" OS.
+        m._copy_data_volume.assert_called_once_with()
+        m.services_manager.compose.down.assert_called_once()
+
+    def test_the_copy_also_runs_on_darwin(self, monkeypatch):
+        """Same call, same place -- the fix removes a platform branch, it does not add one
+        the other way around."""
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        m._copy_data_volume = MagicMock(side_effect=_StopHereError())
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+            ),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value="Darwin",
+            ),
+            pytest.raises(_StopHereError),
+        ):
+            m._service_rename_services()
+
+        m._copy_data_volume.assert_called_once_with()
+
+
+class TestCopyDataVolumePrimitive:
+    """`_copy_data_volume` itself carries no OS branch (the bug was the CALLER gating it);
+    these pin that it behaves identically regardless of what `platform.system()` reports."""
+
+    def _migration(self):
+        m = MigrationV100(output_handler=MagicMock())
+        m.services_manager = MagicMock()
+        return m
+
+    @pytest.mark.parametrize("system", ["Linux", "Darwin"])
+    def test_copies_the_real_daemon_volume_regardless_of_platform(self, system):
+        m = self._migration()
+
+        def volume_exists(name):
+            return name == "services_fm-global-db-data"
+
+        with (
+            patch.object(MigrationV100, "_volume_exists", side_effect=volume_exists),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value=system,
+            ),
+        ):
+            m._copy_data_volume()
+
+        m.services_manager.docker.run.assert_called_once()
+        kwargs = m.services_manager.docker.run.call_args.kwargs
+        assert kwargs["volume"] == [
+            "services_fm-global-db-data:/from:ro",
+            f"{migrate_mod.NEW_VOLUME_NAME}:/to",
+        ]
+
+    @pytest.mark.parametrize("system", ["Linux", "Darwin"])
+    def test_no_op_when_the_datadir_is_a_bind_mount(self, system):
+        """Neither `OLD_VOLUME_CANDIDATES` name exists -- the ordinary bind-mount shape --
+        so there is nothing to copy, on either OS."""
+        m = self._migration()
+
+        with (
+            patch.object(MigrationV100, "_volume_exists", return_value=False),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value=system,
+            ),
+        ):
+            m._copy_data_volume()
+
+        m.services_manager.docker.run.assert_not_called()
 
 
 def _write_bench_config(bench, text: str):

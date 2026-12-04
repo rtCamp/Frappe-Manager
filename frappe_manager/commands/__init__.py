@@ -27,6 +27,7 @@ from frappe_manager import (
     ProgressMode,
 )
 from frappe_manager.commands.gating import (
+    BrokenHostCommand,
     FMCommand,
     FMGroup,
     asked_for_json_result,
@@ -799,7 +800,13 @@ app.command(name="bake", cls=FMCommand, no_args_is_help=True, rich_help_panel=_P
 app.command(name="switch", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_BENCH)(switch)
 app.command(name="prune", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_BENCH)(prune)
 app.command(name="create", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_SITE)(create)
-app.command(name="delete", rich_help_panel=_PANEL_SITE)(delete)
+# A teardown, not an ordinary bench command (the per-bench gate already exempts it via
+# `commands_skip_bench_migration`): an operator must be able to delete a bench while fmx's
+# global services sit mid-migration-limbo, the same way `self uninstall` tolerates a broken
+# host. Without this, `fmx delete` refused with the services-migration prompt on any host a
+# rolled-back `fmx services migrate` left behind -- measured live, it stranded a bench a
+# migration drill had already rolled back, visible only as the harness's own cleanup failing.
+app.command(name="delete", cls=BrokenHostCommand, rich_help_panel=_PANEL_SITE)(delete)
 app.command(
     name="shell",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
