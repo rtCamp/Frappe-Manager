@@ -116,6 +116,10 @@ class Fact:
     value: "str | Size | File"
     hints: tuple[Hint, ...] = ()
     before: object = _NO_BEFORE
+    # Rendered as a gutter glyph OUTSIDE the label column, so marked rows scan down the left
+    # edge without breaking label alignment, and carried as a field in the document so a reader
+    # filters on it instead of pattern-matching prose.
+    level: str = "fact"
 
     def rendered_value(self) -> str:
         return self.value.render() if isinstance(self.value, (Size, File)) else self.value
@@ -133,6 +137,8 @@ class Fact:
     def document(self) -> dict:
         value = self.value.document() if isinstance(self.value, (Size, File)) else self.value
         doc = {"label": self.label, "value": value, "hints": [hint.document() for hint in self.hints]}
+        if self.level != "fact":
+            doc["level"] = self.level
         if self.before is not _NO_BEFORE:
             doc["before"] = self.before
             doc["changed"] = self.changed
@@ -170,9 +176,20 @@ class Section:
         value: "str | Size | File",
         hints: "list[Hint] | None" = None,
         before: object = _NO_BEFORE,
+        level: str = "fact",
     ) -> "Section":
-        self.facts.append(Fact(label, value, tuple(hints or ()), before))
+        self.facts.append(Fact(label, value, tuple(hints or ()), before, level))
         return self
+
+    def warn(
+        self,
+        label: str,
+        value: "str | Size | File",
+        hints: "list[Hint] | None" = None,
+    ) -> "Section":
+        """A fact an operator must not miss INSIDE the block it belongs to, rather than in a
+        `warning` section away from the rows that explain it."""
+        return self.fact(label, value, hints, level="warning")
 
     def say(self, text: str) -> "Section":
         assert self.sentence is None, "at most one sentence per section"
@@ -219,13 +236,17 @@ class Plan:
                 continue
             card.section(section.name)
             for fact in section.facts:
-                card.fact(fact.label, fact.render())
+                # The glyph sits in a fixed two-column gutter every row carries, marked or not:
+                # rich markup inside a label would be counted by the card's own label-width
+                # measurement and push every value right by the length of the tags.
+                gutter = "⚠ " if fact.level == "warning" else "  "
+                card.fact(f"{gutter}{fact.label}", fact.render())
                 for hint in fact.hints:
                     line = hint.render()
                     if line is not None:
-                        card.fact("", line)
+                        card.fact("  ", line)
             if section.sentence is not None:
-                card.fact("", section.sentence.text)
+                card.fact("  ", section.sentence.text)
         if self.steps:
             card.section("steps")
             for index, step in enumerate(self.steps, start=1):
