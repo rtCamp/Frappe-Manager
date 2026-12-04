@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import inspect
 import json
+import posixpath
+import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
@@ -474,6 +477,262 @@ def generate_group_markdown(group_info: dict, examples_data: dict, level: int = 
     return md
 
 
+# MDX output: the post-bake format, emitted straight from the live CLI's structured
+# data with no intermediate bullet list and no scripts/docs_to_mdx.py conversion pass.
+# Duplicated in full rather than imported, because docs_to_mdx.py is deleted at the
+# bake and this script has to go on generating pages without it.
+
+
+def _mkdocs_slugify(text: str) -> str:
+    # Matches docs_to_mdx.py's mkdocs_slugify exactly: an Example heading's anchor
+    # must come out the same whether this page was generated via the converter
+    # or straight to MDX, or an existing deep link into a converted page breaks.
+    value = unicodedata.normalize("NFKD", text)
+    value = value.encode("ascii", "ignore").decode("ascii")
+    value = re.sub(r"[^\w\s-]", "", value).strip().lower()
+    return re.sub(r"[-\s]+", "-", value)
+
+
+def _plaintext(s: str) -> str:
+    s = re.sub(r"`([^`]*)`", r"\1", s)
+    return re.sub(r"\*\*([^*]*)\*\*", r"\1", s).strip()
+
+
+def _unique_heading_id(candidate: str, seen: set[str]) -> str:
+    id_ = candidate or "section"
+    while id_ in seen:
+        m = re.match(r"^(.*)_([0-9]+)$", id_)
+        id_ = f"{m.group(1)}_{int(m.group(2)) + 1}" if m else f"{id_}_1"
+    seen.add(id_)
+    return id_
+
+
+_AUTOLINK_RE = re.compile(r"<(https?://[^<>\s]+)>")
+
+
+def escape_mdx_text(text: str) -> str:
+    """Same escaping docs_to_mdx.py's escape_leaf_text does: MDX treats every bare
+    '<' as a JSX tag open, not just ones shaped like a placeholder, and help text
+    routinely has one ('<repo>-nginx:<tag>', '<bench>'). Protect inline-code spans
+    first so a backticked example keeps its own '<' untouched."""
+    spans: list[str] = []
+
+    def stash(m: re.Match) -> str:
+        spans.append(m.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    protected = re.sub(r"`[^`\n]*`", stash, text)
+    protected = _AUTOLINK_RE.sub(lambda m: f"[{m.group(1)}]({m.group(1)})", protected)
+    protected = re.sub(r"<", "&lt;", protected)
+    return re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], protected)
+
+
+def jsx_attr(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', "&quot;") + '"'
+
+
+def yaml_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+_DESCRIPTION_EMOJI_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
+
+
+def _trim_at_colon(raw_candidate: str) -> str:
+    s = raw_candidate.strip()
+    if not s.endswith(":"):
+        return s
+    trimmed = s[:-1].strip()
+    return trimmed if len(_plaintext(trimmed).split()) >= 5 else s
+
+
+def _is_good_description(raw_candidate: str) -> bool:
+    s = _plaintext(_trim_at_colon(raw_candidate)).strip()
+    if not s or _DESCRIPTION_EMOJI_RE.match(s):
+        return False
+    return len(s.split()) >= 3
+
+
+def extract_frontmatter_description(description: str) -> str:
+    """Mirrors docs_to_mdx.py's extract_description (first good sentence of the
+    first paragraph), so a page generated straight to MDX carries the same OG/
+    search/llms.txt description a converter run on the .md form would have."""
+    first_paragraph = description.strip().split("\n\n", 1)[0]
+    raw_text = " ".join(ln.strip() for ln in first_paragraph.splitlines())
+    sentences = [m.group(1) for m in re.finditer(r"(.{1,400}?[.!?])(?:\s|$)", raw_text)] or [raw_text]
+    for candidate in sentences:
+        if _is_good_description(candidate):
+            return _plaintext(_trim_at_colon(candidate)).strip()
+    raise SystemExit(f"no usable frontmatter description in: {description!r}")
+
+
+def resolve_see_also_href(target: str) -> str:
+    """A RELATED_GUIDES target is a .md path relative to docs/commands/, written
+    the way the pre-bake .md page links it; Fumadocs serves every page as its own
+    pseudo-directory (trailingSlash routing), so the href one level up is
+    '/deploy', not the naive relative 'deploy.md' or '../deploy'."""
+    base, _, anchor = target.partition("#")
+    stem = base[:-3] if base.endswith(".md") else base
+    resolved = posixpath.normpath(posixpath.join("commands", stem))
+    if resolved == "index":
+        resolved = ""
+    elif resolved.endswith("/index"):
+        resolved = resolved[: -len("/index")]
+    href = f"/{resolved}" if resolved else "/"
+    return href + (f"#{anchor}" if anchor else "")
+
+
+def format_examples_mdx(
+    examples: list[dict], command_path: list[str], level: int, heading_ids: set[str], benchname: str = "mybench"
+) -> list[str]:
+    if not examples:
+        return []
+
+    from frappe_manager import STABLE_APP_BRANCH_MAPPING_LIST
+
+    out = [f"{'#' * level} Examples [#{_unique_heading_id('examples', heading_ids)}]", ""]
+
+    for example in examples:
+        desc = example.get("desc", "")
+        code = example.get("code", "")
+        detail = example.get("detail", "")
+        template_vars = {
+            "benchname": example.get("benchname", benchname),
+            "domain": "example.com",
+            "default_version": STABLE_APP_BRANCH_MAPPING_LIST["frappe"],
+        }
+
+        desc_formatted = desc.format(**template_vars)
+        anchor = _unique_heading_id(_mkdocs_slugify(_plaintext(desc_formatted)), heading_ids)
+        out.append(f"{'#' * (level + 1)} {escape_mdx_text(desc_formatted)} [#{anchor}]")
+        out.append("")
+
+        if detail:
+            out.append(escape_mdx_text(detail.format(**template_vars)))
+            out.append("")
+
+        cmd = f"{PROG} {' '.join(command_path)}"
+        if code and code.strip():
+            cmd += f" {code.format(**template_vars)}"
+        out.extend(["```bash", cmd, "```", ""])
+
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def generate_command_mdx(
+    cmd_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
+) -> list[str]:
+    command_path = cmd_info["path"]
+    full_command = PROG + " " + " ".join(command_path)
+    out: list[str] = []
+
+    if emit_heading:
+        anchor = _unique_heading_id(full_command.replace(" ", "-"), heading_ids)
+        out.extend([f"{'#' * level} `{full_command}` [#{anchor}]", ""])
+
+    description = cmd_info["description"].strip() if cmd_info["description"] else ""
+    if description:
+        out.extend([escape_mdx_text(description), ""])
+
+    arguments = [p for p in cmd_info["params"] if p["is_argument"]]
+    usage = full_command
+    for arg in arguments:
+        usage += f" {arg.get('metavar') or arg['name'].upper()}"
+    if any(p["is_option"] for p in cmd_info["params"]):
+        usage += " [OPTIONS]"
+    out.extend(["**Usage**:", "", "```console", f"$ {usage}", "```", ""])
+
+    if arguments:
+        out.extend(["**Arguments**:", "", "<ArgList>"])
+        for arg in arguments:
+            attrs = f"name={jsx_attr(arg.get('metavar') or arg['name'].upper())}"
+            if arg["required"]:
+                attrs += " required"
+            out.append(f"<Arg {attrs}>{escape_mdx_text(arg['help'])}</Arg>" if arg["help"] else f"<Arg {attrs} />")
+        out.extend(["</ArgList>", ""])
+
+    options = [p for p in cmd_info["params"] if p["is_option"]]
+    if options:
+        out.extend(["**Options**:", "", "<OptionList>"])
+        for opt in options:
+            opt_names = opt.get("option_names", [f"--{opt['name'].replace('_', '-')}"])
+            attrs = f"flag={jsx_attr(', '.join(opt_names))}"
+            if opt.get("value_metavar"):
+                attrs += f" placeholder={jsx_attr(opt['value_metavar'])}"
+            default = opt["default"]
+            if default and default not in ("None", "[]", "()", "{}"):
+                attrs += f" default={jsx_attr(default)}"
+            out.append(f"<Option {attrs}>{escape_mdx_text(opt['help'])}</Option>" if opt["help"] else f"<Option {attrs} />")
+        out.extend(["</OptionList>", ""])
+
+    examples = None
+    callback = cmd_info.get("callback")
+    if callback is not None:
+        examples_list = getattr(callback, "_typer_examples", None)
+        if examples_list:
+            examples = [
+                {"desc": ex.desc, "code": ex.code, "detail": getattr(ex, "detail", ""), **getattr(ex, "vars", {})}
+                for ex in examples_list
+            ]
+    if not examples:
+        examples = get_examples_for_command(examples_data, command_path)
+    if examples:
+        out.extend(format_examples_mdx(examples, command_path, level + 1, heading_ids))
+
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def generate_group_mdx(
+    group_info: dict, examples_data: dict, level: int, heading_ids: set[str], emit_heading: bool = True
+) -> list[str]:
+    group_path = group_info["path"]
+    full_command = PROG + " " + " ".join(group_path)
+    out: list[str] = []
+
+    if emit_heading:
+        anchor = _unique_heading_id(full_command.replace(" ", "-"), heading_ids)
+        out.extend([f"{'#' * level} `{full_command}` [#{anchor}]", ""])
+
+    group_help = group_info.get("help", "").strip()
+    if group_help:
+        out.extend([escape_mdx_text(group_help), ""])
+
+    out.extend(["**Usage**:", "", "```console", f"$ {full_command} COMMAND [ARGS]...", "```", ""])
+
+    structure = group_info["structure"]
+    rows = _subcommand_rows(structure, full_command)
+    if rows:
+        out.extend(["| Command | Description |", "|---|---|"])
+        out.extend(f"| [`{command}`]({_anchor(command)}) | {escape_mdx_text(desc)} |" for command, desc in rows)
+        out.append("")
+
+    for cmd in structure["commands"]:
+        out.extend(generate_command_mdx(cmd, examples_data, level + 1, heading_ids))
+        out.append("")
+
+    for sub_group in structure["groups"]:
+        out.extend(generate_group_mdx(sub_group, examples_data, level + 1, heading_ids))
+        out.append("")
+
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def append_related_section_mdx(lines: list[str], name: str, heading_ids: set[str]) -> list[str]:
+    links = RELATED_GUIDES.get(name)
+    if not links:
+        return lines
+    anchor = _unique_heading_id("see-also", heading_ids)
+    out = [*lines, "", f"## See also [#{anchor}]", ""]
+    out.extend(f"- [{label}]({resolve_see_also_href(url)})" for label, url in links)
+    return out
+
+
 def update_wiki_home(home_path: Path, structure: dict) -> bool:
     if not home_path.exists():
         console.print(f"[yellow]Warning: Home.md not found at {home_path}[/yellow]")
@@ -618,7 +877,7 @@ def normalize_markdown(md: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", md).rstrip("\n") + "\n"
 
 
-def generate_all_docs(output_dir: Path, update_readme: bool = False) -> dict:
+def generate_all_docs(output_dir: Path, update_readme: bool = False, fmt: str = "md") -> dict:
     console.print("[bold blue]Generating CLI documentation...[/bold blue]")
 
     from frappe_manager.commands import app
@@ -644,21 +903,37 @@ def generate_all_docs(output_dir: Path, update_readme: bool = False) -> dict:
 
     for cmd_info in structure["commands"]:
         cmd_name = cmd_info["name"]
-        md_content = generate_command_markdown(cmd_info, examples_data, level=1)
-        md_content = normalize_markdown(append_related_section(md_content, cmd_name))
-
-        output_file = commands_dir / f"{cmd_name}.md"
-        output_file.write_text(md_content)
+        if fmt == "mdx":
+            heading_ids: set[str] = set()
+            body = generate_command_mdx(cmd_info, examples_data, level=1, heading_ids=heading_ids, emit_heading=False)
+            body = append_related_section_mdx(body, cmd_name, heading_ids)
+            title = PROG + " " + " ".join(cmd_info["path"])
+            description = extract_frontmatter_description(cmd_info["description"] or "")
+            frontmatter = f"---\ntitle: {yaml_str(title)}\ndescription: {yaml_str(description)}\n---\n"
+            content = normalize_markdown(frontmatter + "\n" + "\n".join(body) + "\n")
+            output_file = commands_dir / f"{cmd_name}.mdx"
+        else:
+            content = normalize_markdown(append_related_section(generate_command_markdown(cmd_info, examples_data, level=1), cmd_name))
+            output_file = commands_dir / f"{cmd_name}.md"
+        output_file.write_text(content)
         generated_files.append(output_file)
         console.print(f"[green]✓[/green] Generated {output_file.relative_to(output_dir)}")
 
     for group_info in structure["groups"]:
         group_name = group_info["name"]
-        md_content = generate_group_markdown(group_info, examples_data, level=1)
-        md_content = normalize_markdown(append_related_section(md_content, group_name))
-
-        output_file = commands_dir / f"{group_name}.md"
-        output_file.write_text(md_content)
+        if fmt == "mdx":
+            heading_ids = set()
+            body = generate_group_mdx(group_info, examples_data, level=1, heading_ids=heading_ids, emit_heading=False)
+            body = append_related_section_mdx(body, group_name, heading_ids)
+            title = PROG + " " + " ".join(group_info["path"])
+            description = extract_frontmatter_description(group_info.get("help", "") or "")
+            frontmatter = f"---\ntitle: {yaml_str(title)}\ndescription: {yaml_str(description)}\n---\n"
+            content = normalize_markdown(frontmatter + "\n" + "\n".join(body) + "\n")
+            output_file = commands_dir / f"{group_name}.mdx"
+        else:
+            content = normalize_markdown(append_related_section(generate_group_markdown(group_info, examples_data, level=1), group_name))
+            output_file = commands_dir / f"{group_name}.md"
+        output_file.write_text(content)
         generated_files.append(output_file)
         console.print(f"[green]✓[/green] Generated {output_file.relative_to(output_dir)}")
 

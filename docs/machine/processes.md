@@ -9,9 +9,11 @@ Every fmx container runs supervisord, driven by the split `*.fm.supervisor.conf`
 
 ```
 supervisord
-├── bench serve --port 80        (Werkzeug, threaded; no worker pool)
+├── bench serve --port 80        (Werkzeug)
 └── bench watch                 (asset rebuild watcher)
 ```
+
+See [Web serving and concurrency](../concepts/web-serving.md) for the concurrency model this runs with.
 
 **`frappe`, prod:**
 

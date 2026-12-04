@@ -48,7 +48,7 @@ Most other questions about a bench, can you edit code in place, does a change ne
 
 One machine runs many benches. They share:
 
-- **A MariaDB server and a Postgres server**, each holding every bench's databases on that engine. Each one starts only once some bench on the host actually uses it, and stops again if nothing does, so a host with no Postgres site never runs a Postgres container.
+- **A MariaDB server and a Postgres server**, each holding every bench's databases on that engine, shared rather than run one per bench. [Services](../machine/services.md) covers when each actually starts and stops.
 - **One nginx proxy** on ports 80 and 443, routing each request to the right bench by domain.
 
 `fmx services` manages all three. Everything else belongs to a single bench.

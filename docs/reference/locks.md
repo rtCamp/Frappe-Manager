@@ -46,10 +46,12 @@ Two bakes on one bench may overlap (shared holds coexist), and a standalone bake
 
 The observation commands (`list`, `info`, `logs`, `services info`, `ssl list`, `apps list`, `domain list`, `tools status`) hold nothing at either tier and keep working even mid-migration, which is exactly when you want to peek at what is happening. For the same reason they never auto-start a stopped global stack: an observer reports the stack as it finds it.
 
+One exception: on a host with no services directory at all, any command, including an observer, creates the shared services, because there is nothing to observe until they exist.
+
 ## Limits, stated plainly
 
 - The locks cover **fmx-vs-fmx on this host**: not other machines, and not hand-run `docker` commands.
 - The name written into a lock file is diagnostic; with several *shared* holders it carries the most recent one. The lock itself is always exact.
 - `fmx shell` and `fmx compose` release their hold when they hand off to docker (the fmx process is replaced), so an idle shell left open overnight never blocks a migration; the flip side is that the interactive session itself is not protected from one.
 
-**See also:** [Migrations reference](migrations.md), [What is on the machine](../machine/index.md)
+**See also:** [Migrations reference](migrations.md), [What is on the machine](../machine/index.md), [When fmx writes to your files](state-changes.md)

@@ -11,6 +11,7 @@ the fix (skip fenced code) is one `continue` away from ignoring the whole file.
 """
 
 import importlib.util
+import json
 import typing
 from pathlib import Path
 
@@ -563,6 +564,94 @@ class TestModelOfWidensAnnotations:
 
     def test_a_plain_scalar_annotation_still_yields_nothing(self, dl):
         assert dl._model_of(str) == []
+
+
+class TestNavCoverage:
+    """check_nav_coverage() replaces docs_to_mdx.py's own validate_nav_covers_docs() once
+    the bake deletes that script, so it has to catch what that function catches, in both
+    nav worlds it must support: zensical.toml's `nav` table today, and per-folder meta.json
+    once docs/ holds .mdx pages (which world is live is read off the filesystem, not passed
+    in, so these tests build a whole tmp_path tree rather than monkeypatching the detector).
+    """
+
+    def _toml_tree(self, tmp_path: Path, nav_body: str, pages: dict[str, str]) -> None:
+        (tmp_path / "zensical.toml").write_text(f'[project]\nnav = [\n{nav_body}\n]\n')
+        for rel, body in pages.items():
+            p = tmp_path / "docs" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body)
+
+    def test_a_page_missing_from_the_toml_nav_fails(self, dl, tmp_path, monkeypatch):
+        self._toml_tree(
+            tmp_path,
+            '  { "Home" = "index.md" },',
+            {"index.md": "# Home\n", "orphan.md": "# Orphan\n"},
+        )
+        monkeypatch.chdir(tmp_path)
+
+        problems = dl.check_nav_coverage()
+        assert any("orphan.md" in p and "not reachable" in p for p in problems)
+
+    def test_a_toml_nav_entry_naming_a_missing_page_fails(self, dl, tmp_path, monkeypatch):
+        self._toml_tree(
+            tmp_path,
+            '  { "Home" = "index.md" },\n  { "Ghost" = "ghost.md" },',
+            {"index.md": "# Home\n"},
+        )
+        monkeypatch.chdir(tmp_path)
+
+        problems = dl.check_nav_coverage()
+        assert any("ghost.md" in p and "does not exist" in p for p in problems)
+
+    def test_a_correct_toml_tree_passes(self, dl, tmp_path, monkeypatch):
+        self._toml_tree(
+            tmp_path,
+            '  { "Home" = "index.md" },\n'
+            '  { "Guides" = [\n'
+            '    "guides/index.md",\n'
+            '    { "A" = "guides/a.md" },\n'
+            "  ]},",
+            {"index.md": "# Home\n", "guides/index.md": "# Guides\n", "guides/a.md": "# A\n"},
+        )
+        monkeypatch.chdir(tmp_path)
+
+        assert dl.check_nav_coverage() == []
+
+    def _json_tree(self, tmp_path: Path) -> Path:
+        """One page `index`, one section `guides` with its own page `a`: the minimum tree
+        that exercises both an entry resolving to a file and an entry resolving to a folder.
+        """
+        docs = tmp_path / "docs"
+        (docs / "guides").mkdir(parents=True)
+        (docs / "index.mdx").write_text("# Home\n")
+        (docs / "guides" / "index.mdx").write_text("# Guides\n")
+        (docs / "guides" / "a.mdx").write_text("# A\n")
+        (docs / "guides" / "meta.json").write_text(json.dumps({"title": "Guides", "pages": ["a"]}))
+        return docs
+
+    def test_a_page_missing_from_meta_json_fails(self, dl, tmp_path, monkeypatch):
+        docs = self._json_tree(tmp_path)
+        (docs / "guides" / "orphan.mdx").write_text("# Orphan\n")
+        (docs / "meta.json").write_text(json.dumps({"pages": ["index", "guides"]}))
+        monkeypatch.chdir(tmp_path)
+
+        problems = dl.check_nav_coverage()
+        assert any("guides/orphan.mdx" in p and "not reachable" in p for p in problems)
+
+    def test_a_meta_json_entry_naming_a_missing_page_fails(self, dl, tmp_path, monkeypatch):
+        docs = self._json_tree(tmp_path)
+        (docs / "meta.json").write_text(json.dumps({"pages": ["index", "guides", "ghost"]}))
+        monkeypatch.chdir(tmp_path)
+
+        problems = dl.check_nav_coverage()
+        assert any("ghost.mdx" in p and "does not exist" in p for p in problems)
+
+    def test_a_correct_json_tree_passes(self, dl, tmp_path, monkeypatch):
+        docs = self._json_tree(tmp_path)
+        (docs / "meta.json").write_text(json.dumps({"pages": ["index", "guides"]}))
+        monkeypatch.chdir(tmp_path)
+
+        assert dl.check_nav_coverage() == []
 
 
 class TestCannotSilentlyPass:

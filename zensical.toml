@@ -22,6 +22,7 @@ nav = [
     { "Runtimes: mount vs image"      = "concepts/runtimes.md" },
     { "Environments: dev vs prod"     = "concepts/environments.md" },
     { "Web serving and concurrency"   = "concepts/web-serving.md" },
+    { "Reconcile vs migration"        = "concepts/reconcile-vs-migration.md" },
     { "Background jobs and workers"   = "concepts/background-jobs.md" },
     { "Draining and pausing jobs"     = "concepts/draining-and-pausing-jobs.md" },
   ]},

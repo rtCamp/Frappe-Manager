@@ -32,7 +32,7 @@ In that second form, `--app-image` names the release the bench is *born* on, not
 
 A bake produces two images: the app image holds the code, the venv and the built assets at its own bench root, and the paired `<repo>-nginx` image holds those assets again for the bench's nginx to serve.
 
-The rule is simple: state on the host survives a deploy, state in the image or container layer does not. In practice the bench keeps only mutable data host-side: the whole site directory (`apps.txt`, refreshed from the target image on every switch rather than independently kept; `common_site_config.json`, every site, and an `assets` symlink into the image's own asset directory), logs and config.
+The rule is simple: state on the host survives a deploy, state in the image or container layer does not. In practice the bench keeps only mutable data host-side: the whole site directory (`apps.txt`, refreshed from the target image on every switch rather than independently kept; `common_site_config.json`, every site, and an `assets` symlink), logs and config; [Docker networks, volumes and compose files](../machine/docker.md#volumes) has the exact bind list and where the symlink points.
 
 The database is never in an image; it stays on whichever server the bench uses, `mariadb` or an external one.
 

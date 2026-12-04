@@ -168,7 +168,7 @@ Bench nginx writes a structured JSON access log, in the same format as the globa
 
 `scheme` is the VISITOR's scheme, not the connection the logging nginx received. Behind a TLS-terminating front every hop inside fmx is plain HTTP, so recording the connection would log `http` for every request on a fully HTTPS site.
 
-Both layers read it from `$fm_client_scheme`, which is the forwarded value when the request came through a trusted proxy (`fmx services trusted-proxies`) and the real connection otherwise. A forged header from an untrusted address cannot change what is logged.
+Both layers read it from `$fm_client_scheme`. [The request path: restoring the visitor's IP](../machine/request-path.md#real-ip) has the mechanism; a forged header from an untrusted address cannot change what is logged.
 
 An existing install keeps the format its proxy was created with until `fmx services migrate` brings it up to the one your fmx version ships, because a container reads its environment once, at creation. Bench nginx has the format baked into its image, so that half follows the bench image.
 

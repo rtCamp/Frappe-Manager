@@ -6,27 +6,17 @@ How a request reaches your site, and how many requests a bench can handle at onc
 
 Every request hits the machine-wide `nginx-proxy` (ports 80/443), which routes by the `Host:` header to the right bench's own nginx, which proxies to the bench's web process. Full topology: [What is on the machine](../machine/index.md).
 
-Before it proxies anywhere, `nginx-proxy` applies whatever per-domain drop-ins are configured for that hostname, in a fixed order: upstream retry, then the upload limit, then the maintenance page, then HSTS, then the HTTP to HTTPS redirect. A 413 on upload or a maintenance 503 is decided at this first hop, before the request ever reaches the bench's own nginx.
+Before it proxies anywhere, `nginx-proxy` applies whatever per-domain drop-ins are configured for that hostname: a 413 on upload or a maintenance 503 is decided at this first hop, before the request ever reaches the bench's own nginx. [The request path](../machine/request-path.md) has the fixed order those drop-ins apply in.
 
 ```
 browser -> nginx-proxy (routes by domain) -> bench nginx -> web process
 ```
 
-The bench's nginx does more than forward. It serves the site's own `public/` files off disk, sends `/socket.io` to the socketio container instead of the web process, and answers `/.well-known/acme-challenge/` itself so certificate renewal works without touching Frappe.
+The bench's nginx does more than forward. It serves the site's own `public/` files off disk, sends `/socket.io` to the socketio container instead of the web process, and handles certificate renewal itself, without touching Frappe.
 
 The bench nginx is also where HTTP basic auth is enforced, once `fmx auth enable` has turned it on, and it renders one `server` block per site the bench serves, so one site's auth or admin-tools routing never leaks onto a neighbouring site's hostnames. See [Bench, site, domain](index.md#bench-site-domain).
 
-`/assets` is the interesting one, because where nginx looks depends on the [runtime](runtimes.md). Its document root is `/workspace/frappe-bench/sites`.
-
-On a **mount** bench that is the bind-mounted workspace, so nginx serves whatever `bench build` or `bench watch` last wrote to disk.
-
-On an **image** bench the container runs the release's paired `-nginx` image with the bundles baked in, and the host `sites/assets` is a symlink into the image's own asset directory, so the whole-`sites/` bind it sits inside never masks what was baked.
-
-A miss falls through to the web process, and that rescues a `dev` bench only: `bench serve` wraps the app in Frappe's static middleware and serves `/assets` itself, which is what covers the window after a `bench watch` rebuild emits content-hashed filenames nginx has not seen.
-
-Gunicorn imports the bare WSGI app with no static middleware, so on a `prod` bench a missing bundle is a 404 that nginx cannot cover for.
-
-Rebuild it (`fmx shell mybench -c "bench build"`) on a mount bench; rebake on an image bench.
+`/assets` is the interesting one, because where nginx looks depends on the [runtime](runtimes.md): a missing asset is a rebuild on mount, a rebake on image. [The request path](../machine/request-path.md) has the full lookup order and why a miss is recoverable only in `dev`.
 
 ## The web process: dev server vs Gunicorn
 
@@ -94,9 +84,7 @@ TLS terminates at the global proxy, so the bench's nginx and Frappe both speak p
     Frappe reads the header directly, not the WSGI scheme: `frappe.utils.get_url()` treats exactly the value `https` as HTTPS and anything else as HTTP, and that decides every absolute URL it builds (email links, redirects, OAuth callbacks).
 
     Setting `host_name` in the site config overrides all of it, which is why `fmx ssl add` writes it only when the certified domain is the site's own canonical name, and leaves it alone for an alias.
-- **`X-Real-IP`.** The bench nginx only ever sees the global proxy's address, so fmx writes a `real-ip.conf` overlay that trusts the fmx frontend network and takes the client from `X-Real-IP`, which the proxy sets from its own `remote_addr`.
-
-    fmx re-materialises that overlay on every `fmx start`, since nginx reads its includes once, at boot.
+- **`X-Real-IP`.** The bench nginx only ever sees the global proxy's address; fmx restores the real client address with a generated `real-ip.conf` overlay. See [Restoring the visitor's IP](../machine/request-path.md#real-ip) for the overlay and what re-materialises it on every `fmx start`.
 
     Behind a CDN the proxy's own `remote_addr` is the edge, not the visitor: `fmx services trusted-proxies set` is what teaches it otherwise.
 

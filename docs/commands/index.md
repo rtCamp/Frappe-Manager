@@ -14,7 +14,7 @@ Most commands take an address, not a bare name. A bench holds one or more sites,
 | `mybench/all` | every site in that bench |
 | `all` | every bench fmx manages |
 
-`all` is always an address, never a flag: `fmx migrate all`, never `fmx migrate --all`. Which forms a given command accepts is on its own page, and in `fmx <command> --help`. [Bench, site, domain](../concepts/index.md#bench-site-domain) explains why a bench and a site are different things.
+`all` is always an address, never a flag: it goes where a bench name would, as in `fmx migrate all`, and no command accepts it as an option. Which forms a given command accepts is on its own page, and in `fmx <command> --help`. [Bench, site, domain](../concepts/index.md#bench-site-domain) explains why a bench and a site are different things.
 
 ## Global options
 

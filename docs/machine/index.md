@@ -6,7 +6,7 @@ What exists on this machine once fmx has run: the containers, networks and volum
 
 fmx's containers split into two tiers:
 
-1. **Global services**, shared once per machine: MariaDB (`mariadb`) and Postgres (`postgres`), each started only once some bench actually uses that engine, and a `jwilder/nginx-proxy` (`nginx-proxy`) that owns ports 80 and 443.
+1. **Global services**, shared once per machine: MariaDB (`mariadb`) and Postgres (`postgres`) (see [Services](services.md) for when each actually starts and stops), and a `jwilder/nginx-proxy` (`nginx-proxy`) that owns ports 80 and 443.
 2. **Per-bench services**, one stack per bench: the frappe web container, its own nginx, socketio, the scheduler, two Redis instances, the RQ worker containers and (optionally) admin tools.
 
 Many benches share one host, fmx's database servers and one proxy.
@@ -14,7 +14,7 @@ Many benches share one host, fmx's database servers and one proxy.
 Orthogonally, each bench runs in one of two **runtimes** ([`runtime`](../reference/configuration/deploy.md#runtime) in `bench_config.toml`):
 
 - **`mount`** (default): app code lives on the host in `workspace/frappe-bench/` and is live-mounted into the containers. Editable; built for development.
-- **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`). Only the whole `sites/` directory is bound in from the workspace, plus `logs` and `config`; built assets and installed apps live in the image itself.
+- **`image`**: app code is baked into an immutable image (`fmx bake`) and deploys happen by switching images (`fmx switch`); built assets and installed apps live in the image itself. [Docker networks, volumes and compose files](docker.md#volumes) has exactly what's still bound in from the workspace.
 
 The topology below is identical in both runtimes; only where the app code comes from differs. See the [Deployment guide](../deploy/index.md).
 
@@ -46,7 +46,7 @@ flowchart TB
 
 Only the `frappe` container differs between environments:
 
-- **dev:** `bench serve` (Werkzeug, one process with a thread per request, no worker pool) plus `bench watch` for asset hot-reload.
+- **dev:** `bench serve` (Werkzeug) plus `bench watch` for asset hot-reload; see [Web serving and concurrency](../concepts/web-serving.md) for the concurrency model.
 - **prod:** gunicorn with `gthread` workers, sized automatically. See [Web serving and concurrency](../concepts/web-serving.md#gunicorn-workers-and-threads).
 
 ---

@@ -78,10 +78,44 @@ The server block under `conf.d/` is generated too; hand edits there are lost on 
 
 This is the standard Frappe bench directory, and it is the one part of the tree that belongs to frappe and bench rather than to fmx. Use `fmx shell` and `bench` commands rather than editing it by hand.
 
-Two things here depend on the runtime. In `mount`, `apps/` is live-mounted from this directory and `sites/assets` is a real built directory; in `image`, the apps are baked into the image and `assets` is a symlink to the image's own copy. [Runtimes](../concepts/runtimes.md) has the rest of the difference.
+Two things here depend on the runtime: in `mount`, `apps/` is live-mounted and `sites/assets` is a real built directory; in `image`, both come from the baked image instead. [The request path](request-path.md) has exactly where the image's assets symlink points; [Runtimes](../concepts/runtimes.md) has the rest of the difference.
 
 Per-site database settings live in `sites/<site>/site_config.json`, Redis and anything a `--site`-less command needs in `sites/common_site_config.json`. [Configuration files](../reference/configuration/index.md) covers which key belongs in which.
 
+## What fmx owns, shares, and leaves as durable state {#ownership}
+
+Not everything under `~/frappe/` is handled the same way.
+
+**fmx owns outright** and regenerates without asking; editing these is pointless, nothing written there survives:
+
+| artifact | written by | derived from |
+|---|---|---|
+| `services/nginx-proxy/confd/fm_headers.conf` | every command, via the services manager | fmx's own template |
+| `services/nginx-proxy/confd/fm-forwarded-trust.conf` | every command | the trusted-proxy set and `[proxy]` |
+| `services/nginx-proxy/confd/fm-real-ip.conf` | `fmx services trusted-proxies` | that command's arguments |
+| `sites/<bench>/configs/nginx/conf/custom/*.conf` | every `fmx start` | the live frontend subnet, bench config |
+| `sites/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
+| `sites/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, the host's trusted-proxy set |
+
+`fmx code --debugger` is close to this category but not quite in it: it overwrites `sites/<bench>/workspace/frappe-bench/.vscode/{tasks,launch,settings}.json` with fmx's debug template, but backs up a differing existing file with a timestamp first, so your own copy survives renamed rather than lost. An image-runtime bench gets this only inside the container, nothing on the host.
+
+**fmx shares with you**: it owns only part of these files and finds its part by a marker it writes. Content outside the marked block is never touched.
+
+| file | fmx's block |
+|---|---|
+| `services/nginx-proxy/vhostd/<domain>` | `# fm:https-redirect`, `# fm:hsts`, `# fm:maintenance`, plus the upload-limit directive |
+| bench nginx `custom/` | files fmx wrote, identified by marker; anything else you drop there is left alone |
+| `config/newrelic.ini` | seeded once if missing, never rewritten |
+
+Deleting a marker strands the block permanently: fmx can no longer find what it wrote, so it will neither update nor remove it.
+
+**Durable state**: fmx writes these too, but the write should always be either the command's stated purpose or a migration. If one of them changes during a command that did not mention it, that is a bug worth reporting.
+
+- `fm_config.toml`, including the `[network]` subnets recorded when they are first chosen and the `[proxy]` table written by `fmx services ports`
+- `services/docker-compose.yml`, including published ports, the proxy's environment and which database services are switched off
+- `sites/<bench>/bench_config.toml`
+- each site's `site_config.json`, with one standing exception: `max_file_size` is fmx's, reasserted from `upload_limit` on every `fmx start`. fmx says so when it overwrites a value you set. See [`upload_limit`](../reference/configuration/bench-basics.md#upload-limit)
+
 ---
 
-**See also:** [Configuration files](../reference/configuration/index.md), [When fmx writes to your files](../reference/state-changes.md), [Logs and debugging](../reference/logs.md)
+**See also:** [Configuration files](../reference/configuration/index.md), [When fmx writes to your files](../reference/state-changes.md), [Reconcile vs migration](../concepts/reconcile-vs-migration.md), [Logs and debugging](../reference/logs.md)

@@ -12,8 +12,8 @@ client (or CDN edge)
   → gunicorn / bench serve    or socketio for /socket.io
 ```
 
-1. **The global proxy** is the only fmx container that publishes host ports. It reads the `Host:` header and picks the bench whose nginx carries a matching `VIRTUAL_HOST` (fmx sets it to the bench's primary domain plus every `alias_domains` entry). It terminates TLS using the certs under `services/nginx-proxy/certs/`.
-2. **The bench's nginx** serves `/assets` and public site files as static files, proxies `/socket.io` to the `socketio` container, and sends everything else to the web process as `@webserver`. Admin tools, when enabled, are proxied from `/mailpit/` and `/adminer/` here too.
+1. **The global proxy** is the only fmx container that publishes host ports. It reads the `Host:` header and picks the bench whose nginx carries a matching `VIRTUAL_HOST` (fmx sets it to the bench's primary domain plus every `alias_domains` entry). It terminates TLS using the certs under `services/nginx-proxy/certs/`. Before it proxies anywhere, it applies whatever per-domain drop-ins are configured for that hostname, in a fixed order: upstream retry, then the upload limit, then the maintenance page, then HSTS, then the HTTP-to-HTTPS redirect.
+2. **The bench's nginx** serves `/assets` and public site files as static files, proxies `/socket.io` to the `socketio` container, and sends everything else to the web process as `@webserver`. It also answers `/.well-known/acme-challenge/` itself, so certificate renewal never touches Frappe; its document root is `/workspace/frappe-bench/sites`. Admin tools, when enabled, are proxied from `/mailpit/` and `/adminer/` here too.
 3. **The web process** is gunicorn in prod and `bench serve` in dev, both on port 80 inside the container.
 
 !!! warning "The `/assets` fallthrough is a dev-only safety net"
@@ -50,7 +50,7 @@ fmx fixes this in two halves:
 
 The same trusted set now decides two more things, not only the logged address: the scheme fmx's HTTP-to-HTTPS redirect believes a visitor arrived on, and whether gunicorn trusts a forwarded scheme at all (`TRUST_DOWNSTREAM_PROXY`).
 
-A `geo`/`map` pair in the proxy's `conf.d` resolves `$fm_client_scheme` per request from the connecting peer, using the forwarded value for a peer in the trusted set and the scheme of the connection fmx actually received for everyone else, so a forged header from an untrusted address changes nothing.
+A `geo`/`map` pair in the proxy's `conf.d` resolves `$fm_client_scheme` per request from the connecting peer, using the forwarded value for a peer in the trusted set and the scheme of the connection fmx actually received for everyone else.
 
 See [Web serving: HTTPS and the client's address](../concepts/web-serving.md#https-and-the-clients-address) for the full chain and its one residual gap.
 

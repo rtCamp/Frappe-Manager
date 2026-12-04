@@ -39,9 +39,11 @@ are checked: that is where a removed command or a renamed flag shows up first.
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -325,6 +327,93 @@ def all_docs() -> list[Path]:
     as in a hand-written one, so the command/flag/link checks all read this same set.
     """
     return sorted(p for p in Path("docs").rglob("*.md") if _ours(p))
+
+
+# docs_to_mdx.py's validate_nav_covers_docs() is the only thing today that notices a page
+# reachable from nowhere, and it is deleted along with that script once the bake lands; this
+# reproduces the same guarantee somewhere that survives. Two worlds are supported because this
+# check lands BEFORE the bake: today the nav lives in zensical.toml's `nav` table and pages are
+# docs/**/*.md; after the bake the nav lives in per-folder meta.json files and pages are
+# docs/**/*.mdx, Fumadocs' own form. Which world is live is read off the filesystem (any .mdx
+# under docs/ means the bake already ran), not passed in, so one check keeps working on both
+# sides of the cutover with nothing to flip.
+
+
+def _nav_paths_from_toml(value: list) -> set[str]:
+    """Flattens zensical.toml's nested `nav` table into every docs/ path it names. Does not
+    import docs_to_mdx.py's own load_nav()/load_section() for this: that script is exactly what
+    the bake deletes, so borrowing its parser would break this check the day it goes.
+    """
+    paths: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            paths.add(item)
+            continue
+        if not isinstance(item, dict) or len(item) != 1:
+            continue
+        (_, sub), = item.items()
+        if isinstance(sub, str):
+            paths.add(sub)
+        elif isinstance(sub, list):
+            paths |= _nav_paths_from_toml(sub)
+    return paths
+
+
+def _nav_toml_world() -> tuple[set[str], set[str]]:
+    with open("zensical.toml", "rb") as f:
+        data = tomllib.load(f)
+    referenced = _nav_paths_from_toml(data["project"]["nav"])
+    on_disk = {str(p.relative_to("docs")).replace("\\", "/") for p in Path("docs").rglob("*.md")}
+    return referenced, on_disk
+
+
+def _nav_json_world() -> tuple[set[str], set[str]]:
+    """Walks meta.json the way Fumadocs resolves its own page tree: a `pages` entry is either a
+    sibling `<entry>.mdx` file or a subfolder carrying its own meta.json, in which case that
+    subfolder's index.mdx is what the entry actually reaches, and its meta.json is walked in
+    turn. An entry matching neither still gets recorded, as the leaf-page path it would have
+    been, so a typo'd entry shows up as a missing file instead of silently reaching nothing.
+    """
+    docs_dir = Path("docs")
+    referenced: set[str] = set()
+
+    def walk(folder: Path) -> None:
+        meta_path = folder / "meta.json"
+        if not meta_path.exists():
+            return
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        for entry in data.get("pages", []):
+            sub_folder = folder / entry
+            if (sub_folder / "meta.json").exists():
+                referenced.add(str((sub_folder / "index.mdx").relative_to(docs_dir)).replace("\\", "/"))
+                walk(sub_folder)
+            else:
+                referenced.add(str((folder / f"{entry}.mdx").relative_to(docs_dir)).replace("\\", "/"))
+
+    walk(docs_dir)
+    on_disk = {str(p.relative_to(docs_dir)).replace("\\", "/") for p in docs_dir.rglob("*.mdx")}
+    return referenced, on_disk
+
+
+def check_nav_coverage() -> list[str]:
+    """Every page reachable from the nav, and no nav entry naming a page that does not exist.
+    Once the sidebar is the only index Fumadocs renders, a page in neither direction is
+    reachable only by search or a direct link, with nothing else noticing that it happened.
+    """
+    if any(Path("docs").rglob("*.mdx")):
+        nav_name, (referenced, on_disk) = "meta.json", _nav_json_world()
+    else:
+        nav_name, (referenced, on_disk) = "zensical.toml", _nav_toml_world()
+
+    problems = [
+        f"{nav_name} names docs/{p}, which does not exist: fix the nav entry or add the page"
+        for p in sorted(referenced - on_disk)
+    ]
+    problems += [
+        f"docs/{p} is not reachable from {nav_name}: add it to the nav or delete the page"
+        for p in sorted(on_disk - referenced)
+    ]
+    return problems
 
 
 # A CommonMark autolink: a bare scheme URI or email inside `< >`, the only two shapes that
@@ -1143,11 +1232,13 @@ def main() -> int:
     absolute, broken = check_links()
     unknown = check_flags(files, fm | fmx | FOREIGN)
     unknown_src = check_source_flags(fm | fmx | FOREIGN | SOURCE_FOREIGN)
+    nav_problems = check_nav_coverage()
 
     for label, items in (
         ("dash violations", dash_hits),
         ("absolute links", absolute),
         ("broken links", broken),
+        ("nav coverage gaps", nav_problems),
     ):
         print(f"{label}: {len(items)}")
         for line in items[:12]:
@@ -1217,6 +1308,7 @@ def main() -> int:
         or missing_keys
         or unknown_keys
         or bad_concepts
+        or nav_problems
     )
     if not failed:
         print(f"\nclean: {len(files)} hand-written docs checked against {len(fm | fmx)} real flags")

@@ -25,7 +25,7 @@ The Docker objects fmx creates, who may reach whom, and where the state lives.
 
 How the workspace reaches the containers is the other thing the runtime decides. A `mount` bench binds the whole directory as `./workspace:/workspace` into `frappe`, `nginx`, `socketio`, `schedule` and every worker: one filesystem, so a code change is visible to all of them at once, and in `dev` `bench watch` rebuilds assets without a restart.
 
-An `image` bench carries the code and built assets in its image instead, binding in only the whole `sites/` directory, `logs` and `config`, so nothing on the host can mask what was baked; `sites/assets` there is a symlink into the image's own asset directory, kept so the bench looks the same with or without the bind.
+An `image` bench carries the code and built assets in its image instead, binding in only the whole `sites/` directory, `logs` and `config`, so nothing on the host can mask what was baked. [The request path](request-path.md) has where `sites/assets` resolves in each runtime.
 
 Either way it is a bind mount, not a Docker volume.
 

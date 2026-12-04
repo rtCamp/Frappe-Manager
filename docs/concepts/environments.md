@@ -48,7 +48,7 @@ bench serve --host 0.0.0.0 --port 80   # Werkzeug development server
 bench watch                            # asset rebuild watcher
 ```
 
-`--host` and `--port` are `bench serve`'s own options; fmx supplies `0.0.0.0:80`, and falls back to `--port 80` alone on bench releases that do not accept `--host`. One process with a thread per request and no worker pool ([Web serving](web-serving.md) has the comparison), and supervisord is told not to restart either process if it dies.
+fmx runs `bench serve` as a single process, with no worker pool; [Web serving](web-serving.md) has the concurrency comparison against Gunicorn. `--host` and `--port` are `bench serve`'s own options; fmx supplies `0.0.0.0:80`, and falls back to `--port 80` alone on bench releases that do not accept `--host`. supervisord is told not to restart either process if it dies.
 
 **Production (`prod`):** supervisord runs a generated wrapper, `workspace/frappe-bench/config/fm-web-server.sh`, which execs Gunicorn with worker and thread counts fmx sizes from the host's CPU and RAM. See [Web serving and concurrency](web-serving.md) for the sizing formula and the `common_site_config.json` keys that override each value.
 
