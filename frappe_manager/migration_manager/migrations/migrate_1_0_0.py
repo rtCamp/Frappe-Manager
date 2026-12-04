@@ -3475,6 +3475,7 @@ class MigrationV100(MigrationBase):
         else:
             location = str(self.backup_manager.backup_dir / "mariadb-volume.tar.gz")
         facts.append(Fact("location", location))
+        facts.append(Fact("writes", self._backup_write_pause(decision)))
 
         hints: list[Hint] = []
         if decision["tier"] == "copy":
@@ -3511,6 +3512,29 @@ class MigrationV100(MigrationBase):
             )
         )
         return facts
+
+    # Throughput floors, MEASURED on an 8-core EPYC with an ext4 root rather than assumed, and
+    # deliberately the slow end of what was seen: a plain `cp -a` ran at 1.5 GB/s and gzip at
+    # 104-140 MB/s over a real datadir, 42 MB/s over incompressible bytes. An estimate that runs
+    # under is worse than one that runs over, because the operator plans an outage around it.
+    _COPY_BYTES_PER_SECOND = 400_000_000
+    _ARCHIVE_BYTES_PER_SECOND = 45_000_000
+
+    @classmethod
+    def _backup_write_pause(cls, decision: dict) -> str:
+        """How long writes are frozen while the pre-upgrade copy is taken.
+
+        The copy runs under FLUSH TABLES WITH READ LOCK, so this is a real outage for every site
+        on the host and the operator has to be told BEFORE committing to the run. Reads keep
+        working, which is why the wording says writes and not the whole database.
+        """
+        rate = cls._COPY_BYTES_PER_SECOND if decision["tier"] == "copy" else cls._ARCHIVE_BYTES_PER_SECOND
+        seconds = max(1, int(decision["total_bytes"] / rate))
+        if seconds < 90:
+            spell = f"about {max(5, round(seconds / 5) * 5)} seconds"
+        else:
+            spell = f"about {max(2, round(seconds / 60))} minutes"
+        return f"paused {spell} while the backup is taken -- every site on this host; reads keep working"
 
     def on_migration_success(self) -> None:
         """Tier one's copy is kept UNCOMPRESSED only for as long as a rollback might need it --
