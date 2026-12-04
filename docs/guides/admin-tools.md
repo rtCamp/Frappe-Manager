@@ -12,6 +12,8 @@ fmx tools disable mybench   # turn them off
 
 `fmx tools enable mybench --json` reports those same URLs as data, so there is no need to curl the bench to confirm they came up.
 
+![The Mailpit inbox, holding one message a site sent](../assets/admin-tools-mailpit.png)
+
 ## Neither is password-protected by default
 
 `fmx tools enable` only routes the paths; protecting them is a separate call, `fmx auth enable mybench --tools`, and `fmx tools enable` warns when you skip it.
@@ -21,6 +23,8 @@ Adminer is the sharper edge of the two: it answers unauthenticated, and on a ben
 `fmx info mybench` prints the credentials once a password exists.
 
 Adminer opens on one-click login cards rather than a blank login form: one per site database, plus the bench's Redis cache and Redis queue. The cards are read from the mounted `sites` directory on every request, so a password change, a restore, a rotation, is picked up without regenerating anything.
+
+![Adminer's login page: one card per site database, one for each Redis, and the manual login form below](../assets/admin-tools-adminer.png)
 
 !!! warning "The one-click card does not apply a pinned CA"
     A site whose external database has a CA pinned with `--db-ca` (see [External database](external-database.md#tls)) gets a card whose subtitle ends in `· TLS not applied by Adminer`.

@@ -332,6 +332,17 @@ readme-preview file="README.md" port="3939":
 # Regenerate the README hero image from REAL fmx output on a live bench.
 # Captures over a pty (rich needs a tty for colour), drops spinner frames,
 # redacts the two passwords `fmx info` prints, then renders with charm freeze.
+# Re-capture the two screenshots the docs carry: Mailpit's inbox and Adminer's
+# login cards. They are the only images because they are somebody else's UI;
+# fmx's own output stays text, where it is copyable and the output lint checks
+# it. Needs a bench with `fmx tools enable` on, and a message in Mailpit --
+# scripts/docs_shots.sh has the console snippet and the tunnel form for a
+# remote test host.
+#   just docs-shots http://demo.localhost
+docs-shots url:
+    bash scripts/docs_shots.sh {{url}}
+
+
 # `freeze` comes from the use_comma shim in .envrc; no manual install needed.
 # Host/bench/checkout come from .env (gitignored) so no real host is ever committed:
 # FM_HERO_SSH, FM_HERO_BENCH, FM_HERO_SRC. See .env.example. Override per run:
