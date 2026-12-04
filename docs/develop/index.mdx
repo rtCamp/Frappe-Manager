@@ -1,0 +1,46 @@
+---
+title: "On your machine"
+description: "For the bench on your own laptop: the apps, toolchains, editor and admin tools you reach for while you work."
+---
+
+For the bench on your own laptop: the apps, toolchains, editor and admin tools you reach for while you work. If you're setting up or looking after a bench on a server instead, see [Running a server](/server).
+
+<Cards>
+
+<Card title="App management" href="/develop/app-management">
+
+Install, update and pin Frappe apps at create time or later with `fmx apps add`, private repos and monorepo subdirectories included.
+
+</Card>
+
+<Card title="Python and Node versions" href="/develop/python-node-versions">
+
+Pin toolchain versions per bench, or let fmx auto-detect them from Frappe's requirements.
+
+</Card>
+
+<Card title="VS Code integration" href="/develop/vscode">
+
+Attach VS Code to a bench's running container: fmx's extension set, and a Frappe debug config that steps into framework code.
+
+</Card>
+
+<Card title="Admin tools" href="/develop/admin-tools">
+
+Mailpit for mail and Adminer for the database.
+
+</Card>
+
+</Cards>
+
+Before a risky migration, take your own copy of the site data with `bench backup`: covered on the server side, in [Backup and restore](/server/backup-restore).
+
+## Elsewhere [#elsewhere]
+
+A few tasks are documented where the thing they change lives:
+
+| I want to | Page |
+|---|---|
+| Run fmx on Windows | [Installation](/getting-started/installation#windows) |
+| Run bench commands, or get a shell in a bench | [`fmx shell` command](/commands/shell) |
+| Restart or drain a single process without touching the whole bench | [Inside the bench container](/reference/bench-container) |

@@ -3,13 +3,14 @@
   "version": "0.0.71",
   "private": true,
   "scripts": {
-    "build": "bun run lab:css && next build",
-    "dev": "bun run lab:css && next dev",
+    "build": "bun run lab:css && node scripts/sync-content.mjs && next build",
+    "dev": "bun run lab:css && node scripts/sync-content.mjs && next dev",
     "start": "serve out",
     "lab:css": "bun run app/variants/generate-css.ts",
     "bake": "bun run scripts/bake-variants.ts",
     "types:check": "next typegen && tsc --noEmit",
-    "lint": "eslint"
+    "lint": "eslint",
+    "sync": "node scripts/sync-content.mjs"
   },
   "dependencies": {
     "cn": "^0.5.2",

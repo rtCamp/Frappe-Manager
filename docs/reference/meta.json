@@ -1,0 +1,14 @@
+{
+  "title": "Reference",
+  "pages": [
+    "logs",
+    "migrations",
+    "migration-history",
+    "backups",
+    "locks",
+    "state-changes",
+    "bench-container",
+    "scripting",
+    "configuration"
+  ]
+}

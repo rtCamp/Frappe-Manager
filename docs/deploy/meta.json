@@ -1,0 +1,12 @@
+{
+  "title": "Deployment",
+  "pages": [
+    "bake",
+    "pipeline",
+    "hooks",
+    "releases",
+    "rollback",
+    "transports",
+    "ci"
+  ]
+}

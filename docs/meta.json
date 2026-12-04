@@ -1,0 +1,15 @@
+{
+  "pages": [
+    "index",
+    "getting-started",
+    "concepts",
+    "machine",
+    "develop",
+    "server",
+    "deploy",
+    "commands",
+    "reference",
+    "faq",
+    "changelog"
+  ]
+}

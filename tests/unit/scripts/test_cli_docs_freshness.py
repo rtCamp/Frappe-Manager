@@ -1,4 +1,4 @@
-"""The committed docs/commands/*.md pages must match what scripts/update_cli_docs.py
+"""The committed docs/commands/*.mdx pages must match what scripts/update_cli_docs.py
 would produce from the live CLI right now.
 
 Nothing before this diffed them: a flag or help string can change, nobody runs
@@ -21,8 +21,8 @@ from update_cli_docs import generate_all_docs
 
 COMMITTED = REPO_ROOT / "docs" / "commands"
 
-# index.md is the one hand-written page in this directory; update_cli_docs.py never writes it.
-COMMITTED_PAGES = sorted(p.name for p in COMMITTED.glob("*.md") if p.name != "index.md")
+# index.mdx is the one hand-written page in this directory; update_cli_docs.py never writes it.
+COMMITTED_PAGES = sorted(p.name for p in COMMITTED.glob("*.mdx") if p.name != "index.mdx")
 
 
 @pytest.fixture(scope="module")
@@ -42,6 +42,6 @@ def test_a_committed_command_page_matches_the_live_cli(generated: Path, name: st
 
 
 def test_the_live_cli_produces_no_page_missing_from_the_repo(generated: Path):
-    generated_names = {p.name for p in generated.glob("*.md")}
+    generated_names = {p.name for p in generated.glob("*.mdx")}
     missing = generated_names - set(COMMITTED_PAGES)
     assert missing == set(), f"the live CLI produces pages not committed: {missing}. Run `just docs-gen`."

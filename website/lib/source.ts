@@ -6,6 +6,9 @@ import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
 import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
 
 const docs = defineDocs({
+  // content/docs is a symlink to the repo's docs/, which is the authored MDX
+  // since the bake. Next refuses to load a source file outside its own root, so
+  // the link keeps the real tree where the app can read it.
   dir: 'content/docs',
   docs: {
     schema: pageSchema,

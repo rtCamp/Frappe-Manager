@@ -1,0 +1,10 @@
+{
+  "title": "What is on the machine",
+  "pages": [
+    "request-path",
+    "workspace",
+    "services",
+    "docker",
+    "processes"
+  ]
+}

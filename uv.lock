@@ -375,7 +375,6 @@ dev = [
     { name = "pytest-mock" },
     { name = "pytest-timeout" },
     { name = "shellcheck-py" },
-    { name = "zensical" },
 ]
 
 [package.metadata]
@@ -408,7 +407,6 @@ dev = [
     { name = "pytest-mock", specifier = ">=3.15.0" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "shellcheck-py", specifier = ">=0.10.0" },
-    { name = "zensical" },
 ]
 
 [[package]]

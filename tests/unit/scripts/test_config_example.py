@@ -52,10 +52,10 @@ def test_the_example_is_inert(relative):
     assert live == [], f"{relative} has uncommented lines: {live}"
 
 
-# ------------------------- the hand-written examples in configuration/index.md
+# ------------------------- the hand-written examples in configuration/index.mdx
 
 
-"""The TOML in `docs/reference/configuration/index.md` has to be loadable, and honoured.
+"""The TOML in `docs/reference/configuration/index.mdx` has to be loadable, and honoured.
 
 `bench_config.example.toml` is generated from the models, so it cannot drift. The examples in
 the prose are hand-written and did: they showed `alias_domains` at the TOP LEVEL long after the
@@ -70,13 +70,14 @@ import tempfile
 
 from frappe_manager.site_manager.bench_config import BenchConfig
 
-DOC = Path(__file__).resolve().parents[3] / "docs" / "reference" / "configuration" / "index.md"
+DOC = Path(__file__).resolve().parents[3] / "docs" / "reference" / "configuration" / "index.mdx"
 
 
 def _documented_bench_config() -> str:
-    # Anchored on the heading's explicit `{#bench-config-example}` id, not its wording: docslint
+    # Anchored on the heading's explicit `[#bench-config-example]` id, not its wording: docslint
     # already guards the anchor, so retitling the section cannot silently unhook this test.
-    after = DOC.read_text().split("{#bench-config-example}", 1)[1]
+    # The spelling is MDX's, not mkdocs' `{#id}`, since the bake.
+    after = DOC.read_text().split("[#bench-config-example]", 1)[1]
     return after.split("```toml", 1)[1].split("```", 1)[0]
 
 

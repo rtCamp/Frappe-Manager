@@ -68,28 +68,15 @@ class TestDashStyle:
 
 
 class TestMdxHazards:
-    """Four prose shapes that mkdocs/zensical ignore today and MDX will not compile: a raw
-    `<` or `{`, a CommonMark autolink, and an unrecognised fence language.
+    """Three authoring mistakes mkdocs/zensical ignored and MDX will not compile: a
+    CommonMark autolink, a mis-spelled heading anchor, and an unrecognised fence language.
+
+    A bare `<` or `{` used to be a fourth class, back when authoring was markdown and no
+    real JSX existed anywhere in the corpus. It was dropped once authoring became MDX: the
+    corpus is now full of legitimate components (`<Callout>`, `<Card href=...>`,
+    `<Tabs items={[...]}>`), so the same heuristic that once caught `<bench>` now fires on
+    every one of them instead, with nothing left to tell a placeholder apart from a real tag.
     """
-
-    def test_a_placeholder_like_bench_is_caught(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "Set it to <bench> and restart.\n"))
-
-    def test_a_paired_placeholder_pattern_is_caught(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "The container is named fm__<bench>__nginx.\n"))
-
-    def test_a_two_placeholder_tag_is_caught(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "The image is built as <repo>-nginx:<tag> today.\n"))
-
-    def test_an_unpaired_less_than_is_caught(self, dl, tmp_path):
-        """`<3.14`: no closing `>` at all, still read as the start of JSX."""
-        assert dl.check_mdx_hazards(_doc(tmp_path, "Works on any version <3.14.\n"))
-
-    def test_a_shell_style_brace_expansion_is_caught(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "Set base_image to ${FM_ACTION_BASE_TAG} first.\n"))
-
-    def test_an_attribute_list_brace_is_caught(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "- :material-cog:{ .lg .middle } **Settings**\n"))
 
     def test_a_heading_anchor_gets_its_own_targeted_message(self, dl, tmp_path):
         hits = dl.check_mdx_hazards(_doc(tmp_path, "## The scheduler {#the-scheduler}\n"))
@@ -103,7 +90,7 @@ class TestMdxHazards:
         assert hits
         assert "[text](https://example.com/tokens)" in hits[0]
 
-    def test_an_autolink_is_not_also_reported_as_a_raw_less_than(self, dl, tmp_path):
+    def test_an_autolink_produces_exactly_one_hit(self, dl, tmp_path):
         hits = dl.check_mdx_hazards(_doc(tmp_path, "Go to <https://example.com/tokens> first.\n"))
 
         assert len(hits) == 1
@@ -115,50 +102,38 @@ class TestMdxHazards:
         assert "tree" in hits[0]
 
     def test_a_known_fence_language_is_left_alone(self, dl, tmp_path):
-        assert dl.check_mdx_hazards(_doc(tmp_path, "```bash\necho <bench>\n```\n")) == []
+        assert dl.check_mdx_hazards(_doc(tmp_path, "```bash\necho hi\n```\n")) == []
 
     def test_a_fence_with_no_language_is_left_alone(self, dl, tmp_path):
         assert dl.check_mdx_hazards(_doc(tmp_path, "```\necho hi\n```\n")) == []
 
-    def test_a_backtick_span_protects_every_class(self, dl, tmp_path):
-        body = (
-            "Use `<bench>`, `${FM_ACTION_BASE_TAG}` and `<https://example.com>` in your "
-            "command, same as `{ .lg .middle }`.\n"
-        )
+    def test_a_backtick_span_protects_the_autolink(self, dl, tmp_path):
+        assert dl.check_mdx_hazards(_doc(tmp_path, "Use `<https://example.com>` in your command.\n")) == []
+
+    def test_a_fenced_block_protects_prose_hazards_but_its_own_language(self, dl, tmp_path):
+        body = "```bash\necho <https://example.com>\n```\n"
 
         assert dl.check_mdx_hazards(_doc(tmp_path, body)) == []
 
-    def test_a_fenced_block_protects_every_class_but_its_own_language(self, dl, tmp_path):
-        body = "```bash\necho <bench> ${FM_ACTION_BASE_TAG} <https://example.com>\n```\n"
-
-        assert dl.check_mdx_hazards(_doc(tmp_path, body)) == []
-
-    def test_a_file_with_every_class_reports_one_hit_per_class_at_least(self, dl, tmp_path):
-        """The fixture the acceptance check runs by hand: one instance of each of the four
-        classes in prose, each also present inside backticks or a fence to prove those are
-        left alone.
+    def test_a_file_with_every_remaining_class_reports_one_hit_per_class_at_least(self, dl, tmp_path):
+        """The fixture the acceptance check runs by hand: one instance of each of the three
+        classes still checked in prose, each also present inside backticks or a fence to prove
+        those are left alone.
         """
         body = (
-            "A placeholder like <bench> breaks here, as does fm__<bench>__nginx and a bare "
-            "<3.14.\n\n"
-            "A variable like ${FM_ACTION_BASE_TAG} and an attribute list { .lg .middle } "
-            "both break too.\n\n"
             "Go to <https://example.com/tokens> for a token.\n\n"
             "## A heading {#a-heading}\n\n"
             "```tree\nroot/\n```\n\n"
-            "All fine inside code: `<bench>`, `${FM_ACTION_BASE_TAG}`, `<https://example.com>`, "
-            "`{ .lg .middle }`.\n\n"
-            "```bash\necho <bench> ${FM_ACTION_BASE_TAG} <https://example.com>\n```\n"
+            "All fine inside code: `<https://example.com>`.\n\n"
+            "```bash\necho <https://example.com>\n```\n"
         )
         hits = dl.check_mdx_hazards(_doc(tmp_path, body))
 
-        assert any("raw '<'" in h for h in hits)
-        assert any("raw '{'" in h for h in hits)
         assert any("CommonMark autolink" in h for h in hits)
         assert any("heading id" in h for h in hits)
         assert any("fence language" in h for h in hits)
         # Nothing from the all-backticked line or the fenced bash example leaked through.
-        assert not any(":11:" in h or ":13:" in h for h in hits)
+        assert not any("All fine inside code" in h or "echo <https" in h for h in hits)
 
 
 class TestFlagsExist:
@@ -222,10 +197,10 @@ class TestVendoredTreesAreIgnored:
     def test_the_docs_glob_excludes_vendored_markdown(self, dl, tmp_path, monkeypatch):
         """Both globs filter, so both are planted: `hand_written` walks docs/ AND Docker/."""
         (tmp_path / "docs").mkdir()
-        (tmp_path / "docs" / "real.md").write_text("# ours\n")
+        (tmp_path / "docs" / "real.mdx").write_text("# ours\n")
         in_docs = tmp_path / "docs" / "node_modules" / "pkg"
         in_docs.mkdir(parents=True)
-        (in_docs / "README.md").write_text("# theirs\n")
+        (in_docs / "README.mdx").write_text("# theirs\n")
 
         (tmp_path / "Docker" / "pkg").mkdir(parents=True)
         (tmp_path / "Docker" / "pkg" / "ours.md").write_text("# ours too\n")
@@ -236,20 +211,18 @@ class TestVendoredTreesAreIgnored:
 
         found = {p.name for p in dl.hand_written()}
 
-        assert found == {"real.md", "ours.md"}
+        assert found == {"real.mdx", "ours.md"}
 
     def test_the_link_scan_ignores_vendored_markdown(self, dl, tmp_path, monkeypatch):
         """A vendored page's broken links are not ours to report, or to fail CI on."""
         (tmp_path / "docs").mkdir()
-        (tmp_path / "docs" / "real.md").write_text("# ours\n")
+        (tmp_path / "docs" / "real.mdx").write_text("# ours\n")
         vendored = tmp_path / "docs" / ".venv" / "site-packages"
         vendored.mkdir(parents=True)
-        (vendored / "SKILL.md").write_text("See [gone](./no-such-file.md) and [abs](/x.md).\n")
+        (vendored / "SKILL.mdx").write_text("See [gone](./no-such-file.mdx) and [abs](/x).\n")
         monkeypatch.chdir(tmp_path)
 
-        absolute, broken = dl.check_links()
-
-        assert (absolute, broken) == ([], [])
+        assert dl.check_links() == []
 
     def test_the_flag_inventory_excludes_vendored_python(self, dl, tmp_path, monkeypatch):
         """The dangerous direction: a vendored flag would become an allowed name."""
@@ -280,7 +253,7 @@ class TestVendoredTreesAreIgnored:
 
 class TestAnchors:
     def test_an_explicit_id_is_an_anchor(self, dl):
-        assert "workers" in dl.anchors_of("## Worker care {#workers}\n")
+        assert "workers" in dl.anchors_of("## Worker care [#workers]\n")
 
     def test_a_heading_also_yields_its_auto_slug(self, dl):
         assert "safe-worker-restarts" in dl.anchors_of("## Safe worker restarts\n")
@@ -293,53 +266,72 @@ class TestLinks:
     @pytest.fixture(autouse=True)
     def _docs_tree(self, tmp_path, monkeypatch):
         (tmp_path / "docs").mkdir()
-        (tmp_path / "docs" / "index.md").write_text("# Home\n\n## Real section\n")
+        (tmp_path / "docs" / "index.mdx").write_text("# Home\n\n## Real section\n")
         monkeypatch.chdir(tmp_path)
 
     def _page(self, body: str) -> None:
-        Path("docs/page.md").write_text(body)
+        Path("docs/page.mdx").write_text(body)
 
     def test_a_link_to_a_missing_file_is_broken(self, dl):
-        self._page("See [gone](./removed.md).\n")
+        self._page("See [gone](./removed.mdx).\n")
 
-        _, broken = dl.check_links()
-        assert any("missing file" in b for b in broken)
+        assert any("missing file" in b for b in dl.check_links())
 
     def test_a_link_to_a_missing_anchor_in_another_page_is_broken(self, dl):
-        self._page("See [x](./index.md#not-a-heading).\n")
+        self._page("See [x](./index.mdx#not-a-heading).\n")
 
-        _, broken = dl.check_links()
-        assert any("missing anchor" in b for b in broken)
+        assert any("missing anchor" in b for b in dl.check_links())
 
     def test_a_same_page_anchor_is_checked_too(self, dl):
         self._page("# Page\n\nSee [x](#not-here).\n")
 
-        _, broken = dl.check_links()
-        assert any("same page" in b for b in broken)
+        assert any("same page" in b for b in dl.check_links())
 
     def test_a_good_link_and_anchor_pass(self, dl):
-        self._page("See [home](./index.md#real-section).\n")
+        self._page("See [home](./index.mdx#real-section).\n")
 
-        absolute, broken = dl.check_links()
-        assert (absolute, broken) == ([], [])
+        assert dl.check_links() == []
 
-    def test_an_absolute_link_is_reported_separately(self, dl):
-        self._page("See [x](/docs/index.md).\n")
+    def test_a_root_absolute_link_to_a_real_page_passes(self, dl):
+        """docs/ has no relative links left: every cross-reference is root-absolute
+        (`/page`), matching Fumadocs' own routing and the identical convention a JSX
+        `href` uses, so this form has to resolve, not just be flagged the way an
+        mkdocs-era absolute link once was.
+        """
+        self._page("See [home](/#real-section).\n")
 
-        absolute, broken = dl.check_links()
-        assert absolute
-        assert broken == []
+        assert dl.check_links() == []
+
+    def test_a_root_absolute_link_to_a_missing_page_is_broken(self, dl):
+        self._page("See [gone](/no-such-page).\n")
+
+        assert any("missing file" in b for b in dl.check_links())
+
+    def test_a_root_absolute_asset_link_with_its_own_suffix_is_checked_literally(self, dl):
+        """A route has no extension of its own; an asset keeps whatever suffix it names,
+        so `/assets/shot.png` is checked as that literal file, never `assets/shot.png.mdx`.
+        """
+        (Path("docs") / "assets").mkdir()
+        (Path("docs") / "assets" / "shot.png").write_bytes(b"\x89PNG")
+        self._page("See [screenshot](/assets/shot.png).\n")
+
+        assert dl.check_links() == []
+
+    def test_a_root_absolute_asset_link_to_a_missing_file_is_broken(self, dl):
+        self._page("See [screenshot](/assets/missing.png).\n")
+
+        assert any("missing file" in b for b in dl.check_links())
 
     def test_external_links_are_not_fetched_or_judged(self, dl):
         self._page("See [x](https://example.invalid/nope) and [y](mailto:a@b.c).\n")
 
-        assert dl.check_links() == ([], [])
+        assert dl.check_links() == []
 
     def test_a_directory_link_resolves_to_its_index_page(self, dl):
-        """mkdocs serves `foo/` as `foo/index.md`; a bare directory link is not broken."""
+        """Fumadocs serves `foo/` as `foo/index.mdx`; a bare directory link is not broken."""
         self._page("See [home](./).\n")
 
-        assert dl.check_links() == ([], [])
+        assert dl.check_links() == []
 
 
 class TestFmxCommandInvocations:
@@ -494,7 +486,7 @@ class TestConfigKeyDocumentedPosition:
     def test_a_key_used_only_as_an_ordinary_word_is_still_reported_missing(self, dl, tmp_path, monkeypatch):
         config_dir = tmp_path / "configuration"
         config_dir.mkdir()
-        (config_dir / "global.md").write_text("## Networking\n\nPlease bind your proxy to the interface you like.\n")
+        (config_dir / "global.mdx").write_text("## Networking\n\nPlease bind your proxy to the interface you like.\n")
         monkeypatch.setattr(dl, "CONFIG_DOC_DIR", config_dir)
         monkeypatch.setattr(dl, "persisted_config_fields", lambda: [("global", "bind")])
         monkeypatch.setattr(dl, "all_model_keys", lambda: {"bind"})
@@ -506,7 +498,7 @@ class TestConfigKeyDocumentedPosition:
     def test_a_key_named_in_a_file_key_line_is_recognised(self, dl, tmp_path, monkeypatch):
         config_dir = tmp_path / "configuration"
         config_dir.mkdir()
-        (config_dir / "global.md").write_text("## Networking\n\n**File key:** `bind`\n")
+        (config_dir / "global.mdx").write_text("## Networking\n\n**File key:** `bind`\n")
         monkeypatch.setattr(dl, "CONFIG_DOC_DIR", config_dir)
         monkeypatch.setattr(dl, "persisted_config_fields", lambda: [("global", "bind")])
         monkeypatch.setattr(dl, "all_model_keys", lambda: {"bind"})
@@ -568,54 +560,9 @@ class TestModelOfWidensAnnotations:
 
 class TestNavCoverage:
     """check_nav_coverage() replaces docs_to_mdx.py's own validate_nav_covers_docs() once
-    the bake deletes that script, so it has to catch what that function catches, in both
-    nav worlds it must support: zensical.toml's `nav` table today, and per-folder meta.json
-    once docs/ holds .mdx pages (which world is live is read off the filesystem, not passed
-    in, so these tests build a whole tmp_path tree rather than monkeypatching the detector).
+    the bake deleted that script. The nav lives in per-folder meta.json files, matching
+    Fumadocs' own page tree.
     """
-
-    def _toml_tree(self, tmp_path: Path, nav_body: str, pages: dict[str, str]) -> None:
-        (tmp_path / "zensical.toml").write_text(f'[project]\nnav = [\n{nav_body}\n]\n')
-        for rel, body in pages.items():
-            p = tmp_path / "docs" / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(body)
-
-    def test_a_page_missing_from_the_toml_nav_fails(self, dl, tmp_path, monkeypatch):
-        self._toml_tree(
-            tmp_path,
-            '  { "Home" = "index.md" },',
-            {"index.md": "# Home\n", "orphan.md": "# Orphan\n"},
-        )
-        monkeypatch.chdir(tmp_path)
-
-        problems = dl.check_nav_coverage()
-        assert any("orphan.md" in p and "not reachable" in p for p in problems)
-
-    def test_a_toml_nav_entry_naming_a_missing_page_fails(self, dl, tmp_path, monkeypatch):
-        self._toml_tree(
-            tmp_path,
-            '  { "Home" = "index.md" },\n  { "Ghost" = "ghost.md" },',
-            {"index.md": "# Home\n"},
-        )
-        monkeypatch.chdir(tmp_path)
-
-        problems = dl.check_nav_coverage()
-        assert any("ghost.md" in p and "does not exist" in p for p in problems)
-
-    def test_a_correct_toml_tree_passes(self, dl, tmp_path, monkeypatch):
-        self._toml_tree(
-            tmp_path,
-            '  { "Home" = "index.md" },\n'
-            '  { "Guides" = [\n'
-            '    "guides/index.md",\n'
-            '    { "A" = "guides/a.md" },\n'
-            "  ]},",
-            {"index.md": "# Home\n", "guides/index.md": "# Guides\n", "guides/a.md": "# A\n"},
-        )
-        monkeypatch.chdir(tmp_path)
-
-        assert dl.check_nav_coverage() == []
 
     def _json_tree(self, tmp_path: Path) -> Path:
         """One page `index`, one section `guides` with its own page `a`: the minimum tree

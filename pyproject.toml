@@ -185,7 +185,6 @@ dev = [
     # skipping. It covers the bash embedded in action.yml, which actionlint refuses to parse
     # (it only understands workflow files), leaving that shell otherwise unlinted.
     "shellcheck-py>=0.10.0",
-    "zensical",
     "mike",
 ]
 

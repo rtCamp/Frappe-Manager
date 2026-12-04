@@ -877,7 +877,7 @@ def normalize_markdown(md: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", md).rstrip("\n") + "\n"
 
 
-def generate_all_docs(output_dir: Path, update_readme: bool = False, fmt: str = "md") -> dict:
+def generate_all_docs(output_dir: Path, update_readme: bool = False, fmt: str = "mdx") -> dict:
     console.print("[bold blue]Generating CLI documentation...[/bold blue]")
 
     from frappe_manager.commands import app
@@ -982,10 +982,10 @@ def main():
     parser.add_argument(
         "--format",
         choices=["md", "mdx"],
-        default="md",
+        default="mdx",
         help=(
-            "'md' (default): mkdocs-material dialect, bridged to the site by scripts/docs_to_mdx.py. "
-            "'mdx': Fumadocs components directly -- the post-bake format, once docs/ is the real source."
+            "'mdx' (default): Fumadocs components directly, which is what docs/ holds. "
+            "'md' writes the retired mkdocs-material dialect, kept only for comparing output."
         ),
     )
     args = parser.parse_args()

@@ -1,0 +1,61 @@
+---
+title: "Frappe Manager"
+description: "fmx runs Frappe and ERPNext benches on Docker."
+---
+
+`fmx` runs Frappe and ERPNext benches on Docker. A [bench](/concepts#bench-site-domain) is one Frappe installation with its own apps, database and sites; `fmx create` builds one, starts it, and prints the URL and the login. The same tool then takes that bench to a server, gives it a real domain with a Let's Encrypt certificate, and ships it as an immutable image you can roll back.
+
+It is for Frappe developers who would otherwise hand-roll the same stack again: a bench directory, MariaDB, Redis, a supervisor config, an nginx vhost, and a pile of shell aliases. You bring Docker; fmx owns the rest, and every bench on a machine shares one database server and one proxy instead of each carrying its own.
+
+<Cards>
+
+<Card title="One command to a running bench" href="/getting-started/quick-start">
+
+Containers, database, workers, scheduler and web server come up together, and the site answers on a name that works without touching `/etc/hosts`.
+
+</Card>
+
+<Card title="One model, two axes" href="/concepts">
+
+A bench is its runtime (editable workspace or immutable image) and its environment (dev or prod). Those two choices explain everything else fmx does, and benches of every combination run side by side on one host.
+
+</Card>
+
+<Card title="A real domain, with HTTPS" href="/server/https/ssl">
+
+Point a domain at the host and fmx issues a Let's Encrypt certificate for it, wildcards included when port 80 is closed to you. Certificates you already hold work too.
+
+</Card>
+
+<Card title="Deploys you can undo" href="/deploy">
+
+Bake a bench into an image, roll it out with a swap that keeps the site answering, and put a bad release back with one command, database included if the migration needs it.
+
+</Card>
+
+</Cards>
+
+## Try it [#try-it]
+
+Docker has to be running, and ports 80 and 443 free; the [full checklist](/getting-started/installation#before-you-install) is on the installation page.
+
+```bash
+uv tool install --python 3.13 frappe-manager
+fmx create mybench
+```
+
+The bench answers on `http://mybench.localhost`, and fmx prints the administrator password when it finishes. [Your first bench](/getting-started/quick-start) takes it from there: adding ERPNext, the commands you will use daily, and what to do when a create fails halfway.
+
+## Where to go next [#where-to-go-next]
+
+<Callout type="info" title="New here">
+
+[Install fmx](/getting-started/installation), then [create your first bench](/getting-started/quick-start).
+
+</Callout>
+
+<Callout type="info" title="Already running one">
+
+[How fmx works](/concepts) for the model, [On your machine](/develop) for the daily loop, [Running a server](/server) for hosting one, [Deployment](/deploy) to ship it.
+
+</Callout>

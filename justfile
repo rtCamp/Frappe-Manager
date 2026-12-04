@@ -287,12 +287,6 @@ docs-gen:
 llms-txt: docs-gen
     uv run python scripts/generate_llms_txt.py
 
-# Bridge docs/**/*.md + zensical.toml's nav into website/content/docs/**/*.mdx
-# and meta.json for the Fumadocs site. Safe to rerun: wipes and regenerates
-# website/content/docs/ every time, never touches docs/.
-docs-mdx:
-    uv run python scripts/docs_to_mdx.py
-
 # Generate the annotated example configs from the pydantic models
 config-example:
     uv run python scripts/gen_config_example.py
@@ -312,10 +306,6 @@ changelog-check since="":
 # Retitle the Unreleased section as a release (the release workflow runs this)
 changelog-release version:
     uv run python scripts/changelog_release.py {{version}}
-
-# Serve versioned docs locally via mike (shows version selector)
-docs port="8000":
-    mike serve -F zensical.toml -a 127.0.0.1:{{port}}
 
 # Preview README.md (or any FILE) exactly as GitHub renders it, with live reload.
 # Renders through GitHub's own /markdown API using your gh auth, so GFM tables,
@@ -407,50 +397,9 @@ readme-hero host=env_var_or_default("FM_HERO_SSH", "") bench=env_var_or_default(
 
 # ── Docs styles ───────────────────────────────────────────────────────────────
 
-_scss := "docs/stylesheets/extra.scss"
-_css  := "docs/stylesheets/extra.css"
-
-# Compile SCSS → CSS (one-shot)
-css:
-    bunx sass {{_scss}} {{_css}} --style=compressed --no-source-map
-
-# Watch SCSS and recompile on change
-css-watch:
-    bunx sass {{_scss}} {{_css}} --style=compressed --no-source-map --watch
-
-# ── Docs versioning ───────────────────────────────────────────────────────────
-
-# Deploy current docs as a named version (e.g. just docs-deploy dev)
-docs-deploy alias="dev": css llms-txt
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    mike deploy {{alias}} --title "$version" -F zensical.toml
-
-# Deploy and mark as latest (for release tags)
-docs-release: css llms-txt
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    slug=$(python -c "
-    import re
-    from frappe_manager.__about__ import __version__
-    m = re.match(r'^(\d+\.\d+)', __version__)
-    print('v' + m.group(1) if m else __version__)
-    ")
-    mike deploy --update-aliases "$slug" latest --title "$version" -F zensical.toml
-
-# Set the default version redirect (run once after first deploy)
-docs-default version="latest":
-    mike set-default --push {{version}} -F zensical.toml
-
-# Full build: compile CSS + generate docs + deploy as dev
-docs-build: css llms-txt
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    mike deploy dev --title "$version" -F zensical.toml
-
-# ── Docs preview (Fumadocs/Next.js, static export) ─────────────────────────────
-# Separate from the `docs-*`/mike recipes above: this builds website/, a parallel
-# Next.js static export of docs/ content, not yet the published site.
+# ── Docs site (Fumadocs/Next.js, static export) ───────────────────────────────
+# docs/ holds the authored MDX and the meta.json files that order the sidebar.
+# website/ copies that tree in and renders it; nothing converts or rewrites it.
 
 # Install the website/ app's dependencies
 docs-next-install:
@@ -460,18 +409,9 @@ docs-next-install:
 docs-next-dev:
     cd website && bun run dev
 
-# Watch docs/*.md and regenerate the site's MDX as you edit
-docs-next-watch:
-    uv run python scripts/docs_watch.py
-
-# Live preview: regenerate on every docs/ edit AND hot-reload the browser
+# Live preview: copy docs/ in on every edit and hot-reload the browser
 docs-next-live:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    uv run python scripts/docs_watch.py &
-    watcher=$!
-    trap 'kill $watcher 2>/dev/null || true' EXIT
-    cd website && bun run dev
+    cd website && node scripts/sync-content.mjs --watch & cd website && bun run dev
 
 # Build the website/ static export (output in website/out)
 docs-next-build:

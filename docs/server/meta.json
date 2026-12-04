@@ -1,0 +1,13 @@
+{
+  "title": "Running a server",
+  "pages": [
+    "hosting",
+    "domains",
+    "auth",
+    "backup-restore",
+    "external-database",
+    "nginx-customization",
+    "telemetry",
+    "https"
+  ]
+}

@@ -43,7 +43,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -184,8 +183,8 @@ def _ours(path: Path) -> bool:
 
 def hand_written() -> list[Path]:
     """Docs we author. Generated command pages and the changelog are excluded from style checks."""
-    md = sorted(p for p in Path("docs").rglob("*.md") if _ours(p))
-    md = [p for p in md if p.parts[:2] != ("docs", "commands") and p != Path("docs/changelog.md")]
+    md = sorted(p for p in Path("docs").rglob("*.mdx") if _ours(p))
+    md = [p for p in md if p.parts[:2] != ("docs", "commands") and p != Path("docs/changelog.mdx")]
     return md + sorted(p for p in Path("Docker").rglob("*.md") if _ours(p))
 
 
@@ -279,15 +278,15 @@ def check_concepts(real_flags: set[str]) -> list[str]:
 
 
 def anchors_of(text: str) -> set[str]:
-    """Heading anchors mkdocs will emit: explicit ``{#id}`` plus the auto-slug."""
+    """Heading anchors Fumadocs will emit: explicit ``[#id]`` plus the auto-slug."""
     found: set[str] = set()
     for m in re.finditer(r"^#{1,6}\s+(.*)$", text, re.M):
         heading = m.group(1)
-        explicit = re.search(r"\{#([\w-]+)\}", heading)
+        explicit = re.search(r"\[#([\w-]+)\]\s*$", heading)
         if explicit:
             found.add(explicit.group(1))
-        bare = re.sub(r"\{#[\w-]+\}", "", heading)
-        # mkdocs collapses runs of separators, so a heading naming `--events` slugs to one hyphen.
+        bare = re.sub(r"\[#[\w-]+\]\s*$", "", heading)
+        # Fumadocs collapses runs of separators, so a heading naming `--events` slugs to one hyphen.
         found.add(re.sub(r"-+", "-", re.sub(r"[^\w\s-]", "", bare).strip().lower().replace(" ", "-")).strip("-"))
     return found
 
@@ -322,53 +321,25 @@ def check_dashes(files: list[Path]) -> list[str]:
 
 
 def all_docs() -> list[Path]:
-    """Every markdown page docs/**/*.md we ship, generated pages included: a stale command or
+    """Every page docs/**/*.mdx we ship, generated pages included: a stale command or
     flag name shows up in a generated page (its text mirrors live `--help`) exactly as readily
     as in a hand-written one, so the command/flag/link checks all read this same set.
     """
-    return sorted(p for p in Path("docs").rglob("*.md") if _ours(p))
+    return sorted(p for p in Path("docs").rglob("*.mdx") if _ours(p))
 
 
-# docs_to_mdx.py's validate_nav_covers_docs() is the only thing today that notices a page
-# reachable from nowhere, and it is deleted along with that script once the bake lands; this
-# reproduces the same guarantee somewhere that survives. Two worlds are supported because this
-# check lands BEFORE the bake: today the nav lives in zensical.toml's `nav` table and pages are
-# docs/**/*.md; after the bake the nav lives in per-folder meta.json files and pages are
-# docs/**/*.mdx, Fumadocs' own form. Which world is live is read off the filesystem (any .mdx
-# under docs/ means the bake already ran), not passed in, so one check keeps working on both
-# sides of the cutover with nothing to flip.
+# docs_to_mdx.py's validate_nav_covers_docs() was the only thing that noticed a page reachable
+# from nowhere, and it was deleted along with that script once the bake landed; this reproduces
+# the same guarantee somewhere that survives. The nav lives in per-folder meta.json files and
+# pages are docs/**/*.mdx, Fumadocs' own form.
 
 
-def _nav_paths_from_toml(value: list) -> set[str]:
-    """Flattens zensical.toml's nested `nav` table into every docs/ path it names. Does not
-    import docs_to_mdx.py's own load_nav()/load_section() for this: that script is exactly what
-    the bake deletes, so borrowing its parser would break this check the day it goes.
-    """
-    paths: set[str] = set()
-    for item in value:
-        if isinstance(item, str):
-            paths.add(item)
-            continue
-        if not isinstance(item, dict) or len(item) != 1:
-            continue
-        (_, sub), = item.items()
-        if isinstance(sub, str):
-            paths.add(sub)
-        elif isinstance(sub, list):
-            paths |= _nav_paths_from_toml(sub)
-    return paths
+def check_nav_coverage() -> list[str]:
+    """Every page reachable from the nav, and no nav entry naming a page that does not exist.
+    Once the sidebar is the only index Fumadocs renders, a page in neither direction is
+    reachable only by search or a direct link, with nothing else noticing that it happened.
 
-
-def _nav_toml_world() -> tuple[set[str], set[str]]:
-    with open("zensical.toml", "rb") as f:
-        data = tomllib.load(f)
-    referenced = _nav_paths_from_toml(data["project"]["nav"])
-    on_disk = {str(p.relative_to("docs")).replace("\\", "/") for p in Path("docs").rglob("*.md")}
-    return referenced, on_disk
-
-
-def _nav_json_world() -> tuple[set[str], set[str]]:
-    """Walks meta.json the way Fumadocs resolves its own page tree: a `pages` entry is either a
+    Walks meta.json the way Fumadocs resolves its own page tree: a `pages` entry is either a
     sibling `<entry>.mdx` file or a subfolder carrying its own meta.json, in which case that
     subfolder's index.mdx is what the entry actually reaches, and its meta.json is walked in
     turn. An entry matching neither still gets recorded, as the leaf-page path it would have
@@ -392,25 +363,13 @@ def _nav_json_world() -> tuple[set[str], set[str]]:
 
     walk(docs_dir)
     on_disk = {str(p.relative_to(docs_dir)).replace("\\", "/") for p in docs_dir.rglob("*.mdx")}
-    return referenced, on_disk
-
-
-def check_nav_coverage() -> list[str]:
-    """Every page reachable from the nav, and no nav entry naming a page that does not exist.
-    Once the sidebar is the only index Fumadocs renders, a page in neither direction is
-    reachable only by search or a direct link, with nothing else noticing that it happened.
-    """
-    if any(Path("docs").rglob("*.mdx")):
-        nav_name, (referenced, on_disk) = "meta.json", _nav_json_world()
-    else:
-        nav_name, (referenced, on_disk) = "zensical.toml", _nav_toml_world()
 
     problems = [
-        f"{nav_name} names docs/{p}, which does not exist: fix the nav entry or add the page"
+        f"meta.json names docs/{p}, which does not exist: fix the nav entry or add the page"
         for p in sorted(referenced - on_disk)
     ]
     problems += [
-        f"docs/{p} is not reachable from {nav_name}: add it to the nav or delete the page"
+        f"docs/{p} is not reachable from meta.json: add it to the nav or delete the page"
         for p in sorted(on_disk - referenced)
     ]
     return problems
@@ -433,24 +392,27 @@ _HEADING_ID = re.compile(r"\{#[\w-]+\}\s*$")
 
 
 def check_mdx_hazards(files: list[Path]) -> list[str]:
-    """Four ways today's prose will not survive becoming MDX, none of them visible to
-    mkdocs/zensical: python-markdown either ignores the character outright or, for a fenced
-    block's language, never asks whether a highlighter recognises it.
+    """Three authoring mistakes MDX will not compile, none of them visible to a markdown
+    reader: a CommonMark autolink, a mis-spelled heading anchor, and a fence language Shiki
+    has no grammar for.
 
-    - A bare `<` MDX reads as the start of JSX, paired or not: a placeholder (`<bench>`), a
-      template (`<repo>-nginx:<tag>`), literal HTML kept from the old theme
-      (`<div class="grid cards" markdown>`), and an unpaired one in running prose (`<3.14`)
-      all fail the same way, at the first `<` MDX sees.
-    - A bare `{` MDX reads as the start of a JS expression: a shell/CI variable
-      (`${FM_ACTION_BASE_TAG}`), an attribute list (`{ .lg .middle }`), or a heading's
-      explicit anchor (`{#id}`).
-    - A CommonMark autolink (`<https://example.com>`): valid markdown today, a JSX parse
-      error under MDX, which has no autolink syntax at all.
+    A fourth category -- any bare `<` or `{` outside backticks -- was dropped: it assumed
+    authoring had NO real JSX, true back when these docs were markdown and `<bench>` was the
+    only thing a `<` could be. Authoring is MDX now, so `<Callout>`, `<Card href=...>`,
+    `<Tabs items={[...]}>` and their closing tags are the overwhelming majority of every `<`
+    and `{` in the corpus (638 of 638 on the first run), and are correct as written. Nothing
+    here tells a real unclosed placeholder apart from a legitimate component without parsing
+    JSX, which this script does not do.
+
+    - A CommonMark autolink (`<https://example.com>`): valid markdown, a JSX parse error
+      under MDX, which has no autolink syntax at all.
+    - `{#id}` at the end of a heading: python-markdown's anchor syntax; Fumadocs spells the
+      same thing `[#id]`.
     - A fenced block whose language Shiki has no grammar for (`tree`): parses fine, then
       throws at build time inside Fumadocs' syntax highlighter instead of failing here with
       a file and a line number.
 
-    All four are fine inside backticks or a fenced block -- the same prose/code distinction
+    All three are fine inside backticks or a fenced block -- the same prose/code distinction
     `check_dashes` makes, extended here to also read each fence's own language off its
     opening line.
     """
@@ -478,22 +440,12 @@ def check_mdx_hazards(files: list[Path]) -> list[str]:
             def quoted(pos: int, spans: list = backticked) -> bool:
                 return any(start <= pos < end for start, end in spans)
 
-            autolinks: list[tuple[int, int]] = []
             for m in _AUTOLINK.finditer(line):
                 if quoted(m.start()):
                     continue
-                autolinks.append(m.span())
                 hits.append(
                     f"{f}:{i}: CommonMark autolink -- MDX has no autolink syntax, use a real "
                     f"link `[text]({m.group(0)[1:-1]})`: {line.strip()[:70]}"
-                )
-
-            for m in re.finditer(r"<", line):
-                if quoted(m.start()) or any(start <= m.start() < end for start, end in autolinks):
-                    continue
-                hits.append(
-                    f"{f}:{i}: raw '<' -- MDX reads it as the start of JSX, wrap it in "
-                    f"backticks or escape it as `&lt;`: {line.strip()[:70]}"
                 )
 
             for m in re.finditer(r"\{", line):
@@ -504,27 +456,31 @@ def check_mdx_hazards(files: list[Path]) -> list[str]:
                         f"{f}:{i}: heading id `{{#...}}` -- Fumadocs spells this `[#id]`, not "
                         f"`{{#id}}`: {line.strip()[:70]}"
                     )
-                else:
-                    hits.append(
-                        f"{f}:{i}: raw '{{' -- MDX reads it as the start of a JS expression, "
-                        f"wrap it in backticks or escape it as `&#123;`: {line.strip()[:70]}"
-                    )
     return hits
 
 
-def check_links() -> tuple[list[str], list[str]]:
-    """Absolute links, and links whose target file or anchor does not exist."""
+def check_links() -> list[str]:
+    """Links whose target file or anchor does not exist.
+
+    docs/ has no relative links left: every internal cross-reference uses a root-absolute
+    path (`/deploy/pipeline`), matching Fumadocs' own routing and the identical convention
+    JSX hrefs use (`<Card href="/develop/app-management">`). That used to be flagged as a
+    style mistake, back when mkdocs-relative paths were the convention and an absolute one
+    usually meant the author had assumed the site root was the repo root; it is the ONLY
+    form the real docs use now, so a root-absolute target is resolved against the docs root
+    the same way a relative one resolves against the linking page's own folder, and only an
+    actually-missing target is reported.
+
+    Only sees markdown-syntax links (`[text](target)`); a JSX link (`<Card href="/x">`,
+    `<a href="/x">`) never matches the regex below and is checked by nothing here.
+    """
     all_md = all_docs()
     anchors = {f: anchors_of(f.read_text()) for f in all_md}
 
-    absolute: list[str] = []
     broken: list[str] = []
     for f in all_md:
         for m in re.finditer(r"\[[^\]]*\]\(([^)\s]+)", f.read_text()):
             target = m.group(1)
-            if target.startswith("/"):
-                absolute.append(f"{f}: {target}")
-                continue
             if target.startswith(("http", "mailto:")):
                 continue
             rel, _, frag = target.partition("#")
@@ -532,14 +488,22 @@ def check_links() -> tuple[list[str], list[str]]:
                 if frag and frag not in anchors[f]:
                     broken.append(f"{f}: #{frag} (missing anchor, same page)")
                 continue
-            # A directory link resolves to its index page, which is what mkdocs serves.
-            raw = rel + "index.md" if rel.endswith("/") else rel
-            resolved = Path(os.path.normpath(f.parent / raw))
+            base, raw = (Path("docs"), rel[1:]) if rel.startswith("/") else (f.parent, rel)
+            # A directory link resolves to its index page, which is what Fumadocs serves.
+            if raw == "" or raw.endswith("/"):
+                resolved = Path(os.path.normpath(base / (raw + "index.mdx")))
+            else:
+                resolved = Path(os.path.normpath(base / raw))
+                # A route has no file extension of its own (Fumadocs strips it); a real
+                # asset (image, etc.) keeps whatever suffix the link already names.
+                if not resolved.suffix:
+                    paged = resolved.with_suffix(".mdx")
+                    resolved = paged if paged.exists() else resolved / "index.mdx"
             if not resolved.exists():
                 broken.append(f"{f}: {target} (missing file)")
-            elif frag and resolved.suffix == ".md" and frag not in anchors.get(resolved, set()):
+            elif frag and resolved.suffix == ".mdx" and frag not in anchors.get(resolved, set()):
                 broken.append(f"{f}: {target} (missing anchor)")
-    return absolute, broken
+    return broken
 
 
 def check_flags(files: list[Path], real: set[str]) -> dict[str, set[str]]:
@@ -887,7 +851,7 @@ def check_stale_fm_docs(files: list[Path], spec: dict[tuple[str, ...], dict]) ->
     would also be valid: the instruction itself names the wrong binary. Unlike the dangling-
     subcommand case in `check_doc_commands`, this does not require the invocation to be
     quoted -- `fm` has no in-container namesake to confuse it with, so a resolved chain is
-    unambiguous wherever it appears. The caller excludes changelog.md the same way it does for
+    unambiguous wherever it appears. The caller excludes changelog.mdx the same way it does for
     `check_doc_commands`, since that file names `fm` on purpose as shipped history.
 
     Same one-line-at-a-time scan as `check_doc_commands`, so the same shell-continuation gap
@@ -956,6 +920,7 @@ GLOBAL_CONFIG_KEY_ALLOWLIST: dict[str, str] = {
     "max_files": "same prose sentence as max_size.",
     "last_at": "named only in prose ('`[deployments]` holds `last_at`...') and a toml example.",
     "last_migration_date": "named only in the `[schema]` toml example, never alone in text.",
+    "version": "same `[schema]` toml example as last_migration_date, never alone in text.",
 }
 
 
@@ -1116,7 +1081,8 @@ def all_model_keys() -> set[str]:
 
 def documented_config_keys(doc_text: str) -> set[str]:
     """Key names the page claims to document: a `**File key:**` line, a `| Key | ... |` table,
-    a dotted-name heading (`` `network.subnet_cidr` ``), or a `- `key`: ...` field list.
+    a dotted-name heading (`` `network.subnet_cidr` `` or the site-scoped `` `[sites."<site>"].x` ``),
+    or a `- `key`: ...` field list.
 
     SSL certificate and DNS-provider fields are skipped on purpose: those live on
     `SSLCertificate`/`DNSProviderConfig`, outside the two files this check reads models from, so
@@ -1125,6 +1091,7 @@ def documented_config_keys(doc_text: str) -> set[str]:
     keys: set[str] = set()
     ident = re.compile(r"`([a-z][a-z0-9_]*)`")
     dotted = re.compile(r"`[a-z][a-z0-9_.]*\.([a-z][a-z0-9_]*)`")
+    site_scoped = re.compile(r"`\[sites\.[^\]]*\]\.([a-z][a-z0-9_]*)`")
     bullet = re.compile(r"^\s*-\s*`([a-z][a-z0-9_]*)`\s*:")
 
     headings = list(re.finditer(r"^#{2,4}\s+(.*)$", doc_text, re.M))
@@ -1136,6 +1103,7 @@ def documented_config_keys(doc_text: str) -> set[str]:
 
         if heading_text.startswith("`"):
             keys |= set(dotted.findall(heading_text))
+            keys |= set(site_scoped.findall(heading_text))
             bare = re.match(r"^`([a-z][a-z0-9_]*)`", heading_text)
             if bare:
                 keys.add(bare.group(1))
@@ -1174,13 +1142,13 @@ def check_config_keys() -> tuple[list[str], list[str]]:
     not being documented, it is coincidence. `SITE_CONFIG_KEY_ALLOWLIST`/`GLOBAL_CONFIG_KEY_ALLOWLIST`
     name the keys that are genuinely documented but not through one of those four positions.
 
-    The reference split into one page per subject (`docs/reference/configuration/*.md`); every
+    The reference split into one page per subject (`docs/reference/configuration/*.mdx`); every
     key lives on exactly one page, so concatenating all of them in a stable order reproduces the
     single page this check used to read, headings and all, with no change to the regexes below.
     """
     if not CONFIG_DOC_DIR.is_dir():
         return [], []
-    doc_text = "\n".join(p.read_text() for p in sorted(CONFIG_DOC_DIR.glob("*.md")))
+    doc_text = "\n".join(p.read_text() for p in sorted(CONFIG_DOC_DIR.glob("*.mdx")))
     site_blocks = []
     headings = list(re.finditer(r"^#{2,4}\s+.*$", doc_text, re.M))
     for idx, h in enumerate(headings):
@@ -1215,10 +1183,10 @@ def main() -> int:
     os.chdir(ROOT)
     files = hand_written()
     all_files = all_docs()
-    # changelog.md is append-only history: it names retired commands and flags on purpose
+    # changelog.mdx is append-only history: it names retired commands and flags on purpose
     # ("`fm services real-ip` becomes `fm services trusted-proxies`"), so it is excluded from
     # the command/flag resolution check the same way it is excluded from style checks.
-    command_check_files = [p for p in all_files if p != Path("docs/changelog.md")]
+    command_check_files = [p for p in all_files if p != Path("docs/changelog.mdx")]
     fm, fmx = fm_flags(), fmx_flags()
 
     # A silent no-op is worse than a failure: an empty glob or a CLI that stopped importing
@@ -1229,14 +1197,13 @@ def main() -> int:
 
     dash_hits = check_dashes(files)
     mdx_hazards = check_mdx_hazards(all_files)
-    absolute, broken = check_links()
+    broken = check_links()
     unknown = check_flags(files, fm | fmx | FOREIGN)
     unknown_src = check_source_flags(fm | fmx | FOREIGN | SOURCE_FOREIGN)
     nav_problems = check_nav_coverage()
 
     for label, items in (
         ("dash violations", dash_hits),
-        ("absolute links", absolute),
         ("broken links", broken),
         ("nav coverage gaps", nav_problems),
     ):
@@ -1250,13 +1217,9 @@ def main() -> int:
     for flag, where in sorted(unknown_src.items()):
         print(f"  {flag:<32} {sorted(where)[:2]}")
 
-    # Counted, not failed, while the published site is still mkdocs: `<bench>` and `{#id}`
-    # are correct markdown today and only become errors once authoring is MDX. The number
-    # is the size of the one-time conversion; the check becomes a gate when `docs/` holds
-    # .mdx files, which is what the `any .mdx` condition below waits for.
-    mdx_is_authoring_format = any((ROOT / "docs").rglob("*.mdx"))
-    gate = "" if mdx_is_authoring_format else " (counted, not failed: authoring is still markdown)"
-    print(f"MDX hazards in docs/{gate}: {len(mdx_hazards)}")
+    # Every hit here is a real build failure: check_mdx_hazards only reports what parses
+    # as broken MDX (autolinks, `{#id}`, an unknown fence language), not plain JSX usage.
+    print(f"MDX hazards in docs/: {len(mdx_hazards)}")
     for line in mdx_hazards:
         print(f"  {line}")
 
@@ -1296,8 +1259,7 @@ def main() -> int:
 
     failed = bool(
         dash_hits
-        or (mdx_hazards and mdx_is_authoring_format)
-        or absolute
+        or mdx_hazards
         or broken
         or unknown
         or unknown_src

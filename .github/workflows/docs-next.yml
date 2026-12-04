@@ -19,9 +19,7 @@ on:
       - 'v*'
     paths:
       - 'docs/**'
-      - 'zensical.toml'
       - 'website/**'
-      - 'scripts/docs_to_mdx.py'
       - 'scripts/generate_llms_txt.py'
   workflow_dispatch:
     inputs:
@@ -59,12 +57,9 @@ jobs:
         run: uv sync --no-dev
       # app/llms.txt and app/llms-full.txt (website/app/) read these straight
       # off disk at request time; the build fails outright without them
-      # (see app/llms-full.txt/route.ts), same as pages.yml needs them for
-      # its own llms.txt before the zensical build.
+      # (see app/llms-full.txt/route.ts).
       - name: Generate llms.txt and llms-full.txt
         run: uv run python scripts/generate_llms_txt.py
-      - name: Generate MDX content from docs/
-        run: uv run python scripts/docs_to_mdx.py
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -74,9 +69,7 @@ jobs:
 
       # A fork's build must not send readers back to the upstream repo: "Edit
       # this page", "View on GitHub" and every basePath need to point at the
-      # fork. Mirrors the equivalent step in pages.yml, which rewrites
-      # zensical.toml's site_url/repo_name/repo_url/edit_uri for the same
-      # reason; there is no single config file here, so these become env vars
+      # fork. There is no single config file for this, so these become env vars
       # consumed by website/next.config.mjs, website/lib/shared.ts and
       # website/components/version-switcher.tsx instead.
       - name: Resolve fork-aware repo info and site root
