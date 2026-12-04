@@ -1,6 +1,6 @@
 # Your first bench
 
-This assumes fmx is installed. If not, start with [Installation](installation.md).
+This assumes fmx is installed. If not, start with [Installation](installation.md). If you already ran `fmx create mybench` from the home page, the bench exists: skip to [the commands you will use daily](#the-commands-you-will-use-daily).
 
 ## Create the bench
 

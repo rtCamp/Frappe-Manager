@@ -5,7 +5,7 @@ hide:
 
 # Frappe Manager
 
-`fmx` runs Frappe and ERPNext benches on Docker. One command builds a bench, starts its containers, and prints the URL and login. The same tool takes that bench to a server, gives it a real domain and a Let's Encrypt certificate, and ships it as an immutable image.
+`fmx` runs Frappe and ERPNext benches on Docker. A [bench](concepts/index.md#bench-site-domain) is one Frappe installation with its own apps, database and sites; one command builds one, starts its containers, and prints the URL and login. The same tool takes that bench to a server, gives it a real domain and a Let's Encrypt certificate, and ships it as an immutable image.
 
 It replaces the stack most Frappe developers end up hand-rolling: a bench directory, MariaDB, Redis, a supervisor config, an nginx vhost, and a pile of shell aliases.
 
