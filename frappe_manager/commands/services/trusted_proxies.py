@@ -1,5 +1,6 @@
 """`fm services trusted-proxies`: which proxies in front of fm may speak for the client."""
 
+import copy
 import ipaddress
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from typer_examples import example, install
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.services_manager.proxy_recreate import recreate_proxy_or_restore
 from frappe_manager.site_manager.modules.realip import (
     CLOUDFLARE_FALLBACK_RANGES,
     CLOUDFLARE_IPS_URLS,
@@ -69,20 +71,42 @@ def _fetch_cloudflare_ranges(output) -> list[str]:
     return list(CLOUDFLARE_FALLBACK_RANGES)
 
 
-def _apply_downstream_trust(services, output) -> None:
+def _apply_downstream_trust(services, output, *, extra_restore=None) -> None:
     """Re-derive `TRUST_DOWNSTREAM_PROXY` and recreate the proxy if it moved.
 
     An environment variable is fixed at container creation, so unlike the conf.d files this one
     cannot be reloaded into a running proxy -- it is the only part of this command that costs an
     outage, and only when the trusted set crosses between empty and non-empty.
+
+    A failed recreate must not leave compose naming a trust setting the container isn't actually
+    running, or the next reconcile (`services start`) just replays the same failing recreate
+    forever -- so the compose write is captured before it happens and put back if the recreate
+    fails, the same guard `fmx services ports` uses. `extra_restore`, when given, additionally
+    undoes whatever the caller itself wrote before calling in (`clear`'s deferred conf deletion).
     """
     services.set_forwarded_trust_conf()
+    # Read before `apply_forwarded_trust_env` (below) mutates the in-memory compose yml.
+    old_compose_yml = copy.deepcopy(services.compose_file_manager.yml)
     if not services.apply_forwarded_trust_env():
         return
     services.compose_file_manager.write_to_file()
     if not services.is_service_running("nginx-proxy"):
         return
-    services.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True, stream=False)
+
+    def _restore() -> None:
+        if extra_restore is not None:
+            extra_restore()
+        services.compose_file_manager.yml = old_compose_yml
+        services.compose_file_manager.write_to_file()
+        services.set_forwarded_trust_conf()
+
+    recreate_proxy_or_restore(
+        services,
+        output,
+        new_target="the new forwarded-header trust setting",
+        old_target="the previous forwarded-header trust setting",
+        restore=_restore,
+    )
     output.effect("Recreated the proxy to apply its forwarded-header trust")
 
 
@@ -326,9 +350,22 @@ def clear(ctx: typer.Context, json_result: JsonResultOption = False, fields: Jso
             output.print_data({"trusted_ranges": [], "cleared": False})
         return
 
-    conf_path.unlink()
+    # Renamed, not deleted: `trusted_ranges()` already reads the file as gone (so the trust
+    # derivation below proceeds as if nothing is trusted), but a failed recreate restores the
+    # bytes instead of losing the conf while the proxy is still serving the OLD trusted set.
+    backup_path = conf_path.with_name(conf_path.name + ".bak")
+    conf_path.rename(backup_path)
     services.set_forwarded_trust_conf()
-    _apply_downstream_trust(services, output)
+
+    def _restore_conf() -> None:
+        backup_path.rename(conf_path)
+
+    _apply_downstream_trust(services, output, extra_restore=_restore_conf)
+
+    # Reached only once the recreate (if any ran) succeeded on the cleared trust set:
+    # `_apply_downstream_trust` exits non-zero otherwise, after renaming the conf back via
+    # `_restore_conf`.
+    backup_path.unlink(missing_ok=True)
 
     if services.nginx_controller.reload():
         output.effect("No proxies are trusted any more; proxy reloaded")

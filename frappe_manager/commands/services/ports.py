@@ -1,5 +1,6 @@
 """`fm services ports`: which host ports the global proxy publishes."""
 
+import copy
 from typing import Annotated
 
 import typer
@@ -8,6 +9,7 @@ from typer_examples import example
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.services_manager.proxy_recreate import recreate_proxy_or_restore
 
 
 def _validate_port(output, flag: str, value: int) -> None:
@@ -82,6 +84,9 @@ def ports(
         raise typer.Exit(code=2)
 
     fm_config = FMConfigManager.import_from_toml()
+    # The state a failed apply must restore: read before `_record_ports()` or `apply_proxy_ports`
+    # (which mutates the in-memory compose yml) can change either.
+    old_http, old_https, old_bind = fm_config.proxy.http_port, fm_config.proxy.https_port, fm_config.proxy.bind
     # Deliberately NOT written yet. `prompt_ask` raises on a non-interactive host, so recording the
     # ports up here left a refused run with fm_config.toml naming ports the proxy is not on -- the
     # command said it could not proceed and had already changed the answer. Each terminal path
@@ -94,6 +99,8 @@ def ports(
 
     where = f"{bind}:" if bind else ""
     target = f"{where}{http} (http) and {where}{https} (https)"
+    old_where = f"{old_bind}:" if old_bind else ""
+    old_target = f"{old_where}{old_http} (http) and {old_where}{old_https} (https)"
 
     services = ctx.obj.get("services") if ctx.obj else None
     if services is None or not services.compose_path.exists():
@@ -106,6 +113,10 @@ def ports(
         if output.wants_structured_data:
             output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
         return
+
+    # Read before `apply_proxy_ports` mutates the in-memory compose yml, so a failed recreate
+    # can put the proxy's published ports back exactly as they were on disk.
+    old_compose_yml = copy.deepcopy(services.compose_file_manager.yml)
 
     if not services.apply_proxy_ports(http=http, https=https, bind=bind):
         _record_ports()
@@ -134,11 +145,25 @@ def ports(
                 output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
             return
 
+    def _restore_ports() -> None:
+        fm_config.proxy.http_port = old_http
+        fm_config.proxy.https_port = old_https
+        fm_config.proxy.bind = old_bind
+        fm_config.export_to_toml()
+        services.compose_file_manager.yml = old_compose_yml
+        services.compose_file_manager.write_to_file()
+
     _record_ports()
     services.compose_file_manager.write_to_file()
     services.set_forwarded_trust_conf()
     # Recreate, not restart: a published port is fixed when the container is created.
-    services.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True, stream=False)
+    recreate_proxy_or_restore(
+        services,
+        output,
+        new_target=f"ports {target}",
+        old_target=f"ports {old_target}",
+        restore=_restore_ports,
+    )
     output.effect(f"Proxy recreated on {target}")
 
     if output.wants_structured_data:
