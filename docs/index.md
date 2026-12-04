@@ -5,94 +5,59 @@ hide:
 
 # Frappe Manager
 
-`fmx` runs Frappe and ERPNext benches on Docker. A [bench](concepts/index.md#bench-site-domain) is one Frappe installation with its own apps, database and sites; one command builds one, starts its containers, and prints the URL and login. The same tool takes that bench to a server, gives it a real domain and a Let's Encrypt certificate, and ships it as an immutable image.
+`fmx` runs Frappe and ERPNext benches on Docker. A [bench](concepts/index.md#bench-site-domain) is one Frappe installation with its own apps, database and sites; `fmx create` builds one, starts it, and prints the URL and the login. The same tool then takes that bench to a server, gives it a real domain with a Let's Encrypt certificate, and ships it as an immutable image you can roll back.
 
-It replaces the stack most Frappe developers end up hand-rolling: a bench directory, MariaDB, Redis, a supervisor config, an nginx vhost, and a pile of shell aliases.
+It is for Frappe developers who would otherwise hand-roll the same stack again: a bench directory, MariaDB, Redis, a supervisor config, an nginx vhost, and a pile of shell aliases. You bring Docker; fmx owns the rest, and every bench on a machine shares one database server and one proxy instead of each carrying its own.
 
 <div class="grid cards" markdown>
 
--   :lucide-rocket:{ .lg .middle } &nbsp; **[Up and running in minutes](getting-started/quick-start.md)**
+-   :lucide-rocket:{ .lg .middle } &nbsp; **[One command to a running bench](getting-started/quick-start.md)**
 
     ---
 
-    One command creates a Frappe bench and starts it: containers, database, workers, and web server. You bring Docker; fmx does the rest.
+    Containers, database, workers, scheduler and web server come up together, and the site answers on a name that works without touching `/etc/hosts`.
 
 -   :lucide-layers:{ .lg .middle } &nbsp; **[One model, two axes](concepts/index.md)**
 
     ---
 
-    Every bench is described by its runtime (editable workspace or immutable image) and environment (dev or prod). Run as many as you need, side by side.
+    A bench is its runtime (editable workspace or immutable image) and its environment (dev or prod). Those two choices explain everything else fmx does, and benches of every combination run side by side on one host.
 
--   :lucide-shield-check:{ .lg .middle } &nbsp; **[HTTPS in one command](guides/ssl.md)**
-
-    ---
-
-    Any bench domain gets a real Let's Encrypt certificate, including wildcards over DNS-01 when port 80 is closed. Certificates you already hold work too, and renewal is one scheduled command.
-
--   :lucide-code-2:{ .lg .middle } &nbsp; **[Built for developers](guides/vscode.md)**
+-   :lucide-shield-check:{ .lg .middle } &nbsp; **[A real domain, with HTTPS](guides/ssl.md)**
 
     ---
 
-    Open a bench in VS Code already attached to its running container, with the Frappe debugger configured. fmx installs the extensions you need, debugpy, Ruff, ESLint and Prettier, automatically.
+    Point a domain at the host and fmx issues a Let's Encrypt certificate for it, wildcards included when port 80 is closed to you. Certificates you already hold work too.
 
--   :lucide-puzzle:{ .lg .middle } &nbsp; **[Install any Frappe app](guides/app-management.md)**
-
-    ---
-
-    ERPNext, HRMS or your own app, added when you create a bench or later on a running one. Every app is pinned to the branch, tag or commit you name.
-
--   :lucide-wrench:{ .lg .middle } &nbsp; **[Admin tools, on request](guides/admin-tools.md)**
+-   :lucide-ship:{ .lg .middle } &nbsp; **[Deploys you can undo](deploy/index.md)**
 
     ---
 
-    Read outgoing mail in Mailpit and browse the database in Adminer, served under the bench's own URL. Both are off until you ask for them, and carry their own password.
-
--   :lucide-ship:{ .lg .middle } &nbsp; **[Ship immutable deploys](deploy/index.md)**
-
-    ---
-
-    Bake a bench into a Docker image and roll it out with a swap that keeps the site answering, or behind a maintenance page when a migration demands one. A bad release goes back in one command, database included if you want it.
+    Bake a bench into an image, roll it out with a swap that keeps the site answering, and put a bad release back with one command, database included if the migration needs it.
 
 </div>
 
-## Requirements
+## Try it
 
-Docker, Python 3.13 or 3.14, Git, and ports 80 and 443 free. Full checklist: [Before you install](getting-started/installation.md#before-you-install).
-
-fmx talks to the Docker daemon on every command. If Docker is not running, it exits before it does anything.
-
-## Install
+Docker has to be running, and ports 80 and 443 free; the [full checklist](getting-started/installation.md#before-you-install) is on the installation page.
 
 ```bash
 uv tool install --python 3.13 frappe-manager
-```
-
-Then check it:
-
-```bash
-fmx --version
-```
-
-Other installers and how to upgrade: [Installation](getting-started/installation.md).
-
-## Create a bench
-
-```bash
 fmx create mybench
 ```
 
-Answers on `http://mybench.localhost`. Walk through the rest, including ERPNext and the admin login, in [Your first bench](getting-started/quick-start.md).
+The bench answers on `http://mybench.localhost`, and fmx prints the administrator password when it finishes. [Your first bench](getting-started/quick-start.md) takes it from there: adding ERPNext, the commands you will use daily, and what to do when a create fails halfway.
 
 ## Where to go next
 
 <div class="grid" markdown>
 
-!!! info "New to Frappe Manager?"
+!!! info "New here"
 
-    Start with [Installation](getting-started/installation.md), then follow [Your first bench](getting-started/quick-start.md).
+    [Install fmx](getting-started/installation.md), then [create your first bench](getting-started/quick-start.md).
 
-!!! example "Already installed?"
+!!! example "Already running one"
 
-    Learn the model in [How fmx works](concepts/index.md), work the daily loop in the [Guides](guides/index.md), and ship with the [Deployment guide](deploy/index.md).
+    [How fmx works](concepts/index.md) for the model, the [Guides](guides/index.md) for the daily loop, [Deployment](deploy/index.md) to ship it.
 
 </div>
