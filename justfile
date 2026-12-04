@@ -405,7 +405,9 @@ readme-hero host=env_var_or_default("FM_HERO_SSH", "") bench=env_var_or_default(
 docs-next-install:
     cd website && bun install
 
-# Run the website/ dev server
+# Run the website/ dev server. It copies docs/ in ONCE at startup: edit a page
+# afterwards and the browser keeps serving the old one. Use docs-next-live to
+# edit, or `cd website && bun run sync` to pick up a regeneration.
 docs-next-dev:
     cd website && bun run dev
 

@@ -292,6 +292,20 @@ class TestLinks:
 
         assert dl.check_links() == []
 
+    def test_a_jsx_href_to_a_missing_page_is_broken(self, dl):
+        """The card grid on every section index links in JSX, so a whole tier of
+        navigation went unchecked until the bake made components the normal way to
+        link a page.
+        """
+        self._page('<Cards>\n<Card href="/gone" />\n</Cards>\n')
+
+        assert any("missing file" in b for b in dl.check_links())
+
+    def test_a_jsx_href_to_a_real_page_passes(self, dl):
+        self._page('<Card href="/index" />\n')
+
+        assert dl.check_links() == []
+
     def test_a_root_absolute_link_to_a_real_page_passes(self, dl):
         """docs/ has no relative links left: every cross-reference is root-absolute
         (`/page`), matching Fumadocs' own routing and the identical convention a JSX

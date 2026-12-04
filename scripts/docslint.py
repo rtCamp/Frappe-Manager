@@ -471,16 +471,20 @@ def check_links() -> list[str]:
     the same way a relative one resolves against the linking page's own folder, and only an
     actually-missing target is reported.
 
-    Only sees markdown-syntax links (`[text](target)`); a JSX link (`<Card href="/x">`,
-    `<a href="/x">`) never matches the regex below and is checked by nothing here.
+    Both link syntaxes are checked. MDX carries markdown links AND JSX ones
+    (`<Card href="/develop/app-management">`), and the JSX kind was invisible here until
+    the bake made components the normal way to link a page: the card grid on every section
+    index is JSX, so a whole tier of navigation was unchecked.
     """
     all_md = all_docs()
     anchors = {f: anchors_of(f.read_text()) for f in all_md}
 
     broken: list[str] = []
     for f in all_md:
-        for m in re.finditer(r"\[[^\]]*\]\(([^)\s]+)", f.read_text()):
-            target = m.group(1)
+        text = f.read_text()
+        targets = [m.group(1) for m in re.finditer(r"\[[^\]]*\]\(([^)\s]+)", text)]
+        targets += [m.group(1) for m in re.finditer(r'href=[\'"]([^\'"]+)[\'"]', text)]
+        for target in targets:
             if target.startswith(("http", "mailto:")):
                 continue
             rel, _, frag = target.partition("#")
