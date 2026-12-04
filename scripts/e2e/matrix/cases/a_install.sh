@@ -52,8 +52,8 @@ case_A1() {
 
     # A standalone bake's app image is never referenced by any compose file or container, which
     # is exactly the shape plan_teardown's image scan cannot see (utils/uninstall.py:_fm_images).
-    fmx bake --app-image local/e2ea1-bake
-    expect_rc 0 "fmx bake --app-image local/e2ea1-bake"
+    fmx bake --apps frappe --app-image local/e2ea1-bake
+    expect_rc 0 "fmx bake --apps frappe --app-image local/e2ea1-bake"
     local baked_tag
     baked_tag="$(sed -n 's/^Baked image: //p' <<<"$FM_OUT" | tr -d '\r')"
     [[ -n "$baked_tag" ]] || fail "fmx bake did not report a built tag"
@@ -62,7 +62,7 @@ case_A1() {
     expect_rc 0 "self uninstall --dry-run"
     expect_out 'Nothing was changed'
     local dry_out="$FM_OUT" dry_summary
-    [[ "$dry_out" != *"frappe-manager"* ]] ||
+    [[ "$dry_out" != *"To remove fmx itself"* ]] ||
         fail "--dry-run already printed the package-removal hint, which only a real run should"
     dry_summary="$(grep -E '^(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
 
@@ -100,7 +100,10 @@ case_A2() {
     fmx list
     expect_rc 0 "fmx list on a bare host"
     expect_file "$HOME/frappe/fm_config.toml"
-    expect_container_running fm_mariadb
+    # "A host that has never created a site no longer runs a MariaDB" (docs/changelog.md): the
+    # database starts lazily, only once some bench actually needs that engine.
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" != "true" ]] ||
+        fail "fm_mariadb is running before any bench exists"
     expect_container_running fm_nginx-proxy
 
     # This case is the only thing that installed anything: undo it so the host is bare again
@@ -153,15 +156,31 @@ case_A4() {
 }
 
 describe A5 "self update-images pulls the stock images, idempotently"
+
+# The exact function `self update-images` calls, via fmx's own venv python: the images and
+# their pins (tag@digest for the four pinned ones) live in templates/compose.images.yml, and
+# hard-coding a copy here goes stale the moment that file moves a pin (it already had, from
+# axllent/mailpit:v1.22 to v1.34, before this read it live instead).
+_a5_stock_image_refs() {
+    "$(dirname "$FM_BIN")/python" -c '
+from frappe_manager.utils.site import get_all_docker_images
+for info in get_all_docker_images().values():
+    print(info["image"])
+'
+}
+
 case_A5() {
     fmx self update-images
     expect_rc 0 "self update-images (first run)"
     expect_not_out 'Could not pull'
 
     local image
-    for image in mariadb:11.8 postgres:18 redis:8-alpine jwilder/nginx-proxy:1.11 axllent/mailpit:v1.22 adminer:5; do
+    while IFS= read -r image; do
+        [[ -n "$image" ]] || continue
+        # Inspect the full reference fmx pulled (tag@digest where it pins one), not a bare tag:
+        # a moved digest pin still resolves a stale tag locally and would hide a missed pull.
         docker image inspect "$image" >/dev/null 2>&1 || fail "stock image $image was not pulled"
-    done
+    done < <(_a5_stock_image_refs)
 
     fmx self update-images
     expect_rc 0 "self update-images (second run, no-op)"
@@ -211,6 +230,13 @@ case_J1() {
 
     local log_dir="$HOME/frappe/sites/e2ej1/workspace/frappe-bench/logs"
     expect_dir "$log_dir"
+
+    # A running bench's own workers keep appending to these logs, so diffing the live
+    # directory would catch ordinary writes, not prune. Stop it first: --dry-run changes
+    # nothing is then a clean comparison, and nothing later in this case needs the bench up.
+    fmx stop e2ej1
+    expect_rc 0 "stop e2ej1 before diffing its logs"
+
     local before after
     before="$(ls -la "$log_dir")"
 

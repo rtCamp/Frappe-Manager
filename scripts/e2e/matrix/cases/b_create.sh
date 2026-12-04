@@ -67,8 +67,8 @@ _b_drop_postgres_schema() {
 # known present by the time any case runs -- see run.sh's tool check).
 _B_IMAGE=""
 _b_app_image() {
-    local label="$1"
-    shift
+    local label="$1" timeout="$2"
+    shift 2
     if [[ -n "${FM_E2E_APP_IMAGE:-}" ]]; then
         _B_IMAGE="$FM_E2E_APP_IMAGE"
         return 0
@@ -81,7 +81,7 @@ _b_app_image() {
     local -a flags=()
     local a
     for a in "$@"; do flags+=(--apps "$a"); done
-    fmx_t 900 bake "${flags[@]}" --app-image "$_B_IMAGE"
+    fmx_t "$timeout" bake "${flags[@]}" --app-image "$_B_IMAGE"
     if [[ $FM_RC -ne 0 ]]; then
         fail "bake fixture image $_B_IMAGE"
         _B_IMAGE=""
@@ -215,9 +215,14 @@ case_B7() {
         --db-password "$pass"
     expect_rc 0 "create (provision)"
 
+    # Frappe mints encryption_key lazily on first encrypt/decrypt, never at new-site, so a
+    # fresh site has none until something asks for it; ask the way Frappe itself would.
+    fmx shell e2eb7 --run -c "bench --site e2eb7.localhost execute frappe.utils.password.get_encryption_key"
+    expect_rc 0 "mint the site's encryption_key"
+
     local key
     key="$(json_get 'encryption_key' <"$site_config")"
-    [[ "$key" != "<missing>" && "$key" != "<unparseable>" && -n "$key" ]] || fail "no encryption_key recorded on the provisioned site"
+    [[ "$key" != "<missing>" && "$key" != "<unparseable>" && -n "$key" ]] || fail "no encryption_key recorded after first use"
 
     # --attach-existing-site requires --db-host (create.py:772-785), so this is the bench
     # directory + containers only: the schema it is about to re-attach to is untouched.
@@ -241,7 +246,7 @@ case_B7() {
 
 describe B8 "image runtime + fmx mariadb: apps.txt is a FILE, Found N app(s), bench serves"
 case_B8() {
-    _b_app_image frappe-v1 frappe || return 0
+    _b_app_image frappe-v1 900 frappe || return 0
     local img="$_B_IMAGE"
 
     fmx create e2eb8 --runtime image --app-image "$img"
@@ -275,7 +280,7 @@ case_B9() {
         _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
-    _b_app_image frappe-v1 frappe || return 0
+    _b_app_image frappe-v1 900 frappe || return 0
     local img="$_B_IMAGE"
 
     fmx create e2eb9 --runtime image --app-image "$img" \
@@ -296,7 +301,7 @@ case_B9() {
 
 describe B10 "image runtime + --bench-only, then add the site: containers come up with no site"
 case_B10() {
-    _b_app_image frappe-v1 frappe || return 0
+    _b_app_image frappe-v1 900 frappe || return 0
     local img="$_B_IMAGE"
 
     fmx create e2eb10 --runtime image --app-image "$img" --bench-only
@@ -319,7 +324,9 @@ case_B10() {
 
 describe B11 "seeded --apps-from + --apps override: identity is the module name"
 case_B11() {
-    _b_app_image frappe-erpnext-v1 frappe erpnext || return 0
+    # frappe+erpnext measured 892s on this matrix's 2-core host, 8s under the plain 900s budget;
+    # 1200s gives it real margin instead of racing the clock.
+    _b_app_image frappe-erpnext-v1 1200 frappe erpnext || return 0
     local img="$_B_IMAGE"
 
     fmx create e2eb11 --apps-from "$img" --apps erpnext

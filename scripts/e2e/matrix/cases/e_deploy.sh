@@ -391,7 +391,7 @@ case_F3() {
     expect_rc 0 "point both sides at the external redis"
     grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/e2ef3/bench_config.toml" || fail "[redis] table not written"
 
-    fmx update e2ef3 --no-redis-queue --abandon-queued
+    fmx update e2ef3 --no-redis-queue --abandon-queued --yes
     expect_rc 0 "--abandon-queued moves the queue back without waiting for the backlog to drain"
 }
 
