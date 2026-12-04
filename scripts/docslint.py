@@ -30,10 +30,16 @@ Why each check exists, so nobody has to guess before deleting one:
   flag checks, which only look at `--cli-flags`, not TOML keys: `tools_user`, `tools_password`,
   `backend_subnet_cidr` and `startup_timeout` all went missing from the page at once with
   nothing here to notice until this check existed.
+- **The agent skill page.** `docs/reference/agent-skill.mdx` is generated from
+  `frappe_manager/agent_skill/SKILL.md`, the file `fmx self skill` hands an agent with no
+  human re-reading it afterwards. `check_skill_page` checks every flag it quotes against the
+  live CLI even when it is not written as `fmx ...` on the same line (the `-c` warning in its
+  own heredoc section), the one shape `check_doc_commands` cannot resolve.
 
-Generated pages (`docs/commands/`) are exempt from *style* checks, because their content comes
-from help text that this script cannot fix, but their *links* and the commands/flags they name
-are checked: that is where a removed command or a renamed flag shows up first.
+Generated pages (`docs/commands/` and `docs/reference/agent-skill.mdx`) are exempt from
+*style* checks, because their content comes from help text or the skill file that this script
+cannot fix, but their *links* and the commands/flags they name are checked: that is where a
+removed command or a renamed flag shows up first.
 """
 
 from __future__ import annotations
@@ -55,6 +61,9 @@ SOURCE_FOREIGN = {
 }
 
 FMX_SRC = ROOT / "Docker" / "frappe" / "fmx"
+
+# Generated from frappe_manager/agent_skill/SKILL.md; same exemption as docs/commands below.
+AGENT_SKILL_PAGE = Path("docs/reference/agent-skill.mdx")
 
 # Flags owned by other tools, legitimately named as theirs in our docs.
 FOREIGN = {
@@ -182,9 +191,14 @@ def _ours(path: Path) -> bool:
 
 
 def hand_written() -> list[Path]:
-    """Docs we author. Generated command pages and the changelog are excluded from style checks."""
+    """Docs we author. Generated command pages, the skill page, and the changelog are
+    excluded from style checks."""
     md = sorted(p for p in Path("docs").rglob("*.mdx") if _ours(p))
-    md = [p for p in md if p.parts[:2] != ("docs", "commands") and p != Path("docs/changelog.mdx")]
+    md = [
+        p
+        for p in md
+        if p.parts[:2] != ("docs", "commands") and p not in (Path("docs/changelog.mdx"), AGENT_SKILL_PAGE)
+    ]
     return md + sorted(p for p in Path("Docker").rglob("*.md") if _ours(p))
 
 
@@ -847,6 +861,35 @@ def check_doc_commands(
     return problems
 
 
+def check_skill_page(real: set[str], spec: dict[tuple[str, ...], dict], container_flags: frozenset[str]) -> tuple[int, list[str]]:
+    """The generated skill page is read raw by an agent with nobody proofreading it afterwards,
+    so a renamed flag or subcommand it names must fail loudly here instead. `check_doc_commands`
+    above already resolves every `fmx ...` invocation against the live command spec; reused
+    directly rather than re-walking `fm_command_spec` a second way. This adds the one shape that
+    check cannot see: a flag quoted on its own with no `fmx ` token on the same line, the skill's
+    `-c` warning in its heredoc section being exactly that. Returns the number of standalone
+    flags scanned alongside the problems, so a regex that silently stops matching cannot read
+    as a clean page.
+    """
+    if not AGENT_SKILL_PAGE.exists():
+        return 0, [f"{AGENT_SKILL_PAGE} is missing: run `just docs-gen`"]
+    problems = check_doc_commands([AGENT_SKILL_PAGE], spec, container_flags=container_flags)
+    checked = 0
+    fenced = False
+    for lineno, line in enumerate(AGENT_SKILL_PAGE.read_text().splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        for m in re.finditer(r"`(-{1,2}[a-z][a-z0-9-]*)`", line):
+            checked += 1
+            flag = m.group(1)
+            if flag not in real:
+                problems.append(f"{AGENT_SKILL_PAGE}:{lineno}: unknown flag {flag}")
+    return checked, problems
+
+
 def check_stale_fm_docs(files: list[Path], spec: dict[tuple[str, ...], dict]) -> list[str]:
     """Docs that still tell the reader to type the retired `fm` name instead of `fmx`.
 
@@ -1238,6 +1281,16 @@ def main() -> int:
     for line in bad_doc_commands[:40]:
         print(f"  {line}")
 
+    skill_checked, skill_problems = check_skill_page(fm | fmx | FOREIGN, spec, container_flags=fmx)
+    if skill_checked < 10:
+        # A parser that silently stops matching would otherwise report "0 problems" and read
+        # as clean; this is the same guard as the docs/fm-flags check above, scoped to the page
+        # an agent reads with nobody else checking it afterwards.
+        skill_problems.append(f"{AGENT_SKILL_PAGE}: only {skill_checked} standalone flags scanned, expected 10+")
+    print(f"skill page ({AGENT_SKILL_PAGE}): {skill_checked} standalone flags checked, {len(skill_problems)} problem(s)")
+    for line in skill_problems[:40]:
+        print(f"  {line}")
+
     stale_messages = check_stale_fm_messages(spec)
     print(f"fmx's own messages that still tell the operator to run the retired 'fm' name: {len(stale_messages)}")
     for line in stale_messages[:12]:
@@ -1269,6 +1322,7 @@ def main() -> int:
         or unknown_src
         or bad_commands
         or bad_doc_commands
+        or skill_problems
         or stale_messages
         or stale_docs
         or missing_keys

@@ -9,6 +9,7 @@
     "state-changes",
     "bench-container",
     "scripting",
+    "agent-skill",
     "configuration"
   ]
 }

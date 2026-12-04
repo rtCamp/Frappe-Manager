@@ -55,7 +55,6 @@ export function Mermaid({ chart }: { chart: string }) {
       // load the boxes are sized for the fallback and the text overruns them.
       await document.fonts.ready;
       const styles = getComputedStyle(document.body);
-      const dark = document.documentElement.classList.contains('dark');
       const token = (name: string) => styles.getPropertyValue(name).trim();
       mermaid.initialize({
         startOnLoad: false,
@@ -91,9 +90,13 @@ export function Mermaid({ chart }: { chart: string }) {
           textColor: token('--color-fd-foreground'),
           mainBkg: token('--color-fd-muted'),
           nodeBorder: token('--color-fd-border'),
-          clusterBkg: dark ? token('--color-fd-background') : token('--color-fd-accent'),
+          // A subgraph is a boundary, not an object: its border is load-bearing
+          // (it is what separates the shared tier from one bench), but a fill or a
+          // shadow makes it read as a panel sitting on the page. Same for edge
+          // labels, where a filled chip behind the text reads as another node.
+          clusterBkg: 'transparent',
           clusterBorder: token('--color-fd-border'),
-          edgeLabelBackground: token('--color-fd-card'),
+          edgeLabelBackground: token('--color-fd-background'),
           titleColor: token('--color-fd-foreground'),
         },
       });
@@ -101,7 +104,11 @@ export function Mermaid({ chart }: { chart: string }) {
       try {
         const { svg } = await mermaid.render(`mermaid-${id}`, chart);
         if (!cancelled) {
-          setSvg(svg);
+          // Mermaid's base theme hard-codes `filter: drop-shadow(rgb(185,185,185) 1px 2px 2px)`
+          // on every cluster, inside the svg's own <style> scoped by element id, so no theme
+          // variable and no outside rule can reach it. It paints a subgraph as a raised panel
+          // in light mode and a grey halo in dark.
+          setSvg(svg.replace(/filter:\s*drop-shadow\([^)]*\)\s*;?/g, ''));
           setError(null);
         }
       } catch (err) {
@@ -132,7 +139,7 @@ export function Mermaid({ chart }: { chart: string }) {
       // lab typeface cascading in would re-size text inside boxes already laid
       // out. `w-full h-auto` scales the finished drawing to the column instead
       // of scrolling it.
-      className="not-prose my-4 overflow-hidden rounded-lg border bg-fd-card p-4 [&_svg]:h-auto [&_svg]:w-full" 
+      className="not-prose my-6 overflow-hidden [&_svg]:h-auto [&_svg]:w-full"
       // eslint-disable-next-line react/no-danger
       dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
     >

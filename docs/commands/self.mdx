@@ -1,9 +1,9 @@
 ---
 title: "fmx self"
-description: "Manage the fmx installation itself: upgrade it, pull images, stop everything, uninstall."
+description: "Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall."
 ---
 
-Manage the fmx installation itself: upgrade it, pull images, stop everything, uninstall.
+Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall.
 
 ## Usage [#usage]
 
@@ -16,6 +16,7 @@ $ fmx self COMMAND [ARGS]...
 | [`fmx self upgrade`](#fmx-self-upgrade) | Upgrade fmx to the latest release published on PyPI. |
 | [`fmx self update-images`](#fmx-self-update-images) | Pull the docker images fmx's stack runs on. |
 | [`fmx self stop`](#fmx-self-stop) | Stop every bench on this host, then the global services (nginx-proxy, mariadb). |
+| [`fmx self skill`](#fmx-self-skill) | Print fmx's agent skill as a single markdown file, frontmatter included. |
 | [`fmx self uninstall`](#fmx-self-uninstall) | Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA. |
 
 ## `fmx self upgrade` [#fmx-self-upgrade]
@@ -137,9 +138,31 @@ fmx self stop --benches-only
 <Option flag="--benches-only" default="false">Stop every bench only, leaving the global services running.</Option>
 </OptionList>
 
-## `fmx self uninstall` [#fmx-self-uninstall]
+## `fmx self skill` [#fmx-self-skill]
 
 ### Usage [#usage_4]
+
+```console
+$ fmx self skill
+```
+
+Print fmx's agent skill as a single markdown file, frontmatter included.
+
+Pipe it straight into a skill directory your coding agent reads, such as .claude/skills/fmx/SKILL.md: the YAML frontmatter at the top is part of the contract, not a preamble to strip, and a harness that never sees it will not load the file.
+
+### Examples [#examples_3]
+
+#### Copy fmx's agent skill into a Claude Code project [#copy-fmxs-agent-skill-into-a-claude-code-project]
+
+Any coding agent reads the file for how to address a bench, read --json output and avoid the traps that act on the wrong site. Works the same for any other skill-reading harness: change the destination path.
+
+```bash
+fmx self skill > .claude/skills/fmx/SKILL.md
+```
+
+## `fmx self uninstall` [#fmx-self-uninstall]
+
+### Usage [#usage_5]
 
 ```console
 $ fmx self uninstall [OPTIONS]
@@ -163,7 +186,7 @@ Plan-first: every object in scope is listed with its size before anything happen
 
 fmx's own package is not uninstalled here: the command to do that is printed at the end, because a running process cannot reliably delete the environment it is executing from.
 
-### Examples [#examples_3]
+### Examples [#examples_4]
 
 #### See everything that would be removed, change nothing [#see-everything-that-would-be-removed-change-nothing]
 

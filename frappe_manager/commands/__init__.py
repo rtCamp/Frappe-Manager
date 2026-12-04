@@ -278,7 +278,7 @@ app.add_typer(
 app.add_typer(
     self_app,
     name="self",
-    help="Manage the fmx installation itself: upgrade it, pull images, stop everything, uninstall.",
+    help="Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall.",
     rich_help_panel=_PANEL_GLOBAL,
 )
 app.add_typer(
