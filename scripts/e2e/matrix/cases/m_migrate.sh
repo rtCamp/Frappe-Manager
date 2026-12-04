@@ -141,6 +141,14 @@ _m_wipe_docker() {
 # the host drops under its disk floor.
 _m_snapshot() {
     local dir="$1" v
+    # The engine must be shut down GRACEFULLY first, not killed: a datadir tarred at kill-point
+    # carries unapplied redo, and every case restoring this cached fixture then inherits it.
+    # Measured twice as `mariadb-dump` refusing with "Table ... doesn't exist in engine (1932)",
+    # a table definition whose tablespace was never finished, and blamed on fmx both times.
+    if [[ -f "$HOME/frappe/services/docker-compose.yml" ]]; then
+        (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1 || true
+    fi
+    _m_containers_gone
     rm -rf "$dir"
     mkdir -p "$dir"
     if ! docker run --rm -v "$HOME/frappe:/d:ro" -v "$dir:/snap" busybox:latest \
