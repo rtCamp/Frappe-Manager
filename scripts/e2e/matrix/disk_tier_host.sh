@@ -22,12 +22,16 @@ REPO="$(cd "${BASH_SOURCE[0]%/*}/../../.." && pwd)"
 # The tier boundaries scale with the DATADIR, and the fixture's is 258.8 MB -- which puts the
 # archive band at roughly 544-808 MB free, less room than simply STARTING a bench needs (admin
 # tools, mailpit and their volumes). Measured: the old fmx failed with "Failed to start admin
-# tools" on a host sized into that band. So M8 grows the datadir first and sizes the host around
-# the larger number, which also exercises the compression ratio on something other than an
-# almost-empty bench. M9 needs no filler: it sits BELOW both tiers, where nothing is copied.
+# tools" on a host sized into that band, and the SAME failure hit M9 when it was sized straight
+# into the refuse band for the same reason. M8 grows the datadir and sizes around the larger
+# band that makes; M9 keeps the fixture's own small datadir and instead gives it this same
+# room-for-a-bench TARGET_FREE too -- its case starts the bench here, THEN squeezes the host
+# itself, with a ballast file sized from the gate's own numbers, into the refuse band it needs
+# (see m_limits.sh's case_M9). TARGET_FREE below is therefore the PRE-squeeze figure for M9,
+# not the free space the gate will see when it finally runs.
 case "$CASE" in
     M8) DATADIR_FILLER_BYTES=3000000000; TARGET_FREE=1500000000 ;;
-    M9) DATADIR_FILLER_BYTES=0; TARGET_FREE=420000000 ;;
+    M9) DATADIR_FILLER_BYTES=0; TARGET_FREE=1500000000 ;;
     *) echo "unknown case: $CASE (M8 or M9)" >&2; exit 2 ;;
 esac
 
@@ -78,7 +82,9 @@ used_now() { df -B1 --output=used "$FM_HOME" | tail -1 | tr -dc '0-9'; }
 # leaves no room for the install itself and the case dies restoring it ("tar: write error: No
 # space left on device"), testing nothing. So: build generously, restore the fixture, measure
 # what it actually occupies, then rebuild at that plus the target and restore once more. The
-# fixture is restored twice, which costs a minute and removes the guess.
+# fixture is restored twice, which costs a minute and removes the guess. For M9 this is the
+# free space the CASE starts with, not the free space the gate under test will see: case_M9
+# squeezes further, on purpose, once its own bench is up.
 SNAP="$(ls -d "$HOME_DIR"/fm-migsnap/snap-*0.20.0*prod 2>/dev/null | head -1)"
 [[ -n "$SNAP" && -f "$SNAP/home.tgz" ]] || { echo "no 0.20 fixture snapshot under $HOME_DIR/fm-migsnap" >&2; exit 2; }
 
@@ -105,7 +111,12 @@ prepare_snapshot() {
         # Repetitive rather than random: a real InnoDB datadir compressed 39:1 when measured, and
         # incompressible filler would collapse the archive tier's economics -- the estimated
         # archive would approach the datadir and no host could land in that band.
-        yes 'fm disk tier filler row 0123456789abcdef' | head -c "$DATADIR_FILLER_BYTES" > "$staging/$FILLER_PATH"
+        # `yes` catches SIGPIPE when `head -c` stops reading at the byte limit, and under
+        # pipefail that is the pipeline's exit status even though `head` itself succeeded --
+        # set -e then kills the whole script here, silently, before the tar below ever runs.
+        # Measured: exit 141, no stderr, mid-prepare_snapshot. Scoped to a subshell so disabling
+        # pipefail for this one pipe does not also hide a real failure anywhere else.
+        (set +o pipefail; yes 'fm disk tier filler row 0123456789abcdef' | head -c "$DATADIR_FILLER_BYTES" > "$staging/$FILLER_PATH")
         tar -czf "$derived/home.tgz" -C "$staging" .
         cp "$SNAP"/vol-*.tgz "$derived/" 2>/dev/null || true
         rm -rf "$staging"

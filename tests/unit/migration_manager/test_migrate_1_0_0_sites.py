@@ -1587,6 +1587,31 @@ def test_the_copy_runs_after_the_stop_is_confirmed_and_before_the_rewrite(step, 
     assert events.index("stop") < events.index("confirm") < events.index("copy") < events.index("write")
 
 
+def test_a_disk_gate_refusal_during_the_copy_leaves_new_image_started_false(step, tmp_path, monkeypatch):
+    """The point of no return the rollback ladder checks (`new_image_started`) sits AFTER this
+    copy, not after the stop above it: a disk-gate refusal here must leave it False, or the
+    ladder parks a datadir the new image never touched and tries to rebuild it from the dump."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", lambda _cfm: events.append("confirm"))
+
+    def refuse_for_space(_datadir):
+        raise FrappeManagerException("Not enough disk space to safely take the stopped-engine pre-upgrade copy")
+
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", refuse_for_space)
+
+    with pytest.raises(FrappeManagerException, match="Not enough disk space"):
+        step._upgrade_global_db_engine()
+
+    # `_confirm_global_db_stopped` runs twice by design: once in `_upgrade_global_db_engine`
+    # after the stop, again inside `_backup_global_db_before_upgrade` itself (a direct/retry
+    # call into that function has no other guarantee the engine is still down).
+    assert events == ["dump", "stop", "confirm", "confirm"]
+    cfm.write_to_file.assert_not_called()
+    assert step._engine_rollback_state.new_image_started is False
+    assert step._engine_rollback_state.datadir_backup is None
+    assert step._engine_rollback_state.dump_path is not None  # taken before the stop; still on disk
+
+
 def test_the_copy_is_refused_while_the_engine_is_still_running(step, tmp_path, monkeypatch):
     """`_confirm_global_db_stopped` raising mid-sequence aborts before the copy, and before
     the image is rewritten -- exactly what a stop that silently did not take needs."""

@@ -73,6 +73,7 @@ def test_the_datadir_is_rolled_back_before_any_full_stack_start(migration, tmp_p
         pre_upgrade_record=PRE_UPGRADE_RECORD,
         dump_path=None,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
     migration._engine_state_snapshot = MagicMock(return_value=PRE_UPGRADE_RECORD)
 

@@ -75,6 +75,7 @@ def _state(datadir, backup_dir, *, dump_path=None):
         pre_upgrade_record=PRE_UPGRADE_RECORD,
         dump_path=dump_path,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
 
 
@@ -364,7 +365,12 @@ def test_skip_db_backup_leaves_a_warning_and_does_not_touch_the_datadir(step, tm
     datadir = _upgraded_datadir(tmp_path)
     before = (datadir / "mysql_upgrade_info").read_text()
     step._engine_rollback_state = _EngineUpgradeRollbackState(
-        datadir=datadir, datadir_backup=None, pre_upgrade_record=None, dump_path=None, old_image="mariadb:10.6"
+        datadir=datadir,
+        datadir_backup=None,
+        pre_upgrade_record=None,
+        dump_path=None,
+        old_image="mariadb:10.6",
+        new_image_started=True,
     )
 
     step._rollback_engine_datadir()
@@ -372,6 +378,38 @@ def test_skip_db_backup_leaves_a_warning_and_does_not_touch_the_datadir(step, tm
     assert (datadir / "mysql_upgrade_info").read_text() == before
     assert read_marker(tmp_path / "services") is None  # never parked: nothing was moved
     assert "NOT rolled back" in step.output.warning.call_args.args[0]
+
+
+def test_a_refusal_before_the_new_image_ever_started_leaves_the_datadir_untouched(step, tmp_path):
+    """The disk gate (or a disk-watch kill mid-copy) raises inside `_backup_global_db_before_upgrade`,
+    stopped before the image rewrite: `datadir_backup` is None but `dump_path` is set, from the
+    dump taken earlier while the engine still ran -- the same shape `--skip-db-backup` leaves,
+    which the `datadir_backup is None and dump_path is None` skip above does NOT catch. Parking
+    and reloading here would destroy the one untouched copy to "recover" from a risk the run
+    never took."""
+    datadir = _upgraded_datadir(tmp_path)  # name is historical here: nothing ever reached it
+    before = (datadir / "mysql_upgrade_info").read_text()
+    dump_path = tmp_path / "dump.sql.gz"
+    step._engine_rollback_state = _EngineUpgradeRollbackState(
+        datadir=datadir,
+        datadir_backup=None,
+        pre_upgrade_record=PRE_UPGRADE_RECORD,
+        dump_path=dump_path,
+        old_image="mariadb:10.6",
+        new_image_started=False,
+    )
+
+    step._rollback_engine_datadir()
+
+    assert (datadir / "mysql_upgrade_info").read_text() == before
+    assert read_marker(tmp_path / "services") is None  # never parked: nothing was moved
+    assert not (step.backup_manager.backup_dir / "mariadb-datadir-upgraded").exists()
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "untouched" in printed and "mariadb:10.6" in printed
+    step.output.warning.assert_not_called()
+    step.output.display_error.assert_not_called()
+    assert step._engine_rollback_state is None
+
 
 
 def test_no_rollback_state_at_all_is_a_silent_no_op(step, tmp_path):
@@ -491,6 +529,7 @@ def _archive_tier_state(tmp_path, step, *, datadir_payload=b"\x00" * (300 * 1024
         pre_upgrade_record=PRE_UPGRADE_RECORD,
         dump_path=dump_path,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
     return state, datadir_total_bytes, archive, dump_path
 

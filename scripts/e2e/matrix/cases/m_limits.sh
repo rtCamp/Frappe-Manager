@@ -34,10 +34,19 @@
 #                                                                  assumed)
 #
 # From those: copy needs free >= 258.8 MB + 512 MB ~= 808 MB (no reflink -- ext4 refuses it,
-# measured); archive needs free >= 20.2 MB + 512 MB ~= 544 MB. A filesystem is sized so that,
-# once the pristine bench tree is the only thing on it, free space lands inside one band:
-#   M8  ~670,000,000 B free  -> archive tier (confirmed: gate chose archive, not copy or refuse)
-#   M9  ~430,000,000 B free  -> refuse (confirmed: "only 410.8 MB is free", gate refused)
+# measured); archive needs free >= 20.2 MB + 512 MB ~= 544 MB. M8's filesystem is sized so that,
+# once the pristine bench tree is the only thing on it, free space lands inside that band:
+#   M8  ~1,500,000,000 B free -> archive tier (confirmed: gate chose archive, not copy or
+#                                   refuse -- sized for room a bench needs just to START, not
+#                                   for the archive band itself; see disk_tier_host.sh's own
+#                                   note on "Failed to start admin tools")
+# M9 cannot be built the same way: landing a host directly in the refuse band at mount time
+# left no room to start a bench at all, failing on the fixture instead of the gate ("the old
+# fmx could not start"). So M9's host is built with the SAME generous room as M8, starts and
+# proves the bench serving, THEN squeezes free space down into the refuse band itself with a
+# ballast file -- sized from the gate's own `_estimate_archive_bytes` + `DISK_SAFETY_FLOOR_BYTES`
+# computed against the fixture's actual datadir at run time, not the one-host figures above.
+# See case_M9 for that arithmetic.
 # The loopback is built and measured EMPTY first (ext4 metadata and the `-m 0` no-reserved-
 # blocks mkfs both shift nominal size away from `df`-visible free space by a fixed amount at a
 # given size), then corrected once from that measurement, so the free space fmx actually sees
@@ -151,18 +160,64 @@ describe M9 "a host with room for neither tier refuses before touching anything:
 case_M9() {
     _m_allowed || return 0
     _m_small_fs || return 0
-    local bench old marker before_compose
+    local bench old marker before_compose datadir refuse_floor current_free target_free ballast
 
     bench="$(_m_source prod)" || return 1
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
+    # The refuse band is reached by SQUEEZING this already-serving host, not by building one
+    # directly inside it: that used to leave no room for the bench to even start ("the old fmx
+    # could not start"), failing the case on its fixture instead of the gate under test.
+    datadir="$HOME/frappe/services/mariadb/data"
+    # The gate's own estimator, called the same way `_choose_disk_tier` calls it, so the floor
+    # below is THIS fixture's real number, not a constant borrowed from a different host/run.
+    refuse_floor="$(_m_py - "$datadir" <<'PY'
+import sys
+from pathlib import Path
+from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, DISK_SAFETY_FLOOR_BYTES
+from frappe_manager.utils.prune import dir_size
+
+datadir = Path(sys.argv[1])
+total = dir_size(datadir)
+archive = MigrationV100._estimate_archive_bytes(datadir, total)
+print(archive + DISK_SAFETY_FLOOR_BYTES)
+PY
+)"
+    [[ "$refuse_floor" =~ ^[0-9]+$ ]] ||
+        { fail "could not compute the disk-tier refuse floor from the gate's own estimator (got: $refuse_floor)"; return 1; }
+
+    current_free="$(df -B1 --output=avail "$HOME/frappe" | tail -1 | tr -dc '0-9')"
+    # 20% under the gate's own floor: deep enough that the few bytes an ALREADY-RUNNING bench
+    # writes during the squeeze (logs, mariadb housekeeping) cannot land it back in the archive
+    # tier, but nowhere near empty -- a bench starved of all free space falls over for a
+    # different reason than the refusal this case proves.
+    target_free=$((refuse_floor * 8 / 10))
+    [[ "$current_free" -gt "$target_free" ]] ||
+        { fail "only $current_free bytes free before squeezing, at or below the $target_free target -- disk_tier_host.sh's room-for-a-serving-bench sizing is too tight for this fixture"; return 1; }
+    log "  $(c_dim "disk-tier squeeze: refuse floor $(numfmt --to=iec "$refuse_floor"), $(numfmt --to=iec "$current_free") free -> targeting $(numfmt --to=iec "$target_free")")"
+
+    ballast="$HOME/frappe/.e2e-m9-ballast.dat"
+    # fallocate, NOT truncate -- truncate -s makes a SPARSE file that consumes no real blocks,
+    # so df-visible free space does not move and the gate still sees the pre-squeeze host.
+    # Measured: a truncate-only ballast left the migrate succeeding (copy tier) every time.
+    fallocate -l "$((current_free - target_free))" "$ballast"
+
     before_compose="$(cat "$HOME/frappe/services/docker-compose.yml" 2>/dev/null)"
     marker="$(mktemp)"
     sleep 1 # guarantee the marker's mtime predates anything the refused run might still write
 
-    fmx services migrate --yes --on-failure rollback
+    # halt, NOT rollback: when the gate refuses this early, no datadir copy was ever taken
+    # (`state.datadir_backup` stays None), so rollback's own ladder falls straight to its
+    # deepest rung -- parking the still-pristine datadir aside and reloading the whole-engine
+    # SQL dump into a fresh one. That rung's own disk floor (~512 MB + a dump-sized sliver) and
+    # this gate's refuse floor (~512 MB + the archive estimate) sit a few MB apart on this
+    # fixture: not a band any ballast size can land in reliably. Measured: with rollback, the
+    # rung's own refusal left the datadir PARKED AWAY and the engine down. halt is designed for
+    # exactly this -- "nothing was rolled back, the state is exactly as the failure left it" --
+    # so the datadir is never touched at all, and restarting it below is the real recovery.
+    fmx services migrate --yes --on-failure halt
     expect_rc 1 "fmx services migrate with room for neither tier"
     expect_out "Not enough disk space"
     expect_out "datadir is"
@@ -175,6 +230,16 @@ case_M9() {
         fail "a file under the global-db datadir was written despite the refusal"
     fi
     rm -f "$marker"
+
+    # Release the space BEFORE the final serving check below: a refusal that only looks safe
+    # while the host stays starved is not the thing this case is proving.
+    rm -f "$ballast"
+
+    # halt stopped global-db for the attempt and left it stopped -- confirmed genuinely
+    # untouched above, so simply starting the stack back up IS the recovery, not a product
+    # operation this case is standing in for.
+    (cd "$HOME/frappe/services" && docker compose up -d) >>"$CURRENT_LOG" 2>&1 ||
+        fail "the services stack would not start back up after the halted refusal"
 
     # NOT _m_ledger before/after equality: m_migrate.sh's own note on _m_ledger applies even
     # harder here than it looks -- merely DISCOVERING a bench needs migrating rewrites

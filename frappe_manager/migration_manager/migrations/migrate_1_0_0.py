@@ -308,6 +308,12 @@ class _EngineUpgradeRollbackState:
     pre_upgrade_record: dict | None = None
     dump_path: Path | None = None
     old_image: str = ""
+    # True only once the NEW image has actually been pointed at this datadir/volume (the
+    # `compose.up` that follows the pre-upgrade copy): a disk-gate or other refusal between
+    # the stop and that point leaves this False, which tells the ladder the datadir is still
+    # the untouched pre-upgrade one and needs no rollback at all -- parking and reloading it
+    # would destroy the one good copy to "recover" data that was never put at risk.
+    new_image_started: bool = False
 
 
 # The label a certificate that names no `dns_provider` resolves to, at bench scope then global.
@@ -3528,6 +3534,11 @@ class MigrationV100(MigrationBase):
 
         compose_file_manager.write_to_file()
 
+        # Past this point the new binary is pointed at the datadir/volume: a failure from here
+        # on is a genuine mid-cutover failure the full ladder must undo. Anything that raised
+        # before this line (the disk gate above, the version-stamp check, a busy-bench refusal
+        # upstream) never got here, so the datadir/volume is still the untouched pre-upgrade one.
+        self._engine_rollback_state.new_image_started = True
         with spinner(self.output, f"Starting global-db on {target_image}"):  # type: ignore[arg-type]
             self.services_manager.compose.up(
                 services=["global-db"],
@@ -3944,10 +3955,23 @@ class MigrationV100(MigrationBase):
     def _rollback_engine_datadir(self):
         """Dispatches to whichever ladder this run's engine step actually touched -- bind-mount
         or named volume -- or does nothing if it touched neither (no upgrade ran, or it never
-        got far enough to stop the live engine).
+        got far enough to stop the live engine, or it stopped the engine but a refusal ahead of
+        the new image's own start left the datadir/volume untouched).
         """
         state = getattr(self, "_engine_rollback_state", None)
         if state is None or (state.datadir is None and state.volume is None):
+            return
+        if not state.new_image_started:
+            # Stopped for the pre-upgrade copy/dump, then refused (disk gate, archive-tier
+            # floor, ...) before the new image ever ran against this data: parking it now
+            # would discard the one intact copy to "recover" from a risk that never happened.
+            location = state.datadir if state.datadir is not None else state.volume
+            self.output.effect(
+                f"The global database engine was stopped for the upgrade but never started on "
+                f"the new image before the failure; {location} is untouched. It will come back "
+                f"up on {state.old_image} unchanged."
+            )
+            self._engine_rollback_state = None
             return
         if state.datadir is not None:
             self._rollback_datadir_bind_mount(state)

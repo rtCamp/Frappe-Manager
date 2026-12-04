@@ -1922,6 +1922,7 @@ def test_undoing_a_skip_db_backup_run_warns_instead_of_rolling_back(v100, servic
         pre_upgrade_record=None,
         dump_path=None,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
 
     v100._undo_admin_tools_and_config_services()

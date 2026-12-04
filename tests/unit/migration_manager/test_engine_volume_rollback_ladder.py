@@ -61,6 +61,7 @@ def _state(volume_backup, *, dump_path=None):
         pre_upgrade_record=PRE_UPGRADE_RECORD,
         dump_path=dump_path,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
 
 
