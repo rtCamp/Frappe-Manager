@@ -183,17 +183,21 @@ fmx services stop all
 
 Restart the global services shared by every bench.
 
-Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. The containers are restarted in place and never recreated, so a newly pulled image or an edited compose file is not picked up.
+Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. In place by default: the container is restarted, never recreated, so a newly pulled image or an edited compose file is not picked up -- pass --recreate for that.
 
 **Usage**:
 
 ```console
-$ fmx services restart SERVICE_NAME
+$ fmx services restart SERVICE_NAME [OPTIONS]
 ```
 
 **Arguments**:
 
 * `SERVICE_NAME`  [required]
+
+**Options**:
+
+* `--recreate`: Replace the container (compose up --force-recreate) instead of restarting the process inside it: the one way a change already written to disk -- a port moved by 'fmx services ports', a pulled image, an edited compose file -- actually takes effect.  [default: false]
 
 ### Examples
 
@@ -211,6 +215,14 @@ Benches are unreachable until the proxy is back up.
 
 ```bash
 fmx services restart all
+```
+
+#### Apply a port moved by fmx services ports
+
+A plain restart bounces the process inside the same container, which keeps the OLD published port; recreating is what picks up a port, image or compose-file change already saved to disk.
+
+```bash
+fmx services restart nginx-proxy --recreate
 ```
 
 ## `fmx services shell`

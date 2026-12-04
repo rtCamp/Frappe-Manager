@@ -42,6 +42,7 @@ from frappe_manager.commands.self.stop import stop
 from frappe_manager.commands.self.upgrade import upgrade
 from frappe_manager.commands.services.info import info as services_info
 from frappe_manager.commands.services.ports import ports
+from frappe_manager.commands.services.restart import restart_services
 from frappe_manager.commands.services.shell import shell_services
 from frappe_manager.commands.services.start import start_services
 from frappe_manager.commands.services.stop import stop_services
@@ -142,7 +143,7 @@ def test_a_partially_running_bench_is_still_stopped(out):
 
 
 def test_shutdown_runs_benches_then_the_proxy_then_the_database(out):
-    """D64: dependency order. The proxy must go down before the database it fronts, and both
+    """D64: dependency order. The proxy must go down before the database(s) it fronts, and both
     after the benches, so nothing is ever reachable-but-databaseless."""
     h = StopHarness()
 
@@ -151,6 +152,7 @@ def test_shutdown_runs_benches_then_the_proxy_then_the_database(out):
     assert h.calls == [
         "stop-bench:vtest.localhost",
         "stop-service:nginx-proxy",
+        "stop-service:postgres",
         "stop-service:mariadb",
     ]
 
@@ -168,7 +170,7 @@ def test_global_only_never_touches_the_benches(out):
 
     h.run(global_only=True)
 
-    assert h.calls == ["stop-service:nginx-proxy", "stop-service:mariadb"]
+    assert h.calls == ["stop-service:nginx-proxy", "stop-service:postgres", "stop-service:mariadb"]
 
 
 def test_an_already_stopped_service_is_still_skipped(out):
@@ -190,10 +192,11 @@ def test_a_bench_that_could_not_be_stopped_makes_the_command_exit_nonzero(out):
         h.run()
 
     assert exc.value.exit_code == 1
-    # Best effort preserved: the other bench and both global services were still stopped.
+    # Best effort preserved: the other bench and every global service were still stopped.
     assert h.calls == [
         "stop-bench:b.localhost",
         "stop-service:nginx-proxy",
+        "stop-service:postgres",
         "stop-service:mariadb",
     ]
     assert "Failed to stop a.localhost: compose down failed" in joined(out.warning)
@@ -750,7 +753,7 @@ class _CardSpy:
 
 
 class ServicesInfoHarness:
-    def __init__(self, tmp_path: Path, *, statuses=None):
+    def __init__(self, tmp_path: Path, *, statuses=None, postgres=None):
         self.confd = tmp_path / "confd"
         self.confd.mkdir(parents=True)
 
@@ -760,18 +763,22 @@ class ServicesInfoHarness:
             user="root", password="rootpass", host="mariadb"
         )
         self.services.proxy_storage.dirs.confd.host = str(self.confd)
-        self.services.compose_file_manager.get_services_list.return_value = [
-            "mariadb",
-            "nginx-proxy",
-        ]
-        self.services.compose_file_manager.get_container_names.return_value = {
-            "mariadb": "fm__mariadb",
-            "nginx-proxy": "fm__nginx-proxy",
-        }
+        declared = ["mariadb", "nginx-proxy"]
+        containers = {"mariadb": "fm__mariadb", "nginx-proxy": "fm__nginx-proxy"}
         default = [
             {"Service": "mariadb", "State": "running", "Name": "fm__mariadb"},
             {"Service": "nginx-proxy", "State": "running", "Name": "fm__nginx-proxy"},
         ]
+        # `postgres` here means the engine is ACTIVE (its `disabled` profile is off), not
+        # necessarily running -- same way `mariadb`/`nginx-proxy` above are declared regardless
+        # of the `statuses` override a caller passes for the other engine.
+        if postgres is not None:
+            declared.append("postgres")
+            containers["postgres"] = "fm__postgres"
+            default.append({"Service": "postgres", "State": "running", "Name": "fm__postgres"})
+            self.services.database_server_info_for.return_value = SimpleNamespace(**postgres)
+        self.services.compose_file_manager.get_services_list.return_value = declared
+        self.services.compose_file_manager.get_container_names.return_value = containers
         self.services.docker_client.compose.get_all_services_status.return_value = (
             default if statuses is None else statuses
         )
@@ -850,6 +857,28 @@ def test_services_info_reports_a_missing_container_as_stopped(tmp_path, out, mon
 
     assert "stopped:[/fm.muted] nginx-proxy" in card.facts["global"]
     assert not card.active
+
+
+def test_services_info_adds_a_postgres_root_db_fact_when_the_engine_is_active(tmp_path, out, monkeypatch):
+    """fm's second engine had no root endpoint on this card at all; once a site switches it on
+    (the `disabled` compose profile goes off), its credentials belong here same as mariadb's."""
+    h = ServicesInfoHarness(
+        tmp_path, postgres={"user": "postgres", "password": "pgpass", "host": "postgres", "port": 5432}
+    )
+
+    card = h.run(monkeypatch)
+
+    assert card.facts["root db (postgres)"] == (
+        "postgres [fm.muted]/[/fm.muted] [fm.secret]pgpass[/fm.secret] [fm.muted]@[/fm.muted] postgres"
+    )
+
+
+def test_services_info_has_no_postgres_fact_when_the_engine_is_switched_off(tmp_path, out, monkeypatch):
+    h = ServicesInfoHarness(tmp_path)
+
+    card = h.run(monkeypatch)
+
+    assert "root db (postgres)" not in card.facts
 
 
 # =========================================================================== #
@@ -954,6 +983,73 @@ def test_services_shell_propagates_the_containers_exit_code():
 
     assert result.exit_code == 130
     manager.docker_client.compose.exec.assert_called_once_with("mariadb", command="/bin/bash", capture_output=False)
+
+
+def test_postgres_is_addressable_the_same_way_as_mariadb(out):
+    """D-postgres: `ServicesEnum` used to omit postgres entirely, so fm's own second engine could
+    not be started, stopped, restarted or shelled into even once `create --db-type postgres` had
+    switched it on -- only mariadb and nginx-proxy could."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=False)
+
+    start_services(ctx, ServicesEnum.postgres)
+
+    services.start_service.assert_called_once_with(services=["postgres"])
+    assert "Started service postgres" in joined(out.print)
+
+
+def test_a_never_used_postgres_says_so_instead_of_being_created(out):
+    """The `disabled` compose profile is how fm keeps a postgres nobody uses from ever coming up;
+    `start`/`restart` must refuse it with the reason rather than silently doing nothing (`compose
+    up`/`restart` ignore a service outside the active profiles)."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    reason = "postgres is switched off because every site on this host uses mariadb or an external database."
+    ctx, services = make_services_ctx(running=False, switched_off=reason)
+
+    start_services(ctx, ServicesEnum.postgres)
+    restart_services(ctx, ServicesEnum.postgres)
+
+    services.start_service.assert_not_called()
+    services.restart_service.assert_not_called()
+    assert joined(out.warning).count(reason) == 2
+
+
+def test_services_restart_bounces_in_place_by_default(out):
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+
+    restart_services(ctx, ServicesEnum.mariadb)
+
+    services.restart_service.assert_called_once_with(services=["mariadb"], force_recreate=False)
+    assert "Restarted service mariadb" in joined(out.print)
+
+
+def test_services_restart_recreate_forwards_force_recreate(out):
+    """The flag the named-flag fix (`fmx services ports`'s declined-prompt message) depends on:
+    without it there was no way for `services restart` to ever recreate a container."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+
+    restart_services(ctx, ServicesEnum.nginx_proxy, recreate=True)
+
+    services.restart_service.assert_called_once_with(services=["nginx-proxy"], force_recreate=True)
+
+
+def test_services_restart_all_with_recreate_forwards_it_to_every_service_but_skips_switched_off(out):
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+    services.switched_off_reason.side_effect = lambda name: "off" if name == "postgres" else None
+
+    restart_services(ctx, ServicesEnum.all, recreate=True)
+
+    calls = {c.kwargs["services"][0]: c.kwargs["force_recreate"] for c in services.restart_service.call_args_list}
+    assert calls == {"mariadb": True, "nginx-proxy": True}
+    assert "postgres" not in calls
 
 
 # =========================================================================== #

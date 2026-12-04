@@ -736,6 +736,20 @@ def test_restarting_with_no_names_restarts_the_whole_stack(tmp_path):
     manager.docker_client.compose.restart.assert_called_once_with(services=[])
 
 
+def test_restarting_with_recreate_force_recreates_instead_of_restarting_in_place(tmp_path):
+    """A plain restart bounces the process inside the same container, so it never picks up a
+    compose-file change (a port moved by `services ports`, a pulled image). `--recreate` on the
+    CLI must reach for `compose up --force-recreate` instead."""
+    manager = make_manager(tmp_path)
+
+    manager.restart_service(["nginx-proxy"], force_recreate=True)
+
+    manager.docker_client.compose.restart.assert_not_called()
+    manager.docker_client.compose.up.assert_called_once_with(
+        services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+    )
+
+
 def test_generate_compose_converts_user_dicts_into_uid_gid_pairs_and_commits_once(tmp_path):
     manager = make_manager(tmp_path)
     cf = manager.compose_file_manager

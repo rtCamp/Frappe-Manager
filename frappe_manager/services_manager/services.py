@@ -1288,6 +1288,12 @@ class ServicesManager:
         services = services or []
         self.docker_client.compose.stop(services=services, timeout=timeout)
 
-    def restart_service(self, services: list[str] | None = None):
+    def restart_service(self, services: list[str] | None = None, force_recreate: bool = False):
         services = services or []
-        self.docker_client.compose.restart(services=services)
+        if force_recreate:
+            # Same call shape as the proxy recreate in `services ports`: a restart alone never
+            # picks up a compose-file change (an edited port, a pulled image under the same tag),
+            # only a recreate does.
+            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, stream=False)
+        else:
+            self.docker_client.compose.restart(services=services)

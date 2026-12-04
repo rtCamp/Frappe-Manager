@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Group V -- the shared services tier, closing the gaps local://services-coverage.md ranked:
+# proxy restart/recreate survival, a real (non-dry-run) prune, stop/start with benches attached,
+# ports moved under live traffic, end-to-end trusted-proxies, postgres alongside mariadb, a port
+# conflict at apply time, and the migrate/trusted-proxies corners I3/I4/F5 never reached.
+#
+# Every case restores whatever host-wide setting it changed (ports, trusted proxies, the global
+# stack) before returning, success or failure -- nothing here is gated behind `|| return` once a
+# host-wide change has been made, so the restoration always runs. V3 is the one case that deletes
+# real, not throwaway, host state (backup sessions the services-migrate rollback path depends on)
+# and is gated like A1/J5.
+
+describe V1 "services restart nginx-proxy with two benches up: both answer again within a bounded deadline"
+case_V1() {
+    fmx create e2ev1a --environment dev
+    expect_rc 0 "create e2ev1a"
+    cleanup_bench e2ev1a
+    fmx create e2ev1b --environment dev
+    expect_rc 0 "create e2ev1b"
+    cleanup_bench e2ev1b
+    expect_http e2ev1a.localhost 200
+    expect_http e2ev1b.localhost 200
+
+    fmx services restart nginx-proxy
+    expect_rc 0 "services restart nginx-proxy"
+
+    # docker-gen's re-render is debounced (deploy_orchestrator.py), so the instant after "restarted"
+    # can still answer from a stale config; expect_http_until is what makes this bounded, not a sleep.
+    expect_http_until e2ev1a.localhost 200 / 45
+    expect_http_until e2ev1b.localhost 200 / 45
+}
+
+describe V2 "a proxy recreate (trusted-proxies crossing empty<->non-empty) preserves maintenance, auth and a dev ssl cert already live on three other benches"
+case_V2() {
+    fmx create e2ev2a --environment dev
+    expect_rc 0 "create e2ev2a (maintenance)"
+    cleanup_bench e2ev2a
+    fmx create e2ev2b --environment dev
+    expect_rc 0 "create e2ev2b (auth)"
+    cleanup_bench e2ev2b
+    fmx create e2ev2c --environment dev
+    expect_rc 0 "create e2ev2c (ssl)"
+    cleanup_bench e2ev2c
+
+    fmx maintenance enable e2ev2a --yes
+    expect_rc 0 "maintenance enable e2ev2a"
+    expect_http_until e2ev2a.localhost 503
+
+    fmx auth enable e2ev2b --web --insecure --user v2u --password v2p
+    expect_rc 0 "auth enable e2ev2b"
+    expect_http e2ev2b.localhost 401
+
+    fmx_t 30 ssl add e2ev2c/e2ev2c.localhost --dev
+    expect_rc 0 "ssl add --dev e2ev2c"
+    _https_probe e2ev2c.localhost 200 "before recreate" --cacert "$G_CA_DIR/rootCA.pem"
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "trusted-proxies clear (known untrusted baseline)"
+    local proxy_before proxy_after
+    proxy_before="$(docker inspect -f '{{.Id}}' fm_nginx-proxy 2>/dev/null)"
+
+    fmx services trusted-proxies set --trust 203.0.113.0/24 --client-ip-header X-E2EV2-Real-IP
+    expect_rc 0 "trusted-proxies set (crosses empty -> non-empty, forces a recreate)"
+    proxy_after="$(docker inspect -f '{{.Id}}' fm_nginx-proxy 2>/dev/null)"
+    [[ -n "$proxy_before" && "$proxy_before" != "$proxy_after" ]] ||
+        fail "trusted-proxies set did not recreate the proxy (before=$proxy_before after=$proxy_after)"
+
+    expect_http_until e2ev2a.localhost 503
+    expect_http_until e2ev2b.localhost 401
+    _https_probe e2ev2c.localhost 200 "after recreate" --cacert "$G_CA_DIR/rootCA.pem"
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "restore: clear trusted proxies"
+}
+
+describe V3 "a real (non --dry-run) services prune removes exactly the backup sessions it planned, and a live bench still serves (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
+case_V3() {
+    if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
+        log "FM_E2E_DESTRUCTIVE is not 1; V3 would delete real ~/frappe/backups state every lane and services migrate share, skipping"
+        return 0
+    fi
+
+    fmx create e2ev3 --environment dev
+    expect_rc 0 "create e2ev3"
+    cleanup_bench e2ev3
+    expect_http e2ev3.localhost 200
+
+    local backups_root="$HOME/frappe/backups"
+    local keep stale1 stale2
+    keep="$backups_root/migrations/e2ev3-keep"
+    stale1="$backups_root/migrations/e2ev3-stale1"
+    stale2="$backups_root/migrations/e2ev3-stale2"
+    mkdir -p "$keep" "$stale1" "$stale2"
+    # stale_sessions keeps the newest N by mtime; backdating these two (and leaving $keep at
+    # the mkdir's current mtime) is what makes them the ones a --keep-backups 1 plan names,
+    # instead of whichever the filesystem happens to iterate first.
+    touch -d '10 days ago' "$stale1"
+    touch -d '9 days ago' "$stale2"
+
+    fmx services prune --only backups --keep-backups 1 --dry-run
+    expect_rc 0 "services prune --only backups --keep-backups 1 --dry-run"
+    expect_out "$stale1"
+    expect_out "$stale2"
+    expect_not_out "$keep"
+
+    fmx services prune --only backups --keep-backups 1 --yes
+    expect_rc 0 "real services prune --only backups --keep-backups 1"
+    expect_absent "$stale1"
+    expect_absent "$stale2"
+    expect_dir "$keep"
+
+    expect_http e2ev3.localhost 200
+    rm -rf "$keep"
+}
+
+describe V4 "services stop nginx-proxy and stop all take a live bench's route in and its database down; start brings both back"
+case_V4() {
+    fmx create e2ev4 --environment dev
+    expect_rc 0 "create e2ev4"
+    cleanup_bench e2ev4
+    expect_http e2ev4.localhost 200
+
+    fmx services stop nginx-proxy
+    expect_rc 0 "services stop nginx-proxy"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "fm_nginx-proxy still running after services stop nginx-proxy"
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: e2ev4.localhost' 'http://127.0.0.1/' 2>/dev/null)"
+    [[ "$code" != "200" ]] || fail "e2ev4 still answered 200 with nginx-proxy stopped"
+
+    fmx services start nginx-proxy
+    expect_rc 0 "services start nginx-proxy"
+    expect_http_until e2ev4.localhost 200
+
+    fmx services stop all
+    expect_rc 0 "services stop all"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
+        fail "fm_mariadb still running after services stop all"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "fm_nginx-proxy still running after services stop all"
+    expect_container_running "fm__e2ev4__frappe"
+
+    fmx services start all
+    expect_rc 0 "services start all"
+    expect_http_until e2ev4.localhost 200
+
+    fmx services info --json
+    expect_json
+    expect_res 'services.mariadb' 'running'
+    expect_res 'services.nginx-proxy' 'running'
+}
+
+describe V5 "services ports moves the proxy; a create, an ssl add --dev and a maintenance enable issued AFTER the move all work on the new ports"
+case_V5() {
+    fmx services info --json
+    expect_json
+    local orig_http orig_https
+    orig_http="$(_json_field proxy ports http)"
+    orig_https="$(_json_field proxy ports https)"
+    if [[ ! "$orig_http" =~ ^[0-9]+$ || ! "$orig_https" =~ ^[0-9]+$ ]]; then
+        fail "could not read the current proxy ports (got http=$orig_http https=$orig_https)"
+        return
+    fi
+
+    fmx services ports --http 18180 --https 18543 --yes
+    expect_rc 0 "services ports --http 18180 --https 18543"
+
+    fmx create e2ev5 --environment dev
+    expect_rc 0 "create e2ev5 on the moved ports"
+    cleanup_bench e2ev5
+    local moved_code
+    moved_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H 'Host: e2ev5.localhost' 'http://127.0.0.1:18180/')"
+    [[ "$moved_code" == "200" ]] || fail "e2ev5 did not serve on the moved http port, got $moved_code"
+
+    fmx_t 30 ssl add e2ev5/e2ev5.localhost --dev
+    expect_rc 0 "ssl add --dev on the moved ports"
+    local https_code
+    https_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "e2ev5.localhost:18543:127.0.0.1" \
+        --cacert "$G_CA_DIR/rootCA.pem" "https://e2ev5.localhost:18543/")"
+    [[ "$https_code" == "200" ]] || fail "e2ev5's dev cert did not serve on the moved https port, got $https_code"
+
+    fmx maintenance enable e2ev5 --yes
+    expect_rc 0 "maintenance enable on the moved ports"
+    local waited=0 mcode=""
+    while ((waited < 30)); do
+        mcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H 'Host: e2ev5.localhost' 'http://127.0.0.1:18180/')"
+        [[ "$mcode" == "503" ]] && break
+        sleep 2
+        waited=$((waited + 2))
+    done
+    [[ "$mcode" == "503" ]] || fail "maintenance did not take effect on the moved http port, got $mcode"
+    fmx maintenance disable e2ev5
+    expect_rc 0 "maintenance disable before restoring ports"
+
+    fmx services ports --http "$orig_http" --https "$orig_https" --yes
+    expect_rc 0 "restore the original ports"
+    expect_http_until e2ev5.localhost 200
+}
+
+describe V6 "a trusted X-Forwarded-For becomes the client IP the proxy's own access log records; an untrusted one is ignored"
+case_V6() {
+    local proxy_log="$HOME/frappe/services/nginx-proxy/logs/access.log"
+    expect_file "$proxy_log"
+
+    fmx create e2ev6 --environment dev
+    expect_rc 0 "create e2ev6"
+    cleanup_bench e2ev6
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "clear (known untrusted baseline)"
+
+    local untrusted_ip="203.0.113.201" marker client
+    marker="e2ev6-untrusted-$RANDOM"
+    curl -s -o /dev/null --max-time 20 -H "Host: e2ev6.localhost" -H "X-Forwarded-For: $untrusted_ip" \
+        "http://127.0.0.1/$marker"
+    sleep 1
+    client="$(grep "$marker" "$proxy_log" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["client"])' 2>/dev/null)"
+    [[ "$client" != "$untrusted_ip" ]] || fail "an untrusted X-Forwarded-For was taken as the client IP: $client"
+
+    fmx services trusted-proxies set --local
+    expect_rc 0 "trusted-proxies set --local"
+
+    local trusted_ip="203.0.113.202"
+    marker="e2ev6-trusted-$RANDOM"
+    curl -s --retry 5 --retry-delay 2 --retry-connrefused -o /dev/null --max-time 20 \
+        -H "Host: e2ev6.localhost" -H "X-Forwarded-For: $trusted_ip" "http://127.0.0.1/$marker"
+    sleep 1
+    client="$(grep "$marker" "$proxy_log" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["client"])' 2>/dev/null)"
+    [[ "$client" == "$trusted_ip" ]] || fail "a trusted X-Forwarded-For was not reflected as the client IP: got '$client'"
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "restore: clear trusted proxies"
+}
+
+describe V7 "a postgres bench and a mariadb bench run side by side; services start/stop postgres controls fm's shared postgres the same way it controls mariadb"
+case_V7() {
+    fmx create e2ev7pg --db-type postgres
+    expect_rc 0 "create e2ev7pg (postgres)"
+    cleanup_bench e2ev7pg
+    fmx create e2ev7md --environment dev
+    expect_rc 0 "create e2ev7md (mariadb)"
+    cleanup_bench e2ev7md
+    expect_http e2ev7pg.localhost 200
+    expect_http e2ev7md.localhost 200
+    expect_container_running fm_postgres
+    expect_container_running fm_mariadb
+
+    fmx services info --json
+    expect_json
+    expect_res 'services.postgres' 'running'
+    expect_res 'services.mariadb' 'running'
+
+    fmx services stop postgres
+    expect_rc 0 "services stop postgres"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_postgres 2>/dev/null)" == "false" ]] ||
+        fail "fm_postgres still running after services stop postgres"
+    expect_container_running fm_mariadb
+    expect_http e2ev7md.localhost 200
+
+    fmx services start postgres
+    expect_rc 0 "services start postgres"
+    expect_container_running fm_postgres
+}
+
+describe V8 "services ports onto a host port something else already holds refuses cleanly and leaves the old ports serving"
+case_V8() {
+    fmx create e2ev8 --environment dev
+    expect_rc 0 "create e2ev8"
+    cleanup_bench e2ev8
+    expect_http e2ev8.localhost 200
+
+    docker run -d --name e2ev8-foreign -p 18280:80 nginx:alpine >/dev/null
+    expect_container_running e2ev8-foreign
+
+    fmx services ports --http 18280 --https 18643 --yes
+    [[ $FM_RC -ne 0 ]] || fail "services ports onto an already-bound host port exited 0"
+
+    expect_http e2ev8.localhost 200
+    expect_container_running fm_nginx-proxy
+
+    docker rm -f e2ev8-foreign >/dev/null 2>&1 || true
+}
+
+describe V9 "services migrate --dry-run on a host already at the current version reports that and changes nothing"
+case_V9() {
+    local cfg="$HOME/frappe/fm_config.toml"
+    local before after
+    before="$(cat "$cfg" 2>/dev/null)"
+
+    fmx services migrate --dry-run
+    expect_rc 0 "services migrate --dry-run on an up-to-date host"
+    expect_out 'already at v'
+    expect_not_out 'Starting migration'
+
+    after="$(cat "$cfg" 2>/dev/null)"
+    [[ "$before" == "$after" ]] || fail "services migrate --dry-run rewrote $cfg on an up-to-date host"
+}
+
+describe V10 "trusted-proxies set --local trusts the frontend gateway; --cdn cloudflare writes CF-Connecting-IP ranges from the live list or its vendored fallback"
+case_V10() {
+    local conf="$HOME/frappe/services/nginx-proxy/confd/fm-real-ip.conf"
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "clear (known state)"
+
+    fmx services trusted-proxies set --local
+    expect_rc 0 "trusted-proxies set --local"
+    expect_file "$conf"
+    grep -q 'X-Forwarded-For' "$conf" || fail "--local did not default the header to X-Forwarded-For"
+    fmx services trusted-proxies status --json
+    expect_json
+    expect_res 'trusted' 'true'
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "clear before the cdn probe"
+
+    fmx services trusted-proxies set --cdn cloudflare
+    expect_rc 0 "trusted-proxies set --cdn cloudflare"
+    expect_file "$conf"
+    grep -q 'CF-Connecting-IP' "$conf" || fail "--cdn cloudflare did not default the header to CF-Connecting-IP"
+    fmx services trusted-proxies status --json
+    expect_json
+    expect_res 'trusted' 'true'
+
+    fmx services trusted-proxies clear
+    expect_rc 0 "restore: clear trusted proxies"
+}

@@ -189,8 +189,9 @@ def test_a_handler_that_does_not_want_structured_data_gets_the_card_itself(tmp_p
 
 
 def test_build_services_info_data_never_hardcodes_a_single_engine_key_name(tmp_path):
-    """Documents the follow-up: the field name is `database_servers` (a dict keyed by engine),
-    not `root_db`/`database_server` -- so adding postgres later is a new key, not a rename."""
+    """`database_servers` is a dict keyed by engine, not a flat `root_db`/`database_server`:
+    postgres absent from `statuses` (its `disabled` compose profile still on) means absent here
+    too, rather than reported with stale or made-up credentials."""
     services = MagicMock()
     services.path = tmp_path
     services.database_manager.database_server_info = SimpleNamespace(
@@ -205,6 +206,27 @@ def test_build_services_info_data_never_hardcodes_a_single_engine_key_name(tmp_p
     )
 
     assert set(data["database_servers"]) == {"mariadb"}
+    services.database_server_info_for.assert_not_called()
+
+
+def test_json_payload_adds_postgres_when_the_profile_is_active(tmp_path, monkeypatch):
+    """Postgres is fm's second engine: once some site switches its `disabled` compose profile
+    off, `statuses` carries it (`info()`'s own `exclude_disabled=True` read) and its root
+    credentials belong under their own `database_servers.postgres` key."""
+    h = ServicesInfoHarness(tmp_path, all_services=["mariadb", "nginx-proxy", "postgres"])
+    h.services.database_server_info_for.return_value = SimpleNamespace(
+        user="postgres", password="pgpass", host="postgres", port=5432
+    )
+
+    handler = h.run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["database_servers"]["postgres"] == {
+        "user": "postgres",
+        "password": "pgpass",
+        "host": "postgres",
+        "port": 5432,
+    }
+
 
 
 def test_json_payload_carries_fmx_version_and_host_paths(tmp_path, monkeypatch):
