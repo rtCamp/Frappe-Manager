@@ -324,9 +324,9 @@ case_B10() {
 
 describe B11 "seeded --apps-from + --apps override: identity is the module name"
 case_B11() {
-    # frappe+erpnext measured 892s on this matrix's 2-core host, 8s under the plain 900s budget;
-    # 1200s gives it real margin instead of racing the clock.
-    _b_app_image frappe-erpnext-v1 1200 frappe erpnext || return 0
+    # frappe+erpnext measured 892 s and later 1201 s on this matrix's 2-core host, so the bake
+    # time swings by minutes with load; 1800 s keeps a slow host from reading as a hang.
+    _b_app_image frappe-erpnext-v1 1800 frappe erpnext || return 0
     local img="$_B_IMAGE"
 
     fmx create e2eb11 --apps-from "$img" --apps erpnext

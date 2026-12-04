@@ -55,7 +55,7 @@ case_A1() {
     fmx bake --apps frappe --app-image local/e2ea1-bake
     expect_rc 0 "fmx bake --apps frappe --app-image local/e2ea1-bake"
     local baked_tag
-    baked_tag="$(sed -n 's/^Baked image: //p' <<<"$FM_OUT" | tr -d '\r')"
+    baked_tag="$(sed -n 's/^.*Baked image: //p' <<<"$FM_OUT" | tr -d '\r')"
     [[ -n "$baked_tag" ]] || fail "fmx bake did not report a built tag"
 
     fmx self uninstall --dry-run
