@@ -91,14 +91,19 @@ def extract_app_python_module_name(app_path: Path) -> str:
 
 
 def _ls_remote_with_retry(cmd: list[str], env: dict[str, str]) -> tuple[bool, str, str]:
-    """Run one `git ls-remote` auth-method attempt, retrying a transient failure (reset, timeout,
-    5xx, early EOF) up to `_CLONE_MAX_ATTEMPTS` times with the same backoff
-    `AppCloner._git_clone_with_retry` uses, so a blip during validation gets exactly as many
-    chances as the clone that follows it (B158). A connect-phase failure never matches
+    """Run one `git ls-remote` auth-method attempt, retrying a transient failure git itself
+    reports (reset, timeout, 5xx, early EOF) up to `_CLONE_MAX_ATTEMPTS` times with the same
+    backoff `AppCloner._git_clone_with_retry` uses, so a blip during validation gets exactly as
+    many chances as the clone that follows it (B158). A connect-phase failure never matches
     `_is_transient_clone_error` and so gets no extra attempt: it is a NETWORK failure, not a
     repository fact that might change in 2s. `FileNotFoundError` (no `git` binary) is not caught
     here -- it would fail identically on every attempt and every method, so the caller lets it
     propagate straight out instead of retrying or trying SSH after it.
+
+    C7: this process's own 10s watchdog firing (`subprocess.TimeoutExpired`) means git never got
+    a response at all -- a connect-phase failure, same bucket as `_CONNECT_CLONE_ERROR_PATTERNS`,
+    just caught here instead of by git -- so it is returned straight away, never retried, unlike
+    a timeout git itself reports mid-transfer (a response did arrive, then it stalled).
 
     Returns (success, stdout, error_text); error_text is "" on success.
     """
@@ -107,11 +112,11 @@ def _ls_remote_with_retry(cmd: list[str], env: dict[str, str]) -> tuple[bool, st
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
         except subprocess.TimeoutExpired:
-            error_text = "Timeout while checking repository (network issue?)"
-        else:
-            if result.returncode == 0:
-                return True, result.stdout, ""
-            error_text = result.stderr.strip()
+            return False, "", "No response from repository within 10s (connect issue?)"
+
+        if result.returncode == 0:
+            return True, result.stdout, ""
+        error_text = result.stderr.strip()
 
         if attempt >= _CLONE_MAX_ATTEMPTS or not _is_transient_clone_error(error_text):
             return False, "", error_text

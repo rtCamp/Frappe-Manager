@@ -44,6 +44,12 @@ _CONNECT_CLONE_ERROR_PATTERNS = (
     "could not resolve host",
     "network is unreachable",
     "no route to host",
+    # C7: `_ls_remote_with_retry`'s own 10s watchdog firing (`subprocess.TimeoutExpired`) means
+    # git never got a response at all -- the same "never reached the remote" situation as the
+    # patterns above, just caught by us instead of by git. A real git-reported "timed out"/
+    # "timeout" (a response, then a stall mid-transfer) stays in the transient bucket below and
+    # still gets retried.
+    "no response from repository",
 )
 
 # Substrings that mark a failure as credentials/permission related. SSH is only worth trying

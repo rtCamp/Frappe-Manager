@@ -482,6 +482,27 @@ case_B17() {
     cp "$compose" "$compose.b17.orig"
     sed -i -E 's/^([[:space:]]*)USERID:.*/\1USERID: 1001/; s/^([[:space:]]*)USERGROUP:.*/\1USERGROUP: 1001/' "$compose"
 
+    # The entrypoint's group-share join (helper-function.sh:update_uid_gid) only ever
+    # reshapes the BAKED /workspace/frappe-bench tree that ships inside the image -- the
+    # sites/logs/config data binds (compose_shape.data_binds) pass host ownership straight
+    # through untouched, same as the mount runtime. A real host whose user actually IS uid
+    # 1001 created those directories itself, so they are already 1001-owned; sedding
+    # USERID/USERGROUP alone fakes a container identity no such host would ever pair with
+    # mismatched host dirs. Chown them here too, through a throwaway root container (never
+    # the matrix's own possibly-unprivileged user), exactly as the manual group-share proofs
+    # (HostProofsDriver, GroupShareEdgeCases) did.
+    local bench_root="$EF_FRAPPE_HOME/sites/$bench"
+    local -a b17_data_dirs=(
+        "$bench_root/workspace/frappe-bench/sites"
+        "$bench_root/workspace/frappe-bench/logs"
+        "$bench_root/workspace/frappe-bench/config"
+    )
+    local b17_orig_owner d
+    b17_orig_owner="$(stat -c '%u:%g' "${b17_data_dirs[0]}")"
+    for d in "${b17_data_dirs[@]}"; do
+        docker run --rm -v "$d:/d" alpine chown -R 1001:1001 /d >/dev/null
+    done
+
     fmx compose "$bench" up -d --force-recreate frappe
     expect_rc 0 "recreate the frappe container at host uid 1001"
 
@@ -495,6 +516,13 @@ case_B17() {
     # A failed join (walk-and-chown instead, or no write access) surfaces here as
     # supervisord/gunicorn never coming up, not as a distinct error of its own.
     expect_http_until "${bench}.localhost" 200
+
+    # Put the host dirs back under their original owner before restoring the container to
+    # its original uid -- otherwise the restore recreate below hits the exact same
+    # host/container ownership mismatch this fix just worked around, in the other direction.
+    for d in "${b17_data_dirs[@]}"; do
+        docker run --rm -v "$d:/d" alpine chown -R "$b17_orig_owner" /d >/dev/null
+    done
 
     mv "$compose.b17.orig" "$compose"
     fmx compose "$bench" up -d --force-recreate frappe

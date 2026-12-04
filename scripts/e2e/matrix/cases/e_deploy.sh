@@ -297,6 +297,12 @@ case_E8() {
     # this local checkout would be invisible to it. v16.0.0 is the same major line the base
     # image already targets, so this is a content difference (an old version string), not a
     # python/node compatibility gamble the way an older major version would be.
+    #
+    # Upstream never bumped __version__ off "16.0.0-dev" for this exact tag -- v16.1.0 onward
+    # carry a clean bumped string, but v16.0.0's own commit (frappe/frappe@fcbe4d62) still reads
+    # "16.0.0-dev" (confirmed against raw.githubusercontent.com/frappe/frappe/v16.0.0). develop's
+    # default branch is "17.0.0-dev" at the time of writing, so this string still distinguishes
+    # "cloned the tag" from "fell back to the default branch".
     if ! (cd "$frappe_dir" && git fetch --quiet --depth 1 origin tag v16.0.0 && git checkout --quiet --detach v16.0.0); then
         fail "could not detach frappe's HEAD onto v16.0.0"
         return
@@ -313,9 +319,9 @@ case_E8() {
     fi
 
     docker run --rm --entrypoint bash "$tag" \
-        -c "grep -q \"__version__ = '16.0.0'\" /workspace/frappe-bench/apps/frappe/frappe/__init__.py"
+        -c "grep -q \"__version__ = \\\"16.0.0-dev\\\"\" /workspace/frappe-bench/apps/frappe/frappe/__init__.py"
     [[ $? -eq 0 ]] ||
-        fail "baked image's frappe is not version 16.0.0 -- the detached tag was not what got cloned"
+        fail "baked image's frappe is not v16.0.0's own version string -- the detached tag was not what got cloned"
 
     docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
 }

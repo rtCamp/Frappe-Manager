@@ -380,7 +380,7 @@ case_G10() {
     local out_file
     out_file="$(mktemp)"
     log "  $(c_dim "\$ fmx ssl add $bench/$bench.localhost --custom  (backgrounded, killed right after the symlink, before the proxy restart)")"
-    "$FM_BIN" --non-interactive ssl add "$bench/$bench.localhost" --custom --cert "$tmp/a.crt" --key "$tmp/a.key" \
+    "$FM_BIN" --non-interactive -v ssl add "$bench/$bench.localhost" --custom --cert "$tmp/a.crt" --key "$tmp/a.key" \
         >"$out_file" 2>&1 &
     local pid=$!
 

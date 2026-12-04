@@ -1576,6 +1576,26 @@ class BenchOrchestrator:
             # forever, waiting on a start that never heals it.
             elif compose_image and compose_nginx_image and _rolling_render_stuck(bench.compose_file_manager):
                 bench.docker_ops.render_image_compose(compose_image, compose_nginx_image)
+                # Re-rendering the FILE back to canonical shape only fixes what `compose up`
+                # reads; it says nothing about which of the two now-live containers survives.
+                # A killed `--rolling` leaves BOTH replicas running, and the plain `up` below
+                # reconciles scale 2 -> 1 by keeping container-number 1 (the pre-swap replica)
+                # and removing number 2 (the one the swap had just brought up) -- confirmed
+                # against real `docker compose`, not inferred. But number 2 was the LAST WRITER
+                # of the shared state both services key their liveness check off: frappe's
+                # entrypoint `rm -rf`s and rebinds `/fm-sockets/frappe.sock` on every start
+                # (last-writer-wins, see `render_image_compose`'s rolling comment), so once
+                # removed, the path left behind is number 2's abandoned socket -- number 1 is
+                # still running but its OWN bind to that path was unlinked out from under it,
+                # so `supervisorctl` against it hangs until `verify`'s 600s give up ("Supervisord
+                # did not start"). nginx has no such rebind: its pidfile at the host-bound
+                # `/var/run/nginx.pid` is simply whichever replica wrote it last (number 2), so
+                # once number 2 is gone a reload against number 1 signals a pid that no longer
+                # exists anywhere ("kill(<pid>,1) failed: No such process"). Force-recreating the
+                # two scaled services here, before the general start below, makes whichever
+                # container the scale-down keeps re-run ITS OWN entrypoint -- reclaiming the
+                # socket and writing a pidfile that actually matches what is running.
+                bench.docker_ops.start(services=["frappe", "nginx"], force_recreate=True, pull="never")
 
         self.output.change_head("Starting bench services")
         bench.docker_ops.start(services=[], force_recreate=False, pull="never")

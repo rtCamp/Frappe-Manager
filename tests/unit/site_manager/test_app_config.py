@@ -425,7 +425,10 @@ def _no_sleep(monkeypatch) -> list[float]:
 
 
 class TestValidateRepoExistsNetworkFailures:
-    def test_an_exhausted_timeout_is_reported_as_could_not_reach_with_no_token_or_ssh_hint(self, monkeypatch):
+    def test_an_unanswered_preflight_is_reported_as_could_not_reach_and_not_retried(self, monkeypatch):
+        """Deliberate (C7): our own 10s watchdog firing means git never got a response at all --
+        a connect-phase situation, same as a DNS/TCP failure git reports itself -- so this gets
+        exactly one try, not three (~37s saved)."""
         calls = _ls_remote_calls(monkeypatch, {"https://192.0.2.1/x/y.git": ["timeout", "timeout", "timeout"]})
         sleeps = _no_sleep(monkeypatch)
         config = AppConfig.from_string("https://192.0.2.1/x/y.git")  # a Full URL repo: no SSH fallback exists
@@ -433,11 +436,11 @@ class TestValidateRepoExistsNetworkFailures:
         result = config.validate_repo_exists()
 
         assert not result.success
-        assert calls == ["https://192.0.2.1/x/y.git"] * 3  # retried on the SAME method, never SSH
-        assert len(sleeps) == 2  # a backoff between each retry, none after the last
+        assert calls == ["https://192.0.2.1/x/y.git"]  # one attempt, no retry
+        assert sleeps == []
         assert result.error_message == (
             "y (https://192.0.2.1/x/y.git): could not reach https://192.0.2.1/x/y.git: "
-            "Timeout while checking repository (network issue?) (after 3 attempts)"
+            "No response from repository within 10s (connect issue?)"
         )
         assert "token" not in result.error_message.lower()
         assert "ssh" not in result.error_message.lower()

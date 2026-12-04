@@ -16,7 +16,7 @@ class TestIsTransientCloneError:
         assert _is_transient_clone_error("fatal: Connection reset by peer")
 
     def test_matches_timeout(self):
-        assert _is_transient_clone_error("Timeout while checking repository (network issue?)")
+        assert _is_transient_clone_error("fatal: unable to access '...': Operation timed out after 10042 milliseconds")
 
     def test_matches_a_5xx_status(self):
         assert _is_transient_clone_error("The requested URL returned error: 503")
@@ -27,6 +27,11 @@ class TestIsTransientCloneError:
     def test_does_not_match_a_connect_phase_failure(self):
         """Deliberate: a blackholed connect takes minutes per attempt, so it is never retried."""
         assert not _is_transient_clone_error("ssh: connect to host github.com port 22: Connection refused")
+
+    def test_does_not_match_an_unanswered_preflight(self):
+        """C7: our own 10s watchdog firing is a connect-phase failure, so it is never retried
+        either, unlike a timeout git itself reports mid-transfer."""
+        assert not _is_transient_clone_error("No response from repository within 10s (connect issue?)")
 
     def test_does_not_match_an_auth_failure(self):
         assert not _is_transient_clone_error("fatal: Authentication failed for 'https://github.com/x/y.git/'")
@@ -42,9 +47,14 @@ class TestIsConnectCloneError:
     def test_matches_could_not_resolve_host(self):
         assert _is_connect_clone_error("fatal: Could not resolve host: github.com")
 
-    def test_does_not_match_a_timeout(self):
-        """A timeout is classified separately so it can still be retried; a connect failure never is."""
-        assert not _is_connect_clone_error("Timeout while checking repository (network issue?)")
+    def test_does_not_match_a_git_reported_mid_transfer_timeout(self):
+        """A mid-transfer timeout git itself reports is classified as transient so it can still
+        be retried; a connect failure never is."""
+        assert not _is_connect_clone_error("fatal: unable to access '...': Operation timed out after 10042 milliseconds")
+
+    def test_matches_an_unanswered_preflight(self):
+        """C7: our own 10s watchdog firing is a connect-phase failure, not a mid-transfer stall."""
+        assert _is_connect_clone_error("No response from repository within 10s (connect issue?)")
 
     def test_does_not_match_an_auth_failure(self):
         assert not _is_connect_clone_error("fatal: Authentication failed for 'https://github.com/x/y.git/'")

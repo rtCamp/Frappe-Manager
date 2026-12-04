@@ -2585,6 +2585,33 @@ def test_a_rolling_render_stuck_on_the_unchanged_image_is_restored_before_start(
     harness.events.before("render_image_compose", "docker_ops_start")
 
 
+def test_a_healed_rolling_render_force_recreates_the_scaled_web_services(tmp_path):
+    """A killed `--rolling` leaves TWO live containers per scaled service; a plain `compose up`
+    reconciles scale 2 -> 1 by keeping the PRE-SWAP container and discarding the one the swap had
+    just brought up (confirmed against real `docker compose`) -- but that discarded replica was
+    the last writer of frappe's shared `/fm-sockets/frappe.sock` control socket and of nginx's
+    host-bound `/var/run/nginx.pid`, so the survivor is left pointing at dead state
+    (`supervisorctl` hangs, `nginx -s reload` signals a pid that no longer exists). Only a
+    force-recreate of the two scaled services, re-running their own entrypoints, reclaims both."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+
+    harness.orchestrator().start_bench()
+
+    assert harness.events.only("docker_ops_start") == [
+        "docker_ops_start(services=['frappe', 'nginx'],force_recreate=True)",
+        "docker_ops_start(services=[],force_recreate=False)",
+    ]
+    harness.events.before("render_image_compose", "docker_ops_start(services=['frappe', 'nginx']")
+
+
 def test_a_canonical_main_compose_is_never_re_rendered_just_because_it_is_checked(tmp_path):
     """Guard against the stuck-render check itself causing a spurious heal: every service
     already carries its `container_name`, so nothing is stuck and the render must not fire."""
