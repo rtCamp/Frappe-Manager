@@ -70,6 +70,18 @@ def test_verify_volume_copy_catches_a_short_copy(step, monkeypatch):
         step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS", total_bytes=200)
 
 
+def test_verify_volume_copy_catches_a_per_file_mismatch_with_a_matching_aggregate(step, monkeypatch):
+    """Two files wrong by the same amount in opposite directions keep the aggregate byte
+    total identical to the source -- the aggregate-only check this used to be would pass
+    this copy, the same gap `_verify_datadir_copy`'s own per-file loop closes for a
+    bind-mounted datadir."""
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 200))
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: "< 90 a\n> 110 a\n"))
+
+    with pytest.raises(FrappeManagerException, match="per file"):
+        step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS", total_bytes=200)
+
+
 def _engine(volumes, top_level_volumes=None):
     return {"image": "mariadb:10.6", "volumes": volumes}, {"services": {"global-db": {}}, "volumes": top_level_volumes or {}}
 

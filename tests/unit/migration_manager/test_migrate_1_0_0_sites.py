@@ -1203,7 +1203,7 @@ def test_the_dump_is_compressed_and_the_plain_copy_is_not_left_behind(step, tmp_
     do nothing but point the operator at this file."""
     db = _dump_step(step, tmp_path)
 
-    result = step._dump_whole_engine(db)
+    result = step._dump_whole_engine(db, "mariadb:10.6")
 
     assert result.name.endswith(".sql.gz")
     assert result.is_file()
@@ -1217,7 +1217,7 @@ def test_the_dump_name_carries_the_migration_timestamp(step, tmp_path):
     `undo_services_migrate` name a directory and have the operator find the right dump in it."""
     db = _dump_step(step, tmp_path, timestamp="20260101010101")
 
-    result = step._dump_whole_engine(db)
+    result = step._dump_whole_engine(db, "mariadb:10.6")
 
     assert result.name == "global-db-all-databases-20260101010101.sql.gz"
 
@@ -1225,7 +1225,7 @@ def test_the_dump_name_carries_the_migration_timestamp(step, tmp_path):
 def test_it_exports_every_database_then_copies_that_exact_path_out(step, tmp_path):
     db = _dump_step(step, tmp_path)
 
-    step._dump_whole_engine(db)
+    step._dump_whole_engine(db, "mariadb:10.6")
 
     exported = db.db_export_all.call_args.args[0]
     src, dest = step.services_manager.compose.cp.call_args.args
@@ -1244,7 +1244,7 @@ def test_an_export_that_never_lands_does_not_yield_a_dump(step, tmp_path):
     step.services_manager.compose.cp.side_effect = FileNotFoundError("no such file in container")
 
     with pytest.raises(FileNotFoundError):
-        step._dump_whole_engine(db)
+        step._dump_whole_engine(db, "mariadb:10.6")
 
     assert list(step.backup_manager.backup_dir.glob("*.sql.gz")) == []
 
@@ -1462,7 +1462,7 @@ def _engine_step(
     monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
     monkeypatch.setattr(migrate_mod, "spinner", lambda *a, **k: contextlib.nullcontext())
 
-    def fake_dump(_db):
+    def fake_dump(_db, _engine_image=None):
         events.append("dump")
         return tmp_path / "dump.sql.gz"
 

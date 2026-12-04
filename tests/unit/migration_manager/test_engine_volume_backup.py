@@ -29,6 +29,7 @@ def _step(tmp_path, monkeypatch):
     migration.services_manager.compose_file_manager = cfm
     migration.backup_manager = MagicMock()
     migration.backup_manager.backup_dir = tmp_path / "backups"
+    migration._engine_rollback_state = MagicMock(old_image="mariadb:10.6")
 
     # `_backup_global_db_before_upgrade` now refuses outright unless the engine is confirmed
     # stopped (`_confirm_global_db_stopped`): no container exists here, so the MagicMock status

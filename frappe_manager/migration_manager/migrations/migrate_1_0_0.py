@@ -143,6 +143,13 @@ from frappe_manager.migration_manager.migration_base import MigrationBase, step
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 from frappe_manager.migration_manager.migration_helpers import MigrationBench
+from frappe_manager.migration_manager.restore_manifest import (
+    record_datadir_backup,
+    record_dump_backup,
+    record_volume_backup,
+    replace_with_compressed_datadir_backup,
+    replace_with_compressed_volume_backup,
+)
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.context_managers import spinner
 from frappe_manager.output_manager.plan import Fact, Hint, Size
@@ -261,11 +268,14 @@ LIVE_ENGINE_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS = 15
 # standing in for that growth, not a derivation: prefer the real measurement whenever it exists.
 DUMP_RELOAD_SIZE_FALLBACK_MULTIPLIER = 3
 
-# InnoDB's page size absent an explicit innodb_page_size override (none of the engine images
-# fmx pins sets one): every `.ibd` tablespace file is therefore a whole number of pages, so a
-# length that is not a multiple of this is a file the copy caught mid page-write, not a
-# complete one.
-INNODB_PAGE_SIZE_BYTES = 16384
+# `.ibd` tablespace files are not always a whole number of INNODB_PAGE_SIZE: a table created
+# ROW_FORMAT=COMPRESSED gets a zip page sized by KEY_BLOCK_SIZE (1/2/4/8/16 KB, defaulting to
+# half the page size when unset), and fmx guarantees nothing about the page size itself either
+# -- the conf tree is a host-side bind mount an operator can edit, so a restored foreign datadir
+# can carry any page size from 4K to 64K. Every legal shape -- compressed or not, default page
+# size or not -- is still a multiple of the smallest legal KEY_BLOCK_SIZE, 1 KB: a length that
+# is not even a multiple of THAT is a file the copy caught mid page-write, not a complete one.
+INNODB_MIN_BLOCK_SIZE_BYTES = 1024
 
 # mariadb-upgrade's own version-stamp file, renamed `mysql_upgrade_info` -> `mariadb_upgrade_info`
 # in MariaDB 11.0. fm's target engine is 11.8, so any datadir/volume THIS migration (or a prior,
@@ -2633,11 +2643,14 @@ class MigrationV100(MigrationBase):
         InnoDB's own purge and page-cleaner threads, which keep rewriting already-allocated
         pages from that backlog for as long as it takes to drain, open-ended on a loaded host.
         Those rewrites are not tied to any write the lock can see, so no redo/LSN comparison
-        can tell one apart from a torn page either -- an e2e run caught exactly this: a
-        `tabCommunication.ibd` at 72.0 KB, not a whole number of 16384-byte InnoDB pages, under
-        a held lock. A lock around a copy of a STOPPED engine protects nothing further, so this
-        refuses outright unless the engine is actually down (`_confirm_global_db_stopped`)
-        rather than racing a backlog that may still be draining.
+        can tell one apart from a torn page either. (An e2e run once read an identical-shaped
+        message -- a `.ibd` not a whole page multiple -- as live proof of this during a HELD
+        lock; that specific instance turned out to be the same compressed-tablespace false
+        positive `_verify_datadir_copy` no longer raises, so it is not cited as evidence here.
+        The LSN-climbing/checksum-changing measurement above is independent of that check and
+        stands on its own.) A lock around a copy of a STOPPED engine protects nothing further,
+        so this refuses outright unless the engine is actually down
+        (`_confirm_global_db_stopped`) rather than racing a backlog that may still be draining.
 
         Idempotent per migration run: `_upgrade_global_db_engine` calls this once, right after
         confirming the stop and before rewriting the compose file's image. A direct call into
@@ -2674,8 +2687,20 @@ class MigrationV100(MigrationBase):
 
         if datadir is not None:
             self._pre_upgrade_datadir_backup = self._copy_datadir_with_disk_gate(datadir)
+            record_datadir_backup(
+                self.backup_manager.restore_manifest,
+                self._pre_upgrade_datadir_backup,
+                datadir,
+                self._engine_rollback_state.old_image,
+            )
             return
         self._pre_upgrade_volume_backup = self._copy_volume_with_disk_gate(volume)
+        record_volume_backup(
+            self.backup_manager.restore_manifest,
+            self._pre_upgrade_volume_backup,
+            volume,
+            self._engine_rollback_state.old_image,
+        )
 
     def _choose_disk_tier(self, datadir: Path, session_dir: Path) -> dict:
         """Three tiers, decided before anything is written: room for a full copy (reflink makes
@@ -2826,9 +2851,15 @@ class MigrationV100(MigrationBase):
         nothing was writing to ANY of them. What these catch instead is the copy MECHANISM
         going wrong (disk exhaustion, a killed `cp`, a crash mid-write): file count and an
         aggregate byte total alone can still hide that, since a file short by exactly as much
-        as another is long still totals right. Per-file size catches that; InnoDB's fixed page
-        size additionally catches a `.ibd` left mid page-write, whose length is then not a
-        whole number of pages -- an e2e run caught exactly this.
+        as another is long still totals right. Per-file size catches that on its own; the
+        1024-byte floor below it is cheap defense in depth, not a second independent signal --
+        it cannot fire before the exact-size check above already would, but it costs nothing to
+        keep and it accepts every legal `.ibd` shape rather than assuming one. A whole-page
+        (16384-byte) version of this rule once raised on a complete, correctly-copied
+        ROW_FORMAT=COMPRESSED tablespace (KEY_BLOCK_SIZE sizes its zip pages down to 1 KB), and
+        fmx does not control the engine's page size either -- the conf tree is an editable
+        bind mount, and a restored foreign datadir keeps whatever page size it was initialised
+        with (4K-64K). 1024 bytes is the smallest unit any legal shape still divides evenly.
         """
         src_files = sum(1 for p in src.rglob("*") if p.is_file())
         dest_files = sum(1 for p in dest.rglob("*") if p.is_file())
@@ -2864,10 +2895,10 @@ class MigrationV100(MigrationBase):
                     f"the source has it at {format_size(src_size)}. Refusing to upgrade on an "
                     "unverified backup."
                 )
-            if rel.suffix == ".ibd" and dest_size % INNODB_PAGE_SIZE_BYTES != 0:
+            if rel.suffix == ".ibd" and dest_size % INNODB_MIN_BLOCK_SIZE_BYTES != 0:
                 raise FrappeManagerException(
                     f"The pre-upgrade datadir copy at {dest} has {rel} at {format_size(dest_size)}, not "
-                    f"a whole number of {INNODB_PAGE_SIZE_BYTES}-byte InnoDB pages -- caught mid-write "
+                    f"a whole number of {INNODB_MIN_BLOCK_SIZE_BYTES}-byte blocks -- caught mid-write "
                     "by the copy. Refusing to upgrade on an unverified backup."
                 )
 
@@ -3033,6 +3064,13 @@ class MigrationV100(MigrationBase):
 
     @staticmethod
     def _verify_volume_copy(src_volume: str, dest_volume: str, total_bytes: int) -> None:
+        """Aggregate bytes first (cheap, reuses the probe container already needed to measure
+        the source); then a per-file listing from BOTH volumes compared inside one more
+        throwaway container. Volumes are not reachable from the host process at all on a mac,
+        so there is no rglob/stat to fall back on the way `_verify_datadir_copy` has for a
+        bind-mounted datadir -- the aggregate total alone would pass a file short by exactly
+        what another is long, the same gap that check's own docstring warns about.
+        """
         dest_bytes = MigrationV100._volume_total_bytes(dest_volume)
         if dest_bytes != total_bytes:
             raise FrappeManagerException(
@@ -3040,6 +3078,46 @@ class MigrationV100(MigrationBase):
                 f"{format_size(dest_bytes)}/{format_size(total_bytes)} bytes. Refusing to upgrade on "
                 "an unverified backup."
             )
+        diff = MigrationV100._volume_file_diff(src_volume, dest_volume)
+        if diff:
+            raise FrappeManagerException(
+                f"The pre-upgrade volume copy {dest_volume} does not match its source {src_volume} "
+                f"per file, though the aggregate total matched:\n{diff}\nRefusing to upgrade on an "
+                "unverified backup."
+            )
+
+    @staticmethod
+    def _volume_file_diff(src_volume: str, dest_volume: str) -> str:
+        """Empty string means the two volumes' file listings (path + byte size) matched;
+        anything else is `diff`'s own output naming what didn't. `-printf`/`stat` formats vary
+        across busybox builds, so the listing is built from `find`, `sort` and `wc -c` alone --
+        the one subset every alpine image is guaranteed to carry.
+        """
+        script = (
+            "cd /from && find . -type f | sort | while read -r f; do "
+            "printf '%s %s\\n' \"$(wc -c < \"$f\")\" \"$f\"; done > /tmp/from.txt && "
+            "cd /to && find . -type f | sort | while read -r f; do "
+            "printf '%s %s\\n' \"$(wc -c < \"$f\")\" \"$f\"; done > /tmp/to.txt && "
+            "diff /tmp/from.txt /tmp/to.txt"
+        )
+        output = run_command_with_exit_code(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                f"{src_volume}:/from:ro",
+                "-v",
+                f"{dest_volume}:/to:ro",
+                "alpine:3",
+                "sh",
+                "-c",
+                script,
+            ],
+            stream=False,
+            expected_failure=True,
+        )
+        return "" if output.exit_code == 0 else "\n".join(output.stdout)  # type: ignore[union-attr]
 
     @staticmethod
     def _volume_copy(source_volume: str, dest_volume: str, *, source_mode: str = "ro") -> None:
@@ -3259,7 +3337,7 @@ class MigrationV100(MigrationBase):
             # why a copy taken hot cannot be trusted even under a read lock.
             self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
             pre_upgrade_record = self._write_pre_upgrade_record()
-            dump_path = self._dump_whole_engine(database_manager)
+            dump_path = self._dump_whole_engine(database_manager, current_image)
 
         # Recorded before the stop below, not after the pre-upgrade copy that now follows it:
         # `undo_services_migrate` reads `_engine_rollback_state is not None` alone to decide
@@ -3587,11 +3665,11 @@ class MigrationV100(MigrationBase):
         if state is None:
             return
         if state.datadir_backup is not None and state.datadir_backup.get("tier") == "copy":
-            self._compress_datadir_backup(state.datadir_backup["path"])
+            self._compress_datadir_backup(state.datadir_backup["path"], datadir=state.datadir, engine_image=state.old_image)
         if state.volume_backup is not None and state.volume_backup.get("tier") == "copy":
-            self._compress_volume_backup(state.volume_backup["volume"])
+            self._compress_volume_backup(state.volume_backup["volume"], volume=state.volume, engine_image=state.old_image)
 
-    def _compress_datadir_backup(self, src: Path) -> None:
+    def _compress_datadir_backup(self, src: Path, *, datadir: Path, engine_image: str) -> None:
         if not src.is_dir():
             return
         archive = src.with_name(f"{src.name}.tar.gz")
@@ -3616,8 +3694,9 @@ class MigrationV100(MigrationBase):
             f"Compressed the pre-upgrade datadir backup to {archive} "
             f"({format_size(archive.stat().st_size)}) and removed {src}"
         )
+        replace_with_compressed_datadir_backup(self.backup_manager.restore_manifest, src, archive, datadir, engine_image)
 
-    def _compress_volume_backup(self, volume: str) -> None:
+    def _compress_volume_backup(self, old_volume: str, *, volume: str, engine_image: str) -> None:
         session_dir = self.backup_manager.backup_dir
         session_dir.mkdir(parents=True, exist_ok=True)
         archive = session_dir / "mariadb-volume.tar.gz"
@@ -3628,7 +3707,7 @@ class MigrationV100(MigrationBase):
                     "run",
                     "--rm",
                     "-v",
-                    f"{volume}:/data:ro",
+                    f"{old_volume}:/data:ro",
                     "-v",
                     f"{session_dir}:/backup",
                     "alpine:3",
@@ -3645,24 +3724,28 @@ class MigrationV100(MigrationBase):
                 raise FrappeManagerException(f"tar exited {output.exit_code}")
         except Exception as e:
             self.output.warning(
-                f"Could not compress the pre-upgrade volume backup {volume} ({e}); the "
+                f"Could not compress the pre-upgrade volume backup {old_volume} ({e}); the "
                 "uncompressed volume is left in place."
             )
             archive.unlink(missing_ok=True)
             return
         # The volume cannot be un-removed; the archive's own existence/size check above is
         # what stands between this and losing both copies, so it runs ONLY after that check.
-        run_command_with_exit_code(["docker", "volume", "rm", volume], stream=False, expected_failure=True)
+        run_command_with_exit_code(["docker", "volume", "rm", old_volume], stream=False, expected_failure=True)
         self.output.effect(
             f"Compressed the pre-upgrade volume backup to {archive} "
-            f"({format_size(archive.stat().st_size)}) and removed volume {volume}"
+            f"({format_size(archive.stat().st_size)}) and removed volume {old_volume}"
+        )
+        replace_with_compressed_volume_backup(
+            self.backup_manager.restore_manifest, old_volume, archive, volume, engine_image
         )
 
-    def _dump_whole_engine(self, database_manager: MariaDBManager) -> Path:
+    def _dump_whole_engine(self, database_manager: MariaDBManager, engine_image: str) -> Path:
         """Logical backup of the entire server, taken while the old engine still runs.
 
         This is the rollback path: the datadir upgrade is one way, so without this
-        there is no route back to the previous engine.
+        there is no route back to the previous engine. `engine_image` is the CURRENT
+        (pre-upgrade) image: `_engine_rollback_state` does not exist yet at this call site.
         """
         # Same timestamp the migration's other backups use, so one run's artifacts
         # group together instead of drifting by a second.
@@ -3688,6 +3771,7 @@ class MigrationV100(MigrationBase):
                 shutil.copyfileobj(plain, compressed)
             host_dump_path.unlink()
 
+        record_dump_backup(self.backup_manager.restore_manifest, compressed_dump_path, engine_image)
         return compressed_dump_path
 
     def _undo_admin_tools_and_config_services(self):
@@ -3751,6 +3835,37 @@ class MigrationV100(MigrationBase):
                     "re-run."
                 )
 
+    def _compress_rollback_park(self, src: Path, *, label: str) -> Path:
+        """Shrinks a just-parked datadir in place, on the spot: on the archive tier a park is
+        itself a second full-size copy of data that tier was chosen because there is no room
+        for, so this runs the moment the park lands, before the very next rung (the restore)
+        can need the room back. Same non-negotiable as `_compress_datadir_backup`'s own
+        success-path compression: a failure here is a warning, never raised, and leaves the
+        uncompressed directory exactly in place -- worse disk usage, never a worse outcome.
+        Returns whichever path is now the real one, compressed or not, so callers never have
+        to track which branch ran.
+        """
+        if not src.exists():
+            return src
+        archive = src.with_name(f"{src.name}.tar.gz")
+        try:
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(src, arcname=src.name)
+            if not archive.exists() or archive.stat().st_size == 0:
+                raise FrappeManagerException("the archive is missing or empty")
+        except Exception as e:
+            self.output.warning(
+                f"Could not compress {label} at {src} ({e}); it stays uncompressed, spending "
+                "more disk than planned but nothing is lost."
+            )
+            archive.unlink(missing_ok=True)
+            return src
+        shutil.rmtree(src)
+        self.output.effect(
+            f"Compressed {label} to {archive} ({format_size(archive.stat().st_size)}) and removed {src}"
+        )
+        return archive
+
     def _rollback_datadir_bind_mount(self, state: _EngineUpgradeRollbackState) -> None:
         """Unconditional, destroys nothing: move the upgraded directory aside, put the
         pre-upgrade copy/archive back, start the old engine and verify it against the
@@ -3758,7 +3873,20 @@ class MigrationV100(MigrationBase):
         failure to even start the restored engine -- move the restored directory aside too
         and load the pre-upgrade dump into a fresh one. Only once THAT also fails (loading
         the dump, or starting the fresh engine to load it into) does this stop, exit 1, and
-        name all three paths.
+        name every path still worth recovering from by hand.
+
+        "Destroys nothing" means something different on the ARCHIVE tier, and has to: that
+        tier is chosen precisely because the host has no room for a second full-size copy of
+        the datadir (`_choose_disk_tier`'s own bar), and an uncompressed park IS one -- keeping
+        two of them, as this used to, spent exactly the room the dump rung below needs
+        (measured, case M8: a 665 MB-free archive-tier host ended needing 770 MB for the dump
+        reload with 60 MB free, three artifacts kept and the database still down). So here:
+        the upgraded datadir is parked then compressed IN PLACE, immediately -- it is not a
+        copy of anything else already kept, so it stays, just smaller. The restored-but-
+        unverified copy is not parked at all: it was extracted moments ago from the
+        pre-upgrade archive sitting right next to it, so parking it would be a second
+        full-size copy of data the archive already holds, kept for free. Both terminal
+        messages below still name where that data lives either way.
         """
 
         if state.datadir_backup is None and state.dump_path is None:
@@ -3768,6 +3896,10 @@ class MigrationV100(MigrationBase):
             )
             self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
+
+        # Set together or not at all (`_upgrade_global_db_engine`'s own skip_dump gate), so a
+        # tier is known whenever there is anything below to restore from.
+        tier = state.datadir_backup["tier"] if state.datadir_backup is not None else None
 
         compose_file_manager = self.services_manager.compose_file_manager
         # The generic restore loop in down() already put the ORIGINAL compose back on disk,
@@ -3787,6 +3919,10 @@ class MigrationV100(MigrationBase):
         services_dir = compose_file_manager.compose_path.parent
         parked_upgraded_dir = session_dir / "mariadb-datadir-upgraded"
         parked_mismatch_dir: Path | None = None
+        # Set only when the archive tier skips the mismatch park below: names what that park
+        # would have held and where the same data still lives, so both failure messages read
+        # the same whether a park happened or not.
+        mismatch_evidence_note = ""
 
         write_marker(services_dir, engine="mariadb", parked_to=parked_upgraded_dir)
         try:
@@ -3800,6 +3936,8 @@ class MigrationV100(MigrationBase):
             self._confirm_global_db_stopped(compose_file_manager)
 
             self.backup_manager.park_directory(state.datadir, parked_upgraded_dir, allow_restore=False)
+            if tier == "archive":
+                parked_upgraded_dir = self._compress_rollback_park(parked_upgraded_dir, label="the upgraded datadir")
 
             if state.datadir_backup is not None:
                 self._restore_datadir_backup(state.datadir_backup, state.datadir)
@@ -3843,19 +3981,37 @@ class MigrationV100(MigrationBase):
                     self.rollback_reverted.append("the global database engine")
                     return
 
-                parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
                 with contextlib.suppress(DockerException):
                     self.services_manager.compose.stop(
                         services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                     )
                 self._confirm_global_db_stopped(compose_file_manager)
-                self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
+                if tier == "archive":
+                    # Identical to the pre-upgrade archive at state.datadir_backup["path"],
+                    # extracted from nothing else moments ago: parking a second full-size copy
+                    # here would spend exactly the room the dump rung below needs, for data
+                    # the archive already holds.
+                    shutil.rmtree(state.datadir, ignore_errors=True)
+                    mismatch_evidence_note = (
+                        "the restored-but-unverified copy was not kept separately on this "
+                        f"host's archive tier -- it is exactly the pre-upgrade archive at "
+                        f"{state.datadir_backup['path']}, re-extract that if you need it"
+                    )
+                else:
+                    parked_mismatch_dir = session_dir / "mariadb-datadir-restored-mismatch"
+                    self.backup_manager.park_directory(state.datadir, parked_mismatch_dir, allow_restore=False)
 
             if state.dump_path is None:
                 self.output.display_error(
                     "The restored datadir copy did not verify, and there is no pre-upgrade dump to "
                     f"fall back to. Nothing destroyed: the upgraded datadir is at {parked_upgraded_dir}"
-                    + (f", the restored-but-unverified one at {parked_mismatch_dir}" if parked_mismatch_dir else "")
+                    + (
+                        f", the restored-but-unverified one at {parked_mismatch_dir}"
+                        if parked_mismatch_dir
+                        else f"; {mismatch_evidence_note}"
+                        if mismatch_evidence_note
+                        else ""
+                    )
                     + ". Restore one of them by hand."
                 )
                 raise typer.Exit(1)
@@ -3878,8 +4034,8 @@ class MigrationV100(MigrationBase):
                 )
                 fresh_manager.wait_till_db_start()
                 # A failure to START the fresh engine is folded into the SAME "also failed"
-                # report as a failure to load the dump into it: both leave the three
-                # recovery paths below as the only way forward, so both are reported there.
+                # report as a failure to load the dump into it: both leave the recovery paths
+                # below as the only way forward, so both are reported there.
                 self._restore_dump_into_server(
                     fresh_manager,
                     state.dump_path,
@@ -3891,9 +4047,15 @@ class MigrationV100(MigrationBase):
             except Exception as e:
                 self.output.display_error(
                     "Loading the pre-upgrade dump into a fresh datadir ALSO failed "
-                    f"({e}). Nothing destroyed. Three paths to recover from by hand: the upgraded "
-                    f"datadir at {parked_upgraded_dir}, "
-                    + (f"the restored-but-unverified one at {parked_mismatch_dir}, " if parked_mismatch_dir else "")
+                    f"({e}). Nothing destroyed. Recover from by hand: the upgraded datadir at "
+                    f"{parked_upgraded_dir}, "
+                    + (
+                        f"the restored-but-unverified one at {parked_mismatch_dir}, "
+                        if parked_mismatch_dir
+                        else f"{mismatch_evidence_note}, "
+                        if mismatch_evidence_note
+                        else ""
+                    )
                     + f"and the pre-upgrade dump at {state.dump_path}."
                 )
                 raise typer.Exit(1) from e
@@ -3907,12 +4069,66 @@ class MigrationV100(MigrationBase):
         finally:
             self._engine_rollback_state = None
 
+    def _archive_rollback_park_volume(self, volume: str, dest: Path, *, label: str) -> None:
+        """Streams the live volume straight to a host-side compressed archive, never through
+        an intermediate full-size volume copy: the volume disk is the scarce resource the
+        archive tier was chosen over (`_choose_volume_disk_tier` picks it precisely because
+        docker's own storage has no room for one more full copy), and `_volume_copy` would
+        make one. Same tar invocation `_compress_volume_backup` already uses for the
+        success-path backup, reused here for a park instead.
+        """
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        output = run_command_with_exit_code(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                f"{volume}:/data:ro",
+                "-v",
+                f"{dest.parent}:/backup",
+                "alpine:3",
+                "tar",
+                "-czf",
+                f"/backup/{dest.name}",
+                "-C",
+                "/data",
+                ".",
+            ],
+            stream=False,
+        )
+        if output.exit_code != 0 or not dest.exists() or dest.stat().st_size == 0:
+            raise FrappeManagerException(f"Could not archive {label} ({volume}): tar exited {output.exit_code}")
+        self.output.effect(f"Archived {label} to {dest} ({format_size(dest.stat().st_size)})")
+
+    @staticmethod
+    def _volume_hand_restore_hint(source: "Path | str", volume: str) -> str:
+        """One `docker run` line an operator can paste, shaped by what `source` actually is --
+        a parked volume name (copy tier) or a host-side archive path (archive tier, where a
+        park was compressed straight to disk and never existed as a second volume at all)."""
+        if isinstance(source, Path):
+            return (
+                f"docker run --rm -v {source.parent}:/backup:ro -v {volume}:/to alpine "
+                f"sh -c 'tar -xzf /backup/{source.name} -C /to'"
+            )
+        return f"docker run --rm -v {source}:/from:ro -v {volume}:/to alpine sh -c 'cp -a /from/. /to/'"
+
     def _rollback_engine_volume(self, state: _EngineUpgradeRollbackState) -> None:
         """Named-volume counterpart of `_rollback_datadir_bind_mount`: same rungs (restore,
         start, verify, fall back to the dump, never destroy), but nothing is MOVED -- a docker
         volume cannot be renamed -- so every rung that would park a directory instead copies the
         live volume's data into a NEW volume first and only then clears the live one, which
         stays attached to the compose service under its original name throughout.
+
+        Same archive-tier economics as the bind-mount ladder, for the same reason: that tier
+        is chosen because docker's OWN volume storage has no room for one more full-size
+        copy, and `_volume_copy` would make one -- twice, the way this used to. The upgraded
+        volume is streamed straight to a host-side compressed archive instead
+        (`_archive_rollback_park_volume`), never through an intermediate full volume at all.
+        The restored-but-unverified copy is not parked as a volume either: it is exactly the
+        pre-upgrade archive still sitting on the host, re-extracted moments ago, so a second
+        full-size volume here would spend the room the dump rung below needs for data
+        already kept.
         """
         if state.volume_backup is None and state.dump_path is None:
             self.output.warning(
@@ -3921,6 +4137,8 @@ class MigrationV100(MigrationBase):
             )
             self.rollback_incomplete.append("the global database (no pre-upgrade backup kept)")
             return
+
+        tier = state.volume_backup["tier"] if state.volume_backup is not None else None
 
         compose_file_manager = self.services_manager.compose_file_manager
         compose_file_manager.reload()
@@ -3937,7 +4155,11 @@ class MigrationV100(MigrationBase):
         services_dir = compose_file_manager.compose_path.parent
         timestamp = self.backup_manager.migration_timestamp
         parked_upgraded_volume = f"{state.volume}-upgraded-{timestamp}"
+        parked_upgraded_archive: Path | None = None
         parked_mismatch_volume: str | None = None
+        # Set only when the archive tier skips the mismatch park below: names what that park
+        # would have held and where the same data still lives.
+        mismatch_evidence_note = ""
 
         write_marker(services_dir, engine="mariadb", parked_to=Path(parked_upgraded_volume))
         try:
@@ -3950,10 +4172,14 @@ class MigrationV100(MigrationBase):
                 )
             self._confirm_global_db_stopped(compose_file_manager)
 
-            # Preserve the upgraded data in a NEW volume before touching the live one -- the
-            # volume equivalent of `park_directory`'s move, done as copy-then-clear because a
-            # docker volume has no rename.
-            self._volume_copy(state.volume, parked_upgraded_volume)
+            # Preserve the upgraded data before touching the live volume -- a full copy-then-
+            # clear on the copy tier (no rename for a docker volume), a direct host-side
+            # archive stream on the archive tier (never a second full volume at all).
+            if tier == "archive":
+                parked_upgraded_archive = session_dir / "mariadb-volume-upgraded.tar.gz"
+                self._archive_rollback_park_volume(state.volume, parked_upgraded_archive, label="the upgraded volume")
+            else:
+                self._volume_copy(state.volume, parked_upgraded_volume)
             self._volume_clear(state.volume)
 
             if state.volume_backup is not None:
@@ -3995,22 +4221,41 @@ class MigrationV100(MigrationBase):
                     self.rollback_reverted.append("the global database engine")
                     return
 
-                parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
                 with contextlib.suppress(DockerException):
                     self.services_manager.compose.stop(
                         services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
                     )
                 self._confirm_global_db_stopped(compose_file_manager)
-                self._volume_copy(state.volume, parked_mismatch_volume)
-                self._volume_clear(state.volume)
+                if tier == "archive":
+                    # Identical to the pre-upgrade archive at state.volume_backup["path"],
+                    # extracted from nothing else moments ago: a second full-size volume here
+                    # would spend exactly the room the dump rung below needs, for data the
+                    # archive already holds.
+                    self._volume_clear(state.volume)
+                    mismatch_evidence_note = (
+                        "the restored-but-unverified copy was not kept separately on this "
+                        f"host's archive tier -- it is exactly the pre-upgrade archive at "
+                        f"{state.volume_backup['path']}, re-extract that if you need it"
+                    )
+                else:
+                    parked_mismatch_volume = f"{state.volume}-restored-mismatch-{timestamp}"
+                    self._volume_copy(state.volume, parked_mismatch_volume)
+                    self._volume_clear(state.volume)
+
+            upgraded_source = parked_upgraded_archive if parked_upgraded_archive is not None else parked_upgraded_volume
 
             if state.dump_path is None:
                 self.output.display_error(
                     "The restored volume did not verify, and there is no pre-upgrade dump to fall "
-                    f"back to. Nothing destroyed: the upgraded volume is {parked_upgraded_volume}"
-                    + (f", the restored-but-unverified one is {parked_mismatch_volume}" if parked_mismatch_volume else "")
-                    + f". Restore one by hand: docker run --rm -v <parked>:/from -v {state.volume}:/to "
-                    "alpine sh -c 'cp -a /from/. /to/'."
+                    f"back to. Nothing destroyed: the upgraded one is at {upgraded_source}"
+                    + (
+                        f", the restored-but-unverified one is {parked_mismatch_volume}"
+                        if parked_mismatch_volume
+                        else f"; {mismatch_evidence_note}"
+                        if mismatch_evidence_note
+                        else ""
+                    )
+                    + f". Restore it by hand: {self._volume_hand_restore_hint(upgraded_source, state.volume)}."
                 )
                 raise typer.Exit(1)
 
@@ -4041,9 +4286,15 @@ class MigrationV100(MigrationBase):
             except Exception as e:
                 self.output.display_error(
                     "Loading the pre-upgrade dump into a fresh volume ALSO failed "
-                    f"({e}). Nothing destroyed. Three paths to recover from by hand: the upgraded "
-                    f"volume {parked_upgraded_volume}, "
-                    + (f"the restored-but-unverified one {parked_mismatch_volume}, " if parked_mismatch_volume else "")
+                    f"({e}). Nothing destroyed. Recover from by hand: the upgraded one at "
+                    f"{upgraded_source}, "
+                    + (
+                        f"the restored-but-unverified one {parked_mismatch_volume}, "
+                        if parked_mismatch_volume
+                        else f"{mismatch_evidence_note}, "
+                        if mismatch_evidence_note
+                        else ""
+                    )
                     + f"and the pre-upgrade dump at {state.dump_path}."
                 )
                 raise typer.Exit(1) from e
@@ -4062,13 +4313,22 @@ class MigrationV100(MigrationBase):
         """Puts the pre-upgrade copy/archive back with a COPY, never a move: the session's own
         backup must survive in case this exact restore turns out wrong and the ladder falls
         back further.
+
+        The archive's own member names are `datadir.name/...` (`_copy_datadir_with_disk_gate`
+        tars `-C datadir.parent datadir.name`, exactly so a restore in a DIFFERENT run finds
+        the same top-level entry), and `canonical_path` here is always that same original
+        datadir path, so extracting into its PARENT reproduces `canonical_path` itself as the
+        archive's own top-level member -- extracting into `canonical_path` directly nests a
+        second `datadir.name` segment underneath it instead, leaving the engine started
+        against an effectively empty datadir (caught live: every verification on the archive
+        tier mismatched for exactly this reason, burning the rung for nothing).
         """
         if backup["tier"] == "copy":
             shutil.copytree(backup["path"], canonical_path)
         else:
-            canonical_path.mkdir(parents=True, exist_ok=True)
+            canonical_path.parent.mkdir(parents=True, exist_ok=True)
             with tarfile.open(backup["path"], "r:gz") as tar:
-                tar.extractall(canonical_path, filter="data")
+                tar.extractall(canonical_path.parent, filter="data")
 
     @staticmethod
     def _live_datadir_free_bytes(database_manager: MariaDBManager) -> int:

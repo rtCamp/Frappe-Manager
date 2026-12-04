@@ -745,3 +745,17 @@ class MigrationBase(ABC):
             f"[fm.info]{site}[/fm.info] db backup completed: "
             f"{backup_gz_file_backup_data_path} ({format_size(size)})"
         )
+
+        backup_manager.manifest_for(backup_gz_file_backup_data_path.parent).record(
+            name=backup_gz_file_backup_data_path.name,
+            what=f"Pre-migration dump of site {site}'s database ({db_name}), taken before this migration changed its schema.",
+            location=backup_gz_file_backup_data_path,
+            restore=(
+                f"Make sure a database server for {site} is reachable (the shared engine, or the "
+                f"site's own external server named in {site}/site_config.json).",
+                f"Load it: zcat {backup_gz_file_backup_data_path} | <client> {db_name}  -- mariadb for a "
+                f"MariaDB site, psql for Postgres (site_config.json's db_type says which; neither "
+                "password is repeated here).",
+            ),
+            verify=(f"{site} loads normally and its data matches what you expect from before the migration.",),
+        )

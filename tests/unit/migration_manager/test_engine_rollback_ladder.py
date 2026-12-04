@@ -5,6 +5,8 @@ second failure stops with exit 1 naming every path involved (B129).
 """
 
 import contextlib
+import tarfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,6 +22,7 @@ from frappe_manager.services_manager.database_service_manager import (
 )
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.utils.datadir_park import read_marker
+from frappe_manager.utils.prune import dir_size
 
 PRE_UPGRADE_RECORD = {"databases": ["shop"], "tables": {"shop": {"tabUser": 3}}}
 
@@ -433,4 +436,123 @@ def test_the_dump_load_opts_out_of_the_short_query_bound(tmp_path, monkeypatch):
     step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
 
     assert manager.db_run_query.call_args.kwargs["exec_timeout"] is None
+
+
+def test_archive_tier_restore_extracts_without_double_nesting(tmp_path):
+    """`_copy_datadir_with_disk_gate`'s archive is `tar -czf dest -C datadir.parent
+    datadir.name`, so its one top-level member is already named after the canonical path.
+    Extracting into `canonical_path` itself, instead of its PARENT, used to nest that member
+    one level deeper (`canonical_path/data/...`), leaving the engine started against an
+    effectively empty datadir -- caught live: every archive-tier verification mismatched for
+    exactly this reason, burning the rung for nothing."""
+    datadir = tmp_path / "services" / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "mysql_upgrade_info").write_text("10.6.28-MariaDB\n")
+    (datadir / "ibdata1").write_bytes(b"x" * 4096)
+
+    archive = tmp_path / "mariadb-datadir.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(datadir, arcname=datadir.name)
+
+    migrate_mod.shutil.rmtree(datadir)  # the park having moved the live datadir aside first
+
+    MigrationV100._restore_datadir_backup({"tier": "archive", "path": archive}, datadir)
+
+    assert (datadir / "mysql_upgrade_info").read_text() == "10.6.28-MariaDB\n"
+    assert (datadir / "ibdata1").is_file()
+    assert not (datadir / "data").exists()  # the double-nesting this guards against
+
+
+def _archive_tier_state(tmp_path, step, *, datadir_payload=b"\x00" * (300 * 1024)):
+    """Builds a REAL archive-tier fixture: a live (upgraded) datadir, a pre-upgrade archive
+    made exactly the way the forward path makes one, and a real (small, valid) gzip dump --
+    all real files, so `dir_size`-based free-space arithmetic reflects what the ladder
+    actually does to disk, not a number asserted past it.
+    """
+    datadir = _upgraded_datadir(tmp_path)
+    (datadir / "ibdata1").write_bytes(datadir_payload)  # highly compressible, like a real datadir
+    datadir_total_bytes = dir_size(datadir)
+
+    session_dir = step.backup_manager.backup_dir
+    session_dir.mkdir(parents=True, exist_ok=True)
+    archive = session_dir / "mariadb-datadir.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(datadir, arcname=datadir.name)
+
+    import gzip as gzip_module
+
+    dump_path = session_dir / "dump.sql.gz"
+    with gzip_module.open(dump_path, "wb") as f:
+        f.write(b"-- every database\n")
+
+    state = _EngineUpgradeRollbackState(
+        datadir=datadir,
+        datadir_backup={"tier": "archive", "path": archive, "total_bytes": datadir_total_bytes},
+        pre_upgrade_record=PRE_UPGRADE_RECORD,
+        dump_path=dump_path,
+        old_image="mariadb:10.6",
+    )
+    return state, datadir_total_bytes, archive, dump_path
+
+
+def test_archive_tier_verified_restore_compresses_the_upgraded_park_instead_of_keeping_it_full_size(
+    step, tmp_path
+):
+    """A verified restore never reaches the dump rung, but the upgraded datadir is still
+    parked (and, on this tier, compressed) BEFORE verification runs -- so this checks the park
+    shrinks regardless of how the restore turns out."""
+    state, _total, _archive, _dump = _archive_tier_state(tmp_path, step)
+    step._engine_rollback_state = state
+    step._engine_state_snapshot = MagicMock(return_value=PRE_UPGRADE_RECORD)
+
+    step._rollback_engine_datadir()
+
+    session_dir = step.backup_manager.backup_dir
+    assert (session_dir / "mariadb-datadir-upgraded.tar.gz").is_file()
+    assert not (session_dir / "mariadb-datadir-upgraded").exists()  # not kept full-size
+    assert step.rollback_reverted == ["the global database engine"]
+
+
+def test_archive_tier_mismatch_skips_the_redundant_park_so_the_dump_rung_still_fits(step, tmp_path, monkeypatch):
+    """Case M8, scaled down: an archive-tier host (chosen because there is no room for a
+    second full-size copy of the datadir) whose rollback hits a verification mismatch. Keeping
+    the upgraded park AND the restored-but-unverified park in full -- the ladder's behaviour
+    before this fix -- would leave less free than the dump rung's own refusal threshold; this
+    host only has room for the dump rung because neither park is kept at full size.
+    """
+    state, datadir_total_bytes, archive, dump_path = _archive_tier_state(tmp_path, step)
+    step._engine_rollback_state = state
+    # The restored copy answers, but not with what the pre-upgrade record expects.
+    step._engine_state_snapshot = MagicMock(return_value={"databases": [], "tables": {}})
+
+    floor = 32 * 1024
+    monkeypatch.setattr(migrate_mod, "DISK_SAFETY_FLOOR_BYTES", floor)
+    required_at_dump_rung = floor + datadir_total_bytes
+
+    root = tmp_path
+    margin = 8 * 1024
+    root_bytes_before_ladder_runs = dir_size(root)  # live datadir + archive + dump, untouched
+    # Exactly the archive tier's own promise: room for ONE extra full-size copy of the
+    # datadir plus the dump rung's floor -- not for two.
+    simulated_total = root_bytes_before_ladder_runs + required_at_dump_rung + margin
+    monkeypatch.setattr(
+        migrate_mod.shutil, "disk_usage", lambda _p: SimpleNamespace(free=simulated_total - dir_size(root))
+    )
+
+    step._rollback_engine_datadir()
+
+    session_dir = step.backup_manager.backup_dir
+    assert step.rollback_reverted == ["the global database engine"]
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "pre-upgrade dump into a fresh datadir" in printed
+    # Nothing destroyed, but nothing duplicated either: no second full-size copy was kept.
+    assert not (session_dir / "mariadb-datadir-restored-mismatch").exists()
+
+    # Had BOTH parks instead been kept at full, uncompressed size (the ladder's behaviour
+    # before this fix) rather than one compressed and the other skipped, free space at the
+    # dump rung would have been short by very nearly a whole extra datadir -- clearly under
+    # its own refusal threshold, where this run's real free space clears it.
+    old_scheme_free = simulated_total - root_bytes_before_ladder_runs - datadir_total_bytes
+    assert old_scheme_free < required_at_dump_rung
+
 

@@ -38,6 +38,7 @@ def test_no_rollback_state_means_nothing_to_do(step):
 
 
 def test_a_tier_one_datadir_copy_is_compressed_and_the_directory_removed(step, tmp_path):
+    step.backup_manager = MagicMock()
     src = _datadir_copy(tmp_path)
     step._engine_rollback_state = _EngineUpgradeRollbackState(
         datadir=tmp_path / "mariadb" / "data",
@@ -69,6 +70,7 @@ def test_the_archive_tier_is_left_alone_there_is_nothing_to_compress(step, tmp_p
 
 
 def test_a_compression_failure_is_a_warning_and_the_uncompressed_copy_survives(step, tmp_path, monkeypatch):
+    step.backup_manager = MagicMock()
     src = _datadir_copy(tmp_path)
     step._engine_rollback_state = _EngineUpgradeRollbackState(
         datadir=tmp_path / "mariadb" / "data",

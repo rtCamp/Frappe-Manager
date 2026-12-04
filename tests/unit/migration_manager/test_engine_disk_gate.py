@@ -153,21 +153,39 @@ def test_per_file_size_mismatch_is_caught_even_when_the_aggregate_total_still_ma
         step._verify_datadir_copy(src, dest, total_bytes=200)
 
 
-def test_an_ibd_file_not_aligned_to_a_whole_innodb_page_is_caught(step, tmp_path):
-    """A `.ibd` tablespace file caught mid page-write by the copy has a length that is not a
-    whole number of InnoDB's fixed page size -- a torn write the per-file SIZE check alone
-    cannot see, since the copy can report the SAME (wrong) length on both sides."""
-    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import INNODB_PAGE_SIZE_BYTES
+def test_a_complete_compressed_tablespace_copy_is_accepted(step, tmp_path):
+    """A ROW_FORMAT=COMPRESSED `.ibd` is sized in KEY_BLOCK_SIZE units (as small as 1 KB), not
+    INNODB_PAGE_SIZE (16 KB): 73,728 bytes is 9 x 8,192, a complete KEY_BLOCK_SIZE=8 tablespace,
+    and a whole-16K-page rule once rejected exactly this as "torn" (an e2e run's
+    `tabCommunication.ibd`, which Frappe creates ROW_FORMAT=Compressed by default). A copy that
+    reproduces the source's exact byte length must not be refused over which internal unit
+    that length happens to divide evenly."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.ibd").write_bytes(b"x" * 73728)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "app.ibd").write_bytes(b"x" * 73728)  # same size both sides: a complete copy
+
+    step._verify_datadir_copy(src, dest, total_bytes=73728)  # must not raise
+
+
+def test_an_ibd_file_short_of_even_the_smallest_legal_block_is_still_caught(step, tmp_path):
+    """The smallest legal `.ibd` unit at all -- compressed or not -- is 1024 bytes
+    (KEY_BLOCK_SIZE's own floor); a length that is not even a multiple of THAT is a file the
+    copy caught mid page-write, not a complete one, and the per-file SIZE check alone cannot
+    see it since the copy can report the SAME (wrong) length on both sides."""
+    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import INNODB_MIN_BLOCK_SIZE_BYTES
 
     src = tmp_path / "src"
     src.mkdir()
-    (src / "app.ibd").write_bytes(b"x" * (INNODB_PAGE_SIZE_BYTES + 1))
+    (src / "app.ibd").write_bytes(b"x" * (INNODB_MIN_BLOCK_SIZE_BYTES + 1))
     dest = tmp_path / "dest"
     dest.mkdir()
-    (dest / "app.ibd").write_bytes(b"x" * (INNODB_PAGE_SIZE_BYTES + 1))  # same size both sides
+    (dest / "app.ibd").write_bytes(b"x" * (INNODB_MIN_BLOCK_SIZE_BYTES + 1))  # same size both sides
 
-    with pytest.raises(FrappeManagerException, match="InnoDB pages"):
-        step._verify_datadir_copy(src, dest, total_bytes=INNODB_PAGE_SIZE_BYTES + 1)
+    with pytest.raises(FrappeManagerException, match="1024-byte blocks"):
+        step._verify_datadir_copy(src, dest, total_bytes=INNODB_MIN_BLOCK_SIZE_BYTES + 1)
 
 
 def test_a_datadir_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
@@ -232,6 +250,7 @@ def test_a_volume_that_grows_before_the_copy_still_verifies(step, tmp_path, monk
     # through this same name; one fixed value for both stands in for "the copy actually
     # matches the grown source", regardless of which volume name asks.
     monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 150))
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: ""))
 
     result = step._copy_volume_with_disk_gate("fm-mariadb-data")  # must not raise
 

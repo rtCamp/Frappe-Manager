@@ -257,3 +257,71 @@ def test_rollback_engine_datadir_dispatches_to_the_volume_ladder_for_a_volume_st
 
     step._rollback_engine_volume.assert_called_once_with(state)
     step._rollback_datadir_bind_mount.assert_not_called()
+
+
+def test_archive_tier_parks_stream_straight_to_a_host_archive_and_skip_the_redundant_mismatch_copy(
+    step, tmp_path, monkeypatch
+):
+    """Same archive-tier economics as the bind-mount ladder, for the same reason: docker's own
+    volume storage is the scarce resource that tier was chosen over (`_choose_volume_disk_tier`
+    picks it precisely because there is no room for one more full-size volume), so a park here
+    must never create a second one either. The upgraded volume is streamed straight to a
+    host-side archive (never `_volume_copy`, which would make a full volume); the
+    restored-but-unverified copy is not parked as a volume at all, since it is exactly the
+    pre-upgrade archive already kept.
+    """
+    archive_path = tmp_path / "backups" / "mariadb-volume.tar.gz"
+    backup = {"tier": "archive", "path": archive_path, "total_bytes": 999}
+    dump_path = tmp_path / "backups" / "dump.sql.gz"
+    dump_path.parent.mkdir(parents=True)
+    dump_path.write_bytes(b"not a real dump, just a path")
+    step._engine_rollback_state = _state(backup, dump_path=dump_path)
+    step._archive_rollback_park_volume = MagicMock()
+    # The restored volume answers, but not with what the pre-upgrade record expects.
+    step._engine_state_snapshot = MagicMock(return_value={"databases": [], "tables": {}})
+    step._restore_dump_into_server = MagicMock()
+
+    step._rollback_engine_volume(step._engine_rollback_state)
+
+    # The upgraded park streamed straight to a host archive -- never a second full volume.
+    step._archive_rollback_park_volume.assert_called_once()
+    archive_call_args = step._archive_rollback_park_volume.call_args.args
+    assert archive_call_args[0] == VOLUME
+    assert archive_call_args[1] == step.backup_manager.backup_dir / "mariadb-volume-upgraded.tar.gz"
+    # `_volume_copy` never ran at all: not for the upgraded park (archived instead) and not
+    # for a mismatch park (skipped -- the archive already holds that data).
+    step._volume_copy.assert_not_called()
+    # The live volume was still cleared twice: once after the archive park, once after the
+    # mismatch is found and discarded rather than copied anywhere.
+    assert step._volume_clear.call_args_list == [call(VOLUME), call(VOLUME)]
+    step._restore_dump_into_server.assert_called_once()
+    printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "loading the pre-upgrade dump into a fresh volume" in printed
+
+
+def test_archive_tier_second_failure_names_the_kept_archive_for_the_skipped_mismatch_park(
+    step, tmp_path, monkeypatch
+):
+    """Nothing destroyed still has to hold when BOTH rungs fail: the operator reads one
+    message naming every path worth recovering from by hand, and the mismatch park that this
+    tier never made must be named by what it would have held instead -- the pre-upgrade
+    archive, which is still sitting right there.
+    """
+    archive_path = tmp_path / "backups" / "mariadb-volume.tar.gz"
+    backup = {"tier": "archive", "path": archive_path, "total_bytes": 999}
+    dump_path = tmp_path / "backups" / "dump.sql.gz"
+    dump_path.parent.mkdir(parents=True)
+    dump_path.write_bytes(b"not a real dump, just a path")
+    step._engine_rollback_state = _state(backup, dump_path=dump_path)
+    step._archive_rollback_park_volume = MagicMock()
+    step._engine_state_snapshot = MagicMock(return_value={"databases": [], "tables": {}})
+    step._restore_dump_into_server = MagicMock(side_effect=RuntimeError("source failed"))
+
+    with pytest.raises(typer.Exit):
+        step._rollback_engine_volume(step._engine_rollback_state)
+
+    named = step.output.display_error.call_args.args[0]
+    assert str(step.backup_manager.backup_dir / "mariadb-volume-upgraded.tar.gz") in named
+    assert str(archive_path) in named  # where the skipped mismatch park's evidence still lives
+    assert str(dump_path) in named
+
