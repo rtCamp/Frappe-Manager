@@ -1,12 +1,13 @@
 """Host and bench locks over BSD flock (stdlib), so fm processes stop being blind to each other.
 
 One file, two grips: any number of SHARED holders coexist; an EXCLUSIVE holder is alone,
-and only when nobody holds anything. Two flock properties carry the whole design: a grip
+and only when nobody holds anything. Two flock properties carry most of the design: a grip
 vanishes the instant its process exits or dies (kill -9 included -- there is no stale-lock
-handling anywhere because there are no stale locks), and acquisition is non-blocking, so a
-loser is refused instantly with a sentence instead of silently waiting.
+handling anywhere because there are no stale locks), and acquisition defaults to non-blocking,
+so a loser is refused instantly with a sentence instead of silently waiting -- except the
+service tier below, which deliberately blocks instead.
 
-Two tiers, same mechanism:
+Three tiers, same mechanism:
 
 - ``locks/migration.lock`` (host): every ordinary command holds it SHARED ("don't migrate
   under me"), a migration holds it EXCLUSIVE ("I am rewriting fm's state"). Wired inline in
@@ -18,6 +19,12 @@ Two tiers, same mechanism:
   bake holds it SHARED (a long read the mutators must not rewrite from under). Applied with
   the :func:`bench_lock` decorator at each command's definition site. Quick readers (logs,
   info, shell) deliberately hold nothing.
+- ``locks/service-<name>.lock`` (per shared service, e.g. ``mariadb``): held EXCLUSIVE and
+  BLOCKING around `ServicesManager.reconcile_database_services`'s start/stop of one of fm's
+  own shared database containers, via :func:`service_lock_scope`. Two concurrent `fm create`
+  runs on a host whose mariadb is not yet up both want the SAME container started, not a
+  refusal naming who got there first, so this tier queues the loser instead of letting it race
+  docker for the one container name.
 
 The holder writes ``operation (pid N)`` into the file so a refusal can name the culprit.
 With several SHARED holders the file carries the most recent one -- the LOCK is always
@@ -48,17 +55,28 @@ def bench_lock_path(bench_name: str) -> Path:
     return LOCKS_DIR / f"bench-{bench_name}.lock"
 
 
-def acquire(path: Path, exclusive: bool, holder: str | None = None) -> "IO[str] | None":
-    """Non-blocking grip on ``path``; the open handle IS the grip.
+def service_lock_path(service_name: str) -> Path:
+    return LOCKS_DIR / f"service-{service_name}.lock"
 
-    Returns the handle (keep it referenced; closing it -- or the process dying -- releases
-    the grip) or ``None`` when a conflicting holder exists. ``holder`` is recorded in the
-    file for :func:`read_holder`.
+
+def acquire(
+    path: Path, exclusive: bool, holder: str | None = None, *, blocking: bool = False
+) -> "IO[str] | None":
+    """Grip on ``path``; the open handle IS the grip.
+
+    Non-blocking by default: returns the handle (keep it referenced; closing it -- or the
+    process dying -- releases the grip) or ``None`` when a conflicting holder exists.
+    ``blocking=True`` waits for the grip instead of refusing immediately -- for a caller whose
+    loser wants the SAME outcome the winner is already producing (two starts of one shared
+    container), rather than a sentence naming who is busy. ``holder`` is recorded in the file
+    for :func:`read_holder`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
     handle = path.open("r+")
-    flags = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+    flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    if not blocking:
+        flags |= fcntl.LOCK_NB
     try:
         fcntl.flock(handle, flags)
     except OSError:
@@ -184,5 +202,29 @@ def bench_lock_scope(
     handle = _acquire_or_refuse(bench_name, exclusive=not shared, operation=operation, ctx=ctx)
     try:
         yield handle
+    finally:
+        handle.close()
+
+
+@contextlib.contextmanager
+def service_lock_scope(service_name: str) -> Iterator[None]:
+    """BLOCKING exclusive grip around starting or stopping one of fm's OWN shared services
+    (``locks/service-<name>.lock`` -- mariadb, postgres, ...), so two fm processes bringing up
+    the SAME shared container (two concurrent `fm create` runs on a host whose mariadb was not
+    yet running, say) queue one behind the other instead of both racing docker's daemon for the
+    one container name and one of them losing with a bare "name already in use".
+
+    Deliberately not :func:`bench_lock_scope`'s instant refusal: a bench command's loser is
+    told who is busy because its own job is bench-specific and waiting would not help it.  Here
+    both callers want the exact same outcome -- one running container for that service -- so
+    the loser just waits its turn and then finds the work already done.
+    """
+    handle = acquire(service_lock_path(service_name), exclusive=True, holder=service_name, blocking=True)
+    if handle is None:
+        # A blocking flock only returns None on a genuine OSError (not on contention, which it
+        # waits out), so this is an actual filesystem problem, not another holder.
+        raise RuntimeError(f"Could not grip the {service_name} service lock")
+    try:
+        yield
     finally:
         handle.close()

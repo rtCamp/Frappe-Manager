@@ -16,6 +16,8 @@ Defended decisions:
 
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
@@ -208,3 +210,70 @@ class TestExecutorHostGrip:
         handle = acquire(process_lock.migration_lock_path(), exclusive=True)
         assert handle is not None
         handle.close()
+
+
+class TestServiceLockScope:
+    """The third lock tier: BLOCKING instead of refusing, because two concurrent `fm create`
+    runs starting fm's OWN mariadb want the SAME outcome, not a sentence naming who is busy
+    -- the fix for a shared-service start race (two hosts' `docker compose up mariadb` landing
+    at once and one losing with a bare container-name conflict)."""
+
+    def test_a_blocking_acquire_waits_for_the_holder_then_succeeds(self, tmp_path):
+        path = tmp_path / "service-mariadb.lock"
+        holder = _Holder(path, exclusive=True)
+        released_at = []
+
+        def release_soon():
+            time.sleep(0.3)
+            released_at.append(time.monotonic())
+            holder.release()
+
+        thread = threading.Thread(target=release_soon)
+        started_at = time.monotonic()
+        thread.start()
+
+        handle = acquire(path, exclusive=True, blocking=True)
+        acquired_at = time.monotonic()
+        thread.join(timeout=10)
+
+        assert handle is not None
+        handle.close()
+        # Proves it WAITED rather than returning None instantly like the non-blocking default.
+        assert acquired_at - started_at >= 0.25
+        assert released_at and acquired_at >= released_at[0]
+
+    def test_two_starts_of_the_same_service_queue_instead_of_both_proceeding_at_once(self, tmp_path, monkeypatch):
+        """The actual shape of the bug: two `fm create` processes both reconciling mariadb at
+        once. `service_lock_scope` must let only one run its critical section at a time."""
+        monkeypatch.setattr(process_lock, "LOCKS_DIR", tmp_path)
+        order = []
+
+        def first():
+            with process_lock.service_lock_scope("mariadb"):
+                order.append("first-in")
+                time.sleep(0.2)
+                order.append("first-out")
+
+        def second():
+            time.sleep(0.05)  # starts after `first` has the grip
+            with process_lock.service_lock_scope("mariadb"):
+                order.append("second-in")
+
+        t1 = threading.Thread(target=first)
+        t2 = threading.Thread(target=second)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        # The loser's "in" never lands between the winner's "in" and "out".
+        assert order == ["first-in", "first-out", "second-in"]
+
+    def test_a_failed_grip_is_reported_rather_than_silently_skipped(self, tmp_path, monkeypatch):
+        """A blocking acquire returning None means a real filesystem problem, not contention
+        (contention waits); the scope must not pretend the lock was taken."""
+        monkeypatch.setattr(process_lock, "acquire", lambda *a, **k: None)
+
+        with pytest.raises(RuntimeError):
+            with process_lock.service_lock_scope("mariadb"):
+                pass

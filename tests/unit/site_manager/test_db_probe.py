@@ -659,6 +659,68 @@ def test_non_frappe_schema_is_a_failed_check_on_the_attach_path():
     assert "12" in decision.message
 
 
+# ------------------------------------------------------------------ connect failure classification
+
+
+def test_unreachable_host_is_reported_as_unreachable_not_tls():
+    """ERROR 2002 with errno 110 (ETIMEDOUT) is a server that was never reached, preceded by the
+    mariadb client's own advisory WARNING about --ssl-verify-server-cert -- which contains the
+    word "verify" and must not be mistaken for a TLS hint (measured: e2e case C2)."""
+    stderr = (
+        "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure"
+        " passwordless login.\nERROR 2002 (HY000): Can't connect to server on '192.0.2.1' (110)"
+    )
+    result = stage_one(lambda _: stderr, host="192.0.2.1", mysql_home=MYSQL_HOME)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "192.0.2.1:3306" in connect.detail
+    assert "reachable" in connect.detail
+    assert "TLS" not in connect.detail
+    assert "2002" in connect.detail
+    # The WARNING line must not also trigger the (otherwise legitimate) CA-verification failure
+    # that a genuine TLS error adds below.
+    assert result.check(CHECK_CA_VERIFICATION) is None
+
+
+def test_refused_connection_is_reported_as_unreachable_not_tls():
+    """ERROR 2003 with errno 111 (ECONNREFUSED): nothing was listening on the port."""
+    stderr = (
+        "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure"
+        " passwordless login.\nERROR 2003 (HY000): Can't connect to MySQL server on"
+        " '192.0.2.1:3306' (111 \"Connection refused\")"
+    )
+    result = stage_one(lambda _: stderr, host="192.0.2.1")
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "192.0.2.1:3306" in connect.detail
+    assert "reachable" in connect.detail
+    assert "TLS" not in connect.detail
+
+
+def test_a_real_tls_handshake_failure_is_still_reported_as_tls():
+    """A genuine client-side TLS error (2026) is unaffected by the unreachable/WARNING fix."""
+    stderr = "ERROR 2026 (HY000): TLS/SSL error: SSL_connect: certificate verify failed"
+    result = stage_one(lambda _: stderr, host="db.example.com", mysql_home=MYSQL_HOME)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "TLS handshake failed" in connect.detail
+    # Still the deliberate knock-on: a real TLS failure with a CA configured also fails CA
+    # verification, unlike the unreachable case above.
+    assert result.check(CHECK_CA_VERIFICATION).status is CheckStatus.fail
+
+
+def test_the_ssl_verify_warning_alone_does_not_fail_a_successful_connect():
+    """The client prints this advisory on every passwordless-looking login, including a
+    connection that fully succeeds; it must never be mistaken for a connect failure at all."""
+    warning = "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.\n"
+    server = FakeServer(variables=warning + variables_reply(), schema="0\t0")
+    result = stage_one(server)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.ok
+    assert "WARNING" not in connect.detail
+    assert result.ok, [check.detail for check in result.failures]
+
+
 def test_unreachable_fm_managed_mariadb_host_gets_told_what_db_host_is_for():
     """Dialling fm's own mariadb compose service name from the host is a mistake, not an outage:
     the refusal names --db-host's purpose and says to drop the external-db flags instead."""

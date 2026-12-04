@@ -19,6 +19,8 @@ from unittest import mock
 import pytest
 import typer
 
+from frappe_manager.docker.docker_exceptions import DockerException
+from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.services import ServicesManager
 
 # A config that validates: `BenchConfig` is strict, and an incomplete one would answer through the
@@ -187,6 +189,87 @@ class TestReconciling:
         manager.reconcile_database_services({"postgres"})
 
         manager.compose_file_manager.set_service_disabled.assert_any_call("postgres", disabled=False)
+
+
+
+class TestSharedServiceStartRace:
+    """Two `fm create` runs on a host whose mariadb is not yet up both reach
+    `reconcile_database_services` wanting the same container started. The per-service lock
+    (`service_lock_scope`) serializes fm's own two processes, but a conflict can still land
+    between them (compose is not atomic against a second compose process) -- so the loser's
+    `compose up` must tell "the other half of my own start" apart from a stranger that
+    happens to hold the same container name, by asking docker who the name actually belongs
+    to.
+    """
+
+    def _manager(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager.compose_file_manager = mock.MagicMock()
+        manager.compose_file_manager.is_service_profile_disabled.return_value = True
+        manager.docker_client = mock.MagicMock()
+        manager.database_manager = mock.MagicMock()
+        return manager
+
+    def _conflict(self, container_name: str) -> DockerException:
+        line = (
+            f'Error response from daemon: Conflict. The container name "/{container_name}" is '
+            f'already in use by container "deadbeef1234". You have to remove (or rename) that '
+            f"container to be able to reuse that name."
+        )
+        return DockerException(
+            ["docker", "compose", "up"],
+            SubprocessOutput(stdout=[], stderr=[line], combined=[line], exit_code=1),
+        )
+
+    def _make_it_ours(self, manager, *, container_name: str, state: str = "running"):
+        manager.compose_file_manager.get_container_names.return_value = {"mariadb": container_name}
+        manager.docker_client.container_labels.return_value = {
+            container_name: {"com.docker.compose.project.config_files": str(manager.compose_path)}
+        }
+        manager.docker_client.container_states.return_value = {container_name: state}
+
+    def test_two_concurrent_starts_both_succeed(self, tmp_path):
+        """The winner's `compose up` returns normally; the loser's hits the name conflict the
+        winner just created and must still come back as a success, not propagate docker's
+        raw refusal."""
+        manager = self._manager(tmp_path)
+        self._make_it_ours(manager, container_name="fm_mariadb")
+        manager.docker_client.compose.up.side_effect = [None, self._conflict("fm_mariadb")]
+
+        manager.reconcile_database_services({"mariadb"})  # the winner
+        manager.reconcile_database_services({"mariadb"})  # the loser, racing in right after
+
+        assert manager.docker_client.compose.up.call_count == 2
+        assert "continuing" in manager.output.effect.call_args.args[0]
+
+    def test_a_conflict_with_a_foreign_container_still_fails_with_a_clear_message(self, tmp_path):
+        """A container that merely happens to hold the name -- not fm's own compose label on
+        it -- must still refuse loudly: silently continuing here would leave `fm create` acting
+        as if ITS mariadb was up when a stranger's container is squatting on the name."""
+        manager = self._manager(tmp_path)
+        manager.compose_file_manager.get_container_names.return_value = {"mariadb": "fm_mariadb"}
+        manager.docker_client.container_labels.return_value = {"fm_mariadb": {}}  # no fm label at all
+        manager.docker_client.compose.up.side_effect = self._conflict("fm_mariadb")
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        message = manager.output.display_error.call_args.args[0]
+        assert "fm_mariadb" in message
+        assert "not fmx's own" in message
+
+    def test_a_conflict_with_our_own_container_that_is_not_coming_up_still_fails(self, tmp_path):
+        """Fm's OWN container, but exited rather than running or starting: the lock-and-tolerate
+        path only forgives "the other half of my own start", not a stale container left by an
+        unrelated earlier failure -- so this still refuses loudly rather than reporting success."""
+        manager = self._manager(tmp_path)
+        self._make_it_ours(manager, container_name="fm_mariadb", state="exited")
+        manager.docker_client.compose.up.side_effect = self._conflict("fm_mariadb")
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        assert "fm_mariadb" in manager.output.display_error.call_args.args[0]
 
 
 class TestThePostgresMajorGuard:

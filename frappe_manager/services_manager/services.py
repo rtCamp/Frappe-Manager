@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import platform
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,7 @@ from frappe_manager.utils.network import (
     get_docker_network_subnets,
     pick_proxy_ip,
 )
+from frappe_manager.utils.process_lock import service_lock_scope
 
 # fm's own database servers, by compose service name. Each is switched off while no site uses it.
 DATABASE_SERVICES = ("mariadb", "postgres")
@@ -107,6 +109,18 @@ def _port_hint(error: Exception) -> str:
     if "port is already allocated" in text or "address already in use" in text:
         return "\nRun 'fmx services ports --http <port> --https <port>' to publish fmx elsewhere, then retry."
     return ""
+
+
+_NAME_CONFLICT_RE = re.compile(r'container name "/?([^"]+)" is already in use')
+
+
+def _conflicting_container_name(error: Exception) -> str | None:
+    """The container docker says already owns the name a `compose up` just asked for, parsed out
+    of its own refusal ('Conflict. The container name "/fm_mariadb" is already in use by
+    container "<id>" ...'), or ``None`` when this failure is something else entirely.
+    """
+    match = _NAME_CONFLICT_RE.search(str(error))
+    return match.group(1) if match else None
 
 
 class ServicesManager:
@@ -185,6 +199,12 @@ class ServicesManager:
         `engines` is for a caller that already knows the answer and is about to change it -- `fm
         create` enables the server before `bench new-site` reaches for it, at which point the site
         that needs it is not on disk yet and the scan would answer with the old set.
+
+        Two `fm create` runs on a host whose mariadb is not yet up both reach here with the same
+        `needed`; the per-service lock (`service_lock_scope`) makes the loser wait instead of
+        racing the winner's `docker compose up` for the same container name, and `_start_shared_service`
+        tolerates the one case the lock cannot close -- a name conflict that lands anyway -- by
+        checking whether the container is fm's own and already on its way up.
         """
         if engines is None:
             engines = self.engines_in_use()
@@ -200,15 +220,57 @@ class ServicesManager:
             if self.compose_file_manager.is_service_profile_disabled(service) == (not needed):
                 continue
 
-            self.compose_file_manager.set_service_disabled(service, disabled=not needed)
-            self.compose_file_manager.write_to_file()
+            with service_lock_scope(service):
+                self.compose_file_manager.set_service_disabled(service, disabled=not needed)
+                self.compose_file_manager.write_to_file()
 
-            if needed:
-                self.output.change_head(f"Starting fmx's {service}: a site on this host uses it")
-                self.docker_client.compose.up(services=[service], detach=True, pull="missing")
-            else:
-                self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
-                self.docker_client.compose.rm(services=[service], stop=True, force=True)
+                if needed:
+                    self.output.change_head(f"Starting fmx's {service}: a site on this host uses it")
+                    self._start_shared_service(service)
+                else:
+                    self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
+                    self.docker_client.compose.rm(services=[service], stop=True, force=True)
+
+    def _start_shared_service(self, service: str) -> None:
+        """`compose up` for one of fm's own shared services (mariadb/postgres), tolerating a
+        container-name conflict left by the OTHER half of this exact race.
+
+        The service lock above serializes fm's own two processes, but it cannot make a conflict
+        impossible on its own: the loser can still reach `compose up` a moment after the winner's
+        container exists but before the winner's own call has returned (compose itself is not
+        atomic against a second compose process), and docker refuses both with the same bare
+        name-conflict text. The only way to tell "the other half of my own start" apart from a
+        genuinely unrelated container squatting on the name is to ask docker who holds it -- so
+        the conflict is resolved by re-checking that container's state, not by ignoring the error.
+        """
+        try:
+            self.docker_client.compose.up(services=[service], detach=True, pull="missing")
+        except DockerException as e:
+            conflict_name = _conflicting_container_name(e)
+            if conflict_name is None:
+                raise
+            if not self._conflict_is_our_own_start(service, conflict_name):
+                self.output.display_error(
+                    f"Starting fmx's {service} failed: a container named \"{conflict_name}\" already "
+                    f"exists and is not fmx's own {service}, running and ready. Remove or rename it "
+                    f"(`docker rm {conflict_name}`), then retry."
+                )
+                raise typer.Exit(1) from e
+            self.output.effect(f"fmx's {service} was already being started by another fmx process; continuing")
+
+    def _conflict_is_our_own_start(self, service: str, conflict_name: str) -> bool:
+        """Whether `conflict_name` is fm's OWN `service` container, already running or on its way
+        up -- the other half of this exact race, not a stranger that happens to share the name."""
+        expected_name = self.compose_file_manager.get_container_names().get(service)
+        if expected_name != conflict_name:
+            return False
+
+        labels = self.docker_client.container_labels([conflict_name]).get(conflict_name, {})
+        if labels.get("com.docker.compose.project.config_files") != str(self.compose_path):
+            return False
+
+        state = self.docker_client.container_states(conflict_name).get(conflict_name, "")
+        return state in ("running", "created", "restarting")
 
     def check_postgres_datadir_major(self) -> None:
         """Refuse to start fm's postgres against a datadir written by a different major.

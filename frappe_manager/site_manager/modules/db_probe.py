@@ -64,6 +64,13 @@ ER_ACCESS_DENIED = 1045
 ER_NO_SUCH_GRANT = 1141
 ER_SECURE_TRANSPORT_REQUIRED = 3159
 ER_TLS_CLIENT = 2026  # client side "TLS/SSL error: …" from the mariadb client
+# Client side "can't reach a server at all" codes: 2002 covers both a refused/timed-out TCP
+# connect and a missing local socket, 2003 is the older "Can't connect to MySQL server" shape,
+# 2005 is a DNS lookup failure ("Unknown MySQL server host"). None of these says anything about
+# TLS, but the server was never reached so no TLS negotiation was even attempted.
+ER_CANT_CONNECT = 2002
+ER_CONN_HOST_ERROR = 2003
+ER_UNKNOWN_HOST = 2005
 
 # Server variables read in one round trip, via `SHOW VARIABLES WHERE Variable_name IN (…)` rather
 # than `SELECT @@x`: a variable that doesn't exist on this server yields zero rows instead of
@@ -111,6 +118,28 @@ _ROLE_GRANT_RE = re.compile(r"^GRANT\s+(?!.*\sON\s).+\sTO\s", re.IGNORECASE)
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
 _TLS_ERROR_HINTS = ("certificate", "tls/ssl error", "ssl connection error", "self-signed", "verify")
+
+# The mariadb client prints this on EVERY connect attempt that carries no password-protected
+# login, regardless of whether the server was ever reached: it is advice about the client's own
+# option, not a symptom of anything that happened on the wire. It always lands before any ERROR
+# line, so left in place it both poisoned `summarize()`'s "first line" and, because it contains
+# the word "verify", satisfied `_TLS_ERROR_HINTS` and made an unreachable host read as a TLS
+# handshake failure (measured: e2e case C2, ERROR 2002 errno 110 reported as "TLS handshake
+# failed").
+_IGNORED_STDERR_RE = re.compile(r"^WARNING: option --ssl-verify-server-cert is disabled.*$\n?", re.MULTILINE)
+
+# Errno values the client embeds as "(nnn)" at the end of a connect failure line: ETIMEDOUT,
+# ECONNREFUSED, EHOSTUNREACH. None of these has anything to do with TLS -- the TCP connect itself
+# never completed.
+_UNREACHABLE_ERRNOS = frozenset({110, 111, 113})
+_UNREACHABLE_ERRNO_RE = re.compile(r"\((\d{2,3})\)\s*$", re.MULTILINE)
+_UNREACHABLE_HINTS = (
+    "timed out",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "no route to host",
+    "network is unreachable",
+)
 
 # Only reachable from inside a bench's docker network under this literal name, never from
 # wherever --db-host is dialled from -- which is why a real external host never collides with it.
@@ -280,6 +309,20 @@ class _Reply:
         return self.code == ER_TLS_CLIENT or any(hint in lowered for hint in _TLS_ERROR_HINTS)
 
     @property
+    def unreachable(self) -> bool:
+        """True when the TCP connect itself never succeeded: a refused/timed-out/unreachable
+        connect, or a DNS lookup failure. Checked ahead of `tls_error` in `_connect_failure` so
+        one of these can never be reported as a TLS handshake failure, no matter what text a
+        future client version adds around it.
+        """
+        if self.code in {ER_CANT_CONNECT, ER_CONN_HOST_ERROR, ER_UNKNOWN_HOST}:
+            return True
+        lowered = self.text.lower()
+        if any(hint in lowered for hint in _UNREACHABLE_HINTS):
+            return True
+        return any(int(errno) in _UNREACHABLE_ERRNOS for errno in _UNREACHABLE_ERRNO_RE.findall(self.text))
+
+    @property
     def secure_transport_required(self) -> bool:
         return self.code == ER_SECURE_TRANSPORT_REQUIRED or "insecure transport" in self.text.lower()
 
@@ -294,10 +337,10 @@ def run_query(runner: Runner, command: str, error_re: "re.Pattern[str]" = _ERROR
         text = runner(command)
     except Exception as exc:
         # The runner owns execution; its failure is data here, not an error to propagate.
-        return _Reply(str(exc), False)
+        text = str(exc)
+        return _Reply(_IGNORED_STDERR_RE.sub("", text), False)
+    text = _IGNORED_STDERR_RE.sub("", text)
     return _Reply(text, error_re.search(text) is None)
-
-
 
 
 def build_mysql_command(
@@ -597,7 +640,10 @@ def _connect_failure(reply: _Reply, *, host: str, port: int, user: str, secrets:
             " insecure transport are prohibited). Pass --db-ca with the server's CA bundle: there"
             " is no opportunistic TLS, so without a CA no later connection can succeed either"
         )
-    elif reply.tls_error:
+    elif reply.tls_error and not reply.unreachable:
+        # `unreachable` wins ties: a connect that never reached the server (2002/2003/2005, a
+        # known errno, a timeout, a DNS failure) must never read as a TLS handshake failure, even
+        # if the client's stderr happens to contain one of the TLS hint words elsewhere.
         reason = "the TLS handshake failed"
     else:
         reason = f"{host}:{port} is not reachable from the bench container"
