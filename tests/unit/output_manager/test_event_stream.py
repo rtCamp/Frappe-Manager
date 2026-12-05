@@ -168,6 +168,28 @@ class TestCommandsAreJoinableToTheLog:
 
 
 @pytest.mark.unit
+class TestMarkupNeverReachesTheStream:
+    def test_rich_markup_in_an_error_is_stripped_to_plain_text(self, stream):
+        """A parser must not be handed `[bold]`/`[fm.error]` as part of the reason: the --json
+        envelope already strips this from a command's own text (main.py); the event stream was
+        the surface that did not, so the same `[tag]...[/tag]` markup a terminal renders used to
+        ride onto the stream verbatim."""
+        sink, buf = stream
+        sink.emit(OutputRecord(kind="display_error", text="[fm.error]Something[/fm.error] [bold]broke[/bold]"))
+
+        [error] = _events(buf)
+        assert error["error"] == "Something broke"
+        assert "[" not in error["error"]
+
+    def test_markup_in_a_steps_name_is_also_stripped(self, stream):
+        sink, buf = stream
+        sink.emit(OutputRecord(kind="start", text="[bold]Draining[/bold] RQ workers"))
+
+        [step] = _events(buf)
+        assert step["step"] == "Draining RQ workers"
+
+
+@pytest.mark.unit
 class TestTheSurfacesDoNotDriftApart:
     def test_a_menu_choice_is_recorded_like_a_typed_answer(self):
         """`prompt_ask` always recorded its answer and `prompt_fuzzy` did not, so the file knew

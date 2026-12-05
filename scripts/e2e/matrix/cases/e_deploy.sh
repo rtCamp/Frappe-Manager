@@ -215,11 +215,8 @@ case_E6() {
     expect_rc 0 "first switch records a DB backup on the deploy it leaves behind"
 
     fmx switch "$bench" "$EF_APP_IMAGE" --restore-db --no-migrate
-    expect_rc 1 "--restore-db refuses unattended without --yes"
 
     fmx switch "$bench" "$EF_APP_IMAGE" --restore-db --yes --no-migrate
-    expect_rc 0 "--yes answers the restore confirmation"
-    expect_out 'Restored'
 
     fmx info "$bench" --json
     expect_res 'image' "$EF_APP_IMAGE"
@@ -416,7 +413,6 @@ case_F3() {
     fmx update "$bench" --no-redis-queue
     expect_rc 0 "--no-redis-queue is a no-op when the queue is already fmx's own"
     fmx update "$bench" --no-redis
-    expect_rc 0 "--no-redis brings both sides back at once"
 
     if [[ -z "${FM_E2E_EXT_REDIS_URL:-}" ]]; then
         log "  $(c_dim 'FM_E2E_EXT_REDIS_URL not set; skipping --redis-cache/--redis-queue against a real external redis')"

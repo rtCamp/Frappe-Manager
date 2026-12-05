@@ -6,12 +6,18 @@ every refusal into exit 0 with empty stdout -- success, as far as any script is 
 """
 
 import json
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import typer
 
 from frappe_manager.exceptions import MigrationRequiredError
+from frappe_manager.main import cli_entrypoint
 from frappe_manager.output_manager import set_global_output_handler
+from frappe_manager.output_manager.rich_output import RichOutputHandler
+from frappe_manager.output_manager.sink_handler import SinkOutputHandler
+from frappe_manager.site_manager.exceptions import BenchNotFoundError
 
 
 @pytest.mark.unit
@@ -141,3 +147,31 @@ def test_the_envelope_of_a_refusal_names_the_recovery():
 
     assert json.loads(json.dumps(envelope))["ok"] is False
     assert envelope["next"] == ["Run 'fmx migrate mybench'"]
+
+
+@pytest.mark.unit
+def test_a_known_refusals_own_exit_code_reaches_both_the_process_and_the_envelope(
+    capsys: pytest.CaptureFixture[str], monkeypatch
+):
+    """`fm info definitely-not-a-bench --json` must exit 2, not the generic 1: `BenchNotFoundError`
+    is a wrong command line (Click's own usage errors already exit 2), and the distinction only
+    reaches a caller if the process exit code AND the envelope's own `exit_code` field both carry
+    it, not just one of the two."""
+    monkeypatch.setattr("frappe_manager.main.atexit.register", lambda *a, **k: None)
+
+    def _app(*_args, **_kwargs):
+        handler = SinkOutputHandler(terminal=RichOutputHandler())
+        handler.set_json_results()
+        set_global_output_handler(handler)
+        raise BenchNotFoundError("definitely-not-a-bench", Path("/nonexistent/definitely-not-a-bench"))
+
+    with (
+        patch("frappe_manager.commands.app", side_effect=_app),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli_entrypoint()
+
+    assert exit_info.value.code == 2
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["ok"] is False
+    assert envelope["exit_code"] == 2

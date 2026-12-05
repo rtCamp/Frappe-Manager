@@ -46,12 +46,13 @@ from frappe_manager.commands.services.restart import restart_services
 from frappe_manager.commands.services.shell import shell_services
 from frappe_manager.commands.services.start import start_services
 from frappe_manager.commands.services.stop import stop_services
-from frappe_manager.commands.services.trusted_proxies import clear, set_trusted
+from frappe_manager.commands.services.trusted_proxies import _fetch_cloudflare_ranges, clear, set_trusted
+from frappe_manager.commands.services.trusted_proxies import status as trusted_proxies_status
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.services_manager.services import ServicesManager
-from frappe_manager.site_manager.modules.realip import build_proxy_realip_conf
+from frappe_manager.site_manager.modules.realip import CLOUDFLARE_FALLBACK_RANGES, build_proxy_realip_conf, validate_cidrs
 
 runner = CliRunner()
 
@@ -519,6 +520,24 @@ def test_cdn_cloudflare_reports_the_full_range_list_it_wrote(tmp_path, out, monk
     )
 
 
+def test_the_vendored_cloudflare_fallback_is_used_when_the_live_fetch_is_unreachable(out, monkeypatch):
+    """V10: the OTHER half of `--cdn cloudflare` -- `_fetch_cloudflare_ranges` itself, not stubbed
+    out the way the test above stubs it. Only the network call fails here, so this proves the
+    vendored list it falls back to is both the one actually returned and real, parseable CIDRs,
+    not just that the live path is skipped."""
+    monkeypatch.setattr(
+        "requests.get",
+        MagicMock(side_effect=ConnectionError("no network in this sandbox")),
+    )
+
+    ranges = _fetch_cloudflare_ranges(out.handler)
+
+    assert ranges == CLOUDFLARE_FALLBACK_RANGES
+    assert validate_cidrs(ranges) == ranges
+    assert "vendored" in joined(out.warning)
+
+
+
 
 def test_a_header_that_is_not_a_token_is_rejected_before_anything_is_written(tmp_path, out):
     """D62: --client-ip-header went verbatim into `real_ip_header <value>;`, so a ';' injected
@@ -697,6 +716,25 @@ def test_clearing_when_nothing_was_trusted_touches_no_container(tmp_path, out):
     clear(h.ctx)
 
     h.services.docker_client.compose.up.assert_not_called()
+
+
+def test_status_json_reports_trusted_true_once_a_real_conf_is_in_force(tmp_path, out):
+    h = TrustedProxiesHarness(tmp_path)
+    h.conf.write_text(build_proxy_realip_conf(["203.0.113.0/24"], "X-Forwarded-For", recursive=True))
+
+    with patch.object(out.handler, "print_data") as print_data:
+        trusted_proxies_status(h.ctx, json_results=True)
+
+    assert print_data.call_args.args[0]["trusted"] is True
+
+
+def test_status_json_reports_trusted_false_with_no_conf(tmp_path, out):
+    h = TrustedProxiesHarness(tmp_path)
+
+    with patch.object(out.handler, "print_data") as print_data:
+        trusted_proxies_status(h.ctx, json_results=True)
+
+    assert print_data.call_args.args[0]["trusted"] is False
 
 
 def test_the_self_call_warning_is_keyed_on_domains_not_bench_names(tmp_path, out, monkeypatch):
@@ -1119,6 +1157,20 @@ def test_services_migrate_is_a_noop_when_already_current(out):
     assert r.exit.exit_code == 0
     r.executor_cls.assert_not_called()
     r.fm_config_manager.set_system_migration_version.assert_not_called()
+
+
+def test_services_migrate_dry_run_on_an_up_to_date_host_reports_it_and_writes_nothing(out):
+    """V9: `--dry-run` on an up-to-date host must say so in prose (the up-to-date check returns
+    before `MigrationExecutor` is even built, so `dry_run` makes no difference to this branch --
+    which is exactly what this pins, rather than assuming it from the code)."""
+    r = _run_services_migrate(system_version="1.0.0", current_version="1.0.0", dry_run=True)
+
+    assert r.exit.exit_code == 0
+    assert any("already at v1.0.0" in t for t in texts(out.print))
+    r.executor_cls.assert_not_called()
+    r.fm_config_manager.set_system_migration_version.assert_not_called()
+    r.fm_config_manager.export_to_toml.assert_not_called()
+
 
 
 def test_services_migrate_rerun_runs_even_when_current(out):

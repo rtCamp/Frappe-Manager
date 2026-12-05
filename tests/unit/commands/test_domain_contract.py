@@ -106,8 +106,8 @@ class DomainWorld:
     def remove(self, *, domain: str | None, args: list[str] | None = None, address: str = BENCH):
         return remove_domain(self._ctx(domain=domain, args=args), address=address)
 
-    def list(self):
-        return list_domains(self._ctx(), benchname=BENCH)
+    def list(self, *, json_result: bool = False):
+        return list_domains(self._ctx(), benchname=BENCH, json_result=json_result)
 
 
 @pytest.fixture
@@ -271,6 +271,31 @@ class TestDomainList:
             f"{BENCH}  primary",
             f"{BENCH}  www.example.com",
         ]
+
+    def test_json_lists_one_row_per_site_with_primary_and_aliases(self, world):
+        """The --json shape `fm domain list` answers: one row per site, `primary` naming which
+        site is the bench's own, and `aliases` carrying exactly the alias domains that site was
+        given, in the order they were added -- not the plain-line rendering reparsed."""
+        world.bench.bench_config.sites = {
+            BENCH: SiteConfig(alias_domains=["alias1.e2eh3.test", "alias2.e2eh3.test"]),
+        }
+        world.bench.bench_config.site_names = [BENCH]
+
+        world.list(json_result=True)
+
+        world.output.data_raw.assert_not_called()
+        world.output.print_data.assert_called_once_with(
+            [{"site": BENCH, "primary": True, "aliases": ["alias1.e2eh3.test", "alias2.e2eh3.test"]}]
+        )
+
+    def test_json_reports_an_alias_free_site_as_an_empty_list_not_a_missing_key(self, world):
+        world.bench.bench_config.sites = {BENCH: SiteConfig(alias_domains=[])}
+        world.bench.bench_config.site_names = [BENCH]
+
+        world.list(json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        assert payload[0]["aliases"] == []
 
 
 class TestRequiredDomainsArgument:

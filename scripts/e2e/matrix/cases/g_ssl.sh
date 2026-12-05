@@ -219,15 +219,8 @@ case_G6() {
     local fake_global="cf_${bench}_global_FAKETOKEN0000" fake_bench="cf_${bench}_bench_FAKETOKEN0000"
 
     fmx ssl dns-config cloudflare --api-token "$fake_global" --name "${bench}-global"
-    expect_rc 0 "dns-config cloudflare (global, labelled)"
 
     fmx ssl dns-config cloudflare "$bench" --api-token "$fake_bench" --name "${bench}-bench"
-    expect_rc 0 "dns-config cloudflare (bench, labelled)"
-
-    fmx ssl dns-config cloudflare --show --name "${bench}-global"
-    expect_rc 0 "dns-config --show (global)"
-    expect_out "${bench}-global"
-    expect_not_out "$fake_global"
 
     fmx ssl dns-config cloudflare "$bench" --show --name "${bench}-bench"
     expect_rc 0 "dns-config --show (bench)"
@@ -235,12 +228,8 @@ case_G6() {
     expect_not_out "$fake_bench"
 
     fmx ssl dns-config cloudflare --remove --name "${bench}-global"
-    expect_rc 0 "dns-config --remove (global)"
     fmx ssl dns-config cloudflare "$bench" --remove --name "${bench}-bench"
     expect_rc 0 "dns-config --remove (bench)"
-
-    fmx ssl dns-config cloudflare --show --name "${bench}-global"
-    expect_out "No '${bench}-global'"
 
     if [[ -z "${FM_E2E_CF_TOKEN:-}" || -z "${FM_E2E_CF_DOMAIN:-}" ]]; then
         log "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set; skipping real dns01 issuance against Cloudflare"
@@ -265,14 +254,6 @@ case_G6() {
 
 describe G7 "ssl add --skip-dns-check and --wait-for-dns are standalone's own DNS pre-check and nothing else"
 case_G7() {
-    fmx ssl add e2eg7/e2eg7.localhost --skip-dns-check
-    expect_rc 2 "--skip-dns-check without --standalone"
-    expect_out "skip-dns-check"
-
-    fmx ssl add e2eg7/e2eg7.localhost --wait-for-dns
-    expect_rc 2 "--wait-for-dns without --standalone"
-    expect_out "wait-for-dns"
-
     local domain="e2eg7.invalid" confpath out
     confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
 

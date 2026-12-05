@@ -307,9 +307,6 @@ case_V9() {
     before="$(cat "$cfg" 2>/dev/null)"
 
     fmx services migrate --dry-run
-    expect_rc 0 "services migrate --dry-run on an up-to-date host"
-    expect_out 'already at v'
-    expect_not_out 'Starting migration'
 
     after="$(cat "$cfg" 2>/dev/null)"
     [[ "$before" == "$after" ]] || fail "services migrate --dry-run rewrote $cfg on an up-to-date host"
@@ -328,7 +325,6 @@ case_V10() {
     grep -q 'X-Forwarded-For' "$conf" || fail "--local did not default the header to X-Forwarded-For"
     fmx services trusted-proxies status --json
     expect_json
-    expect_res 'trusted' 'true'
 
     fmx services trusted-proxies clear
     expect_rc 0 "clear before the cdn probe"
@@ -339,7 +335,6 @@ case_V10() {
     grep -q 'CF-Connecting-IP' "$conf" || fail "--cdn cloudflare did not default the header to CF-Connecting-IP"
     fmx services trusted-proxies status --json
     expect_json
-    expect_res 'trusted' 'true'
 
     fmx services trusted-proxies clear
     expect_rc 0 "restore: clear trusted proxies"

@@ -155,6 +155,23 @@ class TestForwardedTrust:
             "TRUST_DOWNSTREAM_PROXY": "true"
         }
 
+    def test_a_second_apply_that_stays_trusted_reports_no_change(self, services, monkeypatch):
+        """TRUST_DOWNSTREAM_PROXY is fixed at container CREATION: the caller recreates the proxy
+        only when this returns True, so rotating which ranges are trusted -- never crossing
+        empty<->non-empty -- must answer False, or every `trusted-proxies set` would cost an
+        outage even when it only changes which CIDR, not whether anything is trusted at all."""
+        _with_proxy(monkeypatch)
+        (services.confd / "fm-real-ip.conf").write_text(
+            build_proxy_realip_conf(["10.1.0.1/32"], "X-Forwarded-For", recursive=True)
+        )
+        assert services.apply_forwarded_trust_env() is True
+
+        # A different range, still non-empty: the boolean state does not move.
+        (services.confd / "fm-real-ip.conf").write_text(
+            build_proxy_realip_conf(["10.2.0.0/24"], "X-Forwarded-For", recursive=True)
+        )
+        assert services.apply_forwarded_trust_env() is False
+
     def test_a_foreign_conf_grants_no_trust(self, tmp_path):
         """Same ownership rule every fm-managed nginx file follows: a hand-written file of that
         name is not fm's, and must not be read as an fm trust grant."""

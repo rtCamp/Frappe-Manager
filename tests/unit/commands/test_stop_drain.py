@@ -26,6 +26,7 @@ import typer
 from typer.testing import CliRunner
 
 from frappe_manager.commands.stop import stop
+from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.modules.deploy_orchestrator import DrainUnavailable
 
 runner = CliRunner()
@@ -121,6 +122,37 @@ def test_no_drain_skips_the_wait_and_stops_immediately(cli):
     orchestrator.drain_workers.assert_not_called()
     orchestrator.resume_workers.assert_not_called()
     bench.stop.assert_called_once_with()
+
+
+@pytest.mark.timeout(15)
+def test_default_drain_never_prints_the_without_draining_warning(cli):
+    """D5: the default `--drain` path is the quiet one -- nothing says a job might be
+    interrupted, because none is."""
+    handler = get_global_output_handler()
+
+    with wired() as (_bench, _orchestrator), patch.object(handler, "warning") as warning:
+        result = runner.invoke(cli, ["stop", "x.localhost"])
+
+    assert result.exit_code == 0, result.output
+    assert not any("WITHOUT draining" in str(call.args[0]) for call in warning.call_args_list)
+
+
+@pytest.mark.timeout(15)
+def test_no_drain_prints_the_without_draining_warning(cli):
+    """D5's other half: `--no-drain` is the one spelling that must announce the interruption,
+    naming the kill timeout a reader would otherwise have to look up."""
+    handler = get_global_output_handler()
+    bench_config = MagicMock()
+    bench_config.workers.kill_timeout = 45
+
+    with wired() as (bench, _orchestrator), patch.object(handler, "warning") as warning:
+        bench.bench_config = bench_config
+        result = runner.invoke(cli, ["stop", "x.localhost", "--no-drain"])
+
+    assert result.exit_code == 0, result.output
+    warned = [str(call.args[0]) for call in warning.call_args_list]
+    assert any("WITHOUT draining" in line and "45s" in line for line in warned)
+
 
 
 @pytest.mark.timeout(15)

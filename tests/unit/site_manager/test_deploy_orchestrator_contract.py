@@ -2018,6 +2018,33 @@ class TestFinalizeAndRecord:
         assert r.orch.config.deployments.in_progress is None
         r.orch.resume_workers.assert_called_once()
 
+    def test_a_migrating_finalize_failure_parks_instead_of_resuming(self, rig):
+        """B31: the other half of the non-migrating sibling above -- THIS run's own migrate
+        moved a site's schema, so the same finishing-phase failure (`bench install-app`
+        against an app the image carries with nothing real behind it) must park rather than
+        clear the record and resume workers into a half-finished finalize. The park names the
+        phase it stopped in (`finalize`, not `migrate`) and every site as migrated, since none
+        were left untouched."""
+
+        def _migrate_marks_moved(image):
+            r.orch._mark_site(SITE, "started", image)
+            r.orch._mark_site(SITE, "done", image)
+            return True
+
+        r = rig(
+            switch=SwitchConfig(migrate=True, install_apps=True),
+            _install_new_apps={"side_effect": DeployError("Failed to install new app 'fakeapp'")},
+        )
+        r.orch._migrate.side_effect = _migrate_marks_moved
+
+        with pytest.raises(DeployError, match="Failed to install new app 'fakeapp'") as exc:
+            r.orch.deploy(NEW_TAG)
+
+        assert "stopped after migrating every site" in str(exc.value)
+        assert r.orch.config.deployments.in_progress is not None
+        assert r.orch.config.deployments.in_progress.phase == "finalize"
+        r.orch.resume_workers.assert_not_called()
+
 
 class TestParkedMessage:
     def test_a_site_whose_migration_failed_is_not_reported_as_migrated(self, rig):
@@ -3147,6 +3174,18 @@ class TestRollingSwap:
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         assert orch.config.deployments.current.app_image == NEW_TAG
         assert orch.config.deployments.current.nginx_image == NEW_NGINX_TAG
+
+    def test_an_old_already_retired_failure_warns_it_is_keeping_the_new_image(self, tmp_path):
+        """The other half of S8's clean-exit pair: once old has already been told to retire it
+        cannot resume, so a late failure must say it landed FORWARD, not that it kept the old
+        one -- the operator-facing text, not just the record, has to tell the two outcomes
+        apart."""
+        orch = self._swap(tmp_path)
+        orch.docker_ops.render_image_compose = MagicMock(side_effect=[None, RuntimeError("render failed"), None])
+        with pytest.raises(RuntimeError, match="render failed"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        warnings = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert f"Rolling: swap failed after old left; keeping new, bench is now on {NEW_TAG}" in warnings
 
     def test_a_schema_moved_finish_forward_does_not_overwrite_the_park(self, tmp_path):
         """When a migrate already moved a site's schema, parking's own contract keeps

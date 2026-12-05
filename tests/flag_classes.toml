@@ -1,0 +1,444 @@
+# R21 flag classification ledger (operator decision, 5 December 2026).
+#
+# Every live CLI flag is classified here: `unit` -- fmx's own decision, owned by a test under
+# tests/; `e2e` -- a real effect, owned by a case under scripts/e2e/matrix/cases/; `both`; or
+# `untestable` with a one-line `reason` (needs a real domain, Cloudflare, ngrok, a GitHub token, a
+# registry push, macOS/VS Code). `owner = "missing"` marks a flag that IS classified but has no
+# test/case yet, so the gap stays visible instead of silently passing.
+#
+# Enforced by tests/unit/cli/test_flag_classification.py, which walks the live Typer/Click app
+# (frappe_manager.catalog.every_command) and fails in both directions: a live flag with no entry
+# here, and an entry here naming a flag the live app no longer has.
+#
+# "unit" needs `test`; "e2e" needs `case`; "both" needs both; "untestable" needs `reason`.
+# A flag with no owner yet still gets its class, plus owner = "missing" (never invent an owner).
+#
+# --fields is one shared parser for every command listed below (frappe_manager/commands/
+# arguments.py select_fields/_apply_fields): no unit test exists for it anywhere under tests/,
+# and it is never passed on any e2e matrix command line -- the single highest-value gap this
+# ledger surfaces (per agent E2eFlagGapMatrix's research). Every "--fields" entry below is
+# `class = "unit", owner = "missing"` for exactly this reason.
+
+["(root)"]
+"--events" = { class = "both", test = "tests/unit/cli/test_events_stream_purity.py", case = "scripts/e2e/matrix/cases/k_output.sh:K2" }
+"--install-completion" = { class = "untestable", reason = "typer-injected: installs a completion script into the operator's own shell rc (bash/zsh/fish); nothing fmx computes, needs a real interactive shell to verify" }
+"--log-level" = { class = "both", test = "tests/unit/cli/test_log_level_flags.py", case = "scripts/e2e/matrix/cases/k_output.sh:K4" }
+"--no-color" = { class = "both", test = "tests/unit/cli/test_no_color_flag.py", case = "scripts/e2e/matrix/cases/k_output.sh:K4" }
+"--non-interactive" = { class = "unit", test = "tests/unit/commands/test_migration_gate_contract.py, tests/unit/cli/test_misplaced_global_option.py" }
+"--progress" = { class = "both", test = "tests/unit/output_manager/test_progress_mode.py", case = "scripts/e2e/matrix/cases/k_output.sh:K4" }
+"--show-completion" = { class = "untestable", reason = "typer-injected: prints the completion script for the operator's own shell; nothing fmx computes" }
+"--verbose" = { class = "unit", test = "tests/unit/cli/test_log_level_flags.py" }
+"--version" = { class = "unit", owner = "missing" }
+
+["apps add"]
+"--drain" = { class = "unit", test = "tests/unit/commands/test_apps_contract.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--github-token" = { class = "both", test = "tests/unit/commands/test_apps_add_repo_preflight.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H1, scripts/e2e/matrix/cases/c_lifecycle.sh:C7" }
+"--json" = { class = "unit", owner = "missing" }
+
+["apps list"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_json_result_payloads.py, tests/unit/cli/test_status_json_contract.py" }
+
+["auth disable"]
+"--tools" = { class = "unit", owner = "missing" }
+"--web" = { class = "unit", owner = "missing" }
+
+["auth enable"]
+"--allow-ip" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+"--allow-path" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+"--clear-exemptions" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--insecure" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--password" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+"--rotate" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--tools" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+"--user" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+"--web" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H6" }
+
+["auth status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H7" }
+
+["bake"]
+"--app-image" = { class = "both", test = "tests/unit/commands/test_bake_image_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E2" }
+"--apps" = { class = "both", test = "tests/unit/commands/test_bake_image_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E2" }
+"--base-image" = { class = "unit", test = "tests/unit/commands/test_bake_image_options.py" }
+"--config" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E2" }
+"--fields" = { class = "unit", owner = "missing" }
+"--github-token" = { class = "unit", test = "tests/unit/commands/test_apps_add_repo_preflight.py, tests/unit/site_manager/test_bench_app_contract.py" }
+"--include" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_bake_json_result.py" }
+"--nginx-image" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E3" }
+"--node" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E2" }
+"--push" = { class = "untestable", reason = "pushes the built image to a real container registry; needs registry push credentials not available on the e2e hosts" }
+"--python" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E2" }
+"--source" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E8, scripts/e2e/matrix/cases/e_deploy.sh:E9" }
+
+["code"]
+"--attach" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }
+"--debugger" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py, tests/unit/site_manager/test_site_contract.py" }
+"--extension" = { class = "unit", owner = "missing" }
+"--force-start" = { class = "unit", owner = "missing" }
+"--user" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }
+"--work-dir" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }
+
+["create"]
+"--admin-pass" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--alias-domains" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--allow-domain-conflicts" = { class = "both", test = "tests/unit/commands/test_domain_contract.py", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C5" }
+"--app-image" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B8, scripts/e2e/matrix/cases/b_create.sh:B9, scripts/e2e/matrix/cases/b_create.sh:B10" }
+"--apps" = { class = "both", test = "tests/unit/site_manager/test_bench_app_contract.py", case = "scripts/e2e/matrix/cases/b_create.sh:B11, scripts/e2e/matrix/cases/b_create.sh:B12" }
+"--apps-from" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B11" }
+"--attach-existing-site" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B7" }
+"--bench-only" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B10, scripts/e2e/matrix/cases/b_create.sh:B13" }
+"--config" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B15" }
+"--db-admin-password" = { class = "both", test = "tests/unit/commands/test_create_guards.py", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C1" }
+"--db-admin-user" = { class = "both", test = "tests/unit/commands/test_create_guards.py", case = "scripts/e2e/matrix/cases/b_create.sh:B4, scripts/e2e/matrix/cases/c_lifecycle.sh:C1" }
+"--db-ca" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B6, scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
+"--db-host" = { class = "both", test = "tests/unit/site_manager/test_external_db_config.py", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C2, scripts/e2e/matrix/cases/b_create.sh:B4" }
+"--db-name" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B4" }
+"--db-no-verify-hostname" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B6, scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
+"--db-password" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B4" }
+"--db-port" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B4" }
+"--db-type" = { class = "both", test = "tests/unit/site_manager/test_external_db_config.py", case = "scripts/e2e/matrix/cases/b_create.sh:B3, scripts/e2e/matrix/cases/b_create.sh:B5" }
+"--db-user" = { class = "unit", owner = "missing" }
+"--default-site" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B14" }
+"--developer-mode" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--drop-provisioned-db" = { class = "unit", owner = "missing" }
+"--dry-run" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B15" }
+"--encryption-key" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B7" }
+"--environment" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B1, scripts/e2e/matrix/cases/b_create.sh:B2" }
+"--fields" = { class = "unit", owner = "missing" }
+"--github-token" = { class = "unit", test = "tests/unit/commands/test_apps_add_repo_preflight.py, tests/unit/site_manager/test_bench_app_contract.py" }
+"--json" = { class = "unit", owner = "missing" }
+"--nginx-image" = { class = "unit", owner = "missing" }
+"--node" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--python" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--redis-cache" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--redis-queue" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--remove-on-failure" = { class = "e2e", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C1, scripts/e2e/matrix/cases/c_lifecycle.sh:C4, scripts/e2e/matrix/cases/c_lifecycle.sh:C7" }
+"--restart-policy" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B16" }
+"--runtime" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B8, scripts/e2e/matrix/cases/b_create.sh:B9, scripts/e2e/matrix/cases/b_create.sh:B10" }
+"--skip-version-check" = { class = "unit", test = "tests/unit/site_manager/test_provisioner_version_check.py" }
+
+["delete"]
+"--all-sites" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J3" }
+"--delete-backups" = { class = "both", test = "tests/unit/cli/test_delete_multi_site.py", case = "scripts/e2e/matrix/cases/a_install.sh:J3" }
+"--delete-baked-images" = { class = "e2e", owner = "missing" }
+"--delete-fm-managed-db" = { class = "both", test = "tests/unit/cli/test_delete_multi_site.py", case = "scripts/e2e/matrix/cases/a_install.sh:J3, scripts/e2e/matrix/cases/b_create.sh:B7" }
+"--dry-run" = { class = "both", test = "tests/unit/cli/test_delete_card_json_facts.py", case = "scripts/e2e/matrix/cases/a_install.sh:J3, scripts/e2e/matrix/cases/a_install.sh:J6" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/cli/test_delete_card_json_facts.py" }
+"--yes" = { class = "both", test = "tests/unit/cli/test_delete_multi_site.py", case = "scripts/e2e/matrix/cases/a_install.sh:J3" }
+
+["domain add"]
+"--allow-domain-conflicts" = { class = "both", test = "tests/unit/commands/test_domain_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H3" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["domain list"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_json_result_payloads.py, tests/unit/cli/test_status_json_contract.py" }
+
+["domain remove"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["info"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/site_manager/test_bench_info_json_payload.py, tests/unit/cli/test_status_json_contract.py" }
+
+["jobs pause"]
+"--drain" = { class = "unit", test = "tests/unit/commands/test_jobs_pause_resume.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["jobs resume"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["list"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/cli/test_catalog_contract.py, tests/unit/cli/test_status_json_contract.py" }
+"--paths" = { class = "unit", test = "tests/unit/commands/test_list_output_forms.py" }
+
+["logs"]
+"--follow" = { class = "unit", test = "tests/unit/commands/test_logs_contract.py" }
+"--service" = { class = "unit", test = "tests/unit/commands/test_logs_contract.py" }
+
+["maintenance disable"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["maintenance enable"]
+"--allow-ip" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--allow-path" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+"--message" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H8" }
+"--page" = { class = "unit", test = "tests/unit/commands/test_path_option_readable_gate.py, tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--response-code" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--retry-after" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--rotate-token" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H8" }
+"--yes" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+
+["maintenance status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py, tests/unit/cli/test_status_json_contract.py" }
+
+["migrate"]
+"--drain" = { class = "unit", test = "tests/unit/commands/test_migrate_drain_maintenance_wiring.py" }
+"--dry-run" = { class = "unit", test = "tests/unit/commands/test_migrate_json_plan.py" }
+"--exclude-bench" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor_options.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_migrate_json_plan.py, tests/unit/cli/test_json_refusal_exit_code.py" }
+"--maintenance" = { class = "unit", test = "tests/unit/commands/test_migrate_drain_maintenance_wiring.py" }
+"--on-failure" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor_options.py" }
+"--rerun" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_rerun_floor.py", case = "scripts/e2e/matrix/cases/m_migrate.sh:M6" }
+"--skip-backup" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor_options.py" }
+"--skip-config-backup" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor_options.py" }
+"--skip-db-backup" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor_options.py" }
+"--yes" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor.py, tests/unit/migration_manager/test_migration_executor_options.py" }
+
+["ngrok"]
+"--auth-token" = { class = "untestable", reason = "establishing a real ngrok tunnel needs a real ngrok account/token and public network egress; test_ngrok_contract.py covers the save/overwrite decision only" }
+"--save-token" = { class = "unit", test = "tests/unit/commands/test_ngrok_contract.py" }
+
+["prune"]
+"--dry-run" = { class = "both", test = "tests/unit/commands/test_prune_json_result_payloads.py", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_prune_json_result_payloads.py" }
+"--keep-backups" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--keep-logs" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--keep-releases" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--only" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--rotate-over" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J1" }
+"--yes" = { class = "unit", owner = "missing" }
+
+["reset"]
+"--admin-pass" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J2" }
+"--yes" = { class = "unit", test = "tests/unit/commands/test_reset_confirmation.py" }
+
+["restart"]
+"--drain" = { class = "both", test = "tests/unit/commands/test_restart_drain_suppression.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U6, scripts/e2e/matrix/cases/u_update_restart.sh:U9" }
+"--fields" = { class = "unit", owner = "missing" }
+"--force" = { class = "e2e", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:D4" }
+"--json" = { class = "unit", owner = "missing" }
+"--nginx" = { class = "e2e", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U7" }
+"--recreate" = { class = "both", test = "tests/unit/commands/test_restart_guards.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U8, scripts/e2e/matrix/cases/u_update_restart.sh:U13, scripts/e2e/matrix/cases/c_lifecycle.sh:D4" }
+"--redis" = { class = "e2e", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U7" }
+"--rolling" = { class = "e2e", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:D3" }
+"--service" = { class = "e2e", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:D4" }
+"--web" = { class = "e2e", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U7" }
+"--workers" = { class = "e2e", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U7" }
+
+["self stop"]
+"--benches-only" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/a_install.sh:J4" }
+"--global-only" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/a_install.sh:J4" }
+
+["self uninstall"]
+"--dry-run" = { class = "both", test = "tests/unit/commands/test_self_uninstall_json_plan.py", case = "scripts/e2e/matrix/cases/a_install.sh:A1" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_self_uninstall_json_plan.py" }
+"--keep-backups" = { class = "unit", test = "tests/unit/commands/test_self_uninstall_json_plan.py" }
+"--keep-images" = { class = "unit", test = "tests/unit/commands/test_self_uninstall_json_plan.py" }
+"--only" = { class = "both", test = "tests/unit/commands/test_self_uninstall_json_plan.py", case = "scripts/e2e/matrix/cases/a_install.sh:J5" }
+"--yes" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:A1" }
+
+["self update-images"]
+"--check" = { class = "e2e", owner = "missing" }
+
+["self upgrade"]
+"--yes" = { class = "e2e", owner = "missing" }
+
+["services info"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_services_info_json_payload.py, tests/unit/cli/test_status_json_contract.py" }
+
+["services migrate"]
+"--drain" = { class = "unit", test = "tests/unit/commands/test_migrate_drain_maintenance_wiring.py" }
+"--dry-run" = { class = "both", test = "tests/unit/commands/test_migrate_json_plan.py", case = "scripts/e2e/matrix/cases/v_services.sh:V9" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_migrate_json_plan.py" }
+"--maintenance" = { class = "unit", test = "tests/unit/commands/test_migrate_drain_maintenance_wiring.py" }
+"--on-failure" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F5" }
+"--rerun" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_rerun_floor.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F5" }
+"--skip-backup" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F5" }
+"--skip-config-backup" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F5" }
+"--skip-db-backup" = { class = "both", test = "tests/unit/migration_manager/test_migration_executor_options.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F5" }
+"--yes" = { class = "unit", test = "tests/unit/migration_manager/test_migration_executor.py" }
+
+["services ports"]
+"--bind" = { class = "e2e", owner = "missing" }
+"--fields" = { class = "unit", owner = "missing" }
+"--http" = { class = "both", test = "tests/unit/commands/test_ports_restore_on_conflict.py", case = "scripts/e2e/matrix/cases/a_install.sh:A4, scripts/e2e/matrix/cases/v_services.sh:V5" }
+"--https" = { class = "both", test = "tests/unit/commands/test_ports_restore_on_conflict.py", case = "scripts/e2e/matrix/cases/a_install.sh:A4, scripts/e2e/matrix/cases/v_services.sh:V5" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_services_info_json_payload.py" }
+"--yes" = { class = "unit", test = "tests/unit/commands/test_ports_restore_on_conflict.py" }
+
+["services prune"]
+"--dry-run" = { class = "both", test = "tests/unit/commands/test_prune_json_result_payloads.py", case = "scripts/e2e/matrix/cases/v_services.sh:V3" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_prune_json_result_payloads.py" }
+"--keep-backups" = { class = "e2e", case = "scripts/e2e/matrix/cases/v_services.sh:V3" }
+"--keep-logs" = { class = "e2e", case = "scripts/e2e/matrix/cases/h_surfaces.sh:I3" }
+"--only" = { class = "e2e", case = "scripts/e2e/matrix/cases/h_surfaces.sh:I3, scripts/e2e/matrix/cases/v_services.sh:V3" }
+"--rotate-over" = { class = "e2e", case = "scripts/e2e/matrix/cases/h_surfaces.sh:I3" }
+"--yes" = { class = "e2e", case = "scripts/e2e/matrix/cases/v_services.sh:V3" }
+
+["services restart"]
+"--recreate" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V1" }
+
+["services shell"]
+"--user" = { class = "unit", owner = "missing" }
+
+["services trusted-proxies clear"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["services trusted-proxies set"]
+"--cdn" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V10" }
+"--client-ip-header" = { class = "unit", test = "tests/unit/commands/test_self_and_services_commands_contract.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+"--local" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V10, scripts/e2e/matrix/cases/v_services.sh:V6" }
+"--trust" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V6" }
+
+["services trusted-proxies status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py, tests/unit/cli/test_status_json_contract.py" }
+
+["shell"]
+"--bench-console" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--command" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H10" }
+"--run" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--service" = { class = "both", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:I1" }
+"--shell-path" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+"--ssh-agent" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py, tests/unit/site_manager/test_ssh_agent_args.py" }
+"--user" = { class = "unit", test = "tests/unit/commands/test_auth_migrate_shell_maintenance_contract.py" }
+
+["ssl add"]
+"--ca" = { class = "unit", test = "tests/unit/commands/test_ssl_add_custom_guards.py" }
+"--cert" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G3" }
+"--challenge" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G6" }
+"--cname" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G6" }
+"--custom" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G3" }
+"--dev" = { class = "e2e", case = "scripts/e2e/matrix/cases/g_ssl.sh:G2" }
+"--dns-provider" = { class = "both", test = "tests/unit/commands/test_dns_helpers_reconfigure_retention.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G6" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+"--key" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G3" }
+"--skip-dns-check" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7" }
+"--standalone" = { class = "both", test = "tests/unit/commands/test_ssl_all_selector_contract.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G4" }
+"--test-ca" = { class = "both", test = "tests/unit/commands/test_ssl_all_selector_contract.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G5" }
+"--wait-for-dns" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7" }
+"--yes" = { class = "unit", owner = "missing" }
+
+["ssl ca remove"]
+"--delete-ca" = { class = "unit", test = "tests/unit/commands/test_ssl_ca_remove_json_plan.py" }
+"--dry-run" = { class = "unit", test = "tests/unit/commands/test_ssl_ca_remove_json_plan.py" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_ssl_ca_remove_json_plan.py" }
+"--yes" = { class = "both", test = "tests/unit/commands/test_ssl_ca_remove_json_plan.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G1" }
+
+["ssl ca status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/cli/test_status_json_contract.py" }
+
+["ssl dns-config cloudflare"]
+"--api-key" = { class = "untestable", reason = "needs a real Cloudflare account's legacy Global API Key; not available on the e2e hosts (storage/parsing is unit-tested: test_dns_config_storage_and_redaction.py, test_global_dns_credentials.py)" }
+"--api-token" = { class = "both", test = "tests/unit/commands/test_dns_config_storage_and_redaction.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G6" }
+"--email" = { class = "untestable", reason = "needs a real Cloudflare account's legacy Global API Key pairing; not available on the e2e hosts" }
+"--name" = { class = "unit", test = "tests/unit/commands/test_dns_config_storage_and_redaction.py" }
+"--remove" = { class = "unit", test = "tests/unit/commands/test_dns_config_storage_and_redaction.py" }
+"--show" = { class = "unit", test = "tests/unit/commands/test_dns_config_storage_and_redaction.py" }
+
+["ssl list"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/cli/test_status_json_contract.py" }
+"--standalone" = { class = "unit", test = "tests/unit/commands/test_ssl_all_selector_contract.py" }
+
+["ssl remove"]
+"--standalone" = { class = "unit", test = "tests/unit/commands/test_ssl_all_selector_contract.py" }
+"--yes" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G10" }
+
+["ssl renew"]
+"--fields" = { class = "unit", owner = "missing" }
+"--force" = { class = "e2e", case = "scripts/e2e/matrix/cases/g_ssl.sh:G8" }
+"--json" = { class = "unit", owner = "missing" }
+"--standalone" = { class = "unit", test = "tests/unit/commands/test_ssl_all_selector_contract.py" }
+"--test-ca" = { class = "unit", test = "tests/unit/commands/test_ssl_external_helpers_contract.py, tests/unit/commands/test_ssl_bench_helpers_contract.py" }
+
+["stop"]
+"--drain" = { class = "e2e", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:D5" }
+
+["switch"]
+"--allow-backward-migrate" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--dismiss" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/s_restart_deploy.sh:S5" }
+"--drain" = { class = "unit", owner = "missing" }
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+"--keep" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E5" }
+"--maintenance" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--migrate" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }
+"--nginx-image" = { class = "unit", owner = "missing" }
+"--previous" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E5" }
+"--restore-db" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py, tests/unit/site_manager/test_deploy_backup_insurance.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }
+"--rolling" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E7" }
+"--yes" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }
+
+["telemetry disable"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["telemetry enable"]
+"--fields" = { class = "unit", owner = "missing" }
+"--force-config" = { class = "unit", test = "tests/unit/commands/test_telemetry_contract.py" }
+"--json" = { class = "unit", owner = "missing" }
+"--license-key" = { class = "both", test = "tests/unit/commands/test_telemetry_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H9" }
+
+["telemetry status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_json_result_payloads.py, tests/unit/cli/test_status_json_contract.py" }
+
+["tools disable"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+
+["tools enable"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", owner = "missing" }
+"--mailpit-as-default-mail-server" = { class = "both", test = "tests/unit/commands/test_tools_contract.py", case = "scripts/e2e/matrix/cases/h_surfaces.sh:H5" }
+
+["tools status"]
+"--fields" = { class = "unit", owner = "missing" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_json_result_payloads.py, tests/unit/cli/test_status_json_contract.py" }
+
+["update"]
+"--abandon-queued" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--db-ca" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
+"--default-site" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U10" }
+"--developer-mode" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--drain" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U9" }
+"--dry-run" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F1" }
+"--environment" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F1, scripts/e2e/matrix/cases/u_update_restart.sh:U5" }
+"--fields" = { class = "unit", owner = "missing" }
+"--include-custom-workers" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U2" }
+"--include-default-workers" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U2" }
+"--json" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--no-redis" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F3" }
+"--no-redis-cache" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:F3" }
+"--no-redis-queue" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F3" }
+"--node" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F2" }
+"--python" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F2" }
+"--reconfigure-common-site-config" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U4" }
+"--reconfigure-supervisor" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U3" }
+"--reconfigure-workers" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U1, scripts/e2e/matrix/cases/u_update_restart.sh:U2, scripts/e2e/matrix/cases/u_update_restart.sh:U9" }
+"--recreate-python-env" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F2" }
+"--redis-cache" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--redis-queue" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--restart-policy" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U12" }
+"--skip-version-check" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
+"--sync-dev-packages" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U5, scripts/e2e/matrix/cases/c_lifecycle.sh:D7" }
+"--upload-limit" = { class = "both", test = "tests/unit/commands/test_create_dry_run.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F1" }
+"--yes" = { class = "e2e", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U1" }
