@@ -1816,6 +1816,19 @@ def test_the_image_paths_app_set_comes_from_the_baked_apps_txt(tmp_path, monkeyp
     assert [app.name for app in harness.config.apps_list] == ["frappe", "erpnext", "hrms"]
 
 
+def test_the_image_path_reports_how_many_apps_it_found_and_names_them(tmp_path, monkeypatch):
+    """B8: the mount path already said this between phase 1 and phase 2; an image-runtime create
+    said nothing, so "which apps is this bench actually serving?" had no answer afterwards."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    _fake_image_transport(monkeypatch, apps="frappe\nerpnext\nhrms\n\n")
+
+    harness.reraising_orchestrator(real=("_create_image_bench",)).create_bench()
+
+    printed = " ".join(str(call) for call in harness.output.print.call_args_list)
+    assert "Found 3 app(s)" in printed
+    assert "frappe, erpnext, hrms" in printed
+
+
 def test_the_image_path_brings_up_workers_without_starting_them_in_phase_five(tmp_path, monkeypatch):
     """Phase 5 generates the workers compose image-shaped but does not start it; the image path
     brings it up itself once the apps are in."""

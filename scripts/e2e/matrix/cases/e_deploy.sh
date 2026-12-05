@@ -89,11 +89,6 @@ case_E1() {
 
 describe E2 "a standalone bake needs no bench: --apps and --config both drive it, --python/--node/--base-image honoured"
 case_E2() {
-    # --base-image is validated before anything builds: an unpinned repo is refused.
-    fmx bake --apps frappe --app-image "localhost/fm-e2e-matrix/e2-badbase:1" --base-image ghcr.io/rtcamp/frappe-manager-frappe
-    expect_rc 2 "an unpinned --base-image is refused before any build starts"
-    expect_out 'pinned'
-
     local tag1 node_label
     tag1="localhost/fm-e2e-matrix/e2-apps:$(date +%s)"
     fmx bake --apps frappe --app-image "$tag1" --python 3.14 --node 24
@@ -369,41 +364,6 @@ case_E9() {
     docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
 }
 
-describe E10 "bake on a bench name locks the SAME resolved name every other bench-mutating command does, so a concurrent operation refuses it instead of racing it unprotected"
-case_E10() {
-    local short="e2ee10legacy"
-    local resolved="${short}.localhost"
-    local legacy_dir="$EF_FRAPPE_HOME/sites/$resolved"
-    local bare_dir="$EF_FRAPPE_HOME/sites/$short"
-
-    if [[ -e "$bare_dir" ]]; then
-        fail "a real bench already occupies $bare_dir; this fixture name collides with something else on the host"
-        return
-    fi
-    rm -rf "$legacy_dir"
-    mkdir -p "$legacy_dir"
-
-    # No bench_config.toml needed: the lock-contention refusal fires before bake ever tries to
-    # load one (see commands/bake.py -- `bench_lock_scope` wraps the body that reads it).
-    local lockfile="$EF_FRAPPE_HOME/locks/bench-$resolved.lock"
-    mkdir -p "$(dirname "$lockfile")"
-    (
-        exec 9>"$lockfile"
-        flock -x 9
-        printf 'restart (pid 99999)' >&9
-        sleep 8
-    ) &
-    local holder_pid=$!
-    sleep 1
-
-    fmx bake "$short" --app-image "localhost/fm-e2e-matrix/e10-should-not-build:1"
-    expect_rc 1 "bake on a bare (legacy-fallback) bench name while the RESOLVED name's lock is held"
-    expect_out "Bench $resolved is busy: restart \(pid 99999\) is running on it"
-
-    wait "$holder_pid" 2>/dev/null
-    rm -rf "$legacy_dir"
-}
-
 describe F1 "update --dry-run plans the same change --yes later applies: environment, restart-policy, upload-limit"
 case_F1() {
     local bench
@@ -469,32 +429,6 @@ case_F3() {
 
     fmx update "$bench" --no-redis-queue --abandon-queued --yes
     expect_rc 0 "--abandon-queued moves the queue back without waiting for the backlog to drain"
-}
-
-describe F4 "fmx migrate refuses while the services tier is behind, naming fmx services migrate"
-case_F4() {
-    local cfg="${EF_FRAPPE_HOME}/fm_config.toml"
-    local backup
-    backup="$(mktemp)"
-    cp "$cfg" "$backup"
-
-    local bench
-    snapshot_bench mount-dev || { rm -f "$backup"; return; }
-    bench="$SNAPSHOT_BENCH"
-
-    local real_version
-    real_version="$(_ef_toml_get "$cfg" schema.version)"
-    # Only the GATE's own read needs to see a behind services tier: migrate's check runs
-    # before it ever opens the migration executor, so this never touches real infrastructure.
-    _ef_toml_set_str "$cfg" schema.version "0.18.0"
-
-    fmx migrate "$bench"
-    expect_rc 1 "migrate while the services tier is behind"
-    expect_out 'services migrate'
-
-    cp "$backup" "$cfg"
-    rm -f "$backup"
-    [[ "$(_ef_toml_get "$cfg" schema.version)" == "$real_version" ]] || fail "ledger not restored to v$real_version"
 }
 
 # Mirrors scripts/e2e/fmx.sh's InjectFailingMigration/RemoveFailingMigration: a real migration

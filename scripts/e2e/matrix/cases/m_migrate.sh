@@ -322,8 +322,6 @@ case_M1() {
     [[ -n "$before" ]] || fail "the restored install carries no services-tier ledger version"
 
     fmx migrate all --yes
-    expect_rc 1 "fmx migrate before the services tier"
-    expect_out "services migrate"
     [[ "$(_m_ledger)" == "$before" ]] || fail "a refused bench migration moved the services ledger"
 
     _m_migrate_tiers

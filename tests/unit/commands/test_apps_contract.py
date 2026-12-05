@@ -360,6 +360,49 @@ class TestListApps:
         assert "installed on disk" in out
         assert "erpnext" in out
 
+    def test_json_reports_recorded_and_installed_as_separate_lists(self, world):
+        """B12: `recorded` (from bench_config.toml) and `installed` (from sites/apps.txt) can
+        legitimately disagree -- an app named with `--apps` but not yet in the image, or one
+        installed by hand -- so the JSON payload must carry both, not collapse them into one."""
+        world.bench.bench_config.apps_list = [
+            SimpleNamespace(name="erpnext", repo="frappe/erpnext", ref="version-15"),
+            SimpleNamespace(name="wiki", repo="frappe/wiki", ref=None),
+        ]
+        apps_txt = world.bench.path / "workspace" / "frappe-bench" / "sites" / "apps.txt"
+        apps_txt.exists.return_value = True
+        apps_txt.read_text.return_value = "frappe\nerpnext\nwiki\n"
+
+        with (
+            patch("frappe_manager.commands.apps.list.Bench", world.bench_cls),
+            patch("frappe_manager.commands.apps.list.check_bench_migration_required", world.check_migration),
+        ):
+            list_apps(self._ctx(world), benchname=BENCH, json_result=True)
+
+        data = world.output.print_data.call_args.args[0]
+        assert data["recorded"] == [
+            {"name": "erpnext", "repo": "frappe/erpnext", "ref": "version-15"},
+            {"name": "wiki", "repo": "frappe/wiki", "ref": None},
+        ]
+        assert data["installed"] == ["frappe", "erpnext", "wiki"]
+
+    def test_json_reports_recorded_empty_and_installed_null_on_an_image_bench(self, world):
+        """NOT_WRITTEN_TO_DISK: a normally created bench never writes `[[apps]]`, so `recorded`
+        is `[]` (known: none recorded) -- never confused with `installed: null` (unknown: no
+        apps.txt on this runtime), which is a different fact and must stay a different value."""
+        world.bench.bench_config.apps_list = []
+        apps_txt = world.bench.path / "workspace" / "frappe-bench" / "sites" / "apps.txt"
+        apps_txt.exists.return_value = False
+
+        with (
+            patch("frappe_manager.commands.apps.list.Bench", world.bench_cls),
+            patch("frappe_manager.commands.apps.list.check_bench_migration_required", world.check_migration),
+        ):
+            list_apps(self._ctx(world), benchname=BENCH, json_result=True)
+
+        data = world.output.print_data.call_args.args[0]
+        assert data["recorded"] == []
+        assert data["installed"] is None
+
     def test_degrades_gracefully_when_apps_txt_is_absent(self, world):
         """An absent `sites/apps.txt` is reported as unknown, never as "no apps".
 

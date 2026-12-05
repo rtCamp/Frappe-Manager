@@ -388,3 +388,113 @@ def test_the_config_builder_call_matches_the_callees_signature(cli, benches):
 
     # Raises TypeError if the keywords the caller passes are not the ones the callee declares.
     inspect.signature(bench_config_from_inputs).bind(**from_inputs.call_args.kwargs)
+
+
+# ----------------------------------- --apps repo preflight (C4/C7): refuses before any write,
+# and surfaces whichever message the shared preflight produced, unmodified.
+
+
+def _apps_preflight_result(message: str):
+    from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppValidationResult
+
+    return AppBatchValidationResult(
+        results=[
+            AppValidationResult(
+                app_name="erpnext",
+                repo="e2ec4-missing-org/e2ec4-does-not-exist-xyz",
+                ref=None,
+                success=False,
+                auth_method=None,
+                validated_url=None,
+                error_message=message,
+            ),
+        ],
+    )
+
+
+def test_create_refuses_apps_before_any_write_on_a_missing_or_private_repo(cli, benches):
+    """C4/C7: a repo GitHub answers 401 for either way (missing or private) gets the shared
+    auth block, surfaced exactly as the preflight built it, and nothing is created."""
+    message = (
+        "erpnext (e2ec4-missing-org/e2ec4-does-not-exist-xyz): Could not access repository\n"
+        "   • HTTPS: refused (The requested URL returned error: 401)\n"
+        "   💡 GitHub answers the same for a missing and a private repository: "
+        "check the name, or use --github-token / an SSH key"
+    )
+    with patch(
+        "frappe_manager.site_manager.bench_config.AppConfig.validate_repos_batch",
+        classmethod(lambda cls, apps, token, max_workers=10: _apps_preflight_result(message)),
+    ):
+        result, bench_service_cls = _invoke(cli, ["fresh", "--apps", "e2ec4-missing-org/e2ec4-does-not-exist-xyz"])
+
+    assert result.exit_code == 1
+    assert "Could not access repository" in _said(result)
+    assert "GitHub answers the same for a missing and a private repository" in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+def test_create_refuses_apps_with_a_distinct_message_for_an_unreachable_host(cli, benches):
+    """C7: a truly unreachable host gets one network-failure line, never the auth block above --
+    the two refusals must stay visibly different."""
+    url = "https://192.0.2.1/e2ec7/doesnotmatter.git"
+    message = f"doesnotmatter ({url}): could not reach {url}: No response from repository within 10s (connect issue?)"
+    with patch(
+        "frappe_manager.site_manager.bench_config.AppConfig.validate_repos_batch",
+        classmethod(lambda cls, apps, token, max_workers=10: _apps_preflight_result(message)),
+    ):
+        result, bench_service_cls = _invoke(cli, ["fresh", "--apps", url])
+
+    assert result.exit_code == 1
+    assert f"could not reach {url}" in _said(result)
+    assert "Could not access repository" not in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+# ----------------------------------- C6: --db-no-verify-hostname is meaningless without --db-ca
+
+
+def test_db_no_verify_hostname_without_db_ca_is_refused(cli, benches):
+    """Without a CA the mariadb client sends no TLS at all, so there is no certificate whose
+    hostname --db-no-verify-hostname could even skip checking. Credentials are supplied so the
+    missing-credentials refusal (checked first) is not the one that answers instead."""
+    result, bench_service_cls = _invoke(
+        cli,
+        [
+            "fresh",
+            "--db-host",
+            "10.0.0.1",
+            "--db-name",
+            "freshdb",
+            "--db-password",
+            "nevertried",
+            "--db-no-verify-hostname",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--db-no-verify-hostname needs --db-ca" in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+def test_db_no_verify_hostname_with_db_ca_passes_the_guard(cli, benches, tmp_path):
+    """Negative control: the same flag paired with a real CA file must reach the body."""
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("not a real cert, only read()'s existence check matters here")
+    result, bench_service_cls = _invoke(
+        cli,
+        [
+            "fresh",
+            "--db-host",
+            "10.0.0.1",
+            "--db-name",
+            "freshdb",
+            "--db-password",
+            "nevertried",
+            "--db-no-verify-hostname",
+            "--db-ca",
+            str(ca_file),
+        ],
+    )
+
+    assert "--db-no-verify-hostname needs --db-ca" not in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is True

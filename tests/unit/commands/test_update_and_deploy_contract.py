@@ -571,6 +571,35 @@ class TestRestartPolicy:
         world.bench.admin_tools.enable.assert_not_called()
 
 
+class TestSyncDevPackages:
+    """D7: `--sync-dev-packages` reports what it did -- a dev bench installs, a prod bench
+    removes -- so the plan output names the right verb instead of leaving an operator to infer
+    it from the environment."""
+
+    def test_a_dev_bench_installs_dev_packages_and_says_so(self, world):
+        world.run(sync_dev_packages=True)
+
+        assert "Syncing dev packages" in world.heads
+        world.bench.install_dev_packages.assert_called_once_with()
+        world.bench.remove_dev_packages.assert_not_called()
+
+    def test_a_prod_bench_removes_dev_packages_instead(self, world):
+        world.config.environment_type = FMBenchEnvType.prod
+
+        world.run(sync_dev_packages=True)
+
+        assert "Syncing dev packages" in world.heads
+        world.bench.remove_dev_packages.assert_called_once_with()
+        world.bench.install_dev_packages.assert_not_called()
+
+    def test_without_the_flag_neither_runs_and_nothing_is_said(self, world):
+        world.run()
+
+        assert "Syncing dev packages" not in world.heads
+        world.bench.install_dev_packages.assert_not_called()
+        world.bench.remove_dev_packages.assert_not_called()
+
+
 class TestMigrationGate:
     """``fm update`` is the largest mutator in the product; the group-callback gate cannot see the
     subcommand's benchname, so the command must run the per-bench gate itself before it loads and

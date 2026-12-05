@@ -117,6 +117,46 @@ def test_service_state_is_the_raw_string_not_a_rendered_dot(tmp_path):
     assert data["services"] == {"bench": {"nginx": "running"}, "workers": {}, "tools": {}}
 
 
+def test_a_sites_own_engine_is_reported_even_when_it_differs_from_mariadb(tmp_path):
+    """B3/B5: `external_database: null` alone cannot tell mariadb from fm's own postgres --
+    `database` is the one field that carries the engine `--db-type` set at create."""
+    info = _info(
+        tmp_path,
+        bench_config=_config(get_database=lambda site=None: SimpleNamespace(type=SimpleNamespace(value="postgres"))),
+    )
+    data = info.build_bench_info_data()
+    assert data["sites"][0]["database"] == "postgres"
+
+
+def test_an_external_database_reports_its_host_and_port(tmp_path):
+    """B4/B5/B9: a site on an external server carries that server's address, never fm's own
+    mariadb container, regardless of which engine it is."""
+    info = _info(
+        tmp_path,
+        bench_config=_config(
+            sites={SITE: SimpleNamespace(host="db.example.com", resolved_port=5432)},
+            get_database=lambda site=None: SimpleNamespace(type=SimpleNamespace(value="postgres")),
+        ),
+    )
+    data = info.build_bench_info_data()
+    assert data["sites"][0]["external_database"] == {"host": "db.example.com", "port": 5432}
+
+
+def test_fms_own_server_reports_no_external_database(tmp_path):
+    """Negative control: a site with no recorded external endpoint reports `None`, not fm's own
+    container's address -- `external_database` answers "whose server", not "which address"."""
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["sites"][0]["external_database"] is None
+
+
+def test_a_bench_only_bench_reports_no_sites_and_no_url(tmp_path):
+    """B13: `--bench-only` records no site at all; the payload must not invent one -- `sites` is
+    empty and `url` is `None`, not a guess at what the bench would serve."""
+    data = _info(tmp_path, bench_config=_config(sites={})).build_bench_info_data()
+    assert data["sites"] == []
+    assert data["url"] is None
+
+
 def test_admin_and_database_credentials_are_plain_fields_per_site(tmp_path):
     data = _info(tmp_path).build_bench_info_data()
     assert data["admin_credentials"] == [

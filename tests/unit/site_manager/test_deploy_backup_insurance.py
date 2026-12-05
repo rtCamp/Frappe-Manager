@@ -509,6 +509,13 @@ class TestRequestedRestoreRefuses:
         orch._restore_db(SITE, dump, requested=True, confirmed=True)
         manager.db_import.assert_called_once_with(DB, dump, force=True)
 
+    def test_a_confirmed_restore_reports_what_it_imported(self, tmp_path):
+        """E6: `--restore-db --yes` must say what it did, not finish silently."""
+        orch, _manager, dump = self._restorer(tmp_path, interactive=False)
+        orch._restore_db(SITE, dump, requested=True, confirmed=True)
+        printed = [c.args[0] for c in orch.output.print.call_args_list if c.args]
+        assert f"Restored {dump.name} into {SITE}" in printed
+
     def test_yes_asks_nothing_even_on_a_terminal(self, tmp_path):
         orch, manager, dump = self._restorer(tmp_path)
         orch._restore_db(SITE, dump, requested=True, confirmed=True)

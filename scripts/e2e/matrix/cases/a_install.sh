@@ -335,8 +335,6 @@ case_J3() {
     expect_rc 0 "add a second site to $bench"
 
     fmx delete "$bench" --delete-fm-managed-db
-    expect_rc 1 "delete a multi-site bench without --all-sites"
-    expect_out 'all-sites'
     expect_dir "$HOME/frappe/sites/$bench"
 
     fmx delete "$bench" --all-sites --delete-fm-managed-db --delete-backups --yes

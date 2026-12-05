@@ -255,6 +255,73 @@ class TestAFailedFirstInstallLeavesNothingBehind:
         assert cli_dir.exists()
 
 
+class TestAPortTakenFirstInstallNamesTheWayOutAndLeavesNothingBehind:
+    """A3: a bare host whose 80/443 is already bound by something else must refuse (exit 1),
+    name the `fmx services ports` escape hatch, and remove the home this run created -- the same
+    "one transaction" contract as a failed image pull, for the other way `ServicesManager.create`
+    can fail (`services.py::_port_hint`)."""
+
+    def _run(self, tmp_path, monkeypatch):
+        from frappe_manager.services_manager.services_exceptions import ServicesNotCreated
+
+        cli_dir = tmp_path / "fm"
+        # Deliberately NOT created: a bare host is the whole point of A3.
+
+        output = MagicMock(spec=OutputHandler)
+        config = MagicMock(name="fm_config_manager")
+        config.get_system_migration_version.return_value = Version(FM_VERSION)
+        config.logs.file_level = "DEBUG"
+
+        docker_client = MagicMock(name="DockerClient")
+        docker_client.return_value.server_running.return_value = True
+        fm_config_cls = MagicMock(name="FMConfigManager")
+        fm_config_cls.import_from_toml.return_value = config
+
+        def make_handler(*_args, **_kwargs):
+            # Deliberately no directory side effect here: the real FileSink is lazy (first log
+            # record, not construction), and `app_callback` reads `created_home` before its own
+            # `CLI_DIR.mkdir()` -- creating the dir here would make the check see a home that
+            # was never actually there yet, and the test would stop proving anything.
+            return output
+
+        services_manager_cls = MagicMock(name="ServicesManager")
+        services_manager_cls.return_value.entrypoint_checks.side_effect = ServicesNotCreated(
+            "Not able to create global services. Bind for 0.0.0.0:80 failed: port is already allocated\n"
+            "Run 'fmx services ports --http <port> --https <port>' to publish fmx elsewhere, then retry."
+        )
+
+        monkeypatch.setattr(sys, "argv", ["fm", "list"])
+        with ExitStack() as stack:
+            p = stack.enter_context
+            p(patch("frappe_manager.commands.CLI_DIR", cli_dir))
+            p(patch("frappe_manager.commands.CLI_BENCHES_DIRECTORY", cli_dir / "sites"))
+            p(patch("frappe_manager.commands.CLI_FM_CONFIG_PATH", cli_dir / "fm_config.toml"))
+            p(patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", cli_dir / "sites"))
+            p(patch("frappe_manager.commands.spinner", _nullcontext))
+            p(patch("frappe_manager.commands.DockerClient", docker_client))
+            p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
+            p(patch("frappe_manager.commands.SinkOutputHandler", make_handler))
+            p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+            p(patch("frappe_manager.commands.pull_docker_images", return_value=True))
+            p(patch("frappe_manager.commands.stock_images_missing", return_value=False))
+            p(patch("frappe_manager.commands.ServicesManager", services_manager_cls))
+            result = CliRunner().invoke(app, ["list"])
+        return cli_dir, result, services_manager_cls, output
+
+    def test_the_refusal_names_services_ports_and_exits_1(self, tmp_path, monkeypatch):
+        _cli_dir, result, _services_manager_cls, output = self._run(tmp_path, monkeypatch)
+
+        assert result.exit_code == 1
+        said = " ".join(call.args[0] for call in output.display_error.call_args_list if call.args)
+        assert "services ports" in said
+
+    def test_nothing_is_left_behind(self, tmp_path, monkeypatch):
+        cli_dir, _result, services_manager_cls, _output = self._run(tmp_path, monkeypatch)
+
+        services_manager_cls.return_value.remove_itself.assert_called_once()
+        assert not cli_dir.exists()
+
+
 class TestTheExemptionIsRealCommands:
     @pytest.mark.parametrize("name", sorted(STOCK_IMAGE_PREFETCH_SKIP_COMMANDS))
     def test_each_exempt_name_is_a_command_fm_actually_has(self, name):

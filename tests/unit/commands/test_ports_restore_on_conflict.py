@@ -109,3 +109,36 @@ def test_a_restore_that_also_fails_names_the_manual_fix(services, fm_config):
     assert services.compose_file_manager.yml["services"]["nginx-proxy"]["ports"] == ["80:80", "443:443"]
     said = _said(result)
     assert "fmx services restart nginx-proxy --recreate" in said
+
+
+# ----------------------------------- A4: no stack yet, so this only ever writes the setting
+
+
+def test_before_any_install_it_only_records_the_setting(fm_config):
+    """A4: a bare host has no `services` object (and no compose file) to recreate -- the whole
+    job is writing fm_config.toml, so the first install can run on these ports afterwards."""
+    with patch.object(FMConfigManager, "import_from_toml", return_value=fm_config):
+        result = runner.invoke(
+            _app(),
+            ["--http", "8080", "--https", "8443"],
+            obj={"services": None},
+        )
+
+    assert result.exit_code == 0
+    assert "Recorded" in _said(result)
+    assert (fm_config.proxy.http_port, fm_config.proxy.https_port) == (8080, 8443)
+    fm_config.export_to_toml.assert_called_once()
+
+
+def test_before_any_install_it_recreates_nothing(fm_config):
+    """Negative control for the same case: nothing is asked to come up, because there is no
+    stack yet to recreate."""
+    with patch.object(FMConfigManager, "import_from_toml", return_value=fm_config):
+        result = runner.invoke(
+            _app(),
+            ["--http", "8080", "--https", "8443"],
+            obj={"services": None},
+        )
+
+    assert result.exit_code == 0
+    assert "No global services yet" in _said(result)
