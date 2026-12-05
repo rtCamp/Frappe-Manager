@@ -538,7 +538,7 @@ class BenchWorkerCoordinator:
 
     def _fmx_cycle(self, service: str, docker_client_obj) -> None:
         """Restart this container's supervisor programs via fmx's kill ladder
-        (SIGUSR1, then stopProcess after [workers].kill_timeout). Drain/
+        (SIGINT, then stopProcess after [workers].kill_timeout). Drain/
         suspend is handled globally by the caller, so fmx's own drain is
         disabled to avoid a second wait."""
         wc = self.workers.bench.bench_config.workers or WorkersConfig()
@@ -554,7 +554,7 @@ class BenchWorkerCoordinator:
         docker_client_obj.compose.exec(service=service, user="frappe", command=cmd, stream=False)
 
     def _cycle_supervisor_programs(self, service: str, docker_client_obj=None) -> None:
-        """Non-force worker cycle: fmx's SIGUSR1 ladder, falling back to
+        """Non-force worker cycle: fmx's SIGINT ladder, falling back to
         supervisorctl on images that predate fmx."""
         try:
             self._fmx_cycle(service, docker_client_obj or self.docker_ops.docker_client)

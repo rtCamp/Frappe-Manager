@@ -10,6 +10,7 @@ from rich.console import Console
 
 import redis
 from rq.exceptions import DeserializationError
+from rq.command import send_stop_job_command
 from rq.suspension import is_suspended, resume, suspend
 from rq.worker import Worker
 
@@ -108,6 +109,36 @@ def _get_worker_states(connection) -> Tuple[List[Worker], List[Tuple[Worker, str
             non_suspended.append(worker)
 
     return non_suspended, states
+
+
+def fail_current_job_for_worker_pid(pid: int, redis_url=None) -> bool:
+    """If the RQ worker running as OS process `pid` is currently executing a job,
+    ask RQ itself to stop it via its 'stop-job' pubsub command.
+
+    RQ kills just that job's work-horse and moves the job straight to
+    FailedJobRegistry; the worker (already warm-shutting-down from an earlier
+    signal) then exits on its own on its next loop iteration, no further signal
+    needed. This is how a no-drain kill avoids leaving the job stuck in
+    StartedJobRegistry forever: RQ's own double-signal cold shutdown reliably
+    kills the process tree, but by itself never marks the job failed.
+
+    Returns False (caller should fall back to a harder stop) if no live worker
+    matches `pid`, the worker is not currently running a job, or Redis is
+    unreachable.
+    """
+    try:
+        connection = _require_redis_connection(redis_url=redis_url)
+        worker = next((w for w in Worker.all(connection=connection) if w.pid == pid), None)
+        if worker is None:
+            return False
+        job_id = worker.get_current_job_id()
+        if not job_id:
+            return False
+        send_stop_job_command(connection, job_id)
+        return True
+    except Exception as e:
+        print(f"[bold yellow]Warning:[/bold yellow] Could not fail worker pid {pid}'s job via RQ: {e}", file=sys.stderr)
+        return False
 
 
 class ActionEnum(str, Enum):

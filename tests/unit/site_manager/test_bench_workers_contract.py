@@ -12,7 +12,7 @@ Contracts pinned here, so a refactor of the module cannot silently change them:
    never touches containers, it cycles programs inside them.
 3. **Force semantics.** `force` maps to `timeout=0` on container restarts
    (otherwise `100`), and to `restart_supervisor_service(..., force=True)`
-   instead of the fmx SIGUSR1 cycle on the supervisor path.
+   instead of the fmx SIGINT cycle on the supervisor path.
 4. **What is printed per branch.** Operators read these lines to know whether a
    container was recreated or only its programs were cycled, and the
    "Force restarted"/"Restarted" label is the only signal of which happened.

@@ -36,9 +36,9 @@ A worker idle for longer than `--skip-stale-timeout` seconds (default 15) is tre
 
 ## Skipping the drain
 
-`--no-drain-workers` sends each worker SIGUSR1 (RQ's warm shutdown) and stops any worker still alive `--worker-kill-timeout` seconds later (default 15, polled every `--worker-kill-poll` seconds, default 3) through supervisor. In-flight jobs may be interrupted and land in the failed-job registry.
+`--no-drain-workers` sends each worker SIGINT (RQ's warm shutdown); a worker still alive `--worker-kill-timeout` seconds later (default 15, polled every `--worker-kill-poll` seconds, default 3) has its job failed through RQ and gets a second SIGINT, and is only stopped through supervisor if that still doesn't end it. In-flight jobs may be interrupted and land in the failed-job registry.
 
-This is the development path, and the recovery path when a wedged bench matters more than a job. Those two flags are not exclusive to this path, though: plain `fmx stop` also walks workers through the same SIGUSR1 ladder by default, since its drain is opt-in (see above), and accepts both `--worker-kill-timeout` and `--worker-kill-poll` too. What actually skips the ladder is draining: a drained restart, or `fmx stop --drain-workers`, stops workers through supervisor and never signals them.
+This is the development path, and the recovery path when a wedged bench matters more than a job. Those two flags are not exclusive to this path, though: plain `fmx stop` also walks workers through the same SIGINT ladder by default, since its drain is opt-in (see above), and accepts both `--worker-kill-timeout` and `--worker-kill-poll` too. What actually skips the ladder is draining: a drained restart, or `fmx stop --drain-workers`, stops workers through supervisor and never signals them.
 
 ## Migrations
 

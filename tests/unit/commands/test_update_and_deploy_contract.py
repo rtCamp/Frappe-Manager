@@ -1862,7 +1862,7 @@ class TestDryRun:
     def test_no_drain_is_reported_as_an_interruption(self, world):
         world.run(python_version="3.12", drain=False, dry_run=True)
 
-        assert "  workers: interrupt in-flight jobs (SIGUSR1, force-stop after 15s)" in world.prints
+        assert "  workers: interrupt in-flight jobs (SIGINT, force-stop after 15s)" in world.prints
 
     def test_json_dry_run_carries_the_old_and_new_value(self, world):
         """`--dry-run --json` must carry the same before/after `_update_settings_report` already
@@ -1942,7 +1942,7 @@ class TestWorkerDrainGate:
     """`fm update` drains RQ workers before disturbing them, like `fm restart` and `fm apps add`.
 
     It was the one worker-touching command without this. Two paths interrupt jobs: the runtime
-    restart (SIGUSR1 then a force-stop) and a `--restart-policy` change, which RECREATES the
+    restart (SIGINT then a force-stop) and a `--restart-policy` change, which RECREATES the
     workers project and so killed in-flight jobs with no warning at all.
 
     The gate runs before the first write, so a timeout aborts an update that changed nothing --
@@ -1966,7 +1966,7 @@ class TestWorkerDrainGate:
 
     def test_a_restart_policy_change_drains_too(self, world):
         """The path that used to kill jobs silently: recreating the workers project never gives
-        RQ the SIGUSR1 courtesy at all."""
+        RQ the SIGINT courtesy at all."""
         world.run(restart_policy=RestartPolicyEnum.unless_stopped)
 
         world.orchestrator.drain_workers.assert_called_once_with()
