@@ -4,13 +4,17 @@ name: E2E matrix (fork)
 # per slice, in parallel with the same matrix running on the project's own test hosts. Every
 # runner is single-use, so DESTRUCTIVE cases and ones needing a whole server run too -- there
 # is no second tenant to protect, unlike scripts/e2e/lane.sh's shared-host model (E2E_CI=1,
-# see run.sh). Left out: group M (migrations; already covered by e2e-migration.yml's own
-# sequential job), G5 and G6's real dns01 half (need a public domain / a real Cloudflare
-# zone this fork has no credential for), and H11's ngrok half (needs a real auth token).
+# see run.sh). Left out everywhere: G5 and G6's real dns01 half (need a public domain / a
+# real Cloudflare zone this fork has no credential for), and H11's ngrok half (needs a real
+# auth token). Group M (migrations) stays in e2e-migration.yml's own sequential job for
+# work/restart; on work/merge-migrations it instead runs here, in its own `migrations` job
+# below (MS, MB and the M8/M9 disk-tier gate together, since a throwaway runner has none of
+# a long-lived test host's state for MB/M8/M9 to inherit -- see that job's own comment).
 on:
   push:
     branches:
       - work/restart
+      - work/merge-migrations
   workflow_dispatch:
     inputs:
       groups:
@@ -267,9 +271,111 @@ jobs:
           docker rm -f ext-mariadb ext-postgres ext-redis 2>/dev/null || true
           sudo rm -rf ~/frappe
 
+  # Only reachable on work/merge-migrations (see the header comment). MS replaces ~/frappe,
+  # migrates the services tier and -- as a side effect of its own fixture building -- leaves
+  # behind the 0.20.0 install under ~/fm-migsnap that M8/M9 need and the per-bench caches MB
+  # reads; that is the only way a one-shot ephemeral runner ever has them, where a long-lived
+  # test host instead carries them between separate runs. All four therefore share one job,
+  # in this order, on one runner.
+  migrations:
+    name: e2e migrations (MS + MB + M8/M9)
+    if: github.repository_owner == 'Xieyt' && github.ref == 'refs/heads/work/merge-migrations'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      FM_E2E_DESTRUCTIVE: "1"
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Cache Docker images
+        id: cache-docker-images
+        uses: actions/cache@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-migrations-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Load cached Docker images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: |
+          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      - name: Run migration matrix (group MS)
+        timeout-minutes: 150
+        run: scripts/e2e/matrix/run.sh MS
+
+      - name: Run migration matrix (group MB)
+        timeout-minutes: 90
+        run: scripts/e2e/matrix/run.sh MB
+
+      # disk_tier_host.sh re-execs as root, then drops to its own `sudo -u` call with a
+      # deliberately bare environment -- so FM_BIN and E2E_RUN_DIR have to be where its own
+      # (unset) defaults already look, $HOME/fm-src and $HOME/fm-e2e, not wherever this job
+      # happened to check the repo out and build fmx.
+      - name: Point fmx's home-relative defaults at this checkout
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE" "$HOME/fm-src"
+          mkdir -p "$E2E_RUN_DIR"
+          ln -sfn "$E2E_RUN_DIR" "$HOME/fm-e2e"
+
+      - name: Run disk-tier gate (M8)
+        timeout-minutes: 60
+        run: sudo scripts/e2e/matrix/disk_tier_host.sh M8
+
+      - name: Run disk-tier gate (M9)
+        timeout-minutes: 45
+        run: sudo scripts/e2e/matrix/disk_tier_host.sh M9
+
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-migrations
+          path: ${{ env.E2E_RUN_DIR }}
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Save Docker images
+        if: always() && steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/docker-images
+          docker save $(docker images -q) >/tmp/docker-images/images.tar
+
+      - name: cleanup
+        if: always()
+        run: sudo rm -rf ~/frappe
+
   summary:
     name: summary
-    needs: matrix
+    needs: [matrix, migrations]
     if: always() && github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     steps:
