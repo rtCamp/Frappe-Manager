@@ -23,6 +23,10 @@
 # The last published release: what an operator actually upgrades from. M5 overrides this with
 # 0.19.0, the oldest version fmx will migrate at all.
 M_OLD_SPEC="${M_OLD_SPEC:-frappe-manager==0.20.0}"
+# MB (M2/M4/M6, and every MS case that doesn't override M_OLD_SPEC) always restores THIS spec;
+# only M5 overrides it (to the oldest supported release), so a fixture keyed to that one is
+# never read by anything -- compared against in _m_seed_bench_cache to skip seeding it.
+readonly M_MB_SPEC="$M_OLD_SPEC"
 # 0.19.0 and 0.20.0 both pin >=3.13,<3.14; an older release needs an older interpreter here.
 M_OLD_PYTHON="${M_OLD_PYTHON:-3.13}"
 # The day after $M_OLD_SPEC was published. An old release's transitive dependencies are not
@@ -257,6 +261,7 @@ _m_snapshot_sound() {
 # passing. Best-effort: a failure costs MB a skip naming MS, never MS its own case.
 _m_seed_bench_cache() {
     local env_name="$1" bench="$2" dir
+    [[ "$M_OLD_SPEC" == "$M_MB_SPEC" ]] || return 0
     dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
     [[ -s "$dir/sites.tsv" ]] && return 0
     _mb_snapshot "$bench" "$dir" ||
@@ -337,31 +342,35 @@ _mb_snapshot() {
     local bench="$1" dir="$2" site creds name user pass pw
     rm -rf "$dir"
     mkdir -p "$dir/db"
+    # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
+    # costs MB a skip, never the MS case snapshotting it) -- `fail` would still count against
+    # the MS case's own verdict despite the `||` at that call site, since the counter lives in
+    # CASE_FAILURES, not in the return value the `||` discards. Same dim, uncounted log as there.
     if ! docker run --rm -v "$HOME/frappe/sites/$bench:/d:ro" -v "$dir:/snap" busybox:latest \
         tar -czf /snap/bench.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
-        fail "could not snapshot the bench directory for $bench"
+        log "  $(c_dim "could not snapshot the bench directory for $bench")"
         return 1
     fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
-    [[ -n "$pw" ]] || { fail "no mariadb root secret to dump $bench's own database"; return 1; }
+    [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to dump $bench's own database")"; return 1; }
     : >"$dir/sites.tsv"
     while read -r site; do
         [[ -n "$site" ]] || continue
         creds="$(_mb_site_creds "$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")" ||
-            { fail "could not read $site's db credentials"; return 1; }
+            { log "  $(c_dim "could not read $site's db credentials")"; return 1; }
         name="$(sed -n 1p <<<"$creds")"
         user="$(sed -n 2p <<<"$creds")"
         pass="$(sed -n 3p <<<"$creds")"
         if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
             mariadb-dump -uroot -p"$pw" --single-transaction --quick --routines --events --triggers "$name") \
             >"$dir/db/$site.sql" 2>>"$CURRENT_LOG"; then
-            fail "could not dump $site's database ($name)"
+            log "  $(c_dim "could not dump $site's database ($name)")"
             return 1
         fi
-        [[ -s "$dir/db/$site.sql" ]] || { fail "the dump of $site's database is empty"; return 1; }
+        [[ -s "$dir/db/$site.sql" ]] || { log "  $(c_dim "the dump of $site's database is empty")"; return 1; }
         printf '%s\t%s\t%s\t%s\n' "$site" "$name" "$user" "$pass" >>"$dir/sites.tsv"
     done < <(_mb_bench_sites "$bench")
-    [[ -s "$dir/sites.tsv" ]] || { fail "$bench carries no site to dump"; return 1; }
+    [[ -s "$dir/sites.tsv" ]] || { log "  $(c_dim "$bench carries no site to dump")"; return 1; }
 }
 
 # Rewrites one hostname throughout a restored bench directory: the raw name (the site
@@ -401,26 +410,31 @@ _mb_restore() {
     local pw site name user pass new_site new_name new_user suffix sql
     rm -rf "$HOME/frappe/sites/$new_bench"
     mkdir -p "$HOME/frappe/sites/$new_bench"
+    # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
+    # has no branch that leaves a failure standing) -- `fail` here would double-report the same
+    # event as both a counted FAIL and the skip that follows it, and lib.sh's run_case counts
+    # the FAIL first. Use the dim, uncounted log `_m_seed_bench_cache` already uses for the same
+    # best-effort shape.
     if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$dir:/snap:ro" busybox:latest \
         tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
-        fail "could not restore the bench directory for $old_bench"
+        log "  $(c_dim "could not restore the bench directory for $old_bench")"
         return 1
     fi
-    # The previous case may have left the shared stack down (M18 does), and provisioning talks to
-    # the engine, not to disk: without this the restore fails with `service "global-db" is not running`.
-    # `service_name` is a required positional argument (`all`/`mariadb`/`nginx-proxy`); a bare
-    # `services start` only prints usage and starts nothing -- measured live as every M4/M6
-    # restore failing to provision while M16/M17 (which never call this) passed in the same run.
-    # No extra wait here: `start_service` already blocks on `wait_till_db_start()` before
-    # returning, so a success means mariadb is actually answering, not just that the container
-    # exec'd. A failure is the HOST's, like the secret check below -- return 2 so the caller
-    # skips and keeps the cache instead of deleting a fixture that was never the problem.
+    # The previous case may have left the shared stack down (M18 does). M16/M17 never hit this:
+    # their first action is `fmx bake`/`fmx create`, and app_callback brings services up before
+    # either runs. This is the only MB path that talks to the engine over raw `docker compose
+    # exec` before any fmx command has had the chance to. `service_name` is a required
+    # positional argument (`all`/`mariadb`/`nginx-proxy`); a bare `services start` only prints
+    # usage and starts nothing -- measured live as every M4/M6 restore then failing to
+    # provision. No extra wait needed once the argument is right: `start_service` already blocks
+    # on `wait_till_db_start()` before returning, so success here means mariadb is actually
+    # answering, not just that the container exec'd.
     if ! "$FM_BIN" services start all >>"$CURRENT_LOG" 2>&1; then
-        fail "could not start the global services before restoring $old_bench"
+        log "  $(c_dim "could not start the global services before restoring $old_bench")"
         return 2
     fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
-    [[ -n "$pw" ]] || { fail "no mariadb root secret to restore $old_bench's own database"; return 2; }
+    [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to restore $old_bench's own database")"; return 2; }
     suffix="${LANE:-0}"
     while IFS=$'\t' read -r site name user pass; do
         [[ -n "$name" ]] || continue
@@ -433,19 +447,29 @@ _mb_restore() {
         new_name="${name}_l${suffix}"
         new_user="${user}_l${suffix}"
         _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
-            "$new_name" "$new_user" || { fail "could not rewrite $new_site's db_name/db_user"; return 1; }
-        sql="CREATE DATABASE IF NOT EXISTS \`$new_name\`;
+            "$new_name" "$new_user" || {
+            log "  $(c_dim "could not rewrite $new_site's db_name/db_user")"
+            return 1
+        }
+        # DROP first: this name is lane-scoped, not case-scoped, so M4 and M6 (both 'prod')
+        # provision the SAME db/user here. cleanup_bench's `fmx delete` refuses a directory it
+        # did not create ("exists on disk but is not in bench_config.toml") and leaves the
+        # schema behind, so without the drop a migration M4 ran leaks into what M6 restores as
+        # a supposedly fresh fixture -- the dump's own DROP TABLEs cover only tables the dump
+        # itself holds, never ones a migration added since.
+        sql="DROP DATABASE IF EXISTS \`$new_name\`;
+CREATE DATABASE \`$new_name\`;
 CREATE USER IF NOT EXISTS '$new_user'@'%' IDENTIFIED BY '$pass';
 GRANT ALL PRIVILEGES ON \`$new_name\`.* TO '$new_user'@'%';
 FLUSH PRIVILEGES;"
         if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb -uroot -p"$pw") \
             >>"$CURRENT_LOG" 2>&1; then
-            fail "could not provision the database/login for $new_site ($new_name)"
+            log "  $(c_dim "could not provision the database/login for $new_site ($new_name)")"
             return 2
         fi
         if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
             mariadb -uroot -p"$pw" "$new_name") <"$dir/db/$site.sql" >>"$CURRENT_LOG" 2>&1; then
-            fail "could not import $new_site's database dump"
+            log "  $(c_dim "could not import $new_site's database dump")"
             return 1
         fi
     done <"$dir/sites.tsv"
