@@ -149,6 +149,16 @@ jobs:
           sudo docker image prune -af >/dev/null || true
           df -h /
 
+      # fmx's own bridge networks inherit the daemon default MTU (1500); this runner's real
+      # NIC carries less, and the gap silently drops larger packets between containers --
+      # measured as a build's own "cannot reach redis_cache" mid-create and, past that, every
+      # site answering 000 to a request that reached the proxy fine. 1400 is the safe value
+      # cloud-hosted Docker runners use for exactly this gap.
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
       - name: Restore cached Docker images
         id: cache-docker-images
         uses: actions/cache/restore@v6
@@ -249,7 +259,10 @@ jobs:
           EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
         run: |
           mkdir -p "$E2E_RUN_DIR/logs"
-          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          # The host half must carry a dot: a login's domain always does, and this is what
+          # keeps a plain docker `image@sha256:...` reference (no dot before the colon) out
+          # of the match -- matched once for real, on an unredacted B1 log full of them.
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
           [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
           grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
             xargs -r sed -i -E "s#$pattern#[redacted]#g"
@@ -296,6 +309,13 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af >/dev/null || true
           df -h /
+
+      # Same gap as the matrix job (see its own comment): fmx's bridge networks inherit the
+      # daemon default MTU, which this runner's real NIC cannot carry whole.
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
 
       - name: Cache Docker images
         id: cache-docker-images
@@ -349,7 +369,7 @@ jobs:
           EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
         run: |
           mkdir -p "$E2E_RUN_DIR/logs"
-          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
           [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
           grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
             xargs -r sed -i -E "s#$pattern#[redacted]#g"
