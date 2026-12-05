@@ -95,7 +95,8 @@ case_M10() {
 
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
@@ -248,7 +249,8 @@ case_M12() {
 
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
@@ -333,7 +335,8 @@ case_M19() {
 
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 

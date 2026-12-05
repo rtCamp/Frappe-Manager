@@ -64,42 +64,45 @@ _m_migrations_dir() {
     _m_py -c 'import frappe_manager.migration_manager.migrations as m; print(m.__path__[0])' 2>/dev/null
 }
 
+# Sets $M_UV. Call plainly: a `$( )` would run the `fail` inside a subshell, where CASE_FAILURES
+# dies with it and the case reports no failure at all.
 _m_uv() {
     local uv
     uv="$(command -v uv || true)"
     [[ -n "$uv" ]] || uv="$HOME/.local/bin/uv"
     [[ -x "$uv" ]] || { fail "no uv on this host, so the old fmx cannot be built"; return 1; }
-    printf '%s' "$uv"
+    M_UV="$uv"
 }
 
-# The binary to migrate FROM, built into a venv of its own. Releases before 1.0.0 ship only the
-# `fm` entry point, later ones only `fmx`, so the name is discovered rather than assumed.
+# The binary to migrate FROM, built into a venv of its own, in $M_OLD_BIN. Releases before 1.0.0
+# ship only the `fm` entry point, later ones only `fmx`, so the name is discovered rather than
+# assumed. Call plainly, never in a `$( )`: every `fail` below would be lost in the subshell.
 _m_old_bin() {
-    local uv dir key bin
-    uv="$(_m_uv)" || return 1
+    local dir key bin
+    _m_uv || return 1
     key="$(printf '%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" | tr -c 'A-Za-z0-9._-' '_')"
     dir="$M_STATE/old-$key"
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
-            printf '%s' "$bin"
+            M_OLD_BIN="$bin"
             return 0
         fi
     done
     log "  $(c_dim "building the fmx to migrate from: $M_OLD_SPEC")"
     mkdir -p "$M_STATE"
     rm -rf "$dir"
-    if ! "$uv" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
+    if ! "$M_UV" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
         fail "uv venv --python $M_OLD_PYTHON failed"
         return 1
     fi
-    if ! "$uv" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
+    if ! "$M_UV" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
         "$M_OLD_SPEC" >>"$CURRENT_LOG" 2>&1; then
         fail "installing $M_OLD_SPEC as of $M_OLD_AS_OF failed"
         return 1
     fi
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
-            printf '%s' "$bin"
+            M_OLD_BIN="$bin"
             return 0
         fi
     done
@@ -282,7 +285,8 @@ _m_source() {
         rm -rf "$snap"
     fi
 
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     if [[ "$env_name" == dev ]]; then
@@ -646,7 +650,8 @@ case_M3() {
     local bench injected old
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
@@ -748,7 +753,8 @@ case_M7() {
     local bench injected old
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200

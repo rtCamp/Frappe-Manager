@@ -87,7 +87,8 @@ case_M13() {
     snap="$M_STATE/scratch-m13-multibench"
     rm -rf "$snap"
 
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     _m_old_run "$old" create "$good" || { fail "the old fmx could not create $good"; return 1; }
@@ -246,7 +247,8 @@ case_M14() {
     snap="$M_STATE/scratch-m14-voldb"
     rm -rf "$snap"
 
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     _ms_build_voldb_fixture "$old" || return 1
@@ -326,7 +328,8 @@ case_M15() {
     site2="${LANE_PREFIX:-}msmultisite2.localhost"
     cleanup_bench "$bench"
 
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     _m_old_run "$old" create "$bench" || { fail "the old fmx could not create $bench"; return 1; }
