@@ -369,6 +369,35 @@ class TestThePostgresMajorGuard:
 
         manager.output.exit.assert_not_called()
 
+    def test_a_digest_pinned_image_parses_to_its_real_major(self, tmp_path):
+        """`postgres:18@sha256:...` puts a hex digest after the LAST colon. A naive
+        `rpartition(":")` mistakes that hash for the major -- a value that can never equal
+        `on_disk`, so the guard would refuse every digest-pinned host regardless of its actual
+        major."""
+        manager = self._manager(
+            tmp_path,
+            on_disk="18",
+            image="postgres:18@sha256:" + "a" * 64,
+        )
+
+        manager.check_postgres_datadir_major()
+
+        manager.output.exit.assert_not_called()
+
+    def test_a_digest_pinned_mismatch_still_refuses(self, tmp_path):
+        """The digest fix must not turn a real mismatch into silence."""
+        manager = self._manager(
+            tmp_path,
+            on_disk="16",
+            image="postgres:18@sha256:" + "a" * 64,
+        )
+
+        with pytest.raises(typer.Exit):
+            manager.check_postgres_datadir_major()
+
+        message = manager.output.display_error.call_args.args[0]
+        assert "16" in message and "18" in message
+
 
 class TestTheShippedServicesTemplate:
     """The rendered compose is the state of a host BEFORE anything reconciles it.
