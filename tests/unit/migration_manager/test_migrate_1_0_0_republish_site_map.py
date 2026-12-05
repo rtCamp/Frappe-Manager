@@ -29,6 +29,7 @@ def step():
     migration._admin_tools_and_config_bench = MagicMock()
     migration._service_rename_bench = MagicMock()
     migration._cap_container_logs = MagicMock()
+    migration._apply_bench_compose_drift = MagicMock()
     return migration
 
 

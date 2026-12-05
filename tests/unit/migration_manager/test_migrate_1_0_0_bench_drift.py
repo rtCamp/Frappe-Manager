@@ -2,11 +2,14 @@
 a bench migrated through this path (restored from backup, or migrated later via the bench
 gate, after the services-tier sweep already ran) kept its PRE-rewrite containers running on
 the OLD images/config, invisible to the migration and only ever reported -- never fixed -- by
-`fmx start`'s own drift warning. Same gap for admin tools: `_bump_admin_tools_adminer` bumped
-the Adminer image/volumes on disk and left a running `adminer` container on the old shape.
+`fmx start`'s own drift warning.
 
 Measured on the e2e host (M3, M7, M10, M12): `fmx migrate` then `fmx start` on a migrated
 bench reported "N container(s) ... do not match their compose file" and did nothing about it.
+Admin tools carried the SAME gap one step further: `_cap_container_logs`, the last compose
+write in `migrate_bench`, re-drifted a container this file's earlier steps had just recreated
+(or drifted one -- `mailpit` -- that nothing had ever touched). `_apply_bench_compose_drift`
+(test_migrate_1_0_0_bench_compose_drift.py) is the single reconcile that now runs last instead.
 """
 
 from pathlib import Path
@@ -146,17 +149,16 @@ def _admin_tools_migration(tmp_path) -> tuple[MigrationV100, MagicMock]:
     migration.output = MagicMock()
     migration.backup_manager = BackupManager(name="1.0.0", backup_dir=tmp_path / "backups")
     migration._heal_adminer_mount = MagicMock()
-    migration._recreate_adminer_container = MagicMock()
-    migration._container_running = MagicMock(return_value=False)
     bench = MagicMock()
     bench.name = "shop.localhost"
     return migration, bench
 
 
 class TestAdminToolsAdminerBump:
-    """Admin tools run independent of the main bench: a STOPPED bench can still leave `adminer`
-    up on the pre-bump image, and it must be recreated -- but only when it actually is up, so
-    this never turns admin tools back on for an operator who disabled them."""
+    """Bumps the Adminer image/volumes on disk, a no-op on an already-current compose. The
+    decision to recreate a running container for the new shape is NOT made here anymore --
+    `_apply_bench_compose_drift` (test_migrate_1_0_0_bench_compose_drift.py) reconciles
+    whatever is running after every bench-tier rewrite, including this one, has landed."""
 
     def test_an_already_current_adminer_is_left_alone(self, tmp_path):
         migration, bench = _admin_tools_migration(tmp_path)
@@ -172,29 +174,15 @@ class TestAdminToolsAdminerBump:
 
         migration._bump_admin_tools_adminer(bench)
 
-        migration._recreate_adminer_container.assert_not_called()
         migration._heal_adminer_mount.assert_not_called()
 
-    def test_a_running_adminer_needing_the_bump_is_recreated(self, tmp_path):
+    def test_a_compose_needing_the_bump_calls_heal_once(self, tmp_path):
         migration, bench = _admin_tools_migration(tmp_path)
         bench.path = tmp_path
         (tmp_path / "docker-compose.admin-tools.yml").write_text(ADMINER_COMPOSE)
-        migration._container_running.return_value = True
 
         migration._bump_admin_tools_adminer(bench)
 
-        migration._recreate_adminer_container.assert_called_once()
+        migration._heal_adminer_mount.assert_called_once()
         assert "adminer:5" in (tmp_path / "docker-compose.admin-tools.yml").read_text()
 
-    def test_a_stopped_adminer_needing_the_bump_is_not_started(self, tmp_path):
-        """The compose still gets the bump on disk; only the recreate (which would start a
-        container that was off) is withheld."""
-        migration, bench = _admin_tools_migration(tmp_path)
-        bench.path = tmp_path
-        (tmp_path / "docker-compose.admin-tools.yml").write_text(ADMINER_COMPOSE)
-        migration._container_running.return_value = False
-
-        migration._bump_admin_tools_adminer(bench)
-
-        migration._recreate_adminer_container.assert_not_called()
-        assert "adminer:5" in (tmp_path / "docker-compose.admin-tools.yml").read_text()

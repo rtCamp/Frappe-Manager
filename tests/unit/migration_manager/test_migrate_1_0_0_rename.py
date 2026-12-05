@@ -624,6 +624,7 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         subprocess call itself."""
         (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
         admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
         m = MigrationV100(output_handler=MagicMock())
         monkeypatch.setattr(
             migrate_mod,
@@ -640,6 +641,28 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         admin_tools_client.compose.pull.assert_called_once_with(
             stream=False, exec_timeout=migrate_mod.ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS
         )
+
+    def test_a_stopped_admin_tools_project_is_not_started(self, tmp_path, monkeypatch):
+        """`compose up(services=[])` starts every service in the file -- an operator who
+        switched admin tools off before this rename must not find them running after it."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = []
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else MagicMock()
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock()
+
+        m._start_bench(self._bench(tmp_path))
+
+        admin_tools_client.compose.pull.assert_not_called()
+        admin_tools_client.compose.up.assert_not_called()
 
 
 class TestBenchUpButSlowIsNotReportedAsUnrestorable:

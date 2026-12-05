@@ -643,12 +643,44 @@ class MigrationV100(MigrationBase):
         self._admin_tools_and_config_bench(bench)
         self._service_rename_bench(bench)
         self._cap_container_logs(bench.path)
+        self._apply_bench_compose_drift(bench)
         # Only once the bench's compose and config are on their final 1.0.0 shape, and only
         # for a bench the migration is not about to leave stopped: `republish_site_map`
         # force-recreates nginx, and running that against a bench this migration left down
         # would start one the operator stopped on purpose.
         if getattr(self, "_newly_recorded_sites", {}).get(bench.name) and bench.running:
             self._republish_site_map(bench)
+
+    @step(
+        area="benches",
+        order=34,
+        does="reconcile a bench's compose-file services against containers docker already created, after this migration's own rewrites",
+    )
+    def _apply_bench_compose_drift(self, bench: MigrationBench) -> None:
+        """`_cap_container_logs` rewrites every bench compose LAST, after `_bump_admin_tools_adminer`
+        and `_service_rename_bench` already reconciled whatever THEY each changed -- so a service
+        that was up when the log cap landed drifts from its own file for good, the same hazard
+        `_apply_services_compose_drift` closes for the shared services compose. Only a service
+        that is RUNNING right now is named to `compose up`: naming a stopped one would start it,
+        turning a bench (or one admin tool) back on for an operator who switched it off.
+        """
+        for compose_name in ("docker-compose.yml", "docker-compose.workers.yml", "docker-compose.admin-tools.yml"):
+            compose_path = bench.path / compose_name
+            if not compose_path.exists():
+                continue
+            running = self._running_services(compose_path)
+            if not running:
+                continue
+            try:
+                DockerClient(compose_file_path=compose_path, output=self.output).compose.up(
+                    services=running, detach=True, pull="never", stream=False
+                )
+            except DockerException as e:
+                self.output.warning(
+                    f"{bench.name}: could not reconcile {compose_name} after this migration's rewrite "
+                    f"({e}); some containers may still be on its old config "
+                    f"(`docker compose -f {compose_path} up -d`)."
+                )
 
     @step(
         area="benches",
@@ -1364,13 +1396,6 @@ class MigrationV100(MigrationBase):
             yaml.dump(compose_data, f)
 
         self._heal_adminer_mount(bench, compose_path)
-        # Admin tools run independent of the main bench -- a STOPPED bench can still leave
-        # `adminer` up, and the compose just written on disk now disagrees with whatever image
-        # and volumes that running container was created from. Only recreate what is actually
-        # up: force-recreating a container that was off would turn admin tools back on for an
-        # operator who deliberately disabled them.
-        if self._container_running(compose_path, "adminer"):
-            self._recreate_adminer_container(bench, compose_path)
         self.output.effect(f"Updated admin tools (Adminer 5 + login plugin) for {bench.name}")
 
     @step(
@@ -1537,15 +1562,15 @@ class MigrationV100(MigrationBase):
                 f"(`docker compose -f {compose_path} up -d --force-recreate adminer`)."
             )
 
-    def _container_running(self, compose_path: Path, service: str) -> bool:
-        """Whether `service` is up on `compose_path` right now -- read live from docker, since
+    def _running_services(self, compose_path: Path) -> list[str]:
+        """Service names from `compose_path` that are up right now -- read live from docker, since
         admin tools (and a bench's main containers) can be running or not independent of
         anything this migration has written to disk yet."""
         try:
             statuses = DockerClient(compose_file_path=compose_path, output=self.output).compose.get_all_services_status()
         except DockerException:
-            return False
-        return any(status.get("Service") == service and status.get("State") == "running" for status in statuses)
+            return []
+        return [status.get("Service") for status in statuses if status.get("State") == "running"]
 
     @step(
         area="benches",
@@ -5300,6 +5325,17 @@ class MigrationV100(MigrationBase):
                     client = DockerClient(compose_file_path=compose_path)
                     assert client.compose is not None
                     if compose_name == "docker-compose.admin-tools.yml":
+                        # Admin tools run independent of the bench's own up/down state --
+                        # `services=[]` below would start every service in the file, turning a
+                        # tool an operator switched off back on. Only what is already running
+                        # gets reconciled.
+                        running = [
+                            status.get("Service")
+                            for status in client.compose.get_all_services_status()
+                            if status.get("State") == "running"
+                        ]
+                        if not running:
+                            continue
                         # `pull_bench_images` covers the main compose only, and this file was just
                         # re-pointed at adminer:5, which a 0.20.0 host has never fetched. With
                         # `pull="never"` below, a host without it cached comes back with its
@@ -5309,6 +5345,8 @@ class MigrationV100(MigrationBase):
                         # blocking the rollback's bench restart forever behind a wedged pull.
                         with contextlib.suppress(Exception):
                             client.compose.pull(stream=False, exec_timeout=ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS)
+                        client.compose.up(services=running, detach=True, pull="never", stream=False)
+                        continue
                     client.compose.up(services=[], detach=True, pull="never", stream=False)
         except DockerException as e:
             self.output.warning(
