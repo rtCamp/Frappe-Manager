@@ -1966,7 +1966,7 @@ class TestDryRun:
         workers = sections["workers"]["facts"][0]
         # Unambiguous on its own: an agent must not have to infer the chosen path from which of
         # two reference hints happens to apply.
-        assert workers["value"] == "interrupt in-flight jobs (SIGUSR1, force-stop after 15s)"
+        assert workers["value"] == "interrupt in-flight jobs (SIGINT, force-stop after 15s)"
         assert {h["action"] for h in workers["hints"]} == {"--drain", "--no-drain"}
         # Force-stopping an in-flight job is the row a machine reader must not treat as routine.
         assert workers["level"] == "warning"
