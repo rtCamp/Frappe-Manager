@@ -397,8 +397,11 @@ _mb_restore() {
         fail "could not restore the bench directory for $old_bench"
         return 1
     fi
+    # The previous case may have left the shared stack down (M18 does), and provisioning talks to
+    # the engine, not to disk: without this the restore fails with `service "global-db" is not running`.
+    "$FM_BIN" services start >>"$CURRENT_LOG" 2>&1 || true
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
-    [[ -n "$pw" ]] || { fail "no mariadb root secret to restore $old_bench's own database"; return 1; }
+    [[ -n "$pw" ]] || { fail "no mariadb root secret to restore $old_bench's own database"; return 2; }
     suffix="${LANE:-0}"
     while IFS=$'\t' read -r site name user pass; do
         [[ -n "$name" ]] || continue
@@ -419,7 +422,7 @@ FLUSH PRIVILEGES;"
         if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb -uroot -p"$pw") \
             >>"$CURRENT_LOG" 2>&1; then
             fail "could not provision the database/login for $new_site ($new_name)"
-            return 1
+            return 2
         fi
         if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
             mariadb -uroot -p"$pw" "$new_name") <"$dir/db/$site.sql" >>"$CURRENT_LOG" 2>&1; then
@@ -467,11 +470,21 @@ _mb_source() {
         return 1
     fi
 
-    if ! _mb_restore "$old_bench" "$dir" "$new_bench"; then
-        rm -rf "$dir"
-        skip_case "the cached per-bench fixture for '$env_name' failed to restore and has been cleared -- run MS again to rebuild it"
-        return 1
-    fi
+    # Exit 2 means the HOST was wrong (no engine, no secret), not the fixture. Deleting the cache
+    # then costs an hour of MS to rebuild something that was never broken -- measured, once.
+    _mb_restore "$old_bench" "$dir" "$new_bench"
+    case $? in
+        0) ;;
+        2)
+            skip_case "the host could not serve the cached fixture for '$env_name' (see the log); the cache is kept"
+            return 1
+            ;;
+        *)
+            rm -rf "$dir"
+            skip_case "the cached per-bench fixture for '$env_name' failed to restore and has been cleared -- run MS again to rebuild it"
+            return 1
+            ;;
+    esac
     printf '%s' "$new_bench"
 }
 
