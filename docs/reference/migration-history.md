@@ -34,12 +34,15 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
 **Global services & configuration**
 
 - `mariadb` moves off the end-of-life `mariadb:10.6` to `mariadb:11.8`; `MARIADB_AUTO_UPGRADE` lets the image upgrade the system tables itself
+- the pre-upgrade datadir/volume copy is taken with the engine stopped, not hot under `FLUSH TABLES WITH READ LOCK`: measured, that lock blocks new client writes but not InnoDB's own purge and page-cleaner threads, which kept rewriting already-allocated pages and advancing the redo log for as long as a write backlog took to drain. The whole-engine SQL dump (below) stays a hot, logical backup, taken just before the stop
+- every one of this migration's 33 steps declares what it does, so `fmx services migrate --dry-run` names each one instead of printing a bare version, and adds a `database` block: the measured datadir or volume size, whether the target image is already pulled, the live engine's own configured redo log size, and a fixed allowance for the rest, warning when the host could not actually restore the backup it is about to take
 - the global `[cloudflare]` table in `fm_config.toml` becomes the credential set labelled `cloudflare` under `[ssl.dns_providers]`, so both bench and global scope store the same labelled-set shape
 - `[migration_state]` is renamed `[schema]`, folding `migrated_to` and `system_migrated_to` into `version`
 - the shared services are renamed to their engine names, atomically with everything that carries the old names:
     - compose service `global-db` becomes `mariadb`, `global-nginx-proxy` becomes `nginx-proxy` (containers `fm_mariadb`, `fm_nginx-proxy`)
     - the shared networks become `fm-frontend-network` / `fm-backend-network`, with their subnets carried over unchanged
     - if the datadir is a named volume rather than a bind mount (new macOS installs by default, or a legacy install predating the bind mount, on either OS), its data is copied to `fm-mariadb-data`. The old volume already carries the upgraded engine's data by this point, so it is kept only as a convenience and reported safe to remove: the real route back is the pre-upgrade backup the engine upgrade captured before it touched anything
+- a rollback on the archive tier, chosen because there is no room for a second full-size copy, compresses the moved-aside datadir/volume in place immediately rather than keeping it full-size, and no longer parks a second full-size copy of a restored-but-unverified attempt either: both used to compete with the deepest rung's own dump-reload for the same scarce disk
 
 **Per bench**
 
@@ -97,6 +100,9 @@ Beyond the standard set every migration takes (see [Backup and restore](../guide
 | nginx `default.conf` | v0.19.0, v1.0.0 | both regenerate it |
 | `docker-compose.admin-tools.yml` | v1.0.0 | it rewrites it (Adminer 5) |
 | all three bench compose files | v1.0.0 | the network rename rewrites them |
+| `mariadb-datadir` (copy tier) or `mariadb-datadir.tar.gz` (archive tier) | v1.0.0 | pre-upgrade copy of the MariaDB datadir, taken cold once the engine upgrade step confirms the engine stopped; compressed and the uncompressed copy removed once the whole migration succeeds |
+| a `-pre-upgrade-<timestamp>` docker volume, or `mariadb-volume.tar.gz` | v1.0.0 | same pre-upgrade copy, for a named-volume datadir (macOS, or a Linux install that predates the bind mount) |
+| `pre-upgrade-db-state-<timestamp>.json` | v1.0.0 | the engine's own database/table/row-count snapshot, taken just before the stop, that a rollback's restore is checked against |
 | `global-db-all-databases-<timestamp>.sql.gz` | v1.0.0 | whole-server dump taken while the old engine still runs, because the datadir upgrade is one-way (the dump precedes the same migration's service rename, so the file carries the old `global-db` name) |
 | `fm_config.toml` | v1.0.0 | its DNS-credential relocation backs the file up before rewriting; other versions rewind only the version field in place, without a copy |
 

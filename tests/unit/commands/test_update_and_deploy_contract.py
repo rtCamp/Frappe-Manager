@@ -1939,9 +1939,24 @@ class TestDryRun:
         # two reference hints happens to apply.
         assert workers["value"] == "interrupt in-flight jobs (SIGUSR1, force-stop after 15s)"
         assert {h["action"] for h in workers["hints"]} == {"--drain", "--no-drain"}
+        # Force-stopping an in-flight job is the row a machine reader must not treat as routine.
+        assert workers["level"] == "warning"
 
         warnings = [f["value"] for f in sections["warnings"]["facts"]]
         assert any("restart policy 'no' on a production bench" in w for w in warnings)
+
+    def test_json_dry_run_does_not_warn_when_draining(self, world):
+        """The interrupt arm is the destructive one; waiting for jobs to finish is routine and
+        must not carry the same `level: warning` a reader would filter on."""
+        world.output.wants_structured_data = True
+        world.run(restart_policy=RestartPolicyEnum.no, drain=True, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        sections = {s["name"]: s for s in payload["sections"]}
+
+        workers = sections["workers"]["facts"][0]
+        assert workers["value"] == "drain first (wait up to 300s for in-flight jobs, abort if still busy)"
+        assert "level" not in workers
 
     def test_json_dry_run_carries_the_old_and_new_value(self, world):
         """`--dry-run --json` must carry the before/after `build_plan` puts on the `settings`

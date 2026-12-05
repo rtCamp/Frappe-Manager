@@ -735,6 +735,10 @@ def build_plan(
     and the plan's warnings -- so a script reading the document sees the destructive half the
     card already names, instead of the settings-only payload this replaces.
 
+    The workers row carries `level="warning"` only on the force-stop arm (no `--drain`): that
+    is the one that can cut off an in-flight job, so a reader filtering on `level` sees it
+    without parsing the row's prose.
+
     `report_plan`'s card stays hand-printed rather than this `Plan`'s own `render()`: its lines
     are pinned verbatim by existing tests, and this port is not a sign-off on changing them. It
     reads `plan.container_work`/`plan.worker_work()`/`plan.warnings` -- the same `UpdatePlan`
@@ -814,7 +818,11 @@ def build_plan(
             cost=f"force-stop in-flight jobs after {plan.kill_timeout}s",
             condition=not drain,
         )
-        doc_plan.section("workers").fact("workers", worker_text, hints=[drain_hint, kill_hint])
+        workers_section = doc_plan.section("workers")
+        # `.warn` only without `--drain`: that is the arm that force-stops an in-flight job,
+        # the row an agent filtering on `level` must not read as routine.
+        fact_method = workers_section.fact if drain else workers_section.warn
+        fact_method("workers", worker_text, hints=[drain_hint, kill_hint])
 
     if plan.warnings:
         warnings_section = doc_plan.section("warnings")

@@ -38,7 +38,7 @@ Commands that skip the callback gate entirely: `list`, `compose`, `self update-i
 
 The bench half of the callback gate is additionally skipped for `stop`, `delete`, and `maintenance`. Of those, only `stop` and `delete` carry no in-command check either, so those two are the ones you can always run against a bench you cannot migrate. `maintenance` still refuses, just without the offer to migrate inline.
 
-While a migration runs, every other fmx command on the host is refused (and a migration refuses to start while anything else runs); observation commands like `fmx list` stay usable throughout. See [Process locks](locks.md).
+While `fmx services migrate` runs, every other fmx command on the host is refused, and it refuses to start while anything else runs. `fmx migrate` only conflicts with commands and other migrations touching the same bench(es) it targets: the rest of the host, including a migration of a different bench, keeps running. Observation commands like `fmx list` stay usable throughout either tier. See [Process locks](locks.md).
 
 !!! note "Non-interactive runs"
     Under `--non-interactive` the callback's prompt cannot be answered, so a pending migration fails the command with a message naming `fmx migrate`. Migrate explicitly before the rest of a CI job.
@@ -128,11 +128,17 @@ Answering `no` prints the `uv tool install frappe-manager==<previous>` command t
 !!! info "Running benches are recreated"
     The bench does not need to be stopped first. If it is running, FM warns that its containers will be restarted (recreated) during migration. Stop it with `fmx stop mybench` beforehand only if you want to pick the downtime window yourself.
 
+### What the plan shows {#plan-contents}
+
+Every migration declares what it would do, so the plan an operator confirms and `--dry-run --json` are built from the same objects, never a second hand-written summary. Once every one of a migration's steps carries that declaration (v1.0.0 is the first to), the plan's numbered steps list names what each step does instead of a bare version, and gains four more sections: `will change` (one row per area touched: database, compose, ssl, proxy, benches, config), `downtime` (which benches go down, and from which step), `if it fails` (what the current `--on-failure` choice does, and whether a step cannot be undone under `--skip-db-backup`), and `untouched` (every area no selected step touched this run). A migration that declares only some of its steps shows the bare version instead, with no `untouched` section: a partial declaration cannot prove an area was left alone.
+
 ---
 
 ## Backups
 
 Every migration backs up what it is about to touch, per bench and per version, before that version's steps run. Backups are never deleted as a side effect: a successful run prints a hint when old sessions exceed the configured keep, and trimming is an explicit command (`fmx prune BENCH`, `fmx services prune`; retention in the [`[prune]` config table](configuration.md#fm-prune)). The layout on disk, restoring by hand, and the troubleshooting recipes live in [Backup and restore](../guides/backup-restore.md#before-a-migration); version-specific extra artifacts are listed in the [Migration history](migration-history.md#version-backups).
+
+Every artifact a backup session holds (a datadir copy, a compressed archive, a SQL dump, a parked directory) is named in a `RESTORE.txt` written next to it: what it is, which engine version wrote it, and the exact commands to put it back and check it worked. It is plain text, regenerated as each artifact lands or changes, and lists only what the directory actually holds right now: an artifact later compressed or restored away loses its entry rather than leaving a stale one.
 
 ### Skipping backups {#skip-backups}
 
@@ -151,6 +157,9 @@ fmx migrate all --skip-backup          # skip both kinds
 
 !!! note "Undeterminable database name"
     If FM cannot work out a bench's database name from `site_config.json`, `bench_config.toml`, or the global service info, it asks whether to continue without a database backup. `--skip-backup` or `--skip-db-backup` answers that in advance.
+
+!!! warning "`--skip-db-backup` makes an engine upgrade permanent"
+    With no pre-upgrade copy or dump, there is nothing to put the old engine back against: starting it over data already upgraded to the new redo log format crashes outright. If anything else in the same `fmx services migrate` run then fails, the compose file is left pointing at the **new** engine image rather than reverted to the old one; everything else the run touched (networks, other bench files) still rolls back normally.
 
 ---
 
