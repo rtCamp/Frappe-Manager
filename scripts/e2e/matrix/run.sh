@@ -22,14 +22,25 @@ if [[ -n "${E2E_CI:-}" ]]; then
     export E2E_ALLOW_NO_LANE=1
     : "${LANE_ROOT:=${RUNNER_TEMP:-$HOME}/fm-lanes}"
     : "${E2E_RUN_DIR:=${RUNNER_TEMP:-$HOME}/fm-e2e}"
-    # lib.sh/lane.sh read $LANE_PREFIX unguarded (snapshot_bench's bench name, lane.sh's
-    # own delete filter); a real lane always sets it, and `set -u` below refuses to start
-    # over one nobody set at all.
-    : "${LANE_PREFIX:=}"
-    export LANE_ROOT E2E_RUN_DIR LANE_PREFIX
+    export LANE_ROOT E2E_RUN_DIR
 fi
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
+
+# snapshot_bench (above) shells out to `lane.sh snapshot save/restore`, and THAT has no
+# no-lane mode at all: cmd_snapshot calls require_lane unconditionally, with nothing like
+# $E2E_ALLOW_NO_LANE to opt out. Lane 1 is always free on a fresh runner (LANE_ROOT is
+# empty), so claim it directly rather than making every snapshot-using case refuse.
+if [[ -n "${E2E_CI:-}" ]]; then
+    export LANE=1
+    mkdir -p "$LANE_ROOT"
+    : >"$LANE_ROOT/1.lease"
+    lane_vars 1
+    # The snapshot subprocess re-derives $LANE_FM_BIN from $LANE_SRC fresh (a separate
+    # process, inheriting only exported vars) -- point it at the fmx this job actually
+    # built instead of the real lane layout's $HOME/fm-src-l1.
+    ln -sfn "$(dirname "$(dirname "$(dirname "$FM_BIN")")")" "$LANE_SRC"
+fi
 
 for f in "$HERE"/cases/*.sh; do
     [[ -e "$f" ]] || continue
@@ -88,7 +99,11 @@ if [[ -z "${LANE:-}" && -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/
     echo "or set E2E_ALLOW_NO_LANE=1 if this box is yours alone." >&2
     exit 2
 fi
-if [[ -n "${LANE:-}" && "${E2E_RUN_DIR:-}" != *"-l${LANE}" ]]; then
+# E2E_CI claims lane 1 to satisfy lane.sh's own require_lane (see above) but deliberately
+# keeps $E2E_RUN_DIR at this job's own checkout-relative path rather than the real lane
+# layout's $HOME/fm-e2e-l1 -- this check is for a human who hand-set E2E_RUN_DIR after a
+# real claim, not applicable here.
+if [[ -z "${E2E_CI:-}" && -n "${LANE:-}" && "${E2E_RUN_DIR:-}" != *"-l${LANE}" ]]; then
     echo "lane $LANE but E2E_RUN_DIR is $E2E_RUN_DIR -- eval the claim's output, do not set it by hand" >&2
     exit 2
 fi
