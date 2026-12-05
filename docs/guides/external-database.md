@@ -135,17 +135,17 @@ Pass the original site's `encryption_key`. Without it Frappe mints a new one and
 
 ## fmx's own mariadb switches itself off
 
-On a host where **every** site uses an external database, fmx stops running the shared `mariadb` container. There is nothing to configure: the rule is read from the benches on disk, since a site is on fmx's database exactly when it has no `[database]` table.
+On a host where no site uses it, fmx stops running the shared `mariadb` container. There is nothing to configure: the rule is read from the benches on disk, since a site is on fmx's database exactly when it has no `[database]` table.
 
 ```
 fmx services info
   services
     global    ● nginx-proxy
     off       mariadb
-              every site here uses an external database; starts when one needs it
+              no site on this host uses it; starts when one does
 ```
 
-It comes back by itself the moment a bench that needs it is created, before that bench's site is built. `fmx services start mariadb` on a switched-off server says so rather than pretending to start it.
+It comes back by itself the moment a bench that needs it is created, before that bench's site is built. `fmx services start mariadb` on a switched-off server starts it anyway, since it was asked for by name; the next create or delete that still finds no site using it switches it back off.
 
 Three details worth knowing:
 

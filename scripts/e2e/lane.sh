@@ -674,9 +674,8 @@ _snap_restore_db() {
     # restore just deleted the bench that may have been the last one on the host, and fmx
     # stops (removes) the shared mariadb once nothing needs it -- before fmx start (which
     # would bring it back) runs again later in the sequence. Feeding SQL straight through
-    # `docker exec` needs it up NOW. `fmx services start mariadb` is not it: with zero
-    # benches on the host it reads as "every site uses an external database" and refuses as
-    # switched-off-by-design, so bring the compose service up directly instead.
+    # `docker exec` needs it up NOW, so the compose service is brought up directly rather than
+    # through `fmx services start mariadb` and its own entrypoint checks mid-restore.
     docker compose -f "$FM_HOME/services/docker-compose.yml" up -d mariadb >/dev/null 2>&1 ||
         die "could not start fmx's mariadb to replay $dir/db"
     # `up -d` returns the moment the container starts, not when mariadbd has finished

@@ -19,13 +19,32 @@ _c_wait_http() {
     done
 }
 
+# fmx's `services start` only enables the compose profile and issues `docker compose up`; the
+# container can still be mid-initdb for several seconds after that returns, so C1 polls fmx's
+# own healthcheck rather than trusting the command's exit code to mean "ready for connections".
+_c_wait_mariadb_healthy() {
+    local deadline=$((SECONDS + 120)) status
+    while true; do
+        status="$(docker inspect -f '{{.State.Health.Status}}' fm_mariadb 2>/dev/null)"
+        [[ "$status" == "healthy" ]] && return 0
+        (( SECONDS >= deadline )) && {
+            fail "fm_mariadb did not report healthy within 120s (last status: ${status:-<none>})"
+            return 1
+        }
+        sleep 2
+    done
+}
+
 describe C1 "create refuses a wrong --db-admin-password in preflight"
 case_C1() {
     local bench=e2ec1
     local leftover="$HOME/frappe/sites/${bench}nocleanup"
 
+    # C1 points --db-host at fmx's own mariadb container as an external host, so nothing else
+    # on an otherwise-empty host would start it -- this call must, and must finish healthy.
     fmx services start mariadb
     expect_rc 0 "services start mariadb"
+    _c_wait_mariadb_healthy || return
 
     fmx create "$bench" --db-host fm_mariadb --db-name "${bench}_db" \
         --db-admin-user root --db-admin-password "wrong-$(date +%s)" --remove-on-failure

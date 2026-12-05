@@ -191,6 +191,38 @@ class TestReconciling:
         manager.compose_file_manager.set_service_disabled.assert_any_call("postgres", disabled=False)
 
 
+class TestStartingADisabledServiceExplicitly:
+    """An explicit `fmx services start <service>` for a database service the `disabled` profile
+    has switched off enables it and brings the container up, rather than refusing the way the
+    autostart does when no bench asked for it -- not pinned on: the next reconcile that still
+    finds no site using it switches it back off again, same as today.
+    """
+
+    def _manager(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager.compose_file_manager = mock.MagicMock()
+        manager.docker_client = mock.MagicMock()
+        return manager
+
+    def test_enables_the_profile_and_starts_the_container(self, tmp_path):
+        manager = self._manager(tmp_path)
+
+        manager.start_disabled_database_service("mariadb")
+
+        manager.compose_file_manager.set_service_disabled.assert_called_once_with("mariadb", disabled=False)
+        manager.compose_file_manager.write_to_file.assert_called_once()
+        assert manager.docker_client.compose.up.call_args.kwargs["services"] == ["mariadb"]
+
+    def test_checks_the_postgres_datadir_major_before_starting(self, tmp_path):
+        """The same guard `reconcile_database_services` runs for a newly-needed postgres: started
+        against a datadir from another major it would crash-loop forever instead of serving."""
+        manager = self._manager(tmp_path)
+        manager.check_postgres_datadir_major = mock.MagicMock()
+
+        manager.start_disabled_database_service("postgres")
+
+        manager.check_postgres_datadir_major.assert_called_once()
+
 
 class TestSharedServiceStartRace:
     """Two `fm create` runs on a host whose mariadb is not yet up both reach

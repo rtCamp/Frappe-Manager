@@ -932,18 +932,38 @@ def test_a_no_op_start_still_says_it_skipped(out):
     assert "Skipped mariadb: already running" in joined(out.print)
 
 
-def test_starting_a_switched_off_service_says_so_instead_of_reporting_success(out):
-    """fm switches mariadb off (the `disabled` compose profile) on a host where every site uses an
-    external database. docker compose IGNORES a `compose up` for a service outside the active
-    profiles, so without this the command printed "Started service mariadb" and started nothing."""
+def test_starting_a_switched_off_database_service_enables_and_starts_it(out):
+    """An explicit `fmx services start mariadb` used to refuse with the autostart's own reason
+    for never bringing it up by itself, which read as fm being broken on a host that has simply
+    never needed a database yet. Naming the service explicitly now turns it on instead -- the
+    same profile flip and `compose up` `reconcile_database_services` does for a newly-needed
+    engine, not pinned on: the next reconcile that still finds no site using it switches it back
+    off."""
     from frappe_manager.services_manager import ServicesEnum
 
-    ctx, services = make_services_ctx(running=False, switched_off="mariadb is switched off because ...")
+    ctx, services = make_services_ctx(running=False, switched_off="mariadb is switched off: ...")
 
     start_services(ctx, ServicesEnum.mariadb)
 
+    services.start_disabled_database_service.assert_called_once_with("mariadb")
     services.start_service.assert_not_called()
-    assert "switched off" in joined(out.warning)
+
+
+def test_starting_all_leaves_a_switched_off_database_service_alone(out):
+    """`fmx services start all` -- no service named -- keeps today's behaviour: it brings up only
+    what sites on this host actually need. Forcing one on regardless is reserved for naming it
+    explicitly, the case above."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=False)
+    services.switched_off_reason.side_effect = lambda name: "off" if name == "postgres" else None
+
+    start_services(ctx, ServicesEnum.all)
+
+    services.start_disabled_database_service.assert_not_called()
+    started = {c.kwargs["services"][0] for c in services.start_service.call_args_list}
+    assert started == {"mariadb", "nginx-proxy"}
+
 
 
 def test_services_shell_refuses_all_instead_of_running_a_bogus_exec():
@@ -999,21 +1019,20 @@ def test_postgres_is_addressable_the_same_way_as_mariadb(out):
     assert "Started service postgres" in joined(out.print)
 
 
-def test_a_never_used_postgres_says_so_instead_of_being_created(out):
+def test_a_never_used_postgres_restart_says_so_instead_of_being_created(out):
     """The `disabled` compose profile is how fm keeps a postgres nobody uses from ever coming up;
-    `start`/`restart` must refuse it with the reason rather than silently doing nothing (`compose
-    up`/`restart` ignore a service outside the active profiles)."""
+    `restart` must refuse it with the reason rather than silently doing nothing (`compose
+    restart` fails with "no such service" for a service outside the active profiles). `start`
+    enables and starts it instead -- covered above."""
     from frappe_manager.services_manager import ServicesEnum
 
-    reason = "postgres is switched off because every site on this host uses mariadb or an external database."
+    reason = "postgres is switched off: no site on this host uses mariadb or an external database."
     ctx, services = make_services_ctx(running=False, switched_off=reason)
 
-    start_services(ctx, ServicesEnum.postgres)
     restart_services(ctx, ServicesEnum.postgres)
 
-    services.start_service.assert_not_called()
     services.restart_service.assert_not_called()
-    assert joined(out.warning).count(reason) == 2
+    assert reason in joined(out.warning)
 
 
 def test_services_restart_bounces_in_place_by_default(out):

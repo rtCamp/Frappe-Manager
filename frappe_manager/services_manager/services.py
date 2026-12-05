@@ -440,8 +440,30 @@ class ServicesManager:
         if not self.compose_file_manager.is_service_profile_disabled(service):
             return None
         return (
-            f"{service} is switched off because every site on this host uses an external database. "
+            f"{service} is switched off: no site on this host uses it. "
             f"It starts by itself when a bench that needs it is created."
+        )
+
+    def start_disabled_database_service(self, service: str) -> None:
+        """An explicit `fmx services start <service>` for a database service the `disabled`
+        profile has switched off, asked for by name rather than by a bench that needs it.
+
+        Not pinned on: this only flips the profile and starts the container, the same two steps
+        `reconcile_database_services` takes for a newly-needed engine. The next reconcile --
+        the next create or delete, or any other command's own entrypoint check -- still finds no
+        site using it and switches it back off, exactly as if this call had never happened.
+        """
+        if service == "postgres":
+            self.check_postgres_datadir_major()
+
+        with service_lock_scope(service):
+            self.compose_file_manager.set_service_disabled(service, disabled=False)
+            self.compose_file_manager.write_to_file()
+            self._start_shared_service(service)
+
+        self.output.effect(
+            f"Started fmx's {service}. No site uses it yet, so fmx stops it again at the next "
+            f"start or delete that finds none."
         )
 
     def heal_unstarted_stack(self) -> None:
