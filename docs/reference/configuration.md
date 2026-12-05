@@ -964,7 +964,7 @@ Worker care: how `fmx restart` and the `fmx switch` pipeline treat RQ workers an
 | `drain_poll` | `5` | poll interval while draining |
 | `skip_stale` | `true` | skip idle workers that stop responding |
 | `stale_timeout` | `15` | seconds an idle unresponsive worker may block the drain wait |
-| `kill_timeout` | `15` | seconds after SIGUSR1 before escalating to a supervisor stop (no-drain path) |
+| `kill_timeout` | `15` | seconds after SIGINT before escalating to a supervisor stop (no-drain path) |
 | `kill_poll` | `3.0` | poll interval during the kill wait |
 
 ---

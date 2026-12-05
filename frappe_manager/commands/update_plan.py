@@ -187,7 +187,7 @@ class UpdatePlan:
         Three paths count. The runtime restart cycles them through supervisor, a restart-policy
         change recreates the whole workers project, and `--reconfigure-workers` regenerates and
         recreates the workers compose directly -- the most violent of the three, since a
-        recreated container never gets the SIGUSR1 courtesy at all, and the one that used to kill
+        recreated container never gets the SIGINT courtesy at all, and the one that used to kill
         in-flight jobs with no warning whatsoever.
         """
         return self.restart_workers or self.recreate_everything or self.reconfigure_workers
@@ -229,7 +229,7 @@ class UpdatePlan:
             return None
         if drain:
             return f"drain first (wait up to {drain_timeout}s for in-flight jobs, abort if still busy)"
-        return f"interrupt in-flight jobs (SIGUSR1, force-stop after {self.kill_timeout}s)"
+        return f"interrupt in-flight jobs (SIGINT, force-stop after {self.kill_timeout}s)"
 
 
 def _plan_redis(

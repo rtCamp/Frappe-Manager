@@ -306,7 +306,7 @@ def restart(
             kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
             output.warning(
                 f"Restarting workers WITHOUT draining: in-flight jobs are interrupted "
-                f"(SIGUSR1, force-stop after {kill_timeout}s)"
+                f"(SIGINT, force-stop after {kill_timeout}s)"
             )
         bench.restart_workers_containers_services(recreate=recreate, force=force)
 

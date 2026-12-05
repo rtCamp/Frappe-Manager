@@ -1063,7 +1063,7 @@ class TestSwitchNoDrain:
         assert order.index("restart_workers_containers_services") < order.index("_migrate")
         warning = r.orch.output.warning.call_args[0][0]
         assert "before migration starts" in warning
-        assert "SIGUSR1" in warning
+        assert "SIGINT" in warning
 
     def test_no_drain_is_a_noop_when_the_config_disables_drain_entirely(self, rig):
         r = rig(workers=WorkersConfig(drain=False))

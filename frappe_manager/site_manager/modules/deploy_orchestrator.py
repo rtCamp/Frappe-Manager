@@ -2866,7 +2866,7 @@ class DeployOrchestrator:
                 self.output.warning(
                     "Switching WITHOUT draining: running jobs are interrupted "
                     + (
-                        f"before migration starts (SIGUSR1, force-stop after {self.workers_config.kill_timeout}s)"
+                        f"before migration starts (SIGINT, force-stop after {self.workers_config.kill_timeout}s)"
                         if migrate
                         else "when the containers are replaced in the swap"
                     )

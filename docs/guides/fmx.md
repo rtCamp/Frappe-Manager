@@ -103,7 +103,7 @@ fmx stop short-worker long-worker
 fmx stop long-worker -p long-worker_1
 ```
 
-Non-worker services (`frappe`, `schedule`, `socketio`) stop immediately. Worker services get a shorter version of the courtesy `fmx restart` gives them by default: each worker is sent SIGUSR1 (RQ's warm shutdown) and is only force-killed through supervisor if it is still running `--worker-kill-timeout` seconds later (default 15, polled every `--worker-kill-poll` seconds, default 3). A job that outlasts that window is interrupted. This grace window is not the same guarantee as `--drain-workers` below.
+Non-worker services (`frappe`, `schedule`, `socketio`) stop immediately. Worker services get a shorter version of the courtesy `fmx restart` gives them by default: each worker is sent SIGINT (RQ's warm shutdown): if it's still running `--worker-kill-timeout` seconds later, fmx fails its job through RQ and sends a second SIGINT, only force-killing through supervisor if that still doesn't end it (default 15, polled every `--worker-kill-poll` seconds, default 3). A job that outlasts that window is interrupted. This grace window is not the same guarantee as `--drain-workers` below.
 
 ```bash
 # Give a worker longer to finish before the hard kill
@@ -151,7 +151,7 @@ This is the most-used `fmx` command. It stops and then starts the targeted servi
     fmx restart --no-drain-workers
     ```
 
-    Skips the drain: each worker gets SIGUSR1 (RQ's warm shutdown) and is stopped through supervisor if it is still running afterwards. Any in-flight job may be interrupted. Fine for development where speed matters.
+    Skips the drain: each worker gets SIGINT (RQ's warm shutdown); if still running afterwards, fmx fails its job through RQ and sends a second SIGINT, only force-killing through supervisor if that still doesn't end it. Any in-flight job may be interrupted. Fine for development where speed matters.
 
 === "With DB migration"
 
@@ -187,7 +187,7 @@ fmx restart short-worker long-worker
 
 #### Tuning the kill window
 
-With a drain, workers are stopped through supervisor and these two flags do nothing. They apply to the `--no-drain-workers` path, where each worker gets SIGUSR1 and then a supervisor stop if it is still alive:
+With a drain, workers are stopped through supervisor and these two flags do nothing. They apply to the `--no-drain-workers` path, where each worker gets SIGINT, then has its job failed through RQ and a second SIGINT if still running, and only a supervisor stop if that still doesn't end it:
 
 ```bash
 # Allow 30 seconds for the warm shutdown before escalating to a supervisor stop

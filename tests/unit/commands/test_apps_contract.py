@@ -11,7 +11,7 @@ What is pinned here:
   changed nothing;
 * `DrainUnavailable` (an image with no fmx) is a warning, not a timeout, and the command proceeds
   undrained;
-* `--no-drain` skips the gate outright and warns about the SIGUSR1/kill_timeout fallback;
+* `--no-drain` skips the gate outright and warns about the SIGINT/kill_timeout fallback;
 * a bare-BENCH address fetches code only and does NOT restart (the bug the noun-group redesign
   fixes: the old `fm update --apps` restarted unconditionally even when nothing was installed);
 * `BENCH/SITE` installs, migrates and restarts;
@@ -186,7 +186,7 @@ class TestDrainGate:
         world.run(site="site-a", drain=False)
 
         world.orchestrator.drain_workers.assert_not_called()
-        assert any("WITHOUT draining" in w and "SIGUSR1" in w for w in world.warnings)
+        assert any("WITHOUT draining" in w and "SIGINT" in w for w in world.warnings)
         world.bench.app_manager.graft_apps.assert_called_once()
 
     def test_successful_drain_resumes_after_the_work(self, world):

@@ -67,7 +67,7 @@ fmx apps add mybench/all hrms:version-15
 
 #### Install without draining in-flight RQ jobs
 
-Interrupted jobs land in the failed-jobs registry (SIGUSR1, force-stop after [workers].kill_timeout).
+Interrupted jobs land in the failed-jobs registry (SIGINT, force-stop after [workers].kill_timeout).
 
 ```bash
 fmx apps add mybench/all erpnext:version-15 --no-drain

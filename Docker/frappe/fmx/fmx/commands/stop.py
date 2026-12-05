@@ -31,7 +31,7 @@ ServiceNamesEnum = ServiceNameEnumFactory()
     "Stop all services immediately",
     "",
     detail=(
-        "Stops every supervisor service. Workers are killed via SIGUSR1 — any job currently "
+        "Stops every supervisor service. Workers are sent SIGINT — any job currently "
         "executing is interrupted and may be marked failed or retried. Use when you need a "
         "fast, clean shutdown and losing an in-flight background job is acceptable."
     ),
@@ -79,10 +79,11 @@ ServiceNamesEnum = ServiceNameEnumFactory()
     "Tune the force-kill window for slow workers",
     "--worker-kill-timeout 30 --worker-kill-poll 2",
     detail=(
-        "After SIGUSR1, fmx polls every --worker-kill-poll seconds and waits up to "
-        "--worker-kill-timeout seconds for the process to exit before escalating to "
-        "supervisord stopProcess. Increase when workers need extra time to finish their "
-        "current loop before honouring the shutdown signal. Only applies to the non-drain path."
+        "After SIGINT, fmx polls every --worker-kill-poll seconds; if the worker is still busy "
+        "after --worker-kill-timeout seconds, fmx fails its running job through RQ and sends a "
+        "second SIGINT to end the process, escalating to supervisord stopProcess only if that "
+        "doesn't finish it off. Increase when workers need extra time to finish their current "
+        "loop before honouring the shutdown signal. Only applies to the non-drain path."
     ),
 )
 def command(
@@ -151,14 +152,14 @@ def command(
         int,
         typer.Option(
             "--worker-kill-timeout",
-            help="Timeout in seconds to wait for a worker process to exit after SIGUSR1 before falling back to stopProcess.",
+            help="Timeout in seconds to wait for a worker process to exit after SIGINT before falling back to stopProcess.",
         ),
     ] = 15,
     worker_kill_poll: Annotated[
         float,
         typer.Option(
             "--worker-kill-poll",
-            help="Polling interval in seconds when waiting for a worker to exit after SIGUSR1.",
+            help="Polling interval in seconds when waiting for a worker to exit after SIGINT.",
         ),
     ] = 3.0,
 ):

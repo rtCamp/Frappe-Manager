@@ -40,7 +40,7 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
 @example(
     "Install without draining in-flight RQ jobs",
     "{benchname}/all erpnext:version-15 --no-drain",
-    detail="Interrupted jobs land in the failed-jobs registry (SIGUSR1, force-stop after [workers].kill_timeout).",
+    detail="Interrupted jobs land in the failed-jobs registry (SIGINT, force-stop after [workers].kill_timeout).",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="apps add")
@@ -121,7 +121,7 @@ def add_apps(
         kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
         output.warning(
             f"Installing apps WITHOUT draining: in-flight jobs are interrupted "
-            f"(SIGUSR1, force-stop after {kill_timeout}s)"
+            f"(SIGINT, force-stop after {kill_timeout}s)"
         )
 
     # In memory for this run only: `github_token` is in NOT_WRITTEN_TO_DISK, so nothing here can

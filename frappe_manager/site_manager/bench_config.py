@@ -1302,7 +1302,7 @@ class WorkersConfig(BaseModel):
     skip_stale: bool = Field(True, description="Skip idle workers that stop responding while draining.")
     stale_timeout: int = Field(15, description="Seconds an idle unresponsive worker may block the drain wait.")
     kill_timeout: int = Field(
-        15, description="Seconds after SIGUSR1 before escalating to a supervisor stop (no-drain path)."
+        15, description="Seconds after SIGINT before escalating to a supervisor stop (no-drain path)."
     )
     kill_poll: float = Field(3.0, description="Poll interval while waiting for a killed worker to exit.")
 

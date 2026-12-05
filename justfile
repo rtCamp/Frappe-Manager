@@ -57,7 +57,7 @@ test-docker:
 # --override-ini drops fm's addopts: rootdir discovery finds the repo pyproject.toml, and its
 # `--cov=frappe_manager` is an unrecognised argument for a run that is not measuring fm.
 
-# Run fmx's own tests (in-container CLI: SIGUSR1 kill ladder, timeouts, poll intervals)
+# Run fmx's own tests (in-container CLI: SIGINT kill ladder, timeouts, poll intervals)
 test-fmx:
     cd Docker/frappe/fmx && VIRTUAL_ENV= uv run --with pytest python -m pytest tests/ -v \
         --override-ini="addopts=" -W "ignore::pytest.PytestConfigWarning"

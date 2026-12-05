@@ -510,7 +510,7 @@ def apply_update(bench: Bench, plan: UpdatePlan, output, *, orchestrator=None, d
             else:
                 output.warning(
                     f"Restarting workers WITHOUT draining: in-flight jobs are interrupted "
-                    f"(SIGUSR1, force-stop after {plan.kill_timeout}s)",
+                    f"(SIGINT, force-stop after {plan.kill_timeout}s)",
                 )
 
         with suspend:

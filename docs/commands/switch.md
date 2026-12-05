@@ -6,7 +6,7 @@ A switch is not just an image change. By default it takes a database backup, rai
 
 The maintenance window has three shapes, set by \[switch].maintenance or overridden for this run with --maintenance: 'drain' (default) pages before the drain and swap; 'migrate' drains while the site still serves, then pages before the backup; 'never' never pages, asserting the migration is additive, which fmx cannot check.
 
-Jobs are drained first: fmx waits for in-flight RQ jobs and lifts the suspend once the switch finishes. --no-drain suspends new jobs immediately instead and interrupts whatever is already running -- before migrate when this switch migrates (SIGUSR1, force-stop after \[workers].kill_timeout), otherwise when the containers are replaced in the swap; \[workers].drain = false keeps today's no-suspend-at-all behaviour.
+Jobs are drained first: fmx waits for in-flight RQ jobs and lifts the suspend once the switch finishes. --no-drain suspends new jobs immediately instead and interrupts whatever is already running -- before migrate when this switch migrates (SIGINT, force-stop after \[workers].kill_timeout), otherwise when the containers are replaced in the swap; \[workers].drain = false keeps today's no-suspend-at-all behaviour.
 
 **Usage**:
 

@@ -94,6 +94,6 @@ The replaced code is **stashed, never deleted**: it moves to a timestamped `.fm-
 
     Every command that drains follows that same rule. `fmx stop` is one of them: a timeout there leaves the bench running rather than stopping it with jobs mid-flight, and a plain container stop (bypassing fmx) kills a running job after ten seconds and leaves it recorded as started forever. `fmx restart` follows the same drain/`--no-drain` rule, and so does `fmx update` for the flags that disturb workers (`--python`, `--node`, `--recreate-python-env`, and `--restart-policy`, which recreates the worker containers outright).
 
-    `--no-drain` skips the wait, so a job still running when the SIGUSR1 cycle lands is interrupted once `[workers].kill_timeout` (15 seconds by default) elapses.
+    `--no-drain` skips the wait, so a job still running when the SIGINT cycle lands is interrupted once `[workers].kill_timeout` (15 seconds by default) elapses.
 
     See the [fmx guide](fmx.md) for driving either from inside the container, and [`[workers]`](../reference/configuration.md#workers) for the timeouts.

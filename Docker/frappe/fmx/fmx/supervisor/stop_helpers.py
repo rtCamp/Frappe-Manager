@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 from fmx.supervisor.constants import STOPPED_STATES, is_worker_process
 from fmx.supervisor.fault_handler import _raise_exception_from_fault
+from fmx.rq_controller import fail_current_job_for_worker_pid
 
 
 def make_supervisor_api_name(group_name: Optional[str], process_name: str) -> str:
@@ -36,6 +37,14 @@ def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll
     return False
 
 
+# RQ's Worker treats SIGINT and SIGTERM identically: first signal requests a warm
+# shutdown (finish the current job, then stop); a second signal is a cold shutdown
+# that kills the work-horse and exits immediately. SIGUSR1 is not one of RQ's
+# shutdown signals, and the bench worker process no longer traps it (see
+# bench-wrapper.sh), so it would do nothing.
+WARM_SHUTDOWN_SIGNAL = 'INT'
+
+
 def _kill_process(
     supervisor_api,
     service_name: str,
@@ -48,15 +57,39 @@ def _kill_process(
         if info['state'] in STOPPED_STATES:
             logger.info(f"Process {process_name} already stopped")
             return True
+        pid = info.get('pid')
 
-        supervisor_api.signalProcess(process_name, 'USR1')
-        logger.info(f"Sent SIGUSR1 to {process_name}")
+        supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
+        logger.info(f"Sent SIGINT (RQ's warm shutdown) to {process_name}")
 
         stopped = _wait_for_process_stop(supervisor_api, process_name, timeout=timeout, poll_interval=poll_interval)
         if stopped:
             return True
 
-        logger.warning(f"{process_name} still running {timeout}s after SIGUSR1, sending SIGKILL via stopProcess")
+        logger.warning(f"{process_name} still running {timeout}s after warm shutdown, forcing")
+
+        # Ask RQ itself to fail the job it's still running: this moves it straight
+        # to FailedJobRegistry and lets the worker (already warm-shutting-down)
+        # exit on its own. A raw second signal alone would kill the process tree
+        # cleanly but never mark the job failed, leaving it stuck in
+        # StartedJobRegistry exactly like the bug this ladder exists to avoid.
+        job_failed = bool(pid) and fail_current_job_for_worker_pid(pid)
+        if job_failed:
+            stopped = _wait_for_process_stop(
+                supervisor_api, process_name, timeout=poll_interval * 2, poll_interval=poll_interval
+            )
+            if stopped:
+                return True
+
+        logger.warning(f"Sending a second SIGINT (RQ's cold shutdown) to {process_name}")
+        supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
+        stopped = _wait_for_process_stop(
+            supervisor_api, process_name, timeout=poll_interval * 2, poll_interval=poll_interval
+        )
+        if stopped:
+            return True
+
+        logger.warning(f"{process_name} still running after cold shutdown, escalating to supervisor stopProcess")
         supervisor_api.stopProcess(process_name, True)
         return True
 

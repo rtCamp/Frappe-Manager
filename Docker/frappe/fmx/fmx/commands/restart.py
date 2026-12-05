@@ -353,7 +353,8 @@ def _handle_migrate_failure(
     "Restart immediately — jobs are interrupted",
     "--no-drain-workers",
     detail=(
-        "Skips worker draining. Workers are killed via SIGUSR1 (RQ's warm-shutdown signal). "
+        "Skips worker draining. Workers are sent SIGINT (RQ's warm-shutdown signal) and "
+        "force-stopped if still busy after the grace period. "
         "Any job currently executing is interrupted and will be marked failed or retried. "
         "Use after a code push that does not touch the DB schema and where losing an "
         "in-flight background job is acceptable."
@@ -415,10 +416,12 @@ def _handle_migrate_failure(
     "Increase kill wait for slow workers",
     "--worker-kill-timeout 30 --worker-kill-poll 2",
     detail=(
-        "After SIGUSR1 fmx polls every --worker-kill-poll seconds and gives up after "
-        "--worker-kill-timeout seconds, then force-kills via supervisord stopProcess. "
-        "Increase the timeout when workers need extra time to finish their current loop "
-        "before they can honour the shutdown signal. Only applies to the non-drain path."
+        "After SIGINT (RQ's warm shutdown) fmx polls every --worker-kill-poll seconds; if the "
+        "worker is still busy after --worker-kill-timeout seconds, fmx fails its running job "
+        "through RQ and sends a second SIGINT (RQ's cold shutdown) to end the process, falling "
+        "back to supervisord stopProcess only if that doesn't finish it off. Increase the "
+        "timeout when workers need extra time to finish their current loop before they can "
+        "honour the shutdown signal. Only applies to the non-drain path."
     ),
 )
 def command(
@@ -462,7 +465,7 @@ def command(
             help="Suspend RQ workers via a Redis flag so they stop picking up new jobs, "
             "then wait for any in-progress job to finish before restarting. Workers with no active "
             "job are skipped (see --skip-stale-workers). Enabled by default. "
-            "Use --no-drain-workers to skip draining and force-kill workers via SIGUSR1 immediately.",
+            "Use --no-drain-workers to skip draining and force-kill workers via SIGINT immediately.",
         ),
     ] = True,
     drain_workers_timeout: Annotated[
@@ -522,7 +525,7 @@ def command(
         int,
         typer.Option(
             "--worker-kill-timeout",
-            help="Timeout in seconds to wait for a worker process to exit after SIGUSR1 before falling back to stopProcess.",
+            help="Timeout in seconds to wait for a worker process to exit after SIGINT before falling back to stopProcess.",
             rich_help_panel=_PANEL_TUNING,
         ),
     ] = 15,
@@ -530,7 +533,7 @@ def command(
         float,
         typer.Option(
             "--worker-kill-poll",
-            help="Polling interval in seconds when waiting for a worker to exit after SIGUSR1.",
+            help="Polling interval in seconds when waiting for a worker to exit after SIGINT.",
             rich_help_panel=_PANEL_TUNING,
         ),
     ] = 3.0,
