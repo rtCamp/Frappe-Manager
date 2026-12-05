@@ -57,6 +57,8 @@ def list_domains(
     width = max((len(name) for name in site_names), default=0)
 
     if json_result:
+        get_global_output_handler().set_json_results()
+        _apply_fields(fields)
         output.print_data(
             [
                 {

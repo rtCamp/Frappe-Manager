@@ -205,20 +205,11 @@ class TestSharedAcrossCommands:
         ]
 
 
-class TestDomainListFieldsGap:
-    """`fmx domain list` is the one command that does NOT apply `--fields` identically to the
-    rest: its own no-sites branch calls `_apply_fields` (domain/list.py:47-50), but the ordinary
-    branch below it -- reached whenever the bench serves at least one site -- prints the result
-    straight away without ever calling `output.set_json_results()`/`_apply_fields` first
-    (domain/list.py:59-70). FMX BUG: on a real CLI run `--json` is already set globally from argv
-    (commands/__init__.py:459-460), so the envelope still appears, but `result_fields` is never
-    populated for this command, so `--fields` is silently a no-op whenever the bench has sites --
-    which is every bench except one created with `--bench-only`. Fix: call `_apply_fields(fields)`
-    once, before the `if not sites:` branch, the same as every other command's `if json_result:`
-    block.
-    """
+class TestDomainListFields:
+    """`fmx domain list --fields` trims a bench that serves sites, not only a `--bench-only` one:
+    the sites branch once printed its rows without applying `--fields`."""
 
-    def test_fields_has_no_effect_once_the_bench_has_a_site(self, real_handler, capsys):
+    def test_fields_trims_rows_on_a_bench_with_a_site(self, real_handler, capsys):
         from frappe_manager.commands.domain.list import list_domains
 
         bench = MagicMock(name="Bench")
@@ -230,9 +221,6 @@ class TestDomainListFieldsGap:
         bench_cls.get_object.return_value = bench
         ctx = SimpleNamespace(obj={"services": MagicMock(), "verbose": False})
 
-        # Simulates the real root callback already having set `--json` globally from argv.
-        real_handler.set_json_results()
-
         with (
             patch("frappe_manager.commands.domain.list.Bench", bench_cls),
             patch("frappe_manager.commands.domain.list.check_bench_migration_required", MagicMock()),
@@ -240,7 +228,4 @@ class TestDomainListFieldsGap:
             list_domains(ctx, benchname=BENCH, json_result=True, fields="site")
 
         envelope = json.loads(capsys.readouterr().out)
-        # Every other command would have kept only "site"; this one keeps everything, because
-        # `_apply_fields` was never reached for this branch.
-        assert set(envelope["result"][0].keys()) == {"site", "primary", "aliases"}
-        assert get_global_output_handler().result_fields is None
+        assert envelope["result"] == [{"site": "site-a"}]
