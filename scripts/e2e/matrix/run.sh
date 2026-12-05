@@ -124,6 +124,15 @@ if [[ $failed -gt 0 ]]; then
     printf '\nfailed:\n' >&2
     awk -F'\t' '$2=="FAIL" {printf "  %-5s %s\n", $1, $4}' "$E2E_REPORT" >&2
     printf '\nlogs: %s\n' "$E2E_RUN_DIR/logs" >&2
+elif [[ $passed -eq 0 ]]; then
+    # A run that skipped (or failed) everything it was asked to do has not passed -- this is
+    # the exact false green `run.sh M` produced with no lane held: 0 passed, 0 failed, 19
+    # skipped, exit 0. Policy: success requires at least one PASS, full stop. A lone
+    # explicitly-named optional case that skips for a declared reason (no LE domain, no
+    # Cloudflare token) now reports non-zero too if run by itself -- an acceptable cost, since
+    # that invocation is a deliberate manual check, not a CI gate, and the reason is printed
+    # either way.
+    printf '\nnothing passed: every selected case failed or skipped.\n' >&2
 fi
 printf 'report: %s\n' "$E2E_REPORT" >&2
-[[ $failed -eq 0 ]]
+[[ $failed -eq 0 && $passed -gt 0 ]]

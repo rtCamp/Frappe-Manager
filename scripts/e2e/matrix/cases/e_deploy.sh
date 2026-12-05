@@ -242,7 +242,7 @@ case_E5() {
         [[ "$depth" -eq 1 ]] || fail "deploy history has $depth row(s) after --keep 1, wanted 1"
     fi
 
-    [[ -n "$img_b" ]] && docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1
+    [[ -n "$img_b" ]] && { docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1 || true; }
 }
 
 describe E6 "switch --restore-db needs --yes to proceed unattended; --no-migrate still skips the bench migrate"
@@ -338,7 +338,7 @@ case_E7() {
         expect_not_out 'Rolling web swap'
     fi
 
-    [[ -n "$img_b" ]] && docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1
+    [[ -n "$img_b" ]] && { docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1 || true; }
 }
 
 describe F1 "update --dry-run plans the same change --yes later applies: environment, restart-policy, upload-limit"

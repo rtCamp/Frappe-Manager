@@ -320,12 +320,20 @@ skip_case() {
 }
 
 run_case() {
-    local id="$1" start end secs status avail
+    local id="$1" start end secs status avail rc
     avail="$(free_gb)"
     if [[ -n "$avail" && "$avail" -lt "$E2E_MIN_FREE_GB" ]]; then
         printf '%s %sG free, floor is %sG. Stopping before %s rather than reporting junk.\n' \
             "$(c_red 'DISK')" "$avail" "$E2E_MIN_FREE_GB" "$id" >&2
         printf 'Reclaim with: ./scripts/e2e/matrix/run.sh --clean-images && docker image prune -af\n' >&2
+        # Marked IN the artifact, not just the exit code: without this row report.tsv ends on
+        # an unbroken run of green cases and a later reader cannot tell a cutoff from a clean
+        # short run.
+        printf '%s\tABORT\t0\tdisk floor hit (%sG free, %sG floor) before this case ran\n' \
+            "$id" "$avail" "$E2E_MIN_FREE_GB" >>"$E2E_REPORT"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" ABORT 0 \
+            "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
+            >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
         exit 3
     fi
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
@@ -337,24 +345,34 @@ run_case() {
 
     printf '%s %s %s\n' "$(c_yellow "▶ $id")" "${CASE_DESC[$id]}" "" >&2
     start=$(date +%s)
-    "case_$id" || CASE_FAILURES=$((CASE_FAILURES + 1))
+    "case_$id"
+    rc=$?
     _run_cleanup
+    # `fail` already counts itself; only count the function's own return when nothing was
+    # recorded, i.e. a bare command left as the case's last statement failed silently.
+    # Counting unconditionally double-counted every case whose own last assertion was the
+    # failure: one `fail` call plus this, for a single logged FAIL line.
+    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 ]]; then
+        CASE_FAILURES=1
+        log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
+    fi
     end=$(date +%s)
     secs=$((end - start))
 
     # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
     # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
-    # exists to prevent.
-    if [[ -n "$CASE_SKIP" ]]; then
-        status=SKIP
-        printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
-    elif [[ $CASE_FAILURES -eq 0 ]]; then
-        status=PASS
-        printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
-    else
+    # exists to prevent. Checked before SKIP: a case that recorded a real failure and only
+    # later skipped must not have the skip erase it from the count.
+    if [[ $CASE_FAILURES -gt 0 ]]; then
         status=FAIL
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
+    elif [[ -n "$CASE_SKIP" ]]; then
+        status=SKIP
+        printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
+    else
+        status=PASS
+        printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
     fi
     printf '%s\t%s\t%s\t%s\n' "$id" "$status" "$secs" "${CASE_DESC[$id]}" >>"$E2E_REPORT"
     # The report is truncated at the start of every run, so without this nothing on the host
