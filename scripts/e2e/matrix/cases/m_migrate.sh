@@ -247,6 +247,18 @@ _m_snapshot_sound() {
     return 0
 }
 
+# MB restores one bench rather than a whole home, and building that cache needs the old release
+# on disk -- which is exactly the state MS is in right here and MB never is. So MS seeds it in
+# passing. Best-effort: a failure costs MB a skip naming MS, never MS its own case.
+_m_seed_bench_cache() {
+    local env_name="$1" bench="$2" dir
+    dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
+    [[ -s "$dir/sites.tsv" ]] && return 0
+    _mb_snapshot "$bench" "$dir" ||
+        log "  $(c_dim "could not seed the per-bench fixture for $env_name; MB will skip until MS runs again")"
+    return 0
+}
+
 # Prints the bench name of an install sitting at $M_OLD_SPEC, restored from the snapshot when
 # there is one. $M_FRESH=1 rebuilds it from the old fmx instead.
 _m_source() {
@@ -259,6 +271,7 @@ _m_source() {
     if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
         _m_restore "$snap" || return 1
         if [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
+            _m_seed_bench_cache "$env_name" "$bench"
             printf '%s' "$bench"
             return 0
         fi
@@ -279,6 +292,7 @@ _m_source() {
     }
     _m_containers_gone
     _m_snapshot "$snap" || return 1
+    _m_seed_bench_cache "$env_name" "$bench"
     printf '%s' "$bench"
 }
 
@@ -418,9 +432,16 @@ FLUSH PRIVILEGES;"
 # MB's own gate: fmx migrate itself refuses until the services tier is current (M1's own
 # assertion), so a host still behind is a reason to skip a scoped bench migrate, not to fail it.
 _mb_allowed() {
-    local current
+    local current schema
     current="$(_m_py -c 'from frappe_manager.utils.helpers import get_current_fm_version; print(get_current_fm_version())' 2>/dev/null)"
-    if [[ -z "$current" || "$(_m_ledger)" != "$current" ]]; then
+    # NOT `_m_ledger`: that one deliberately reads only the keys before the first table, because
+    # a pre-1.0 release writes a bare top-level `version` and the new CLI rewrites
+    # `[schema].version` on every read -- trusting it would report a migration that never ran.
+    # Here the question is the opposite one, "is this host ALREADY current", and on a migrated
+    # host `[schema]` is the only place the version lives.
+    schema="$(sed -n '/^\[schema\]/,/^\[/p' "${FM_HOME:-$HOME/frappe}/fm_config.toml" 2>/dev/null |
+        sed -n 's/^version[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' | head -1)"
+    if [[ -z "$current" || "$schema" != "$current" ]]; then
         skip_case "the host's services tier is not migrated yet; run MS first: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh MS"
         return 1
     fi
@@ -428,24 +449,22 @@ _mb_allowed() {
 }
 
 # MB's analogue of _m_source: a single-site bench at $M_OLD_SPEC, restored under this lane's
-# own name onto the host's already-current services. The cache is built (via _m_source itself)
-# only outside a lane, since that still needs the old fmx and sole use of the host -- an
-# exclusive run, or the one-time solo seed the file banner describes; inside a lane a missing
-# cache is a skip, naming MS.
+# own name onto the host's already-current services.
 _mb_source() {
-    local env_name="$1" old_bench new_bench dir src
+    local env_name="$1" old_bench new_bench dir
     old_bench="mig${env_name}.localhost"
     new_bench="${LANE_PREFIX:-}${old_bench}"
     dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
     cleanup_bench "$new_bench"
 
     if [[ ! -s "$dir/sites.tsv" ]]; then
-        if [[ -n "${LANE:-}" ]]; then
-            skip_case "no per-bench fixture cached for '$env_name' yet -- run MS first (it builds this the same way _m_source builds its own snapshot)"
-            return 1
-        fi
-        src="$(_m_source "$env_name")" || return 1
-        _mb_snapshot "$src" "$dir" || return 1
+        # Building the cache goes through `_m_source`, which restores a whole 0.20 HOME and so
+        # puts the host's services BACK to the old release -- the opposite of what every MB case
+        # needs. Measured: it ran here once, M2's own migrate then failed because the services
+        # tier was behind, and every later MB case skipped for the same reason. A missing cache
+        # is a skip whatever the lane state; MS builds it as a side effect of its own run.
+        skip_case "no per-bench fixture cached for '$env_name' yet -- run MS first, which builds it; rebuilding it here would restore a 0.20 home over this host's migrated services"
+        return 1
     fi
 
     if ! _mb_restore "$old_bench" "$dir" "$new_bench"; then
