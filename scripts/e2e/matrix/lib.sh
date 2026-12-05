@@ -351,8 +351,10 @@ run_case() {
     # `fail` already counts itself; only count the function's own return when nothing was
     # recorded, i.e. a bare command left as the case's last statement failed silently.
     # Counting unconditionally double-counted every case whose own last assertion was the
-    # failure: one `fail` call plus this, for a single logged FAIL line.
-    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 ]]; then
+    # failure: one `fail` call plus this, for a single logged FAIL line. A case that called
+    # skip_case and returned 1 to stop is not that bug -- CASE_SKIP being set means the non-zero
+    # return was the deliberate way to abort a skip, not a silently swallowed failure.
+    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" ]]; then
         CASE_FAILURES=1
         log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
     fi

@@ -9,9 +9,11 @@
 # MB is the bench tier: it only ever rewrites one bench's own directory, compose files and
 # database schema against services already at MS's version, so it runs in a lane instead (see
 # _mb_source below). Its fixture cache is built OUTSIDE a lane -- an MS run builds the 'prod'
-# cache as a side effect of _m_source; any other env (M2 needs 'dev') needs one throwaway
-# solo/exclusive run of its own case before the first lane run can use it, the same one-time
-# cost _m_old_bin's own venv already has. `run.sh M` is kept as the union of both, unchanged.
+# cache as a side effect of _m_source; M20 is the only MS case that touches a 'dev' bench, so
+# it alone builds and caches that one (cheap once snap-dev exists, same restore-and-reseed
+# every other MS case already pays for 'prod'; expensive, like M2's own 570s used to be, only
+# the first time it has no snapshot to restore from). `run.sh M` is kept as the union of both,
+# unchanged.
 #
 # The install to migrate FROM is built once by the old fmx and kept under $M_STATE as ~/frappe
 # PLUS every fm docker volume. The volumes are not an optimisation: a bench's database lives in
@@ -406,7 +408,17 @@ _mb_restore() {
     fi
     # The previous case may have left the shared stack down (M18 does), and provisioning talks to
     # the engine, not to disk: without this the restore fails with `service "global-db" is not running`.
-    "$FM_BIN" services start >>"$CURRENT_LOG" 2>&1 || true
+    # `service_name` is a required positional argument (`all`/`mariadb`/`nginx-proxy`); a bare
+    # `services start` only prints usage and starts nothing -- measured live as every M4/M6
+    # restore failing to provision while M16/M17 (which never call this) passed in the same run.
+    # No extra wait here: `start_service` already blocks on `wait_till_db_start()` before
+    # returning, so a success means mariadb is actually answering, not just that the container
+    # exec'd. A failure is the HOST's, like the secret check below -- return 2 so the caller
+    # skips and keeps the cache instead of deleting a fixture that was never the problem.
+    if ! "$FM_BIN" services start all >>"$CURRENT_LOG" 2>&1; then
+        fail "could not start the global services before restoring $old_bench"
+        return 2
+    fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
     [[ -n "$pw" ]] || { fail "no mariadb root secret to restore $old_bench's own database"; return 2; }
     suffix="${LANE:-0}"
@@ -624,6 +636,25 @@ case_M1() {
     expect_rc 0 "fmx start after migrating"
     expect_http_until "$bench" 200
     _m_expect_no_drift "$bench"
+}
+
+describe M20 "MS seeds the dev bench fixture cache M2 needs, since no MS case otherwise touches a dev bench"
+# A dedicated case over folding this into M1/M3/M5/M7's own `_m_source prod`: those four share
+# one snap-prod/benchsnap-prod pair, but a dev fixture needs its OWN old-fmx create and
+# snapshot, and piling that onto an existing case would make all four pay for a dev install
+# only M2 consumes. `_m_source` already does the whole build+cache dance for env_name=dev
+# (see its own dev branch); this case only has to call it. Once snap-dev exists it is cache-
+# restore-cheap like the other four already are; the first run pays the old fmx's own dev
+# create, well under M2's old 570s standalone figure since there is no migrate or http check
+# here -- just the fixture.
+case_M20() {
+    _m_allowed || return 0
+    local bench cache
+    _m_source dev || return 1
+    bench="$M_SOURCE_BENCH"
+    [[ -d "$HOME/frappe/sites/$bench" ]] || fail "_m_source dev restored no $bench directory"
+    cache="$M_STATE/benchsnap-$(_mb_key dev)"
+    expect_file "$cache/sites.tsv"
 }
 
 describe M2 "a dev bench upgrades and serves"
