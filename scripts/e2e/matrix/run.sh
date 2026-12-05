@@ -52,7 +52,9 @@ selected=()
 # MS and MB are not letter-prefix groups like the rest (both share the M in their id), so
 # their membership is this explicit list rather than a glob; M is kept as their union so a
 # bare `run.sh M` or `run.sh M3` still means exactly what it always has.
-MS_CASES=(M1 M3 M5 M7 M8 M9 M10 M11 M12 M13 M14 M15 M18 M19)
+# M20 runs FIRST: it seeds the dev fixture every MB dev case needs, and only a services-tier run
+# has the old release on disk to build one.
+MS_CASES=(M20 M1 M3 M5 M7 M8 M9 M10 M11 M12 M13 M14 M15 M18 M19)
 MB_CASES=(M2 M4 M6 M16 M17)
 if [[ $# -eq 0 ]]; then
     selected=("${CASE_IDS[@]}")
