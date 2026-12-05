@@ -177,10 +177,15 @@ class BenchService:
 
         `--yes` used to be a second copy of that sequence here, differing only in skipping the
         confirmation. It is now `prompt=False` on the one implementation.
+
+        Falls back to `_create_cleanup_bench` on ANY failure to load the real config, not only a
+        missing file: a `bench_config.toml` that EXISTS but will not parse used to crash this
+        command outright instead of reaching the cleanup path that exists for exactly this -- the
+        bench most in need of being deletable is the one whose config is broken.
         """
         try:
             bench = self.get_bench(bench_name, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
-        except FileNotFoundError:
+        except Exception:
             bench = self._create_cleanup_bench(bench_name)
 
         removed = bench.remove_bench(delete_fm_managed_db=delete_fm_managed_db, prompt=not yes)

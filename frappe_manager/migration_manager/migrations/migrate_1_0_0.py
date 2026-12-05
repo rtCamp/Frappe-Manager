@@ -1565,12 +1565,24 @@ class MigrationV100(MigrationBase):
     def _running_services(self, compose_path: Path) -> list[str]:
         """Service names from `compose_path` that are up right now -- read live from docker, since
         admin tools (and a bench's main containers) can be running or not independent of
-        anything this migration has written to disk yet."""
+        anything this migration has written to disk yet.
+
+        `get_all_services_status` asks `docker compose ps`, which docker scopes by PROJECT (the
+        bench directory), not by the `-f` file passed in: a bench's three compose files share one
+        project, so every one of them sees the SAME answer -- the union of services across all
+        three. Naming that union to a single file's `up` fails outright with `no such service`
+        for whatever the OTHER two files own. `declared_services` (`config --services`) IS scoped
+        to this file, so intersecting it with the union is what recovers "running, and actually
+        in this file" -- iterated in the file's own declaration order so a caller's `up` gets a
+        deterministic list rather than one whose order depends on set-iteration internals.
+        """
         try:
-            statuses = DockerClient(compose_file_path=compose_path, output=self.output).compose.get_all_services_status()
+            compose = DockerClient(compose_file_path=compose_path, output=self.output).compose
+            running = {status.get("Service") for status in compose.get_all_services_status() if status.get("State") == "running"}
+            declared = compose.declared_services()
         except DockerException:
             return []
-        return [status.get("Service") for status in statuses if status.get("State") == "running"]
+        return [service for service in declared if service in running]
 
     @step(
         area="benches",
@@ -5372,11 +5384,7 @@ class MigrationV100(MigrationBase):
                         # `services=[]` below would start every service in the file, turning a
                         # tool an operator switched off back on. Only what is already running
                         # gets reconciled.
-                        running = [
-                            status.get("Service")
-                            for status in client.compose.get_all_services_status()
-                            if status.get("State") == "running"
-                        ]
+                        running = self._running_services(compose_path)
                         if not running:
                             continue
                         # `pull_bench_images` covers the main compose only, and this file was just
@@ -5388,7 +5396,19 @@ class MigrationV100(MigrationBase):
                         # blocking the rollback's bench restart forever behind a wedged pull.
                         with contextlib.suppress(Exception):
                             client.compose.pull(stream=False, exec_timeout=ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS)
-                        client.compose.up(services=running, detach=True, pull="never", stream=False)
+                        try:
+                            client.compose.up(services=running, detach=True, pull="never", stream=False)
+                        except DockerException as e:
+                            # Caught HERE, not by the `except` below: admin tools is a bonus
+                            # reconcile on top of the bench itself. The e2e rollback drill (M3)
+                            # found this exact failure reported as "migprod.localhost (did not
+                            # come back up)" after its main and worker containers had ALREADY
+                            # come up -- only the admin-tools `up` had failed.
+                            self.output.warning(
+                                f"{bench.name}: admin tools did not come back up ({e}); "
+                                f"start them with: docker compose -f {compose_path} up -d"
+                            )
+                            self.rollback_incomplete.append(f"{bench.name} admin tools (did not come back up)")
                         continue
                     client.compose.up(services=[], detach=True, pull="never", stream=False)
         except DockerException as e:

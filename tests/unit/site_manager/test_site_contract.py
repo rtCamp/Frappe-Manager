@@ -36,6 +36,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+import tomlkit
 
 from frappe_manager.docker import DockerVolumeMount, DockerVolumeType
 from frappe_manager.docker.docker_exceptions import DockerException
@@ -1642,6 +1643,190 @@ class TestMultiSiteRemoval:
 
         assert calls == [("cert",), ("dirs",)]
         harness.bench.output.prompt_ask.assert_not_called()
+
+
+def write_raw_bench_config(path: Path, **top_level) -> None:
+    """Write `bench_config.toml` directly, bypassing `BenchConfig`, for the pre-1.0.0 top-level
+    shapes `site_schemas`/`_legacy_ssl_certificates`/`_legacy_alias_domains` read straight off
+    disk rather than through the model."""
+    doc = tomlkit.document()
+    for key, value in top_level.items():
+        doc[key] = value
+    path.write_text(tomlkit.dumps(doc))
+
+
+class TestSiteSchemasFallbackForAnEmptySitesTable:
+    """BUG: a bench predating v1.0.0, or one whose migration was rolled back, has an empty (or
+    missing) `[sites]` table even though its site directories and their schemas are still on
+    disk. `site_schemas()` used to enumerate `[sites]` alone, so `fmx delete` saw "0 sites",
+    dropped nothing even with `--delete-fm-managed-db`, and then destroyed the directory holding
+    the only record of the schema it never touched.
+    """
+
+    def test_a_site_on_disk_is_recovered_when_sites_is_empty(self, harness):
+        put_site_on_disk(harness.path, SITE, schema="fm_test_ab12")
+        assert harness.bench.bench_config.sites is None
+
+        schemas = harness.bench.site_schemas()
+
+        assert [s.site for s in schemas] == [SITE]
+        assert schemas[0].schema == "fm_test_ab12"
+        assert schemas[0].droppable is True
+
+    def test_delete_fm_managed_db_actually_drops_the_recovered_schema(self, harness):
+        """The flag must not become a silent no-op just because `[sites]` has nothing to say."""
+        bench = harness.bench
+        put_site_on_disk(harness.path, SITE, schema="fm_test_ab12")
+        calls = record_removal_steps(harness)
+
+        assert bench.remove_bench(delete_fm_managed_db=True, prompt=False) is True
+
+        assert ("drop", SITE) in calls
+        assert calls.index(("drop", SITE)) < calls.index(("dirs",))
+
+    def test_an_unreadable_site_config_still_blocks_removal(self, harness):
+        """ABSENT and UNREADABLE must stay distinct under the fallback too: a file that exists
+        and will not parse may still name a live schema, so it blocks exactly as it would under a
+        populated `[sites]` table."""
+        bench = harness.bench
+        put_site_on_disk(harness.path, SITE, raw="{not json")
+        calls = record_removal_steps(harness)
+
+        with pytest.raises(BenchException, match="Database deletion failed for 1 of 1 site"):
+            bench.remove_bench(delete_fm_managed_db=True, prompt=False)
+
+        assert ("dirs",) not in calls
+
+    def test_unmanaged_site_dirs_is_empty_once_sites_claims_everything_on_disk(self, harness):
+        put_site_on_disk(harness.path, SITE, schema="fm_test_ab12")
+        assert harness.bench.unmanaged_site_dirs() == []
+
+    def test_a_populated_sites_table_never_falls_back_to_disk(self, harness):
+        """A real multi-site bench must not suddenly gain a site nobody recorded just because
+        this bench ALSO happens to carry other sites."""
+        bench = harness.bench
+        bench.bench_config.sites = {SITE: SiteConfig()}
+        put_site_on_disk(harness.path, "stray.localhost", schema="fm_stray")
+
+        assert [s.site for s in bench.site_schemas()] == [SITE]
+
+
+class TestHandMadeSiteSurvivesDeletion:
+    """A hand-made `bench new-site` addition beside an already-recorded `[sites]` table must
+    never be dropped, and the one-time warning about it must name the schema and the user, not
+    just the file that is about to be deleted along with it."""
+
+    HANDMADE = "handmade.localhost"
+
+    def test_the_handmade_schema_is_never_touched(self, harness):
+        bench = harness.bench
+        put_site_on_disk(harness.path, SITE, schema="fm_test_ab12")
+        put_site_on_disk(harness.path, self.HANDMADE, schema="handmade_db")
+        bench.bench_config.sites = {SITE: SiteConfig()}
+        calls = record_removal_steps(harness)
+
+        assert bench.remove_bench(delete_fm_managed_db=True, prompt=False) is True
+
+        bench.remove_database_and_user.assert_called_once_with(SITE)
+        assert ("dirs",) in calls
+
+    def test_the_warning_names_the_schema_the_user_and_the_sql_to_drop_it(self, harness):
+        bench = harness.bench
+        put_site_on_disk(harness.path, SITE, schema="fm_test_ab12")
+        put_site_on_disk(
+            harness.path,
+            self.HANDMADE,
+            raw=json.dumps({"db_name": "handmade_db", "db_user": "handmade_user"}),
+        )
+        bench.bench_config.sites = {SITE: SiteConfig()}
+        bench.remove_database_and_user = MagicMock()
+        bench.remove_certificate = MagicMock()
+        bench.remove_containers_and_dirs = MagicMock()
+
+        bench.remove_bench(delete_fm_managed_db=True, prompt=False)
+
+        printed = "\n".join(str(c) for c in bench.output.warning.call_args_list)
+        assert "handmade_db" in printed
+        assert "handmade_user" in printed
+        assert "DROP DATABASE" in printed
+        assert "DROP USER" in printed
+
+
+class TestLegacyCertificateRecovery:
+    """BUG: 0.19 wrote `ssl_certificates` at the TOP LEVEL of bench_config.toml; `BenchConfig`
+    reads only the migrated `[ssl].certificates` location, so an unmigrated or rolled-back bench
+    kept `bench_config.ssl_certificates` empty and `remove_certificate` stranded the certificate,
+    its private key and its ACME registration."""
+
+    def test_recovers_a_certificate_the_migrated_shape_cannot_see(self, harness):
+        write_raw_bench_config(
+            harness.config_toml, ssl_certificates=[{"domain": SITE, "ssl_type": "dev", "enabled": True}]
+        )
+        assert harness.bench.bench_config.ssl_certificates == []
+
+        certs = harness.bench._legacy_ssl_certificates()
+
+        assert [c.domain for c in certs] == [SITE]
+
+    def test_a_migrated_bench_never_falls_back(self, harness):
+        harness.bench.bench_config.ssl_certificates = [MagicMock(domain="already.migrated")]
+        write_raw_bench_config(
+            harness.config_toml, ssl_certificates=[{"domain": "stale.example.com", "ssl_type": "dev"}]
+        )
+
+        assert harness.bench._legacy_ssl_certificates() == []
+
+    def test_remove_certificate_adopts_recovered_certificates_before_removing_all(self, harness):
+        bench = harness.bench
+        write_raw_bench_config(harness.config_toml, ssl_certificates=[{"domain": SITE, "ssl_type": "dev"}])
+        bench.ssl = MagicMock()
+        order = []
+        bench.ssl.certificate_manager.adopt_existing.side_effect = lambda cert: order.append(("adopt", cert.domain))
+        bench.ssl.remove_all_certificates.side_effect = lambda: order.append(("remove",))
+
+        with patch.object(Bench, "save_bench_config"):
+            bench.remove_certificate()
+
+        assert order == [("adopt", SITE), ("remove",)]
+
+
+class TestLegacyAliasDomainRecovery:
+    """BUG: 0.19 kept `alias_domains` as a flat bench-level list; `BenchConfig` reads only the
+    migrated `[sites."<site>".alias_domains]` location, so `remove_bench`'s proxy sweep -- which
+    uses `self.domains` -- never saw an unmigrated bench's aliases and left their upload-limit
+    and HSTS fragments behind."""
+
+    ALIAS = "alias.example.com"
+
+    def test_recovers_aliases_when_sites_is_empty(self, harness):
+        write_raw_bench_config(harness.config_toml, alias_domains=[self.ALIAS])
+        assert harness.bench.bench_config.sites is None
+
+        assert harness.bench._legacy_alias_domains() == [self.ALIAS]
+
+    def test_a_populated_sites_table_never_falls_back(self, harness):
+        harness.bench.bench_config.sites = {SITE: SiteConfig()}
+        write_raw_bench_config(harness.config_toml, alias_domains=[self.ALIAS])
+
+        assert harness.bench._legacy_alias_domains() == []
+
+    def test_remove_bench_clears_the_recovered_aliases_proxy_fragments(self, harness):
+        bench = harness.bench
+        bench.output.prompt_ask.return_value = "yes"
+        bench.remove_certificate = MagicMock()
+        bench._handle_database_deletion = MagicMock(return_value=[])
+        bench.remove_containers_and_dirs = MagicMock()
+        write_raw_bench_config(harness.config_toml, alias_domains=[self.ALIAS])
+
+        vhostd = harness.services.path / "nginx-proxy" / "vhostd"
+        dropins = ProxyDropins.for_services_path(harness.services.path)
+        dropins.set(self.ALIAS, "upload-limit", upload_limit_conf("50m"))
+        dropins.set(self.ALIAS, "hsts", hsts_conf("max-age=31536000"))
+
+        assert bench.remove_bench() is True
+
+        assert not (vhostd / self.ALIAS).exists()
+
 
 
 class TestRemoveContainersAndDirs:

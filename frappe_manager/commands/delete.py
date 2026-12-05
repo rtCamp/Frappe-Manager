@@ -74,6 +74,16 @@ def _baked_images(bench: Bench) -> list[str]:
             for image in (entry.get("app_image"), entry.get("nginx_image")):
                 if image:
                     in_use.add(str(image))
+        # `[deploy_state]` is `[deployments]`'s pre-1.0.0 shape (flat `current_image`/
+        # `previous_image`, reshaped into records only by `fmx migrate`'s
+        # `_reshape_deploy_state_to_deployments`). An unmigrated or rolled-back sibling still
+        # carries only this table, so `deployed` alone sees no current/previous for it and
+        # protects none of its images -- if that sibling is stopped, the image it needs to start
+        # again gets removed here as "unused".
+        legacy_state = parsed.get("deploy_state") or {}
+        for key in ("current_image", "previous_image"):
+            if legacy_state.get(key):
+                in_use.add(str(legacy_state[key]))
         # The same set `prune_releases` protects: a bench seeded from an image, or built on a
         # pinned base, still needs it even though nothing deployed it.
         for key in ("apps_from", "base_image"):
@@ -82,12 +92,16 @@ def _baked_images(bench: Bench) -> list[str]:
     return [image for image in mine if image not in in_use]
 
 
-def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str]:
+def _blast_radius(schemas, delete_fm_managed_db: bool | None = True, *, certificates: list | None = None) -> list[str]:
     """The rows shown before a bench serving several sites is destroyed.
 
-    Built from `Bench.site_schemas()`, which reads each site's `site_config.json` off disk rather
-    than the `[sites]` table: the bench config is missing or stale exactly when a delete is needed,
-    and a blast radius that under-reports is worse than none.
+    Built from `Bench.site_schemas()`, which enumerates `[sites]` -- falling back to every site
+    directory still on disk when that table is empty, which is what an unmigrated or rolled-back
+    bench looks like -- and reads each site's ACTUAL schema name off its own
+    `sites/<site>/site_config.json`, never a name `[sites]` itself might carry: fm only ever
+    writes a managed schema's name into the site's own file. Without the fallback this plan read
+    "0 sites" for exactly the bench a delete is most likely to be cleaning up, and
+    `--delete-fm-managed-db` dropped nothing while reporting success.
 
     `SiteSchema.droppable` and `SiteSchema.unreadable` partition the sites exactly, so every site
     is reported once. A droppable schema is on the server fm owns for its engine. An unreadable one
@@ -99,6 +113,11 @@ def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str
     first made the plan promise "1 schema dropped" for a run that had not been told to drop
     anything, and which then stopped to ask -- or, non-interactively, refused after the containers
     were already gone.
+
+    `certificates` is the same recovery for TLS: non-empty only when `[ssl].certificates` was
+    empty and the raw file still named some (see `Bench._legacy_ssl_certificates`), so the common,
+    already-migrated case still folds its certificates into the generic line below instead of
+    growing a redundant row.
     """
     rows: list[tuple[str, str]] = [(_plural(len(schemas), "site"), ", ".join(s.site for s in schemas))]
 
@@ -138,13 +157,24 @@ def _blast_radius(schemas, delete_fm_managed_db: bool | None = True) -> list[str
             )
         )
 
+    if certificates:
+        rows.append(
+            (
+                f"{_plural(len(certificates), 'certificate')} dropped",
+                f"{', '.join(sorted(c.domain for c in certificates))}  (recovered from bench_config.toml's "
+                "pre-1.0.0 top-level ssl_certificates)",
+            )
+        )
+
     width = max(len(label) for label, _ in rows)
     lines = [f"  {label.ljust(width)} {value}" for label, value in rows]
     lines.append("  containers, workspace, certificates")
     return lines
 
 
-def _print_deletion_plan(output, benchname: str, schemas, delete_fm_managed_db: bool | None = True) -> None:
+def _print_deletion_plan(
+    output, benchname: str, schemas, delete_fm_managed_db: bool | None = True, *, certificates: list | None = None
+) -> None:
     """The plan shown before any whole-bench deletion (and by --dry-run): what dies, where
     it lives and how big it is. Specificity belongs in the prompt, not the flag: this
     listing is what the typed-name ceremony below asks the operator to acknowledge."""
@@ -154,7 +184,7 @@ def _print_deletion_plan(output, benchname: str, schemas, delete_fm_managed_db: 
     bench_dir = CLI_BENCHES_DIRECTORY / benchname
     if bench_dir.exists():
         output.print(f"  dir    {bench_dir}  ({format_size(dir_size(bench_dir))})", emoji_code="")
-    for line in _blast_radius(schemas, delete_fm_managed_db):
+    for line in _blast_radius(schemas, delete_fm_managed_db, certificates=certificates):
         output.print(line, emoji_code="")
 
 
@@ -175,20 +205,42 @@ def _confirm_bench_name(output, benchname: str) -> None:
         raise typer.Exit(1)
 
 
+def _resolve_bench_or_cleanup(bench_service: BenchService, benchname: str) -> Bench | None:
+    """The bench a plan or a removal acts on, or None when even a cleanup stand-in cannot be built.
+
+    Falls back to `_create_cleanup_bench` -- a synthetic config with no recorded `[sites]` or
+    `[ssl]`, whose `.path` still names the real bench directory -- on ANY failure to load the real
+    one, not only a missing file: `BenchService.delete_bench` already does this for
+    `FileNotFoundError` because an unloadable config is the cleanup case delete exists to serve,
+    and it has to stay deletable. Widened to every failure here (and there) because a config that
+    EXISTS but will not parse was never caught at all -- it crashed the whole command instead of
+    reaching that fallback, for the bench most in need of being deletable.
+    """
+    try:
+        return bench_service.get_bench(benchname, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
+    except Exception:
+        try:
+            return bench_service._create_cleanup_bench(benchname)  # noqa: SLF001 -- same fallback `delete_bench` itself uses
+        except Exception:
+            return None
 
 
 def _site_schemas(bench_service: BenchService, benchname: str) -> list:
-    """Every site the bench has on disk, or nothing when the bench itself cannot be loaded.
+    bench = _resolve_bench_or_cleanup(bench_service, benchname)
+    return bench.site_schemas() if bench else []
 
-    An unloadable config is the cleanup case `BenchService.delete_bench` exists to serve, and it has
-    to stay deletable. Enumerating nothing means the multi-site guards below do not fire and a broken
-    bench deletes exactly as it did before a bench could hold several sites.
+
+def _recovered_certificates(bench_service: BenchService, benchname: str) -> list:
+    """Certificates `remove_certificate` will drop that `[ssl].certificates` itself cannot name.
+
+    Empty for the overwhelming common case, where `bench_config.toml` already carries them and
+    the plan's generic 'containers, workspace, certificates' line is enough. Non-empty only for an
+    unmigrated or rolled-back bench -- see `Bench._legacy_ssl_certificates` -- where showing
+    nothing here would read as nothing being kept, the same "0 sites" misreading `_blast_radius`
+    exists to avoid for schemas.
     """
-    try:
-        bench = bench_service.get_bench(benchname, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
-    except FileNotFoundError:
-        return []
-    return bench.site_schemas()
+    bench = _resolve_bench_or_cleanup(bench_service, benchname)
+    return bench._legacy_ssl_certificates() if bench else []  # noqa: SLF001 -- the recovery method this plan previews
 
 
 def _database_rows(schemas, delete_fm_managed_db: bool | None) -> list[dict]:
@@ -433,15 +485,11 @@ def delete(
         return
 
     schemas = _site_schemas(bench_service, address)
-    images = (
-        _baked_images(
-            bench_service.get_bench(address, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
-        )
-        if delete_baked_images
-        else []
-    )
+    certificates = _recovered_certificates(bench_service, address)
+    plan_bench = _resolve_bench_or_cleanup(bench_service, address) if delete_baked_images else None
+    images = _baked_images(plan_bench) if plan_bench else []
 
-    _print_deletion_plan(output, address, schemas, delete_fm_managed_db)
+    _print_deletion_plan(output, address, schemas, delete_fm_managed_db, certificates=certificates)
     if images:
         output.print(f"  Images built from this bench ({_plural(len(images), 'image')}):", emoji_code="")
         for image in images:
@@ -488,13 +536,9 @@ def delete(
         confirmed = True
 
     # Held before the bench goes: the delete takes the directory its docker client is built from.
-    docker = (
-        bench_service.get_bench(
-            address, start_workers_if_stopped=False, start_admin_tools_if_stopped=False
-        ).docker_client
-        if images
-        else None
-    )
+    # `plan_bench` is already this same bench whenever `images` is non-empty (that list is only
+    # ever built from it), so there is nothing left to reload here.
+    docker = plan_bench.docker_client if images else None
     bench_service.delete_bench(address, yes=yes or confirmed, delete_fm_managed_db=delete_fm_managed_db)
 
     removed_images: list[str] = []

@@ -625,6 +625,7 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
         admin_tools_client = MagicMock()
         admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
         m = MigrationV100(output_handler=MagicMock())
         monkeypatch.setattr(
             migrate_mod,
@@ -648,6 +649,7 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
         admin_tools_client = MagicMock()
         admin_tools_client.compose.get_all_services_status.return_value = []
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
         m = MigrationV100(output_handler=MagicMock())
         monkeypatch.setattr(
             migrate_mod,
@@ -708,6 +710,35 @@ class TestBenchUpButSlowIsNotReportedAsUnrestorable:
 
         assert result is False
         assert "migprod.localhost (did not come back up)" in m.rollback_incomplete
+
+    def test_an_admin_tools_up_failure_does_not_fail_the_whole_bench(self, tmp_path, monkeypatch):
+        """The exact false failure the e2e rollback drill reported (M3): migprod's main and
+        worker containers had already come up when only admin-tools' `up` failed, but one
+        `except DockerException` wrapped around EVERY file's `up` turned that into
+        "migprod.localhost (did not come back up)" for the whole bench."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
+        admin_tools_client.compose.up.side_effect = _docker_exception()
+        main_client = MagicMock()
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else main_client
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock(return_value=True)
+
+        result = m._start_bench(self._bench(tmp_path))
+
+        assert result is True
+        main_client.compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
+        assert not any("did not come back up" in e and "admin tools" not in e for e in m.rollback_incomplete)
+        assert any("admin tools" in e for e in m.rollback_incomplete)
 
     def test_the_wait_warning_does_not_repeat_the_bench_name(self, tmp_path, monkeypatch):
         """`domain` is the bench's own name for the common single-site case; the old wording
