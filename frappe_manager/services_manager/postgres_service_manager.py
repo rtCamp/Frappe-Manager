@@ -30,8 +30,10 @@ from pathlib import Path
 from frappe_manager.docker import ComposeFile, DockerClient, DockerException
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
+    DB_PING_PROBE_TIMEOUT_SECONDS,
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
+    _service_restart_count,
     retry_on_connection_refused,
 )
 from frappe_manager.services_manager.services_exceptions import (
@@ -42,6 +44,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceDBRemoveFailError,
     DatabaseServiceException,
     DatabaseServiceStartTimeout,
+    dump_tool_reason,
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
@@ -106,7 +109,12 @@ class PostgresManager(DatabaseServiceManager):
         )
 
     def _compose_exec_or_run(
-        self, command: str, stream: bool = False, entrypoint: str | None = None, expected_failure: bool = False
+        self,
+        command: str,
+        stream: bool = False,
+        entrypoint: str | None = None,
+        expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ):
         if self._is_service_running(self.run_on_compose_service):
             return self.docker_client.compose.exec(
@@ -115,15 +123,23 @@ class PostgresManager(DatabaseServiceManager):
                 stream=stream,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
+        # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
+        # leaves the container it started running and un-removed (compose's own --rm is
+        # client-side cleanup, which a killed CLI never gets to perform), so the ONLY way back
+        # to zero containers is `docker rm -f` by name.
+        run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
         return self.docker_client.compose.run(
             self.run_on_compose_service,
             stream=stream,
             user=self._run_user,
             rm=True,
+            name=run_name,
             entrypoint=entrypoint or command,
             env=self._env,
             expected_failure=expected_failure,
+            exec_timeout=exec_timeout,
         )
 
     def _psql(self, sql: str, *, database: str = MAINTENANCE_DATABASE, capture_output: bool = False):
@@ -157,16 +173,32 @@ class PostgresManager(DatabaseServiceManager):
             # Exit 1 (starting) and 2 (no response) are the expected answers while
             # wait_till_db_start keeps polling, not failures.
             output = self._compose_exec_or_run(
-                f"/usr/bin/pg_isready {self.client_flags}", expected_failure=True
+                f"/usr/bin/pg_isready {self.client_flags}",
+                expected_failure=True,
+                exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS,
             )
             return "accepting connections" in " ".join(output.stdout)
         except DockerException:
             return False
 
     def wait_till_db_start(self, interval: int = 5, timeout: int = 30) -> bool:
-        for _ in range(timeout):
+        # See `MariaDBManager.wait_till_db_start`'s own comment: the `interval` * `timeout`
+        # budget is cold-start patience and stays as-is; a climbing RestartCount is what tells a
+        # crash-looping container (WAL the server refuses to even open) apart from one still
+        # legitimately replaying it inside the SAME, never-restarted container.
+        last_restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+        for i in range(timeout):
             if self.is_db_running():
                 return True
+            restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+            if last_restart_count is not None and restart_count is not None and restart_count > last_restart_count:
+                raise DatabaseServiceStartTimeout(
+                    interval * (i + 1),
+                    self.run_on_compose_service,
+                    message="DB container is crash-looping (restarted while waiting for it); gave up after {}s rather than exhausting the full wait.",
+                )
+            if restart_count is not None:
+                last_restart_count = restart_count
             time.sleep(interval)
         raise DatabaseServiceStartTimeout(interval * timeout, self.run_on_compose_service)
 
@@ -247,6 +279,16 @@ class PostgresManager(DatabaseServiceManager):
             raise DatabaseServiceDBNotFoundError(db_name, self.run_on_compose_service)
 
         destination = str(Path(export_file_path).absolute())
+        # No `--single-transaction`-equivalent flag to carry here: `pg_dump` always runs inside
+        # one transaction-snapshot-mode transaction by default, so the consistent-read guarantee
+        # mariadb-dump needs an explicit flag for is unconditional here. A concurrent ALTER/DROP
+        # on a table this dump will touch either blocks (pg_dump takes an ACCESS SHARE lock on
+        # every table up front, before reading any of them, and that lock holds until the dump's
+        # own transaction ends) or, in the brief window before that lock is taken, surfaces as a
+        # visible "cache lookup failed" error -- never silently wrong data the way mariadb-dump's
+        # own manual documents for `--single-transaction`. The exit-code check already below is
+        # therefore the whole consistency guarantee this dump can make; there is no silent-corruption
+        # gap here for a separate counter check to close.
         # `--clean --if-exists` so the dump can be restored OVER an existing database, which is
         # what a rollback does. Plain SQL rather than -Fc: psql restores it, Frappe's own backups
         # produce it, and an operator can read it.
@@ -261,7 +303,7 @@ class PostgresManager(DatabaseServiceManager):
                 service_name=self.run_on_compose_service,
             )
         except DockerException as e:
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name, dump_tool_reason(e)) from e
 
     def db_export_all(self, export_file_path: str | Path):
         """`pg_dumpall`, because an engine-level dump has to carry the ROLES.
@@ -269,6 +311,13 @@ class PostgresManager(DatabaseServiceManager):
         `pg_dump` covers one database and emits no `CREATE ROLE` at all, so a restore from it
         comes back with databases nobody can log into. That is the same reason the MariaDB side
         dumps the `mysql` schema rather than just the site schemas.
+
+        What this does NOT carry, unlike the MariaDB twin: `pg_dumpall` is not one transaction
+        across every database, it runs a separate `pg_dump` -- and a separate snapshot -- per
+        database in turn. Each database's own dump is internally consistent for the reason
+        `db_export` documents; the set of them together describes each database as of a
+        slightly different instant, not one shared instant across the cluster. Grant tables
+        (roles, not data) are the one thing genuinely shared across every database in the dump.
         """
         destination = str(Path(export_file_path).absolute())
         command = f"/usr/bin/pg_dumpall {self.client_flags} --clean --file={destination}"
@@ -279,7 +328,7 @@ class PostgresManager(DatabaseServiceManager):
                 service_name=self.run_on_compose_service,
             )
         except DockerException as e:
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
 
     def db_import(self, db_name: str, host_db_file_path: Path, force: bool = False):
         if not self.check_db_exists(db_name):

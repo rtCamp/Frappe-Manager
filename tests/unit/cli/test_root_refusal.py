@@ -37,6 +37,10 @@ def _contain_entrypoint_side_effects():
 def _run_as(euid: int):
     """Run the entrypoint at a given euid with the typer app stubbed out."""
     with patch.object(os, "geteuid", lambda: euid), patch("frappe_manager.commands.app") as app:
+        # `_run_app`'s human path now calls `app(standalone_mode=False)` and raises on a truthy
+        # return (a real refusal's exit code); an unconfigured MagicMock() return is truthy and
+        # would raise `SystemExit(<MagicMock>)` here, which a non-root run must never do.
+        app.return_value = None
         cli_entrypoint()
     return app
 

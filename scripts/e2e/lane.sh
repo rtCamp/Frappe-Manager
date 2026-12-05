@@ -407,8 +407,13 @@ cmd_exclusive() {
     echo "lane: waiting for every lane to go idle ($purpose)" >&2
     exec 9<>"$HOST_LOCK"
     flock -x 9
-    # The marker is what `claim` and `status` read: a lock tells nobody why it is held.
-    printf '%s by %s since %s\n' "$purpose" "${LANE_OWNER:-$(whoami)}" "$(date -u +%H:%MZ)" >"$LANE_ROOT/exclusive"
+    # The marker is what `claim` and `status` read: a lock tells nobody why it is held. The pid
+    # and epoch are what makes an ABANDONED hold distinguishable from a long one -- see cmd_reap,
+    # which clears a marker only once its holder is gone, never on age alone: expiring a live
+    # hold would hand the host to the next claimant mid-migration, which is the collision this
+    # whole file exists to prevent.
+    printf '%s by %s since %s\npid=%s\nepoch=%s\n' \
+        "$purpose" "${LANE_OWNER:-$(whoami)}" "$(date -u +%H:%MZ)" "$$" "$(date +%s)" >"$LANE_ROOT/exclusive"
     trap 'rm -f "$LANE_ROOT/exclusive"' EXIT
     echo "lane: host held ($purpose)" >&2
     "$@"
@@ -422,7 +427,16 @@ cmd_status() {
         flock -n -x "$BUILD_DIR/$n.lock" true 2>/dev/null || held=$(( held + 1 ))
     done
     if [[ -f "$LANE_ROOT/exclusive" ]]; then
-        echo "host: HELD -- $(cat "$LANE_ROOT/exclusive")"
+        local xpid xepoch xage xstate
+        xpid=$(sed -n 's/^pid=//p' "$LANE_ROOT/exclusive")
+        xepoch=$(sed -n 's/^epoch=//p' "$LANE_ROOT/exclusive")
+        xage=$(( ($(date +%s) - ${xepoch:-$(date +%s)}) / 60 ))
+        if [[ -n "$xpid" ]] && kill -0 "$xpid" 2>/dev/null; then
+            xstate="holder alive"
+        else
+            xstate="HOLDER GONE -- lane.sh reap clears it"
+        fi
+        echo "host: HELD -- $(head -1 "$LANE_ROOT/exclusive") (${xage} min, ${xstate})"
     elif flock -n -x "$HOST_LOCK" true 2>/dev/null; then
         echo "host: free"
     else
@@ -484,6 +498,20 @@ cmd_release() {
 cmd_reap() {
     local lease n age cutoff=$(( LANE_STALE_HOURS * 3600 )) now
     now=$(date +%s)
+    # An exclusive hold is cleared on DEATH, never on age: the marker outliving its process means
+    # the holder was killed with its trap unrun, while a hold that is merely old may be a long
+    # migration, and handing the host to the next claimant mid-migration is the collision this
+    # file exists to prevent.
+    if [[ -f "$LANE_ROOT/exclusive" ]]; then
+        local xpid
+        xpid=$(sed -n 's/^pid=//p' "$LANE_ROOT/exclusive")
+        if [[ -z "$xpid" ]] || ! kill -0 "$xpid" 2>/dev/null; then
+            echo "lane: clearing an exclusive hold whose holder is gone -- $(head -1 "$LANE_ROOT/exclusive")" >&2
+            rm -f "$LANE_ROOT/exclusive"
+        else
+            echo "lane: exclusive hold is alive (pid $xpid), leaving it" >&2
+        fi
+    fi
     shopt -s nullglob
     for lease in "$LANE_ROOT"/[0-9]*.lease; do
         n=$(basename "$lease" .lease)
@@ -864,7 +892,7 @@ lane.sh release [n]          delete the lane's benches and drop its lease
 lane.sh slots [n|auto]       show, pin or un-pin this host's build slots
 lane.sh hosts                every host in \$FM_TEST_HOSTS and what it is carrying
 lane.sh on <host> <verb>     run status/slots/reap/release on another box over ssh
-lane.sh reap                 release leases older than ${LANE_STALE_HOURS}h
+lane.sh reap                 release leases older than ${LANE_STALE_HOURS}h, and clear an exclusive hold whose holder died
 lane.sh on <host> scratch claim 'owner: purpose'  claim a free-hand namespace (prefix sN-)
 lane.sh on <host> scratch release N               remove everything named/tagged sN-*, drop the claim
 USAGE

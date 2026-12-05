@@ -1,6 +1,3 @@
-import json
-import os
-import tempfile
 import time
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
@@ -13,7 +10,7 @@ from typer_examples import example
 from frappe_manager import EnableDisableOptionsEnum
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.commands.update_plan import UpdatePlan, plan_update, report_plan
+from frappe_manager.commands.update_plan import UpdatePlan, build_plan, plan_update, report_plan
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import (
     AppConfig,
@@ -21,7 +18,6 @@ from frappe_manager.site_manager.bench_config import (
     RestartPolicyEnum,
     SiteConfig,
     WorkersConfig,
-    read_default_site,
 )
 from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.site_manager.modules import db_tls
@@ -29,6 +25,7 @@ from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
 from frappe_manager.site_manager.modules.worker_drain import frappe_maintenance_mode, rq_suspended
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.helpers import save_dict_to_file
 from frappe_manager.utils.process_lock import bench_lock
 from frappe_manager.utils.site import host_bench_dir
 
@@ -417,61 +414,38 @@ def update(
         drain_timeout=orchestrator.workers_config.drain_timeout,
     )
 
+    # Built once, after the card -- `--json` at every exit below reads this same `Plan`, so
+    # the settings/containers/workers/warnings it reports can never diverge from each other.
+    doc_plan = build_plan(
+        plan,
+        config_before,
+        bench,
+        drain=drain,
+        drain_timeout=orchestrator.workers_config.drain_timeout,
+        environment=environment,
+        developer_mode=developer_mode,
+        restart_policy=restart_policy,
+        upload_limit=upload_limit,
+        upload_limit_site=site_arg,
+        python_version=python_version,
+        node_version=node_version,
+        default_site_target=default_site_target,
+        db_ca=db_ca,
+        redis_cache=redis_cache,
+        redis_queue=redis_queue,
+        no_redis_cache=no_redis_cache,
+        no_redis_queue=no_redis_queue,
+        no_redis=no_redis,
+    )
+
     if dry_run:
         if output.wants_structured_data:
-            output.print_data(
-                {
-                    "kind": "plan",
-                    "bench": bench.name,
-                    "settings": _update_settings_report(
-                        plan,
-                        config_before,
-                        bench,
-                        environment=environment,
-                        developer_mode=developer_mode,
-                        restart_policy=restart_policy,
-                        upload_limit=upload_limit,
-                        upload_limit_site=site_arg,
-                        python_version=python_version,
-                        node_version=node_version,
-                        default_site_target=default_site_target,
-                        db_ca=db_ca,
-                        redis_cache=redis_cache,
-                        redis_queue=redis_queue,
-                        no_redis_cache=no_redis_cache,
-                        no_redis_queue=no_redis_queue,
-                        no_redis=no_redis,
-                    ),
-                }
-            )
+            output.print_data({"kind": "plan", "bench": bench.name, **doc_plan.document()})
         return
 
     if plan.is_empty:
         if output.wants_structured_data:
-            output.print_data(
-                {
-                    "bench": bench.name,
-                    "settings": _update_settings_report(
-                        plan,
-                        config_before,
-                        bench,
-                        environment=environment,
-                        developer_mode=developer_mode,
-                        restart_policy=restart_policy,
-                        upload_limit=upload_limit,
-                        upload_limit_site=site_arg,
-                        python_version=python_version,
-                        node_version=node_version,
-                        default_site_target=default_site_target,
-                        db_ca=db_ca,
-                        redis_cache=redis_cache,
-                        redis_queue=redis_queue,
-                        no_redis_cache=no_redis_cache,
-                        no_redis_queue=no_redis_queue,
-                        no_redis=no_redis,
-                    ),
-                }
-            )
+            output.print_data({"bench": bench.name, **doc_plan.document()})
         return
 
     # The other plan-first commands (prune, delete, migrate) all show the plan and wait; this one
@@ -494,183 +468,7 @@ def update(
         apply_update(bench, plan, output, orchestrator=orchestrator, drain=drain)
 
     if output.wants_structured_data:
-        output.print_data(
-            {
-                "bench": bench.name,
-                "settings": _update_settings_report(
-                    plan,
-                    config_before,
-                    bench,
-                    environment=environment,
-                    developer_mode=developer_mode,
-                    restart_policy=restart_policy,
-                    upload_limit=upload_limit,
-                    upload_limit_site=site_arg,
-                    python_version=python_version,
-                    node_version=node_version,
-                    default_site_target=default_site_target,
-                    db_ca=db_ca,
-                    redis_cache=redis_cache,
-                    redis_queue=redis_queue,
-                    no_redis_cache=no_redis_cache,
-                    no_redis_queue=no_redis_queue,
-                    no_redis=no_redis,
-                ),
-            }
-        )
-
-
-def _update_settings_report(
-    plan: UpdatePlan,
-    config_before,
-    bench: Bench,
-    *,
-    environment: FMBenchEnvType | None,
-    developer_mode: EnableDisableOptionsEnum | None,
-    restart_policy: RestartPolicyEnum | None,
-    upload_limit: str | None,
-    upload_limit_site: str | None,
-    python_version: str | None,
-    node_version: str | None,
-    default_site_target: str | None,
-    db_ca: Path | None,
-    redis_cache: str | None,
-    redis_queue: str | None,
-    no_redis_cache: bool,
-    no_redis_queue: bool,
-    no_redis: bool,
-) -> list[dict]:
-    """Every setting this invocation named, changed or not, for `--json`.
-
-    Built from `config_before` (the state `plan_update` compared against) and `plan`'s own
-    targets, not from the prose in `plan.changes`/`plan.already`: those are sentences for a
-    human, and parsing them back into fields would make the JSON only as reliable as a string
-    match. A setting this run was asked about but left untouched is reported with
-    ``changed: False`` rather than left out, since an omitted key cannot be told apart from one
-    a crash never reached.
-    """
-    settings: list[dict] = []
-
-    if environment is not None:
-        after = plan.environment.value if plan.environment is not None else environment.value
-        settings.append(
-            {
-                "setting": "environment",
-                "changed": plan.environment is not None,
-                "before": config_before.environment_type.value,
-                "after": after,
-            }
-        )
-
-    if developer_mode is not None:
-        wanted = developer_mode == EnableDisableOptionsEnum.enable
-        settings.append(
-            {
-                "setting": "developer_mode",
-                "changed": plan.developer_mode is not None,
-                "before": bool(config_before.developer_mode),
-                "after": wanted,
-            }
-        )
-
-    if restart_policy is not None:
-        after = plan.restart_policy.value if plan.restart_policy is not None else restart_policy.value
-        settings.append(
-            {
-                "setting": "restart_policy",
-                "changed": plan.restart_policy is not None,
-                "before": config_before.restart_policy.value,
-                "after": after,
-            }
-        )
-
-    if upload_limit is not None:
-        normalized = upload_limit.upper()
-        before = (
-            config_before.effective_upload_limit(upload_limit_site)
-            if upload_limit_site
-            else config_before.upload_limit
-        )
-        row = {
-            "setting": "upload_limit",
-            "scope": upload_limit_site or "bench",
-            "changed": plan.upload_limit is not None,
-            "before": before,
-            "after": normalized,
-        }
-        if plan.upload_limit is not None and not upload_limit_site:
-            kept = config_before.sites_with_own_upload_limit()
-            if kept:
-                row["kept_own_limit"] = kept
-        settings.append(row)
-
-    if python_version:
-        settings.append(
-            {
-                "setting": "python_version",
-                "changed": plan.python_version is not None,
-                "before": config_before.python_version,
-                "after": plan.python_version or python_version,
-            }
-        )
-
-    if node_version:
-        settings.append(
-            {
-                "setting": "node_version",
-                "changed": plan.node_version is not None,
-                "before": config_before.node_version,
-                "after": plan.node_version or node_version,
-            }
-        )
-
-    if default_site_target:
-        settings.append(
-            {
-                "setting": "default_site",
-                "changed": plan.default_site is not None,
-                "before": read_default_site(bench.path),
-                "after": plan.default_site or default_site_target,
-            }
-        )
-
-    if db_ca is not None:
-        settings.append(
-            {
-                "setting": "database_ca",
-                "changed": True,
-                "before": "present" if plan.db_ca_had_previous else "absent",
-                "after": str(db_ca),
-            }
-        )
-
-    current_redis = config_before.redis
-    current_cache = current_redis.cache if current_redis else None
-    current_queue = current_redis.queue if current_redis else None
-
-    if redis_cache or no_redis_cache or no_redis:
-        after_cache = (plan.redis.cache if plan.redis is not None else None) if plan.redis_change else current_cache
-        settings.append(
-            {
-                "setting": "redis_cache",
-                "changed": after_cache != current_cache,
-                "before": current_cache,
-                "after": after_cache,
-            }
-        )
-
-    if redis_queue or no_redis_queue or no_redis:
-        after_queue = (plan.redis.queue if plan.redis is not None else None) if plan.redis_change else current_queue
-        settings.append(
-            {
-                "setting": "redis_queue",
-                "changed": after_queue != current_queue,
-                "before": current_queue,
-                "after": after_queue,
-            }
-        )
-
-    return settings
+        output.print_data({"bench": bench.name, **doc_plan.document()})
 
 
 def apply_update(bench: Bench, plan: UpdatePlan, output, *, orchestrator=None, drain: bool = False) -> None:
@@ -799,9 +597,18 @@ def _apply_upload_limit(bench: Bench, plan: UpdatePlan, output) -> None:
         bench.save_bench_config()
         bench.ensure_fm_nginx_confs()
         bench.apply_upload_limit()
-        if bench.services.is_service_running("nginx-proxy"):
-            bench.services.nginx_controller.reload()
-        output.effect(f"Upload size limit for {site} updated to {plan.upload_limit}")
+        reloaded = bench.services.nginx_controller.reload() if bench.services.is_service_running("nginx-proxy") else False
+        if reloaded:
+            output.effect(f"Upload size limit for {site} updated to {plan.upload_limit}")
+        else:
+            # The proxy is either down or lost the docker-gen race (reload() warned which, when
+            # it ran at all); site_config/vhost.d are already written, but the running nginx is
+            # still enforcing the OLD limit, so an upload under the new one keeps failing with
+            # 413 against a line that said it was changed.
+            output.warning(
+                f"Upload size limit for {site} saved as {plan.upload_limit}, but the proxy did not reload; "
+                "uploads over the old limit still fail with 413. Run 'fmx services restart nginx-proxy' to apply it."
+            )
     else:
         output.change_head(f"Updating upload size limit to {plan.upload_limit}")
         bench.update_upload_limit(plan.upload_limit)
@@ -1004,26 +811,19 @@ def _apply_pending_restarts(bench: Bench, plan: UpdatePlan, output) -> None:
 
 def _apply_common_site_config_reconfigure(bench: Bench, output) -> None:
     """Rewrite common_site_config.json with fmx's defaults (redis wiring, container prefix,
-    `install_apps`, the web/socketio ports, developer_mode), atomically: a temp file written
-    inside the same `sites/` directory, then `os.replace` onto the real path. The old
-    `open(path, "w")` truncated a file every running container has open; a crash mid-write left
-    that inode corrupt for frappe, socketio, schedule and the workers all at once. B10.
+    `install_apps`, the web/socketio ports, developer_mode).
+
+    Delegates to `save_dict_to_file`, which merges onto the existing file and writes atomically
+    (temp file in the same `sites/` directory, `os.replace` onto the real path) rather than
+    duplicating that dance here: the old hand-rolled `open(path, "w")` truncated a file every
+    running container has open, and a crash mid-write left that inode corrupt for frappe,
+    socketio, schedule and the workers all at once. B10.
     """
     output.change_head("Rewriting common_site_config.json with fmx's defaults")
     common_bench_config_path = host_bench_dir(bench.path) / "sites" / "common_site_config.json"
     if not common_bench_config_path.exists():
         raise BenchException(bench.name, message="common_site_config.json not found.")
-    current = json.loads(common_bench_config_path.read_text())
-    current.update(bench.bench_config.get_commmon_site_config_data())
-    fd, tmp_path_str = tempfile.mkstemp(dir=common_bench_config_path.parent, prefix=".common_site_config.json.")
-    tmp_path = Path(tmp_path_str)
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(current, fh)
-        tmp_path.replace(common_bench_config_path)
-    except BaseException:
-        tmp_path.unlink()
-        raise
+    save_dict_to_file(bench.bench_config.get_commmon_site_config_data(), common_bench_config_path)
     output.effect("Rewrote common_site_config.json")
 
 

@@ -5,7 +5,7 @@ This module tests the NginxController class which handles nginx process
 control operations (reload and restart).
 """
 
-from frappe_manager.ssl_manager.nginx_controller import NginxController
+from frappe_manager.ssl_manager.nginx_controller import NGINX_RELOAD_EXEC_TIMEOUT_SECONDS, NginxController
 
 
 class TestNginxControllerInitialization:
@@ -51,6 +51,7 @@ class TestNginxControllerReload:
             service="nginx",
             command="nginx -s reload",
             stream=False,
+            exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
         )
 
     def test_reload_signals_dockergen_then_nginx_for_global_proxy(
@@ -79,12 +80,14 @@ class TestNginxControllerReload:
             "service": "nginx-proxy",
             "command": "sh -c 'kill -HUP $(pidof docker-gen)'",
             "stream": False,
+            "exec_timeout": NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
         }
         assert calls[1].kwargs == {
             "service": "nginx-proxy",
             "command": "nginx -s reload",
             "stream": False,
             "expected_failure": True,
+            "exec_timeout": NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
         }
 
     def test_reload_signals_dockergen_for_the_legacy_proxy_name_too(
@@ -113,6 +116,7 @@ class TestNginxControllerReload:
             "service": "global-nginx-proxy",
             "command": "sh -c 'kill -HUP $(pidof docker-gen)'",
             "stream": False,
+            "exec_timeout": NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
         }
 
     def test_reload_retries_when_nginx_reload_races_dockergen(
@@ -229,6 +233,7 @@ class TestNginxControllerReload:
             service="custom-nginx-service",
             command="nginx -s reload",
             stream=False,
+            exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
         )
 
 

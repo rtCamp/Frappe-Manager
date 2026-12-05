@@ -23,6 +23,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServicePasswordNotFound,
     DatabaseServiceQueryAccessDenied,
     DatabaseServiceStartTimeout,
+    dump_tool_reason,
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.exceptions import BenchException
@@ -36,6 +37,59 @@ from frappe_manager.utils.site import host_bench_dir
 # green from a ping run INSIDE that same container before a SIBLING container's connection to it
 # actually succeeds.
 MARIADB_CONNECTION_REFUSED_MARKERS = ("error 2002", "error 2003", "(111)", "(113)", "(115)")
+
+# wait_till_db_start's own probe -- is_db_running's `mariadb-admin ping` (and Postgres'
+# `pg_isready`) run through `docker compose run`/`exec` -- had no bound of its own: a crash-
+# looping container that never answers hung the call forever, which the OUTER attempt loop
+# below could never recover from, because a hang is not a failure. This bounds the PROBE, not
+# the engine's warm-up: a healthy-but-slow start is still covered by wait_till_db_start's own
+# retry loop (`interval` * `timeout` attempts), so this only needs to cover one round trip --
+# normally sub-second once the server answers, a few seconds when compose has to spin up a
+# throwaway container for it. 15s leaves wide headroom over that cost while still catching a
+# genuine hang within a small fraction of the outer loop's own budget, instead of the two
+# compounding into something close to forever.
+DB_PING_PROBE_TIMEOUT_SECONDS = 15
+
+# `db_run_query`'s own callers -- create/drop a database, drop a user, list users or databases,
+# the rollback ladder's information_schema verification -- are schema admin or a metadata SELECT,
+# real work measured in milliseconds to a few seconds even against a large schema. This is NOT
+# `db_export`/`db_import`/`db_export_all`'s bound: those move actual table data through
+# `mariadb-dump`/`source` and can legitimately run for hours against a big database, so they stay
+# unbounded and call `_compose_exec_or_run` directly rather than through `db_run_query`. 60s leaves
+# generous headroom over a short query's real cost while still failing well within a human's
+# patience instead of hanging forever behind a crash-looping container.
+DB_SHORT_QUERY_TIMEOUT_SECONDS = 60
+
+# The five statements mariadb-dump's own manual names as unsafe against a `--single-transaction`
+# dump: "no other connection should use [ALTER|CREATE|DROP|RENAME TABLE, TRUNCATE TABLE]... use
+# of them on a table to be dumped can cause the SELECT that is performed by mariadb-dump to
+# retrieve the table contents to obtain incorrect contents OR FAIL." The failing half is already
+# caught (a non-zero exit raises `DatabaseServiceDBExportFailed`); the silent half -- a clean exit
+# over wrong data -- is what `_ddl_statement_counts`/`_ddl_activity_during` exist to make visible.
+# `SHOW GLOBAL STATUS` counts these server-wide, not per-schema: a zero delta is a real guarantee
+# nothing could have broken THIS dump's snapshot, a nonzero one names what ran without claiming
+# which schema it touched -- a second bench's own migration tripping it while a different bench
+# is dumped is the expected false-positive shape on fmx's one-engine-many-benches layout.
+DDL_STATEMENT_COUNTERS = ("Com_alter_table", "Com_create_table", "Com_drop_table", "Com_rename_table", "Com_truncate")
+
+
+def _service_restart_count(docker_client: DockerClient, compose_file_manager: ComposeFile, service: str) -> int | None:
+    """RestartCount of `service`'s own container -- not the throwaway one `_compose_exec_or_run`
+    spins up to probe it -- straight from `docker inspect`, which asks the daemon about the
+    container's own recorded state rather than running anything INSIDE it, so this cannot hang
+    on the same crash-looping container `is_db_running` is busy failing to reach.
+
+    None means "no signal", on purpose, for two cases a caller must not treat as 0: the
+    container does not exist yet (nothing to inspect), and `docker inspect` itself failing
+    (`container_inspect` already degrades that to `{}`). Either read as 0 would make "never
+    created" indistinguishable from "created and never restarted", and a caller comparing two
+    None-as-zero reads could see a false climb between "doesn't exist" and "exists, 0 restarts".
+    """
+    container_name = compose_file_manager.get_container_names().get(service)
+    if container_name is None:
+        return None
+    count = docker_client.container_inspect(container_name, format="{{json .RestartCount}}")
+    return count if isinstance(count, int) else None
 
 
 def retry_on_connection_refused(
@@ -274,11 +328,12 @@ class MariaDBManager(DatabaseServiceManager):
         rm: bool = False,
         entrypoint: str | None = None,
         expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ):
-        """
-        Executes a command using compose.exec if the service is running,
-        otherwise uses compose.run.
-        """
+        # `exec` targets a container docker already reports as running; `run` spins up a
+        # throwaway one when it isn't. Either way the subprocess call is unbounded unless
+        # `exec_timeout` says otherwise -- a probe racing a possibly-wedged container passes
+        # one; a query, export or import (which can legitimately run long) does not.
         if self._is_service_running(self.run_on_compose_service):
             return self.docker_client.compose.exec(
                 self.run_on_compose_service,
@@ -286,15 +341,24 @@ class MariaDBManager(DatabaseServiceManager):
                 stream=stream,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
+        # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
+        # leaves the container it started running and un-removed (compose's own --rm is
+        # client-side cleanup, which a killed CLI never gets to perform), so the ONLY way back
+        # to zero containers is `docker rm -f` by name. Unbounded calls (export/import) need
+        # no name: they are expected to outlive the CLI only by seconds, if ever.
+        run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
         return self.docker_client.compose.run(
             self.run_on_compose_service,
             stream=stream,
             user=user,
             rm=rm,
+            name=run_name,
             entrypoint=command,
             env=self._env,
             expected_failure=expected_failure,
+            exec_timeout=exec_timeout,
         )
 
     def db_run_query(
@@ -302,6 +366,7 @@ class MariaDBManager(DatabaseServiceManager):
         query: str,
         on_failure: Callable[[], DatabaseServiceException] | None = None,
         capture_output: bool = False,
+        exec_timeout: float | None = DB_SHORT_QUERY_TIMEOUT_SECONDS,
     ):
         base_command = self.base_command
 
@@ -317,6 +382,7 @@ class MariaDBManager(DatabaseServiceManager):
                     stream=not capture_output,
                     user=self._run_user,
                     rm=True,
+                    exec_timeout=exec_timeout,
                 ),
                 markers=MARIADB_CONNECTION_REFUSED_MARKERS,
                 service_name=self.run_on_compose_service,
@@ -330,11 +396,35 @@ class MariaDBManager(DatabaseServiceManager):
             raise
 
     def wait_till_db_start(self, interval: int = 5, timeout: int = 30) -> bool:
+        # `interval` * `timeout` (default 150s of sleeping, plus up to `timeout` *
+        # DB_PING_PROBE_TIMEOUT_SECONDS if every probe itself hangs its full 15s) is patience
+        # for a COLD START: InnoDB crash recovery / MARIADB_AUTO_UPGRADE on a large database can
+        # legitimately take minutes, inside the SAME container, which never restarts while it
+        # works -- so this budget is left exactly as it was, for every caller alike, rather than
+        # shortened. A dead engine is a different shape entirely: a datadir the server cannot
+        # even open makes it exit immediately, and `restart: always` (every global-db/postgres
+        # container fm writes carries it unconditionally) recreates it, over and over, which a
+        # climbing RestartCount can see directly -- no need to guess a shorter number and risk
+        # cutting off exactly the slow-but-healthy start this budget exists for.
+        last_restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
         for i in range(timeout):
-            if not self.is_db_running():
-                time.sleep(interval)
-            else:
+            if self.is_db_running():
                 return True
+            restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
+            # A read of 0 proves nothing by itself -- `compose up --force-recreate` always starts
+            # a fresh container at 0 -- so only an INCREASE since the last poll counts: that can
+            # only mean the container exited and got recreated by its own restart policy since we
+            # last looked, which a healthy recovery still running inside its original container
+            # never produces, however long it takes.
+            if last_restart_count is not None and restart_count is not None and restart_count > last_restart_count:
+                raise DatabaseServiceStartTimeout(
+                    interval * (i + 1),
+                    self.run_on_compose_service,
+                    message="DB container is crash-looping (restarted while waiting for it); gave up after {}s rather than exhausting the full wait.",
+                )
+            if restart_count is not None:
+                last_restart_count = restart_count
+            time.sleep(interval)
         total_timeout = interval * timeout
         raise DatabaseServiceStartTimeout(total_timeout, self.run_on_compose_service)
 
@@ -350,6 +440,7 @@ class MariaDBManager(DatabaseServiceManager):
                 rm=True,
                 entrypoint=None,
                 expected_failure=True,
+                exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS,
             )
             return "mysqld is alive" in " ".join(output.stdout)
         except DockerException as e:
@@ -357,6 +448,65 @@ class MariaDBManager(DatabaseServiceManager):
             # connection-refused are different problems, and this is the only place that knows.
             self.logger.debug(f"db ping failed on {self.run_on_compose_service}: {e}")
             return False
+
+    def _ddl_statement_counts(self) -> dict[str, int] | None:
+        """`SHOW GLOBAL STATUS` for `DDL_STATEMENT_COUNTERS`, as a snapshot to diff across a dump.
+
+        None means the query itself could not be answered (a stricter external server, a
+        mid-dump connection hiccup) -- never coerced to zero, the same distinction
+        `_engine_state_snapshot` draws for a NULL `table_rows`: "could not check" and "checked,
+        nothing moved" are different facts, and a caller folding the first into the second would
+        report a guarantee this never established.
+
+        Goes straight through `_compose_exec_or_run`, not `db_run_query`: a connection refused
+        here must fail soft, once, not retry -- `db_export`'s own `retry_on_connection_refused`
+        already covers the dump itself, and retrying evidence-gathering too would only delay it
+        for no gain, since a server still refusing by the time evidence gives up would refuse the
+        dump's own retry identically.
+        """
+        names = ",".join(f'"{name}"' for name in DDL_STATEMENT_COUNTERS)
+        query = (
+            "'SELECT variable_name, variable_value FROM information_schema.global_status "
+            f"WHERE variable_name IN ({names});'"
+        )
+        command = f"{self.base_command}--batch --skip-column-names {self.base_query}{query}"
+        try:
+            output = self._compose_exec_or_run(
+                command,
+                stream=False,
+                user=self._run_user,
+                rm=True,
+                exec_timeout=DB_SHORT_QUERY_TIMEOUT_SECONDS,
+            )
+        except DockerException as e:
+            self.logger.debug(f"could not read DDL-statement counters: {e}")
+            return None
+        counts = dict.fromkeys(DDL_STATEMENT_COUNTERS, 0)
+        for line in output.stdout:
+            name, value = line.split("\t")
+            counts[name] = int(value)
+        return counts
+
+    def _ddl_activity_during(self, before: dict[str, int] | None, db_name: str) -> dict[str, int] | None:
+        """Diffs `before` against a fresh snapshot taken right after the dump returns, and warns
+        once if anything moved. None -- not `{}` -- whenever either snapshot was unavailable, so
+        a caller cannot read "could not check" as "checked clean". See `DDL_STATEMENT_COUNTERS`
+        for what moving means and why a nonzero delta here does not by itself convict this dump.
+        """
+        if before is None:
+            return None
+        after = self._ddl_statement_counts()
+        if after is None:
+            return None
+        moved = {name: after[name] - before[name] for name in before if after[name] != before[name]}
+        if moved:
+            self.logger.warning(
+                f"{db_name}: {', '.join(f'{k}={v}' for k, v in moved.items())} ran on this server "
+                "while its --single-transaction dump was in flight. mariadb-dump's own manual: this "
+                "can make the dump's contents wrong with no error at all -- the exit code already "
+                "checked cannot see that, only this counter diff can."
+            )
+        return moved
 
     def get_db_users(self) -> dict[str, str]:
         show_db_user_command = "'SELECT User, Host FROM mysql.user;'"
@@ -422,15 +572,38 @@ class MariaDBManager(DatabaseServiceManager):
             on_failure=lambda: DatabaseServiceDBRemoveFailError(db_name, self.database_server_info.host),
         )
 
-    def db_export(self, db_name: str, export_file_path: str | Path):
+    def db_export(self, db_name: str, export_file_path: str | Path) -> dict[str, int] | None:
         if not self.check_db_exists(db_name):
             raise DatabaseServiceDBNotFoundError(db_name, self.run_on_compose_service)
 
         if isinstance(export_file_path, Path):
             export_file_path = str(export_file_path.absolute())
 
-        db_export_command = f"mariadb-dump {self.client_flags} {db_name} --result-file={export_file_path}"
+        # `--single-transaction` is the same fix `db_export_all` already carries two methods
+        # down, applied here: without it mariadb-dump falls back to `--lock-tables`, which
+        # blocks every writer against THIS schema for the whole dump instead of taking a
+        # point-in-time snapshot -- and refuses outright on a managed external server where
+        # `LOCK TABLES` is denied, since `--single-transaction` needs no table lock at all
+        # (SELECT/TRIGGER is enough). The snapshot it buys is consistent for InnoDB only -- a
+        # MyISAM or Aria table is still read live mid-dump -- but every table Frappe itself
+        # creates is InnoDB, so this covers every site this reaches in practice. `--routines
+        # --events` carry a site's own stored procedures/functions/events the same way
+        # `db_export_all` already carries the server's; `--triggers` is mariadb-dump's own
+        # default and kept explicit for the same reason `db_export_all` does.
+        #
+        # `--master-data`/`--source-data` (the binlog position mariadb-dump can stamp onto a
+        # dump) was considered and rejected, not omitted by oversight: it needs the binary log
+        # enabled, and fmx's own mariadb conf tree is copied verbatim from the stock image
+        # (`services.py`'s `host_run_cp` of `/etc/mysql`) with logging off. Adding the flag would
+        # not produce a position here; it would make every dump against fmx's own engine refuse
+        # outright. What it does NOT cover either way: see `DDL_STATEMENT_COUNTERS`.
+        db_export_command = (
+            f"mariadb-dump {self.client_flags} {db_name} "
+            "--single-transaction --quick --routines --events --triggers "
+            f"--result-file={export_file_path}"
+        )
 
+        before = self._ddl_statement_counts()
         try:
             output = retry_on_connection_refused(
                 lambda: self._compose_exec_or_run(
@@ -447,14 +620,27 @@ class MariaDBManager(DatabaseServiceManager):
             # mariadb-dump's own stderr -- disk full, access denied, unknown database -- is the
             # answer to "why did my dump fail?", and it was dropped on the floor here.
             self.logger.debug(f"db export failed for {db_name}: {e}")
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name) from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name, dump_tool_reason(e)) from e
+        return self._ddl_activity_during(before, db_name)
 
-    def db_export_all(self, export_file_path: str | Path):
+    def db_export_all(self, export_file_path: str | Path) -> dict[str, int] | None:
         """Dump every database, including the mysql schema, into one file.
 
         db_export covers a single schema, which is the right unit for a bench. An
         engine-level operation needs the whole server: without the grant tables a
         restore would come back with no users, so the sites could not connect.
+
+        This is the rollback ladder's last rung for an engine upgrade -- the fallback once the
+        datadir/volume copy exists to fall back to. That copy now runs under its own
+        `FLUSH TABLES WITH READ LOCK`, held for the whole copy; this dump runs AFTER that lock is
+        released, not inside it, so a concurrent DDL statement (see `DDL_STATEMENT_COUNTERS`) is
+        possible here in a way it is not for the copy. Moving this dump inside that same lock
+        window would close the gap, but at the cost of extending an already-total write outage by
+        however long the logical dump itself takes -- typically much longer than the physical
+        copy it would ride alongside -- to close a race already narrowed by the drain the
+        migration runs first. That tradeoff belongs to the caller that holds the lock, not here;
+        unlike the binlog position, it is an avoidance, not evidence this function could capture
+        on its own.
         """
         if isinstance(export_file_path, Path):
             export_file_path = str(export_file_path.absolute())
@@ -462,9 +648,18 @@ class MariaDBManager(DatabaseServiceManager):
         db_export_command = (
             f"mariadb-dump {self.client_flags} "
             "--all-databases --single-transaction --quick --routines --events --triggers "
+            # MariaDB loads grant tables into memory only at startup or on an explicit
+            # FLUSH PRIVILEGES -- `source`ing this dump into a fresh server otherwise restores
+            # every user row to disk while the running server keeps serving the fresh-init
+            # privilege set, so every site's auth fails until something flushes. This flag makes
+            # mariadb-dump append that FLUSH PRIVILEGES statement to the file itself, so it fires
+            # inside whatever session loads the dump -- fmx's restore rung or an operator's hand
+            # restore from RESTORE.txt alike.
+            "--flush-privileges "
             f"--result-file={export_file_path}"
         )
 
+        before = self._ddl_statement_counts()
         try:
             retry_on_connection_refused(
                 lambda: self._compose_exec_or_run(
@@ -479,7 +674,8 @@ class MariaDBManager(DatabaseServiceManager):
             )
         except DockerException as e:
             self.logger.debug(f"db export (all databases) failed: {e}")
-            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases") from e
+            raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
+        return self._ddl_activity_during(before, "--all-databases")
 
     def db_create(self, db_name):
         create_db_command = f"'CREATE DATABASE IF NOT EXISTS `{db_name}`';"

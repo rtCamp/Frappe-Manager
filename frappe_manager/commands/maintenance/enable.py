@@ -193,7 +193,7 @@ def enable(
     if rotate_token or token is None:
         token = secrets.token_hex(16)
 
-    write_maintenance_fragments(
+    reloaded = write_maintenance_fragments(
         benchname,
         services,
         dropins,
@@ -209,6 +209,16 @@ def enable(
         message=message,
         page=page,
     )
+
+    if not reloaded:
+        # nginx_controller.reload() already warned why (proxy not running, or it lost the
+        # docker-gen race); this command exists to fence traffic off BEFORE destructive work,
+        # so a page nobody is served is not a page -- fail instead of claiming the fence is up.
+        output.display_error(
+            f"The maintenance page is written for {', '.join(domains)} but the proxy never served it; "
+            "traffic is still reaching the live site. Fix the proxy, then re-run this command before proceeding."
+        )
+        raise typer.Exit(code=1)
 
     front, http_port, https_port = host_proxy_state()
     base = public_url(domains[0], public_scheme(bool(domain_ssl.get(domains[0])), front), http_port, https_port)

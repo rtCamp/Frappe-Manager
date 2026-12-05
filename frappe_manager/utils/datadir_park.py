@@ -8,6 +8,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from frappe_manager.utils.atomic_write import write_text_atomic
+
 DATADIR_PARKED_MARKER_NAME = "mariadb-datadir-parked.json"
 
 
@@ -22,7 +24,19 @@ def marker_path(services_dir: Path) -> Path:
 
 
 def write_marker(services_dir: Path, *, engine: str, parked_to: Path) -> None:
-    marker_path(services_dir).write_text(json.dumps({"engine": engine, "parked_to": str(parked_to)}))
+    """Write the park marker atomically, then read it straight back before returning.
+
+    An absent marker fails OPEN -- `_refuse_if_datadir_parked` sees nothing and waves the start
+    through -- which is exactly the gap this marker exists to cover, so a write that merely
+    didn't raise is not enough evidence it landed. Raising here, before the caller moves any data,
+    is what makes that caller refuse to park rather than park unguarded: every call site puts the
+    move inside its own `try` AFTER this one.
+    """
+    path = marker_path(services_dir)
+    want = ParkedDatadirMarker(engine=engine, parked_to=str(parked_to))
+    write_text_atomic(path, json.dumps({"engine": want.engine, "parked_to": want.parked_to}))
+    if read_marker(services_dir) != want:
+        raise OSError(f"Park marker at {path} did not read back after being written; refusing to park.")
 
 
 def read_marker(services_dir: Path) -> ParkedDatadirMarker | None:

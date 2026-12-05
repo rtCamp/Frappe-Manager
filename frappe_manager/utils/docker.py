@@ -1,9 +1,9 @@
 import os
 import shlex
 import shutil
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from subprocess import run
+from subprocess import TimeoutExpired, run
 
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
@@ -22,6 +22,8 @@ def stream_stdout_and_stderr(
     env: dict[str, str] | None = None,
     input_data: bytes | None = None,
     expected_failure: bool = False,
+    timeout: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> Iterable[tuple[str, bytes]]:
     """
     Executes a Docker command and streams the stdout and stderr outputs.
@@ -33,6 +35,12 @@ def stream_stdout_and_stderr(
         full_cmd (list): The Docker command to be executed.
         cwd (Optional[str]): Working directory for command execution.
         env (Dict[str, str], optional): Environment variables. Defaults to None.
+        timeout: Forwarded to stream_command_output unchanged -- None (the default) is
+            unbounded. A killed process surfaces here as a non-zero exit code, so it raises
+            the same DockerException a real failure would.
+        on_timeout: Forwarded to stream_command_output unchanged -- runs once, right after the
+            SIGKILL, for a caller whose child can outlive its own death (a `docker compose run`
+            that started a container).
 
     Yields:
         Tuple[str, bytes]: A tuple containing the source ("stdout" or "stderr") and the output line.
@@ -46,7 +54,13 @@ def stream_stdout_and_stderr(
     output = []
 
     for source, line in stream_command_output(
-        full_cmd, env=env, cwd=cwd, input_data=input_data, expected_failure=expected_failure
+        full_cmd,
+        env=env,
+        cwd=cwd,
+        input_data=input_data,
+        expected_failure=expected_failure,
+        timeout=timeout,
+        on_timeout=on_timeout,
     ):
         output.append((source, line))
 
@@ -66,6 +80,8 @@ def run_command_with_exit_code(
     cwd: str | None = None,
     input_data: bytes | None = None,
     expected_failure: bool = False,
+    timeout: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
     """
     Run a command and return the exit code.
@@ -76,6 +92,14 @@ def run_command_with_exit_code(
         stream (bool, optional): Flag indicating whether to stream the command output. Defaults to True.
         input_data (bytes, optional): Bytes fed to the command's stdin (e.g. ``docker login
             --password-stdin``). Only honored on the non-streaming, non-capturing path. Defaults to None.
+        timeout: Seconds before an unfinished command is killed and treated as a failure. None
+            (the default) is unbounded; opt in per call, not here, so a long build or pull is
+            never cut off by a default nobody chose.
+        on_timeout: Called once, right after the SIGKILL, when `timeout` fires -- see
+            `stream_command_output` for why a killed child alone is not enough for some callers.
+            Unused on the non-streaming, non-capturing path below: `subprocess.run`'s own
+            `TimeoutExpired` already kills that child, and nothing on that path spawns anything
+            which could outlive it.
     """
     if not stream:
         if not capture_output:
@@ -87,7 +111,14 @@ def run_command_with_exit_code(
             cmd_tag = {"cmd": uuid.uuid4().hex[:4]}
             logger.debug(f"COMMAND: {redact_command_line(full_cmd)}", extra_fields=cmd_tag)
 
-            run_output = run(full_cmd, cwd=cwd, env=env, input=input_data)
+            try:
+                run_output = run(full_cmd, cwd=cwd, env=env, input=input_data, timeout=timeout)
+            except TimeoutExpired:
+                # `run()` already killed the child; -9 lines this up with the SIGKILL exit code
+                # the streaming path (stream_command_output) reports for the same situation, so
+                # both paths fail the same caller-visible way.
+                logger.debug(f"TIMED OUT after {timeout}s", extra_fields=cmd_tag)
+                raise DockerException(full_cmd, SubprocessOutput([], [], [], -9)) from None
             exit_code = run_output.returncode
 
             logger.debug(f"RETURN CODE: {exit_code}", extra_fields=cmd_tag)
@@ -98,13 +129,19 @@ def run_command_with_exit_code(
 
         stream_output: SubprocessOutput = SubprocessOutput.from_output(
             stream_stdout_and_stderr(
-                full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure
+                full_cmd,
+                cwd=cwd,
+                env=env,
+                input_data=input_data,
+                expected_failure=expected_failure,
+                timeout=timeout,
+                on_timeout=on_timeout,
             ),
         )
         return stream_output
 
     output: Iterable[tuple[str, bytes]] = stream_stdout_and_stderr(
-        full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure
+        full_cmd, cwd=cwd, env=env, input_data=input_data, expected_failure=expected_failure, timeout=timeout, on_timeout=on_timeout
     )
     return output
 

@@ -169,6 +169,7 @@ def migrate(
     benches_migrated = []
     benches_skipped = []
     benches_failed = []
+    benches_busy = []
 
     if not target_benches:
         if output.wants_structured_data:
@@ -205,7 +206,9 @@ def migrate(
         if dry_run
         else migration_guard(target_benches, drain=drain, maintenance=maintenance, action="bench migrate", output=output_handler)
     )
-    with guard, spinner(output_handler, "Starting migration..."):
+    # A dry run changes nothing, so it must never claim to be "starting" one -- the spinner
+    # label names what this run actually does instead.
+    with guard, spinner(output_handler, "Checking migration plan..." if dry_run else "Starting migration..."):
         migration_status = migrations.execute()
 
     if not migration_status:
@@ -241,6 +244,10 @@ def migrate(
 
     if target_benches:
         for bench_name in target_benches:
+            if bench_name in migrations.locked_out_benches:
+                benches_busy.append(bench_name)
+                continue
+
             bench_data = migrations.migrate_benches.get(bench_name)
 
             if bench_data and bench_data["exception"]:
@@ -279,6 +286,14 @@ def migrate(
                 "⏭️ ", f"[fm.info]{bench_name}[/fm.info]", f"[fm.warn]v{orig_version}[/fm.warn] (already up to date)"
             )
 
+    if benches_busy:
+        for bench_name in benches_busy:
+            orig_version = next((v for n, v in benches_checked if n == bench_name), None)
+            reason = migrations.locked_out_benches.get(bench_name, "busy")
+            table.add_row(
+                "🔒", f"[fm.info]{bench_name}[/fm.info]", f"[fm.warn]v{orig_version}[/fm.warn] (busy, skipped: {reason})"
+            )
+
     if benches_failed:
         for bench_name in benches_failed:
             table.add_row("❌", f"[fm.info]{bench_name}[/fm.info]", "[fm.error]Migration failed[/fm.error]")
@@ -287,4 +302,7 @@ def migrate(
 
     if benches_failed:
         output.display_error(f"Check {CLI_LOG_DIRECTORY / 'fm.log'} for details", emoji_code=":warning:")
+        raise typer.Exit(1)
+
+    if benches_busy:
         raise typer.Exit(1)

@@ -17,7 +17,7 @@ $ fmx services COMMAND [ARGS]...
 | [`fmx services restart`](#fmx-services-restart) | Restart the global services shared by every bench. |
 | [`fmx services shell`](#fmx-services-shell) | Open a bash shell in one of the global service containers. |
 | [`fmx services ports`](#fmx-services-ports) | Publish the global proxy on different host ports, so fmx can share a machine with another web server. |
-| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs. |
+| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers. |
 | [`fmx services trusted-proxies`](#fmx-services-trusted-proxies) | Which proxies in front of fmx may speak for the client. |
 
 ## `fmx services info`
@@ -312,9 +312,9 @@ fmx services ports --http 80 --https 443
 
 ## `fmx services prune`
 
-Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs.
+Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers.
 
-Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_<date> wholesale backups) and the shared services' log files. Retention comes from the \[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. The bench tier has its own command, fmx prune BENCH.
+Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_<date> wholesale backups), engine-upgrade rollback-ladder volumes, the shared services' log files, and `docker compose run` containers a killed CLI left running under the services directory. Retention comes from the \[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. A live engine-upgrade rollback marker protects its own session and volumes from this sweep. The bench tier has its own command, fmx prune BENCH.
 
 **Usage**:
 
@@ -324,7 +324,7 @@ $ fmx services prune [OPTIONS]
 
 **Options**:
 
-* `--only TEXT`: Run only this category: backups or logs. Default: both.
+* `--only TEXT`: Run only this category: backups, logs, or containers. Default: all three.
 * `--keep-backups INTEGER`: Backup sessions to keep per location instead of \[prune].keep_backup_sessions.
 * `--keep-logs INTEGER`: Rotated archives to keep per log file instead of \[prune].keep_log_archives.
 * `--rotate-over TEXT`: Rotate log files larger than this (e.g. '500K', '10M') instead of \[prune].rotate_logs_over.
@@ -349,10 +349,10 @@ Shows the full plan (every path) first, then asks. A bare Enter aborts; type y t
 fmx services prune
 ```
 
-#### Only rotate the shared services' logs
+#### Only sweep leaked run containers
 
 ```bash
-fmx services prune --only logs
+fmx services prune --only containers
 ```
 
 ## `fmx services trusted-proxies`

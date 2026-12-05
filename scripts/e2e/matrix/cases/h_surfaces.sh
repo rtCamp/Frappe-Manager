@@ -81,6 +81,13 @@ case_H3() {
     fmx domain list e2eh3 --json
     expect_json
 
+    # The TOML round-trip above proves the words only; this proves the proxy actually routes
+    # both aliases to e2eh3's own site.
+    expect_http_until alias1.e2eh3.test 200
+    expect_served_by alias1.e2eh3.test e2eh3 e2eh3.localhost
+    expect_http_until alias2.e2eh3.test 200
+    expect_served_by alias2.e2eh3.test e2eh3 e2eh3.localhost
+
     fmx create e2eh3b --environment dev
     expect_rc 0 "create e2eh3b"
     cleanup_bench e2eh3b
@@ -93,6 +100,15 @@ case_H3() {
 
     fmx domain list e2eh3 --json
     expect_json
+    expect_res '0.aliases.0' 'alias2.e2eh3.test'
+
+    # The real proof the alias was pulled from e2eh3's routing: alias1 keeps answering
+    # (e2eh3b still claims it), but e2eh3b is now the ONLY backend -- not a stale second
+    # backend left behind by the bench that just removed it.
+    expect_http_until alias1.e2eh3.test 200
+    expect_served_by alias1.e2eh3.test e2eh3b e2eh3b.localhost
+    expect_http_until alias2.e2eh3.test 200
+    expect_served_by alias2.e2eh3.test e2eh3 e2eh3.localhost
 }
 
 describe H4 "tools enable/disable per-site writes the drop-in; both hostnames still reach one container pair"
@@ -409,11 +425,26 @@ case_I2() {
 
 describe I3 "services prune --dry-run prints the plan and changes nothing"
 case_I3() {
+    local backups_dir="$HOME/frappe/backups" maria_logs="$HOME/frappe/services/mariadb/logs" \
+        proxy_logs="$HOME/frappe/services/nginx-proxy/logs"
+    local before_backups before_maria before_proxy
+    before_backups="$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)"
+    before_maria="$(ls -la "$maria_logs" 2>/dev/null)"
+    before_proxy="$(ls -la "$proxy_logs" 2>/dev/null)"
+
     fmx services prune --only backups --dry-run
     expect_rc 0 "services prune --only backups --dry-run"
+    expect_out 'Backups *:'
+    [[ "$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)" == "$before_backups" ]] ||
+        fail "services prune --only backups --dry-run changed $backups_dir"
 
     fmx services prune --only logs --keep-logs 1 --rotate-over 1K --dry-run
     expect_rc 0 "services prune --only logs --keep-logs --rotate-over --dry-run"
+    expect_out 'Logs *:'
+    [[ "$(ls -la "$maria_logs" 2>/dev/null)" == "$before_maria" ]] ||
+        fail "services prune --only logs --dry-run changed $maria_logs"
+    [[ "$(ls -la "$proxy_logs" 2>/dev/null)" == "$before_proxy" ]] ||
+        fail "services prune --only logs --dry-run changed $proxy_logs"
 
     fmx services prune --only bogus
     expect_rc 2 "services prune --only with an unknown category"

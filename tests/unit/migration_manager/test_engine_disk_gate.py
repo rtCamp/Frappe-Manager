@@ -135,3 +135,158 @@ def test_copy_tier_verification_catches_a_missing_version_stamp(step, tmp_path):
 
     with pytest.raises(FrappeManagerException, match="mysql_upgrade_info"):
         step._verify_datadir_copy(src, dest, total_bytes=len(stamp_text))
+
+
+def test_per_file_size_mismatch_is_caught_even_when_the_aggregate_total_still_matches(step, tmp_path):
+    """Two files wrong by the same amount in opposite directions keep the aggregate byte total
+    identical to the source -- the file-count/byte-total check alone would pass this copy."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a").write_bytes(b"x" * 100)
+    (src / "b").write_bytes(b"y" * 100)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"x" * 90)  # 10 bytes short
+    (dest / "b").write_bytes(b"y" * 110)  # 10 bytes long -- same aggregate total (200)
+
+    with pytest.raises(FrappeManagerException, match="the source has it at"):
+        step._verify_datadir_copy(src, dest, total_bytes=200)
+
+
+def test_a_complete_compressed_tablespace_copy_is_accepted(step, tmp_path):
+    """A ROW_FORMAT=COMPRESSED `.ibd` is sized in KEY_BLOCK_SIZE units (as small as 1 KB), not
+    INNODB_PAGE_SIZE (16 KB): 73,728 bytes is 9 x 8,192, a complete KEY_BLOCK_SIZE=8 tablespace,
+    and a whole-16K-page rule once rejected exactly this as "torn" (an e2e run's
+    `tabCommunication.ibd`, which Frappe creates ROW_FORMAT=Compressed by default). A copy that
+    reproduces the source's exact byte length must not be refused over which internal unit
+    that length happens to divide evenly."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.ibd").write_bytes(b"x" * 73728)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "app.ibd").write_bytes(b"x" * 73728)  # same size both sides: a complete copy
+
+    step._verify_datadir_copy(src, dest, total_bytes=73728)  # must not raise
+
+
+def test_an_ibd_file_short_of_even_the_smallest_legal_block_is_still_caught(step, tmp_path):
+    """The smallest legal `.ibd` unit at all -- compressed or not -- is 1024 bytes
+    (KEY_BLOCK_SIZE's own floor); a length that is not even a multiple of THAT is a file the
+    copy caught mid page-write, not a complete one, and the per-file SIZE check alone cannot
+    see it since the copy can report the SAME (wrong) length on both sides."""
+    from frappe_manager.migration_manager.migrations.migrate_1_0_0 import INNODB_MIN_BLOCK_SIZE_BYTES
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.ibd").write_bytes(b"x" * (INNODB_MIN_BLOCK_SIZE_BYTES + 1))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "app.ibd").write_bytes(b"x" * (INNODB_MIN_BLOCK_SIZE_BYTES + 1))  # same size both sides
+
+    with pytest.raises(FrappeManagerException, match="1024-byte blocks"):
+        step._verify_datadir_copy(src, dest, total_bytes=INNODB_MIN_BLOCK_SIZE_BYTES + 1)
+
+
+def test_a_datadir_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
+    """`decision["total_bytes"]` is read at gate time; a write landing between that read and
+    the real `cp` (simulated here as the moment the fake copy itself runs) must not make a
+    correct copy look short against that now-stale figure -- verification re-measures the
+    source fresh, after the copy, and checks against THAT.
+    """
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        (datadir / "b").write_bytes(b"y" * 50)  # lands after the gate measured, before the copy
+        shutil.copytree(datadir, Path(cmd[-1]), dirs_exist_ok=True)
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+
+    result = step._copy_datadir_with_disk_gate(datadir)  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_datadir_copy_still_fails(step, tmp_path, monkeypatch):
+    """No growth here: re-measuring fresh is not a loophole that waves a real short copy
+    through just because it stopped trusting the stale gate-time number.
+    """
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "a").write_bytes(b"x" * 100)
+
+    monkeypatch.setattr(
+        step, "_choose_disk_tier", lambda _d, _s: {"tier": "copy", "total_bytes": 100, "reflink": False}
+    )
+
+    def fake_copy(cmd, _watch_path):
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)  # copies nothing: a genuinely short copy
+
+    monkeypatch.setattr(step, "_run_with_disk_watch", fake_copy)
+
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_datadir_with_disk_gate(datadir)
+
+
+def test_a_volume_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    # Both the source re-measurement and `_verify_volume_copy`'s own destination read go
+    # through this same name; one fixed value for both stands in for "the copy actually
+    # matches the grown source", regardless of which volume name asks.
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 150))
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: ""))
+
+    result = step._copy_volume_with_disk_gate("fm-mariadb-data")  # must not raise
+
+    assert result["tier"] == "copy"
+    assert result["total_bytes"] == 100  # the stale gate-time figure still decided the tier
+
+
+def test_a_genuinely_short_volume_copy_still_fails(step, tmp_path, monkeypatch):
+    step.backup_manager = MagicMock()
+    step.backup_manager.backup_dir = tmp_path / "backups"
+    step.backup_manager.migration_timestamp = "20260101010101"
+    backup_volume = "fm-mariadb-data-pre-upgrade-20260101010101"
+
+    def total_bytes_for(volume_name):
+        return 100 if volume_name == backup_volume else 150  # the destination is genuinely short
+
+    monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
+    monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
+    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(total_bytes_for))
+
+    with pytest.raises(FrappeManagerException, match="does not match its source"):
+        step._copy_volume_with_disk_gate("fm-mariadb-data")
+
+
+def test_a_copy_attempted_while_the_engine_is_running_is_refused(step, tmp_path, monkeypatch):
+    """`_copy_datadir_with_disk_gate`/`_copy_volume_with_disk_gate` trust their caller to have
+    confirmed the engine stopped already (`_backup_global_db_before_upgrade` does); this pins
+    that `_confirm_global_db_stopped` itself -- shared by both the forward stop and these
+    copies -- is what actually refuses a still-running container.
+    """
+    compose_file_manager = MagicMock()
+    compose_file_manager.get_container_names.return_value = {"global-db": "fm_global-db"}
+    step.services_manager = MagicMock()
+    step.services_manager.compose.get_all_services_status.return_value = [
+        {"Name": "fm_global-db", "State": "running"}
+    ]
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._confirm_global_db_stopped(compose_file_manager)

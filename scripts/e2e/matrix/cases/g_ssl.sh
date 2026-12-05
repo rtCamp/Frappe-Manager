@@ -50,7 +50,16 @@ case_G1() {
 
     fmx_t 15 ssl ca status --json
     expect_rc 0 "ssl ca status (after install)"
+    # `exists` is only the CA-on-disk flag -- true before this install too. The install's actual
+    # claim is a host trust store, so rc 0 with trusted_stores still empty IS the failure.
     expect_jv 'result.exists' 'true'
+    if [[ $install_rc -eq 0 ]]; then
+        local post_stores
+        post_stores="$(json_get 'result.trusted_stores' <<<"$FM_STDOUT")"
+        [[ "$post_stores" != "[]" ]] || fail "ssl ca install exited 0 but no trust store now holds the CA"
+    else
+        log "ssl ca install exited 1 (no sudo / locked keychain) -- trust-store growth not checked"
+    fi
 
     # The sentinel's whole job: a second explicit install must not error just because the first
     # one already ran.
@@ -181,7 +190,7 @@ case_G4() {
 describe G5 "ssl add --test-ca issues against Let's Encrypt staging, and the staging env var never leaks into the next issuance"
 case_G5() {
     if [[ -z "${FM_E2E_LE_DOMAIN:-}" ]]; then
-        log "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host); skipping staging issuance"
+        skip_case "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host)"
         return 0
     fi
 
@@ -232,7 +241,7 @@ case_G6() {
     expect_rc 0 "dns-config --remove (bench)"
 
     if [[ -z "${FM_E2E_CF_TOKEN:-}" || -z "${FM_E2E_CF_DOMAIN:-}" ]]; then
-        log "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set; skipping real dns01 issuance against Cloudflare"
+        skip_case "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set"
         return 0
     fi
 
@@ -329,7 +338,7 @@ case_G9() {
     fi
 
     if [[ ! -x "$acmesh_bin" ]]; then
-        log "acme.sh could not be installed on this host (no internet reachable from here?); skipping passthrough check"
+        skip_case "acme.sh could not be installed on this host (no internet reachable from here?)"
         return 0
     fi
 

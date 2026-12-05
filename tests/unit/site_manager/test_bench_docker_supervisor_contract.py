@@ -46,7 +46,10 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchOperationException, BenchServiceNotRunning
 from frappe_manager.site_manager.modules.bench_docker import BenchDockerOps
-from frappe_manager.site_manager.modules.bench_supervisor import BenchSupervisor
+from frappe_manager.site_manager.modules.bench_supervisor import (
+    SUPERVISORCTL_STATUS_EXEC_TIMEOUT_SECONDS,
+    BenchSupervisor,
+)
 from frappe_manager.site_manager.modules.compose_shape import ServiceSpec
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
@@ -2268,6 +2271,7 @@ class TestSupervisordReadiness:
             user="frappe",
             stream=False,
             expected_failure=True,
+            exec_timeout=SUPERVISORCTL_STATUS_EXEC_TIMEOUT_SECONDS,
         )
 
     @pytest.mark.timeout(15)

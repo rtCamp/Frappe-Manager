@@ -135,10 +135,11 @@ class TestReconciling:
     not enough on its own: the container has to be started or removed by name here.
     """
 
-    def _manager(self, tmp_path, *, disabled: set[str]):
+    def _manager(self, tmp_path, *, disabled: set[str], present=("mariadb", "postgres")):
         manager = _manager(tmp_path)
         manager.compose_file_manager = mock.MagicMock()
         manager.compose_file_manager.is_service_profile_disabled.side_effect = lambda s: s in disabled
+        manager.compose_file_manager.get_services_list.return_value = list(present)
         manager.docker_client = mock.MagicMock()
         manager.database_manager = mock.MagicMock()
         return manager
@@ -190,6 +191,30 @@ class TestReconciling:
 
         manager.compose_file_manager.set_service_disabled.assert_any_call("postgres", disabled=False)
 
+    def test_a_pre_rename_host_with_no_mariadb_key_is_left_untouched(self, tmp_path):
+        """A host still on 0.19.0/0.20.0 compose, or one a migration's rollback put back, carries
+        `global-db`, not `mariadb` -- and the suppression profile is new as of the rename, so
+        there is no `mariadb` entry here to flip. `fmx delete` reaches this on exactly that host
+        (it now tolerates a broken host, skipping the gate that would otherwise refuse first), and
+        this must not raise `ComposeServiceNotFound` for a key the compose file never had."""
+        manager = self._manager(tmp_path, disabled=set(), present=("global-db", "nginx-proxy"))
+
+        manager.reconcile_database_services(set())
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.rm.assert_not_called()
+
+    def test_a_partly_created_bench_with_neither_engine_present_is_left_untouched(self, tmp_path):
+        """A real state on a partly created install: the services directory exists but neither
+        `mariadb` nor `postgres` (nor their pre-rename names) was ever added. Nothing to reconcile,
+        and nothing to raise about."""
+        manager = self._manager(tmp_path, disabled=set(), present=("nginx-proxy",))
+
+        manager.reconcile_database_services({"mariadb"})
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.up.assert_not_called()
+
 
 class TestStartingADisabledServiceExplicitly:
     """An explicit `fmx services start <service>` for a database service the `disabled` profile
@@ -202,6 +227,7 @@ class TestStartingADisabledServiceExplicitly:
         manager = _manager(tmp_path)
         manager.compose_file_manager = mock.MagicMock()
         manager.docker_client = mock.MagicMock()
+        manager.wait_for_database_services = mock.MagicMock()
         return manager
 
     def test_enables_the_profile_and_starts_the_container(self, tmp_path):
@@ -212,6 +238,16 @@ class TestStartingADisabledServiceExplicitly:
         manager.compose_file_manager.set_service_disabled.assert_called_once_with("mariadb", disabled=False)
         manager.compose_file_manager.write_to_file.assert_called_once()
         assert manager.docker_client.compose.up.call_args.kwargs["services"] == ["mariadb"]
+
+    def test_waits_for_readiness_so_a_crash_looping_start_is_not_reported_as_started(self, tmp_path):
+        """Same readiness/crash-loop check `start_service` goes through: without this, an
+        operator-requested `fmx services start mariadb` on an otherwise-empty host could claim
+        success over a database still crash-looping."""
+        manager = self._manager(tmp_path)
+
+        manager.start_disabled_database_service("mariadb")
+
+        manager.wait_for_database_services.assert_called_once_with(["mariadb"])
 
     def test_checks_the_postgres_datadir_major_before_starting(self, tmp_path):
         """The same guard `reconcile_database_services` runs for a newly-needed postgres: started
@@ -237,6 +273,7 @@ class TestSharedServiceStartRace:
     def _manager(self, tmp_path):
         manager = _manager(tmp_path)
         manager.compose_file_manager = mock.MagicMock()
+        manager.compose_file_manager.get_services_list.return_value = ["mariadb", "postgres"]
         manager.compose_file_manager.is_service_profile_disabled.return_value = True
         manager.docker_client = mock.MagicMock()
         manager.database_manager = mock.MagicMock()

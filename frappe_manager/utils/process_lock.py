@@ -1,40 +1,55 @@
 """Host and bench locks over BSD flock (stdlib), so fm processes stop being blind to each other.
 
 One file, two grips: any number of SHARED holders coexist; an EXCLUSIVE holder is alone,
-and only when nobody holds anything. Two flock properties carry most of the design: a grip
-vanishes the instant its process exits or dies (kill -9 included -- there is no stale-lock
-handling anywhere because there are no stale locks), and acquisition defaults to non-blocking,
-so a loser is refused instantly with a sentence instead of silently waiting -- except the
-service tier below, which deliberately blocks instead.
+and only when nobody holds anything. A grip vanishes the instant its process exits or dies
+(kill -9 included) PROVIDED nothing else still holds the same file descriptor -- which is why
+`acquire` marks its handle non-inheritable itself rather than trusting the interpreter
+default: a migration that forked or exec'd a child past this lock, then got SIGKILLed, would
+otherwise leave that child holding the grip under a pid this file never recorded. Acquisition
+defaults to non-blocking, so a loser is refused instantly with a sentence instead of silently
+waiting -- except the service tier below, which deliberately blocks instead.
 
 Three tiers, same mechanism:
 
-- ``locks/migration.lock`` (host): every ordinary command holds it SHARED ("don't migrate
-  under me"), a migration holds it EXCLUSIVE ("I am rewriting fm's state"). Wired inline in
-  ``app_callback`` (shared, AFTER the migration gate -- a process conflicts with its own
-  grips, and the gate can launch the inline migration) and ``MigrationExecutor.execute``
-  (exclusive, released in ``finally`` so the triggering command can then take its shared
-  grip).
-- ``locks/bench-<name>.lock`` (per bench): the bench mutators hold it EXCLUSIVE, a bench
-  bake holds it SHARED (a long read the mutators must not rewrite from under). Applied with
-  the :func:`bench_lock` decorator at each command's definition site. Quick readers (logs,
-  info, shell) deliberately hold nothing.
+- ``locks/migration.lock`` (host): every ordinary command holds it SHARED ("don't rewrite
+  shared state under me"). A SERVICES migration holds it EXCLUSIVE ("I am rewriting shared
+  state"), waiting briefly (`acquire_with_wait`) rather than refusing outright, since its
+  usual loser just missed another migration finishing. A BENCH migration only ever touches
+  the benches it targets, so it holds the host lock SHARED too -- same as an ordinary
+  command, so neither refuses the other -- plus each target bench's OWN lock EXCLUSIVE
+  (below), non-blocking: a bench already busy is dropped from that run rather than refusing
+  the whole batch. Wired inline in ``app_callback`` (shared, AFTER the migration gate -- a
+  process conflicts with its own grips, and the gate can launch the inline migration) and
+  ``MigrationExecutor.execute`` (both tiers, released in ``finally`` so the triggering
+  command can then take its own shared grip).
+- ``locks/bench-<name>.lock`` (per bench): the bench mutators -- and a bench migration --
+  hold it EXCLUSIVE, a bench bake holds it SHARED (a long read the mutators must not rewrite
+  from under). Applied with the :func:`bench_lock` decorator at each command's definition
+  site. Quick readers (logs, info, shell) deliberately hold nothing.
 - ``locks/service-<name>.lock`` (per shared service, e.g. ``mariadb``): held EXCLUSIVE and
   BLOCKING around `ServicesManager.reconcile_database_services`'s start/stop of one of fm's
   own shared database containers, via :func:`service_lock_scope`. Two concurrent `fm create`
   runs on a host whose mariadb is not yet up both want the SAME container started, not a
   refusal naming who got there first, so this tier queues the loser instead of letting it race
-  docker for the one container name.
+  docker for the one container name. Taken from inside a command already holding the host
+  lock (and, for a bench command, its bench lock too) -- never the other way round, so lock
+  order stays host, then bench, then service.
 
-The holder writes ``operation (pid N)`` into the file so a refusal can name the culprit.
-With several SHARED holders the file carries the most recent one -- the LOCK is always
-exact, only that diagnostic sentence is best-effort.
+The holder writes ``operation (pid N)`` plus the epoch it claimed the grip at into the file,
+so a refusal can name the culprit. That name is diagnostic only, never proof: with several
+SHARED holders it carries only the most recent writer, and a dead pid does NOT mean the grip
+is free -- only that whatever still holds it left no name of its own (see the CLOEXEC note
+above for how). A refusal therefore never clears a lock because its recorded pid looks dead;
+it only changes what it tells the operator, from "wait for it" (a guess this file cannot
+make) to "that name is stale, go look at the lock file" -- see :func:`busy_reason`.
 """
 
 import contextlib
 import fcntl
 import functools
 import os
+import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
@@ -69,11 +84,18 @@ def acquire(
     ``blocking=True`` waits for the grip instead of refusing immediately -- for a caller whose
     loser wants the SAME outcome the winner is already producing (two starts of one shared
     container), rather than a sentence naming who is busy. ``holder`` is recorded in the file
-    for :func:`read_holder`.
+    for :func:`read_holder`, alongside the pid and the epoch it was claimed at --
+    :func:`busy_reason` needs both, since a live pid alone is not proof of identity on a
+    long-lived host: the OS can hand a dead holder's number to something unrelated.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
     handle = path.open("r+")
+    # CPython already defaults a freshly opened fd to non-inheritable (PEP 446); made
+    # explicit here because the whole module leans on it. A child that inherits this fd
+    # across an exec or a fork keeps the flock held long after the fmx process that opened
+    # it is gone, which then looks indistinguishable from a permanently wedged lock.
+    os.set_inheritable(handle.fileno(), False)
     flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     if not blocking:
         flags |= fcntl.LOCK_NB
@@ -86,20 +108,114 @@ def acquire(
         try:
             handle.seek(0)
             handle.truncate()
-            handle.write(f"{holder} (pid {os.getpid()})")
+            handle.write(f"{holder} (pid {os.getpid()})\nepoch={time.time()}\n")
             handle.flush()
         except OSError:
             pass  # the grip is what matters; the name in the file is diagnostic only
     return handle
 
 
+def acquire_with_wait(path: Path, exclusive: bool, holder: str | None, timeout: float, poll_interval: float = 0.2) -> "IO[str] | None":
+    """`acquire`, retried by polling for up to `timeout` seconds before giving up.
+
+    Still bounded: each attempt stays LOCK_NB (see `acquire`), so a holder that never
+    releases is refused after `timeout` seconds, never hung waiting on the kernel. For the
+    one caller where "someone just finished a moment ago" is common enough that an instant
+    refusal is a false negative the operator only has to retype -- a few seconds of polling
+    turns that into a silent success instead of a second invocation.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        handle = acquire(path, exclusive=exclusive, holder=holder)
+        if handle is not None:
+            return handle
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_interval)
+
+
 def read_holder(path: Path) -> str | None:
-    """Best-effort name of who holds ``path`` (see the shared-holders caveat above)."""
+    """Best-effort DISPLAY name of who holds ``path``: the first line only (see the
+    shared-holders and dead-pid caveats in the module docstring). The epoch line below it is
+    bookkeeping for :func:`busy_reason`, not meant for an operator to read."""
     try:
-        text = path.read_text().strip()
+        first_line = path.read_text().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    return first_line or None
+
+
+_HOLDER_PID_RE = re.compile(r"\(pid (\d+)\)")
+# Clock skew between our epoch stamp and whatever psutil derives a process's start time from,
+# not a grace period for anything to finish -- see _pid_is_dead.
+_PID_REUSE_SLACK_SECONDS = 2.0
+
+
+def _holder_pid(holder_text: str | None) -> int | None:
+    if holder_text is None:
+        return None
+    match = _HOLDER_PID_RE.search(holder_text)
+    return int(match.group(1)) if match else None
+
+
+def _read_epoch(path: Path) -> float | None:
+    """The epoch line `acquire` writes beside the holder name, or ``None`` for a file this
+    module did not write (an older lock, a hand-crafted test fixture) -- callers must treat a
+    missing epoch as "cannot tell", never as license to assume a pid is still the holder."""
+    try:
+        lines = path.read_text().splitlines()
     except OSError:
         return None
-    return text or None
+    for line in lines[1:]:
+        if line.startswith("epoch="):
+            try:
+                return float(line[len("epoch=") :])
+            except ValueError:
+                return None
+    return None
+
+
+def _pid_is_dead(pid: int, claimed_at: float | None) -> bool:
+    """Best-effort: True only when `pid` is confirmed gone, or confirmed reused by something
+    that started AFTER `claimed_at` -- never on a bare "not found" without being sure that is
+    what it means. Never touches the flock itself: this only decides what a refusal message
+    says, per the module docstring's "the name is diagnostic, never proof".
+    """
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+    except ImportError:
+        return False  # cannot check at all; never guess
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False  # permission denied or a race mid-check; never guess dead
+    if claimed_at is not None and proc.create_time() > claimed_at + _PID_REUSE_SLACK_SECONDS:
+        return True  # a DIFFERENT process now wears this pid
+    return False
+
+
+def busy_reason(path: Path, *, default: str, alive_suffix: str) -> str:
+    """'<culprit> <alive_suffix>' naming who a refused `acquire()` on `path` was refused by,
+    or the honest alternative when that name's own pid is confirmed gone: the flock itself is
+    exact (acquire() really did just fail), but the holder may have exec'd or forked a child
+    past this guard before this fix shipped, or simply exited while something else already
+    took the grip -- so "wait for it to finish" is a guess this cannot make. Telling the
+    operator the name is stale and where to look beats confidently telling them to wait on
+    nothing.
+    """
+    holder_text = read_holder(path)
+    culprit = holder_text or default
+    pid = _holder_pid(holder_text)
+    if pid is not None and _pid_is_dead(pid, _read_epoch(path)):
+        return (
+            f"{culprit} is recorded as the holder, but that process is not running -- the "
+            f"name may be stale (a lock a child inherits stays held after the process that "
+            f"claimed it exits). Check what is still using {path}, then clear the file by "
+            f"hand once you are sure nothing is."
+        )
+    return f"{culprit} {alive_suffix}"
 
 
 def _check_bench_leftovers(bench_name: str, ctx: typer.Context | None) -> None:
@@ -136,8 +252,10 @@ def _acquire_or_refuse(bench_name: str, *, exclusive: bool, operation: str, ctx:
     if handle is None:
         from frappe_manager.output_manager import get_global_output_handler
 
-        culprit = read_holder(path) or "another fmx operation"
-        get_global_output_handler().display_error(f"Bench {bench_name} is busy: {culprit} is running on it. Let it finish, then re-run.")
+        get_global_output_handler().display_error(
+            f"Bench {bench_name} is busy: "
+            + busy_reason(path, default="another fmx operation", alive_suffix="is running on it. Let it finish, then re-run.")
+        )
         raise typer.Exit(1)
     if exclusive:
         _check_bench_leftovers(bench_name, ctx)

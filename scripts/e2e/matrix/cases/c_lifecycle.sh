@@ -32,6 +32,14 @@ _c_wait_mariadb_healthy() {
     done
 }
 
+# _c_assert_stopped <container> -- fmx stop silently no-oping would read identically to a real
+# stop everywhere else in D1/D2 (both only check the NEXT command's exit code), so this is the
+# one place that reads the container's own running state.
+_c_assert_stopped() {
+    [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == "false" ]] ||
+        fail "container $1 is still running after stop"
+}
+
 describe C1 "create refuses a wrong --db-admin-password in preflight"
 case_C1() {
     local bench=e2ec1
@@ -194,8 +202,10 @@ case_D1() {
 
     fmx stop "$bench"
     expect_rc 0 "stop"
+    _c_assert_stopped "fm__${bench}__frappe"
     fmx start "$bench"
     expect_rc 0 "start"
+    expect_container_running "fm__${bench}__frappe"
     fmx restart "$bench"
     expect_rc 0 "restart"
 
@@ -231,8 +241,10 @@ case_D2() {
 
     fmx stop "$bench"
     expect_rc 0 "stop"
+    _c_assert_stopped "fm__${bench}__frappe"
     fmx start "$bench"
     expect_rc 0 "start"
+    expect_container_running "fm__${bench}__frappe"
     fmx restart "$bench"
     expect_rc 0 "restart"
     expect_http "${bench}.localhost" 200
@@ -302,8 +314,17 @@ case_D6() {
     common_before="$(sha256sum "$common_config")"
     workers_before="$(sha256sum "$workers_compose")"
 
+    # A reconfigure that writes nothing leaves every hash exactly where it started, which is
+    # indistinguishable from a deterministic re-render that writes the SAME bytes back -- mtime,
+    # not content, is what proves the write syscall actually ran.
+    local marker
+    marker="$(mktemp)"
+    sleep 1 # guarantee a visible mtime gap before proving a reconfigure wrote its artefact
     fmx update "$bench" --reconfigure-supervisor --yes
     expect_rc 0 "update --reconfigure-supervisor"
+    find "$supervisor_dir" -name '*.fm.supervisor.conf' -newer "$marker" 2>/dev/null | grep -q . ||
+        fail "--reconfigure-supervisor left every supervisor conf file untouched"
+    rm -f "$marker"
     local sup_after1 common_after1 workers_after1
     sup_after1="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after1="$(sha256sum "$common_config")"
@@ -311,8 +332,13 @@ case_D6() {
     [[ "$common_after1" == "$common_before" ]] || fail "--reconfigure-supervisor touched common_site_config.json"
     [[ "$workers_after1" == "$workers_before" ]] || fail "--reconfigure-supervisor touched docker-compose.workers.yml"
 
+    marker="$(mktemp)"
+    sleep 1
     fmx update "$bench" --reconfigure-common-site-config --yes
     expect_rc 0 "update --reconfigure-common-site-config"
+    find "$common_config" -newer "$marker" 2>/dev/null | grep -q . ||
+        fail "--reconfigure-common-site-config left common_site_config.json untouched"
+    rm -f "$marker"
     local sup_after2 common_after2 workers_after2
     sup_after2="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after2="$(sha256sum "$common_config")"
@@ -320,8 +346,13 @@ case_D6() {
     [[ "$sup_after2" == "$sup_after1" ]] || fail "--reconfigure-common-site-config touched the supervisor conf"
     [[ "$workers_after2" == "$workers_after1" ]] || fail "--reconfigure-common-site-config touched docker-compose.workers.yml"
 
+    marker="$(mktemp)"
+    sleep 1
     fmx update "$bench" --reconfigure-workers --yes
     expect_rc 0 "update --reconfigure-workers"
+    find "$workers_compose" -newer "$marker" 2>/dev/null | grep -q . ||
+        fail "--reconfigure-workers left docker-compose.workers.yml untouched"
+    rm -f "$marker"
     local sup_after3 common_after3
     sup_after3="$(find "$supervisor_dir" -name '*.fm.supervisor.conf' -exec sha256sum {} \; | sort | sha256sum)"
     common_after3="$(sha256sum "$common_config")"
@@ -335,8 +366,26 @@ case_D7() {
     snapshot_bench mount-dev || return
     bench="$SNAPSHOT_BENCH"
 
+    # The package fmx itself would install: the first entry under frappe's own
+    # [tool.bench.dev-dependencies], read off the cloned app rather than hardcoded, so this
+    # tracks whatever frappe version this run actually baked in.
+    local pyproject="$HOME/frappe/sites/$bench/workspace/frappe-bench/apps/frappe/pyproject.toml"
+    local dev_pkg
+    dev_pkg="$(awk '
+        /^\[tool\.bench\.dev-dependencies\]/ { f = 1; next }
+        /^\[/ { f = 0 }
+        f && match($0, /^[A-Za-z0-9_.-]+/) { print substr($0, RSTART, RLENGTH); exit }
+    ' "$pyproject" 2>/dev/null)"
+    [[ -n "$dev_pkg" ]] || fail "could not read a dev-dependency name off $pyproject"
+
+    fmx shell "$bench" -c "python3 -m pip show $dev_pkg"
+    [[ $FM_RC -ne 0 ]] || fail "$dev_pkg already installed before --sync-dev-packages"
+
     fmx update "$bench" --sync-dev-packages --yes
     expect_rc 0 "update --sync-dev-packages"
+
+    fmx shell "$bench" -c "python3 -m pip show $dev_pkg"
+    expect_rc 0 "$dev_pkg installed after --sync-dev-packages"
 
     local frappe_container="fm__${bench}__frappe"
     local id_before id_after id_recreated

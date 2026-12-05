@@ -40,7 +40,11 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_tls
-from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator, missing_web_containers
+from frappe_manager.site_manager.modules.bench_orchestrator import (
+    BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS,
+    BenchOrchestrator,
+    missing_web_containers,
+)
 from frappe_manager.site_manager.site import Bench
 
 SITE = "app.example.com"
@@ -938,6 +942,19 @@ def test_the_server_check_accepts_a_site_that_is_not_there_yet(tmp_path, status)
     harness.orchestrator().verify_bench_server_responding()
 
     assert harness.bench.docker_client.compose.exec.call_count == 1
+
+def test_the_server_check_probe_is_bounded_so_a_wedged_daemon_fails_not_hangs(tmp_path):
+    """A wedged docker daemon must fail this exec within `exec_timeout`, not hang the retry
+    loop forever on a single attempt."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
+        stdout=["200"], stderr=[], combined=["200"], exit_code=0
+    )
+
+    harness.orchestrator().verify_bench_server_responding()
+
+    kwargs = harness.bench.docker_client.compose.exec.call_args.kwargs
+    assert kwargs["exec_timeout"] == BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS
 
 
 @pytest.mark.timeout(15)

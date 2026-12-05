@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from frappe_manager.migration_manager.backup_manager import BackupManager
+from frappe_manager.migration_manager.migration_exceptions import TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _EngineUpgradeRollbackState
 
@@ -73,6 +74,7 @@ def test_the_datadir_is_rolled_back_before_any_full_stack_start(migration, tmp_p
         pre_upgrade_record=PRE_UPGRADE_RECORD,
         dump_path=None,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
     migration._engine_state_snapshot = MagicMock(return_value=PRE_UPGRADE_RECORD)
 
@@ -92,4 +94,44 @@ def test_the_datadir_is_rolled_back_before_any_full_stack_start(migration, tmp_p
     assert all(content == "10.6.28-MariaDB\n" for _, content in calls)
     # The ladder itself reports success: the ordering fix did not break the happy path.
     printed = " ".join(str(c.args[0]) for c in migration.output.effect.call_args_list if c.args)
-    assert "verified against the pre-upgrade record" in printed
+    assert "database/table list and estimated row counts match the pre-upgrade record" in printed
+
+
+def test_an_exhausted_engine_ladder_still_lets_the_full_stack_start_run(migration):
+    """The engine ladder raising `TerminalRollbackFailure` must not abandon restarting the
+    rest of the stack: that restart is independent unwinding, not a retry of the engine."""
+    migration._engine_rollback_state = object()  # any non-None value marks engine_was_stopped
+    migration._undo_admin_tools_and_config_services = MagicMock(
+        side_effect=TerminalRollbackFailure("Nothing destroyed: recover the engine by hand.")
+    )
+
+    with pytest.raises(TerminalRollbackFailure) as exc_info:
+        migration.undo_services_migrate()
+
+    migration.services_manager.compose.up.assert_called_once_with(
+        services=[], detach=True, pull="missing", stream=False
+    )
+    assert exc_info.value.messages == ["Nothing destroyed: recover the engine by hand."]
+
+
+def test_a_docker_failure_restarting_the_stack_is_combined_with_the_ladders_own_failure(migration):
+    """Two failures in one unwind: the stack refusing to start after the engine ladder already
+    exhausted itself must be reported ALONGSIDE that failure, never replacing it."""
+    from frappe_manager.docker.docker_exceptions import DockerException
+    from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+    migration._engine_rollback_state = object()
+    migration._undo_admin_tools_and_config_services = MagicMock(
+        side_effect=TerminalRollbackFailure("The engine ladder exhausted itself.")
+    )
+    migration.services_manager.compose.up.side_effect = DockerException(
+        ["docker", "compose", "up"],
+        SubprocessOutput(stdout=[], stderr=["Cannot connect to the Docker daemon"], combined=[], exit_code=1),
+    )
+
+    with pytest.raises(TerminalRollbackFailure) as exc_info:
+        migration.undo_services_migrate()
+
+    assert exc_info.value.messages[0] == "The engine ladder exhausted itself."
+    assert "would not" in exc_info.value.messages[1]
+    assert len(exc_info.value.messages) == 2

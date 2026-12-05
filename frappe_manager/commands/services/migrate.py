@@ -150,7 +150,7 @@ def migrate_services(
         if dry_run
         else migration_guard(bench_names, drain=drain, maintenance=maintenance, action="services migrate", output=output)
     )
-    with guard, spinner(output, "Starting migration..."):
+    with guard, spinner(output, "Checking migration plan..." if dry_run else "Starting migration..."):
         migration_status = migrations.execute()
 
     if not migration_status:

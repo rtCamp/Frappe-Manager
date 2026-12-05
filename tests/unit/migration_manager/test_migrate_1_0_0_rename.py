@@ -4,8 +4,10 @@ The decisions defended here are the ones whose failure mode is data loss or a da
 
 * Subnets must travel UNCHANGED through the network rename: bench `real-ip.conf` trusts
   the frontend subnet, and a drifted subnet silently mislabels every visitor.
-* The macOS volume rename must keep pointing compose at the COPIED data via an explicit
-  `name:`; a bare key rename makes docker create a fresh empty volume.
+* A named-volume datadir (not mac-only -- a legacy Linux install can carry one too) must
+  keep pointing compose at the COPIED data via an explicit `name:`; a bare key rename makes
+  docker create a fresh empty volume, which an unprivileged mariadb entrypoint cannot even
+  initialize.
 * Only the exact `db_host: global-db` is rewritten: an external endpoint (RDS, IP) is
   someone else's server and must never be touched.
 * The rewrite is idempotent, because dev builds re-run migrations.
@@ -17,12 +19,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import tomlkit
-import typer
 from ruamel.yaml import YAML
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     MigrationV100,
@@ -537,10 +538,11 @@ class TestRollbackPath:
         m._start_bench = MagicMock()
         m.services_manager.compose.up.side_effect = _docker_exception()
 
-        with pytest.raises(typer.Exit):
+        with pytest.raises(TerminalRollbackFailure):
             m._start_restored_global_stack()
 
-        m.output.display_error.assert_called_once()
+        # Not yet displayed: the message rides the exception until the end of the whole unwind.
+        m.output.display_error.assert_not_called()
         m.output.warning.assert_not_called()
         m._start_bench.assert_not_called()
 
@@ -614,6 +616,115 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
 
         m._wait_bench_answers.assert_called_once()
         m.output.warning.assert_called_once()
+
+    def test_the_admin_tools_pull_carries_a_bound_even_though_its_failure_is_suppressed(self, tmp_path, monkeypatch):
+        """The failure is suppressed as best-effort -- a stale registry must not stop a
+        rollback's bench restart -- but a HANG is not a failure, and the suppress was never
+        going to see one: it only catches an exception, and nothing before this bounded the
+        subprocess call itself."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else MagicMock()
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock()
+
+        m._start_bench(self._bench(tmp_path))
+
+        admin_tools_client.compose.pull.assert_called_once_with(
+            stream=False, exec_timeout=migrate_mod.ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS
+        )
+
+    def test_a_stopped_admin_tools_project_is_not_started(self, tmp_path, monkeypatch):
+        """`compose up(services=[])` starts every service in the file -- an operator who
+        switched admin tools off before this rename must not find them running after it."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = []
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else MagicMock()
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock()
+
+        m._start_bench(self._bench(tmp_path))
+
+        admin_tools_client.compose.pull.assert_not_called()
+        admin_tools_client.compose.up.assert_not_called()
+
+
+class TestBenchUpButSlowIsNotReportedAsUnrestorable:
+    """A bench whose containers came back and whose proxy route was reloaded, but that has not
+    finished booting by the time `_wait_bench_answers` gives up, is a materially different claim
+    than a bench that never came back at all -- the e2e rollback drill (M10) escalated the first
+    into the second: `fmx migrate` reported "could not be restored" on a bench the very next
+    `fmx start` showed ten containers up and answering on."""
+
+    def _bench(self, tmp_path, name="migprod.localhost"):
+        (tmp_path / "docker-compose.yml").write_text("services: {}\n")
+        return SimpleNamespace(name=name, path=tmp_path)
+
+    def test_a_bench_up_but_slow_counts_as_reverted_not_incomplete(self, tmp_path, monkeypatch):
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock(return_value=False)
+
+        result = m._start_bench(self._bench(tmp_path))
+
+        assert result is True
+        assert not any("could not be restored" in str(e) for e in m.rollback_incomplete)
+        assert not any(e == "migprod.localhost (not answering)" for e in m.rollback_incomplete)
+        assert any("migprod.localhost" in e and "up" in e for e in m.rollback_reverted)
+
+    def test_a_bench_that_never_comes_back_up_is_still_incomplete(self, tmp_path, monkeypatch):
+        """The actually-worse failure (containers never started) must keep its own, stronger
+        claim -- this fix narrows "not answering yet" without blunting a real non-start."""
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        m.services_manager = MagicMock()
+
+        def _raise_up(*_a, **_k):
+            raise _docker_exception()
+
+        bench = self._bench(tmp_path)
+        client = MagicMock()
+        client.compose.up.side_effect = _raise_up
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: client)
+
+        result = m._start_bench(bench)
+
+        assert result is False
+        assert "migprod.localhost (did not come back up)" in m.rollback_incomplete
+
+    def test_the_wait_warning_does_not_repeat_the_bench_name(self, tmp_path, monkeypatch):
+        """`domain` is the bench's own name for the common single-site case; the old wording
+        named it twice in one clause ("X is up but X did not answer"). Naming it once more in
+        the actionable `fmx info` hint at the end is a different, legitimate purpose."""
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.bench_docker.get_proxy_ip_on_frontend", lambda: None
+        )
+
+        m._wait_bench_answers(self._bench(tmp_path), deadline_seconds=0)
+
+        message = m.output.warning.call_args.args[0]
+        assert "is up but migprod.localhost did not answer" not in message
+        assert message.count("migprod.localhost") == 2  # the subject, and the `fmx info` hint
+
+
 class _StopHereError(Exception):
     """Raised from a mock to prove execution reached that call, without running the
     (heavily docker-dependent) code past it."""
@@ -682,6 +793,159 @@ class TestBenchTierImagePreflight:
 
         m.benches_manager.get_all_benches.assert_called_once()
         m.output.display_error.assert_not_called()
+
+
+class TestNamedVolumeCopyIsNotMacOnly:
+    """`_copy_data_volume` used to run only `if platform.system() == "Darwin"`, on the
+    assumption that a named-volume datadir only ever happens on macOS. A legacy install
+    (0.19.0/0.20.0 predate fm's bind-mount default) can carry one on Linux too, and skipping
+    the copy there left the renamed compose pointing at a brand-new EMPTY volume -- which an
+    unprivileged mariadb entrypoint cannot even initialize (`Errcode: 13 "Permission
+    denied"` on `./ddl_recovery.log`), so the renamed container crash-loops forever. Measured
+    live on a Linux host: `docker logs` on the crash-looping container showed exactly that
+    permission error on a freshly auto-created, empty, root-owned volume."""
+
+    def _migration(self):
+        m = MigrationV100(output_handler=MagicMock())
+        m.is_dev_environment = False
+        m.effective_image_tag = "v1.0.0"
+        m.backup_manager = MagicMock()
+        m.services_manager = MagicMock()
+        m.services_manager.compose_file_manager.exists.return_value = True
+        m.services_manager.compose_file_manager.yml = {
+            "services": {"global-db": {}, "global-nginx-proxy": {}}
+        }
+        m.benches_manager = MagicMock()
+        m.benches_manager.get_all_benches.return_value = {}
+        return m
+
+    def test_the_copy_runs_on_linux_once_the_stack_is_down(self, monkeypatch):
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        m._copy_data_volume = MagicMock(side_effect=_StopHereError())
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+            ),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value="Linux",
+            ),
+            pytest.raises(_StopHereError),
+        ):
+            m._service_rename_services()
+
+        # Reached AFTER both stacks came down, not skipped for being on the "wrong" OS.
+        m._copy_data_volume.assert_called_once_with()
+        m.services_manager.compose.down.assert_called_once()
+
+    def test_the_copy_also_runs_on_darwin(self, monkeypatch):
+        """Same call, same place -- the fix removes a platform branch, it does not add one
+        the other way around."""
+        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        m = self._migration()
+        m._copy_data_volume = MagicMock(side_effect=_StopHereError())
+
+        with (
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code"
+            ),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value="Darwin",
+            ),
+            pytest.raises(_StopHereError),
+        ):
+            m._service_rename_services()
+
+        m._copy_data_volume.assert_called_once_with()
+
+
+class TestCopyDataVolumePrimitive:
+    """`_copy_data_volume` itself carries no OS branch (the bug was the CALLER gating it);
+    these pin that it behaves identically regardless of what `platform.system()` reports."""
+
+    def _migration(self):
+        m = MigrationV100(output_handler=MagicMock())
+        m.services_manager = MagicMock()
+        return m
+
+    @pytest.mark.parametrize("system", ["Linux", "Darwin"])
+    def test_copies_the_real_daemon_volume_regardless_of_platform(self, system):
+        m = self._migration()
+
+        def volume_exists(name):
+            return name == "services_fm-global-db-data"
+
+        with (
+            patch.object(MigrationV100, "_volume_exists", side_effect=volume_exists),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value=system,
+            ),
+        ):
+            m._copy_data_volume()
+
+        m.services_manager.docker.run.assert_called_once()
+        kwargs = m.services_manager.docker.run.call_args.kwargs
+        assert kwargs["volume"] == [
+            "services_fm-global-db-data:/from:ro",
+            f"{migrate_mod.NEW_VOLUME_NAME}:/to",
+        ]
+
+    @pytest.mark.parametrize("system", ["Linux", "Darwin"])
+    def test_no_op_when_the_datadir_is_a_bind_mount(self, system):
+        """Neither `OLD_VOLUME_CANDIDATES` name exists -- the ordinary bind-mount shape --
+        so there is nothing to copy, on either OS."""
+        m = self._migration()
+
+        with (
+            patch.object(MigrationV100, "_volume_exists", return_value=False),
+            patch(
+                "frappe_manager.migration_manager.migrations.migrate_1_0_0.platform.system",
+                return_value=system,
+            ),
+        ):
+            m._copy_data_volume()
+
+        m.services_manager.docker.run.assert_not_called()
+
+    def test_the_old_volume_is_not_called_a_rollback_path(self):
+        """The engine upgrade already ran in place on this volume before this copy runs (see
+        `migrate_services`'s ordering comment), so by the time this prints, the old volume
+        holds the SAME upgraded data as the new one -- not pre-upgrade data. Calling it "kept
+        as the rollback path" told an operator keeping it for that reason to keep the wrong
+        artifact; the message must name the REAL pre-upgrade backup instead."""
+        m = self._migration()
+        m._engine_rollback_state = migrate_mod._EngineUpgradeRollbackState(
+            datadir=None,
+            datadir_backup=None,
+            volume="services_fm-global-db-data",
+            volume_backup={"tier": "copy", "volume": "services_fm-global-db-data-pre-upgrade-20260101", "total_bytes": 0},
+        )
+
+        with patch.object(MigrationV100, "_volume_exists", side_effect=lambda name: name == "services_fm-global-db-data"):
+            m._copy_data_volume()
+
+        printed = " ".join(str(c.args[0]) for c in m.output.effect.call_args_list if c.args)
+        assert "rollback path" not in printed
+        assert "safe to remove" in printed
+        assert "services_fm-global-db-data-pre-upgrade-20260101" in printed
+
+    def test_no_pre_upgrade_backup_this_run_is_said_plainly(self):
+        """`--skip-db-backup` (or a prior run that already upgraded the engine) leaves no
+        `_engine_rollback_state` to name a real backup from. The message must say so, not
+        silently fall back to calling the old volume a rollback path again."""
+        m = self._migration()
+        # No `_engine_rollback_state` set at all -- the plain `--skip-db-backup` shape.
+
+        with patch.object(MigrationV100, "_volume_exists", side_effect=lambda name: name == "services_fm-global-db-data"):
+            m._copy_data_volume()
+
+        printed = " ".join(str(c.args[0]) for c in m.output.effect.call_args_list if c.args)
+        assert "rollback path" not in printed
+        assert "No pre-upgrade backup was taken this run" in printed
 
 
 def _write_bench_config(bench, text: str):
@@ -860,3 +1124,28 @@ class TestProxyIpPin:
         migration._pin_proxy_ip(data)
 
         assert data["services"]["nginx-proxy"]["networks"]["frontend-network"] is None
+
+
+class TestThePostgresServiceIsUsable:
+    """The service 1.0.0 adds is switched off, so nothing starts it for weeks -- which is why a
+    template placeholder left in it surfaced only when an operator finally turned postgres on,
+    with docker refusing the literal braces as an invalid reference.
+    """
+
+    def test_the_added_service_names_a_real_image_not_the_template_placeholder(self, tmp_path, monkeypatch):
+        from frappe_manager.migration_manager.migrations import migrate_1_0_0 as mod
+
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        (services_dir / "docker-compose.yml").write_text("services:\n  mariadb: {}\n")
+        monkeypatch.setattr(mod, "CLI_SERVICES_DIRECTORY", services_dir, raising=False)
+        monkeypatch.setattr("frappe_manager.CLI_SERVICES_DIRECTORY", services_dir, raising=False)
+
+        migration = mod.MigrationV100.__new__(mod.MigrationV100)
+        migration.output = MagicMock()
+        migration.logger = MagicMock()
+        migration._add_postgres_service()
+
+        written = (services_dir / "docker-compose.yml").read_text()
+        assert "{{" not in written, "a template placeholder reached the services compose"
+        assert "postgres:" in written

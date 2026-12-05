@@ -22,6 +22,7 @@ import yaml
 
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     _LEGACY_HTTPS_REDIRECT_CONFIG,
+    COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
     MigrationV100,
 )
 from frappe_manager.site_manager.modules.upload_limit import upload_limit_conf
@@ -275,7 +276,10 @@ def test_recreate_targets_whichever_proxy_service_name_is_actually_running(tmp_p
     migration._recreate_proxy()
 
     migration.services_manager.docker.compose.up.assert_called_once_with(
-        services=[service_name], force_recreate=True, stream=False
+        services=[service_name],
+        force_recreate=True,
+        stream=False,
+        exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
     )
 
 

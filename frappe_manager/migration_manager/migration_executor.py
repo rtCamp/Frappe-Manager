@@ -4,6 +4,11 @@ from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.logger import get_logger
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
+from frappe_manager.migration_manager.migration_base import (
+    PLAN_AREAS,
+    StepDeclaration,
+    declared_steps,
+)
 from frappe_manager.migration_manager.migration_constants import MIGRATION_DOCS_URL, MINIMUM_SUPPORTED_VERSION
 from frappe_manager.migration_manager.migration_discovery import MigrationDiscovery
 from frappe_manager.migration_manager.migration_error_handler import MigrationErrorHandler
@@ -16,8 +21,24 @@ from frappe_manager.migration_manager.migration_validator import BenchFilter, Mi
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.output_manager.context_managers import temporary_stop
-from frappe_manager.output_manager.plan import Plan
+from frappe_manager.output_manager.plan import Fact, Plan, Section
 from frappe_manager.utils.helpers import get_current_fm_version
+
+# What each `--on-failure` choice does, named in the plan's "if it fails" section so the
+# operator reads the consequence of the CURRENT run's setting, not a generic list of modes.
+_ON_FAILURE_OUTCOMES = {
+    "prompt": "ask what to do with a failed bench",
+    "rollback": "revert everything that ran",
+    "archive": "set failed benches aside and keep the rest migrated",
+    "halt": "leave everything exactly as it stopped and report",
+}
+
+# A services migration that is refused only because another migration finished moments ago
+# is a false negative the operator just has to retype; this bounds how long the exclusive
+# host grab waits for that case before giving up like everything else in `process_lock`
+# does -- a holder that is genuinely still running is still refused, just a few seconds
+# later rather than instantly.
+_HOST_LOCK_WAIT_SECONDS = 5.0
 
 
 class MigrationExecutor:
@@ -70,6 +91,10 @@ class MigrationExecutor:
         self.migrate_global_services = migrate_global_services
         self.global_services_need_migration = False
         self.output = output_handler or get_global_output_handler()
+        # Per-bench grips this run could not take, filled by `execute()`'s bench-tier path.
+        # Read back by `commands/migrate.py` to report "busy" -- never "already up to date"
+        # -- for a bench this run skipped rather than touched.
+        self.locked_out_benches: dict[str, str] = {}
 
         bench_filter = BenchFilter(target_benches=target_benches, exclude_benches=self.exclude_benches)
         self.validator = MigrationValidator(
@@ -100,27 +125,98 @@ class MigrationExecutor:
         return self.validator.check_benches_need_migration()
 
     def execute(self):
-        """Take the EXCLUSIVE host grip, run the migration, release the grip.
+        """Take the grip this run's tier needs, run the migration, release it.
 
-        The grip means "I am rewriting fm's state on this host": it is refused instantly
-        while ANY other fm process runs (they all hold `locks/migration.lock` shared), and
-        while held it keeps every other fm process out. Released in `finally`, explicitly,
-        because the command that triggered an inline gate migration goes on to take its own
-        SHARED grip afterwards -- and a process conflicts with its own holds.
+        The SERVICES tier rewrites shared state -- the ledger, the shared compose, the
+        shared database -- so everything else on the host must stay out: it takes the host
+        lock EXCLUSIVE, waiting up to `_HOST_LOCK_WAIT_SECONDS` rather than refusing
+        outright, since the common loser is a migration that finished moments ago.
+
+        The BENCH tier only ever touches the benches named in `target_benches`: its own
+        directory, its own ledger entry, its own backups. It takes the host lock SHARED --
+        an ordinary command's own grip, so neither refuses the other -- plus each target
+        bench's OWN lock EXCLUSIVE, non-blocking: a bench already busy is dropped from THIS
+        run rather than refusing the whole batch, so 'migrate all' still migrates every
+        bench that isn't.
         """
+        if self.migrate_global_services:
+            return self._execute_with_exclusive_host_grip()
+        return self._execute_with_bench_grips()
+
+    def _execute_with_exclusive_host_grip(self) -> bool:
         from frappe_manager.utils import process_lock
 
         lock_path = process_lock.migration_lock_path()
-        host_lock = process_lock.acquire(lock_path, exclusive=True, holder="migration")
+        host_lock = process_lock.acquire_with_wait(
+            lock_path, exclusive=True, holder="migration", timeout=_HOST_LOCK_WAIT_SECONDS
+        )
         if host_lock is None:
-            culprit = process_lock.read_holder(lock_path) or "another fmx command"
             self.output.display_error(
-                f"fmx is busy: {culprit} is running on this host. Let it finish, then re-run."
+                "fmx is busy: "
+                + process_lock.busy_reason(
+                    lock_path,
+                    default="another fmx command",
+                    alive_suffix=(
+                        f"is running on this host. Waited {_HOST_LOCK_WAIT_SECONDS:.0f}s for it to finish; "
+                        "let it finish, then re-run."
+                    ),
+                )
             )
             return False
         try:
             return self._execute()
         finally:
+            host_lock.close()
+
+    def _execute_with_bench_grips(self) -> bool:
+        from frappe_manager.utils import process_lock
+
+        host_lock_path = process_lock.migration_lock_path()
+        host_lock = process_lock.acquire(host_lock_path, exclusive=False, holder="migration")
+        if host_lock is None:
+            self.output.display_error(
+                "fmx is busy: "
+                + process_lock.busy_reason(
+                    host_lock_path,
+                    default="a services migration",
+                    alive_suffix="is migrating fmx's global services & configuration on this host. Let it finish, then re-run.",
+                )
+            )
+            return False
+
+        bench_locks = []
+        try:
+            if self.target_benches:
+                still_targeted = []
+                for bench_name in self.target_benches:
+                    bench_path = process_lock.bench_lock_path(bench_name)
+                    handle = process_lock.acquire(bench_path, exclusive=True, holder="migration")
+                    if handle is None:
+                        reason = process_lock.busy_reason(
+                            bench_path,
+                            default="another fmx operation",
+                            alive_suffix="is running on it. Skipping it this run.",
+                        )
+                        self.locked_out_benches[bench_name] = reason
+                        self.output.display_error(f"Bench {bench_name} is busy: {reason}")
+                        continue
+                    bench_locks.append(handle)
+                    still_targeted.append(bench_name)
+
+                # Rebinds, never mutates, the list `BenchFilter` was built from: a bench this
+                # run could not lock must vanish from validation and the plan too, not only
+                # from the per-step loop that reads `target_benches` directly -- mutating the
+                # original list in place would also shrink `commands/migrate.py`'s own copy,
+                # which still needs every requested name to report the busy ones by.
+                self.target_benches = still_targeted
+                self.validator.bench_filter = BenchFilter(
+                    target_benches=self.target_benches, exclude_benches=self.exclude_benches
+                )
+
+            return self._execute()
+        finally:
+            for handle in bench_locks:
+                handle.close()
             host_lock.close()
 
     def _running_target_benches(self) -> list[str]:
@@ -152,7 +248,8 @@ class MigrationExecutor:
         """The one `Plan` behind both the pre-migration card and `--dry-run --json`: a fact
         added here reaches both, so the two can never show something the other forgot.
         """
-        steps = len(self.migrations)
+        step_rows = self._plan_step_rows()
+        steps = len(step_rows)
         # `effective_prev_version`, not `self.prev_version`: the latter is the SERVICES
         # ledger, so a bench-only upgrade read "re-running v1.0.0" while the bench in the
         # scope below was plainly moving from v0.19.0. The effective version is the lowest
@@ -183,16 +280,125 @@ class MigrationExecutor:
             )
             labelled = True
 
-        for migration in self.migrations:
-            plan.step(str(migration.version))
+        for description, cost in step_rows:
+            plan.step(description, cost)
 
         if running:
             warning = plan.section("warning")
             warning.fact("restart", f"{', '.join(running)} [fm.muted]· containers recreated[/fm.muted]")
             warning.fact("", f"[fm.muted]to avoid it: fmx stop {running[0]}, then migrate[/fm.muted]")
 
+        self._add_step_declarations(plan, running)
+
         plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
         return plan
+
+    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
+        """(description, cost) rows for the plan's numbered steps list: every declared step
+        THIS run's own `facts` check kept, for a migration that declares every one of them --
+        else one row naming the migration itself, so a partial per-step list never reads as
+        the whole plan (the same reasoning `declares_every_step` already applies to
+        `untouched`), and never a bare version number standing in for an action. The headline
+        above is built from `len()` of what this returns, so the two can never disagree on
+        what "step" counts.
+        """
+        rows: list[tuple[str, str | None]] = []
+        for migration in self.migrations:
+            if not getattr(migration, "declares_every_step", False):
+                rows.append((f"apply the v{migration.version} migration", None))
+                continue
+            for declaration, facts_fn in declared_steps(migration):
+                # Same check `_add_step_declarations` makes for `will change`/`untouched`: a
+                # step whose own facts say it will not run this time (e.g. the engine is
+                # already on the target tag) must not be listed as something this run does.
+                if facts_fn is not None and facts_fn() is None:
+                    continue
+                rows.append((declaration.does, declaration.cost))
+        return rows
+
+    def _add_step_declarations(self, plan: Plan, running: list[str]) -> None:
+        """One pass over every selected migration's `@step` declarations, building the
+        sections the engine step's own facts (`database`) and every other declared step share:
+        `will change`, one block per area, `downtime`, `if it fails`, and `untouched` -- the
+        complement of `PLAN_AREAS` against the areas actually declared THIS run, so a step
+        whose own check says it will not run (no `facts` row) never counts as declaring one.
+        """
+        contributions: list[tuple[StepDeclaration, list]] = []
+        for migration in self.migrations:
+            for declaration, facts_fn in declared_steps(migration):
+                if facts_fn is None:
+                    # No `changes`/`cost` beyond `does`: that text is already the row `will
+                    # change` prints for this area, so a second row here would just repeat the
+                    # label as its own value instead of adding anything.
+                    if declaration.changes is None and declaration.cost is None:
+                        rows = []
+                    else:
+                        value = declaration.changes or declaration.does
+                        rows = [Fact(declaration.does, f"{value} ({declaration.cost})" if declaration.cost else value)]
+                else:
+                    rows = facts_fn()
+                    if rows is None:
+                        continue
+                contributions.append((declaration, rows))
+
+        if not contributions:
+            self._add_untouched_section(plan, set())
+            return
+
+        will_change = plan.section("will change")
+        seen_areas: list[str] = []
+        area_sections: dict[str, Section] = {}
+        for declaration, rows in contributions:
+            if declaration.area not in seen_areas:
+                seen_areas.append(declaration.area)
+                will_change.fact(declaration.area, declaration.changes or declaration.does)
+            area_section = area_sections.get(declaration.area)
+            if area_section is None:
+                area_section = plan.section(declaration.area)
+                area_sections[declaration.area] = area_section
+            area_section.facts.extend(rows)
+
+        stopping = [d for d, _ in contributions if d.stops_benches]
+        if stopping:
+            downtime = plan.section("downtime")
+            names = ", ".join(running) if running else "every targeted bench"
+            for declaration in stopping:
+                downtime.fact(declaration.area, f"{names} -- down while '{declaration.does}' runs")
+
+        on_failure = plan.section("if it fails")
+        on_failure.fact("on failure", _ON_FAILURE_OUTCOMES.get(self.on_failure, self.on_failure))
+        on_failure.fact("", "a different outcome is --on-failure's choice, not fixed")
+
+        # `irreversible` names a step whose own change has no built-in undo -- recovery is the
+        # KEPT backup alone. --skip-backup/--skip-db-backup is the one switch that removes that
+        # backup, so the combination (not the flag by itself) is what actually leaves this run
+        # with no route back; "if it fails" is where an operator already reads the consequence
+        # of the current run's settings, which is why the sentence lives here and not a second
+        # time in the `database` block above.
+        if (self.skip_backup or self.skip_db_backup) and any(
+            d.irreversible and d.area == "database" for d, _ in contributions
+        ):
+            on_failure.say("The database change cannot be undone: --skip-db-backup leaves no backup to restore.")
+
+        self._add_untouched_section(plan, set(seen_areas))
+
+    def _add_untouched_section(self, plan: Plan, declared_areas: set[str]) -> None:
+        """Only ever rendered by a migration that says it declared ALL of its steps.
+
+        The complement is only checkable when the declarations are complete: a migration
+        that does not declare every step may still rewrite benches or services from one that
+        carries no declaration at all, so listing `benches` here because nothing declared it
+        would tell an operator their benches are safe while the run is about to rewrite them
+        anyway. An absent section says nothing; a wrong one is worse.
+        """
+        if not all(getattr(migration, "declares_every_step", False) for migration in self.migrations):
+            return
+        untouched_areas = [area for area in PLAN_AREAS if area not in declared_areas]
+        if not untouched_areas:
+            return
+        untouched = plan.section("untouched")
+        for area in untouched_areas:
+            untouched.fact(area, "no selected step declared a change here")
 
     def _execute(self):  # noqa: PLR0911 - each early return is a distinct terminal outcome (nothing-to-do, unknown version, dry run, abort, failure policy)
         """The migration run itself; `execute` holds the host grip around it."""

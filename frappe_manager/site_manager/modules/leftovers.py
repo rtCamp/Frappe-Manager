@@ -1,8 +1,13 @@
 """The quiet things a bench can be left holding after a kill -9 or a crash releases its lock
 without undoing what the dead command started: background jobs still paused, Frappe's own
-maintenance page still up, its scheduler still paused, or containers a crash left out of step
-with their compose file. None of the four self-heals, so every bench-mutating command checks
-once, right after it takes the bench lock, and reports what it finds without touching any of it.
+maintenance page still up, its scheduler still paused, containers a crash left out of step with
+their compose file, or fmx's OWN nginx maintenance page left up by a migration that never got to
+lower it. The first four self-heal in nothing and are only ever reported, because each could be
+an operator's own deliberate state; the last is different -- a `.fm-migrate-was-running` marker
+still on disk is written proof fmx itself raised that page, so once the bench answers again this
+module repairs it rather than just naming the command (`_maintenance_abandoned`,
+`clear_abandoned_maintenance_page`). Every bench-mutating command checks once, right after it
+takes the bench lock.
 
 A PARKED bench (``deployments.in_progress``, see ``deploy_progress.py``) skips the jobs,
 maintenance and scheduler checks: there all three are deliberate, and `fmx switch` -- not this
@@ -22,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from subprocess import run
 
-from frappe_manager import BENCH_PYTHON, COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
+from frappe_manager import BENCH_PYTHON, CLI_SERVICES_DIRECTORY, COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.docker.compose_file import yaml as _compose_yaml
 from frappe_manager.logger import get_logger
 from frappe_manager.site_manager.bench_config import (
@@ -67,6 +72,13 @@ class BenchLeftovers:
     # scheduler, so an operator checking only the maintenance page would see it clear and assume
     # jobs are running again.
     scheduler_paused: bool = False
+    # True only when fmx holds WRITTEN PROOF this exact page is its own and stale: a
+    # `.fm-migrate-was-running` marker left by an interrupted migration, still unconsumed, on a
+    # bench that is running again (`_maintenance_abandoned`). Unlike `maintenance_on` (a bare
+    # fact an operator may have set on purpose), this one is repaired automatically rather than
+    # just reported -- see `check_and_warn` -- because nothing else ever proves authorship of a
+    # page this precisely, and every second it stays up is an outage of a healthy bench.
+    maintenance_abandoned: bool = False
     # project label ("bench"/"workers"/"admin_tools") -> drifted service names.
     mismatched: dict[str, list[str]] = field(default_factory=dict)
     # (web version, workers version) when a running web process and a running worker process
@@ -80,7 +92,14 @@ class BenchLeftovers:
 
     @property
     def any(self) -> bool:
-        return self.jobs_paused_untracked or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
+        return (
+            self.jobs_paused_untracked
+            or self.maintenance_on
+            or self.maintenance_abandoned
+            or self.scheduler_paused
+            or bool(self.mismatched)
+            or bool(self.python_split)
+        )
 
 
 def _bench_name(bench) -> str:
@@ -414,6 +433,69 @@ def _lock_free_for_check(bench_name: str, lock_held_by_caller: bool) -> bool:
     return True
 
 
+def _maintenance_abandoned(bench) -> bool:
+    """True only when a stranded nginx maintenance page is PROVABLY fmx's own and stale, not an
+    operator's -- the join the module docstring promises:
+
+    1. a maintenance fragment is actually active for one of the bench's domains (``conf_state``);
+    2. a `.fm-migrate-was-running` marker is STILL on disk for this bench, unconsumed -- the
+       exact fact `migration_guard` requires to be true (bench running) before it ever raises a
+       page, and which only a migration that reached this bench and never finished leaves behind
+       (a clean run's own retry consumes it, see `migration_base.migrate_benches`);
+    3. the bench answers again right now.
+
+    Any one of the three missing and this returns False: no fragment is nothing to clear; a
+    marker with the bench still down is a halted run, correctly left up (``warn`` below still
+    names the command); no marker at all is an operator's own page, or anything else, and must
+    never be touched -- that is the rule this whole function exists to never weaken.
+    """
+    if not getattr(bench, "running", False):
+        return False
+    path = _bench_path(bench)
+    name = _bench_name(bench)
+    if path is None or not name:
+        return False
+
+    from frappe_manager.migration_manager.migration_helpers import bench_was_running_marker
+
+    if bench_was_running_marker(path) is not True:
+        return False
+
+    from frappe_manager.commands.maintenance._helpers import _bench_domains, conf_state
+    from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+
+    domains, _domain_ssl, _all = _bench_domains(name)
+    if not domains:
+        return False
+    dropins = ProxyDropins.for_services_path(CLI_SERVICES_DIRECTORY)
+    return any(conf_state(dropins, domain) for domain in domains)
+
+
+def clear_abandoned_maintenance_page(bench_name: str, output) -> list[str]:
+    """The mechanical half of repairing `_maintenance_abandoned`'s finding: drop the fragment
+    and reload once, exactly `fmx maintenance disable` would. Callers (`check_and_warn` below,
+    and a retried migration's own success path in `migration_base.migrate_benches`) have already
+    proven this page is fmx's own and stale; this function re-checks `conf_state` itself rather
+    than trust that, so calling it on a bench with nothing active is always a safe no-op.
+    """
+    from frappe_manager.commands.maintenance._helpers import _bench_domains, clear_maintenance_fragments
+    from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+    from frappe_manager.services_manager.services import ServicesManager
+
+    services = ServicesManager(output_handler=output)
+    services.init()
+    domains, _domain_ssl, _all = _bench_domains(bench_name)
+    dropins = ProxyDropins.for_services_path(services.path)
+    disabled = clear_maintenance_fragments(dropins, domains)
+    if disabled:
+        services.nginx_controller.reload()
+        output.effect(
+            f"Cleared fmx's own abandoned maintenance page for {bench_name} "
+            f"(left by an interrupted migration, bench is healthy now): {', '.join(disabled)}"
+        )
+    return disabled
+
+
 def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: bool = True) -> BenchLeftovers:
     """Every leftover fact for ``bench``, in one call. Never raises: any failure in any one
     check degrades that check to "nothing found" rather than taking the caller down with it.
@@ -430,6 +512,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     jobs_paused_untracked = False
     maintenance_on = False
+    maintenance_abandoned = False
     scheduler_paused = False
     python_split = None
     recorded_pause = _jobs_recorded_pause(bench)
@@ -441,6 +524,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
                 common_config = _common_site_config(bench)
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
+                maintenance_abandoned = _maintenance_abandoned(bench)
         except Exception as e:
             get_logger(component="leftovers").warning(f"leftovers check failed for {_bench_name(bench)}: {e}")
         if check_python:
@@ -453,6 +537,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         parked=parked,
         jobs_paused_untracked=jobs_paused_untracked,
         maintenance_on=maintenance_on,
+        maintenance_abandoned=maintenance_abandoned,
         scheduler_paused=scheduler_paused,
         mismatched=mismatched,
         python_split=python_split,
@@ -495,6 +580,15 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"  Turn it off: fmx shell {bench_name} -c 'bench --site {site} set-config -g maintenance_mode 0 "
             f"&& {reload_cmd}'"
         )
+    if leftovers.maintenance_abandoned:
+        # Reached only when `check_and_warn`'s own repair below did not run or did not clear it
+        # (e.g. the nginx reload failed) -- `check_leftovers` alone never repairs anything.
+        output.warning(
+            f"{bench_name}'s maintenance page is fmx's own, left up by an interrupted migration, "
+            "and the bench is healthy again.\n"
+            "  Visitors still see the maintenance page for no reason.\n"
+            f"  Turn it off: fmx maintenance disable {bench_name}"
+        )
     if leftovers.scheduler_paused:
         site = _primary_site(bench) or bench_name
         output.warning(
@@ -518,7 +612,15 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
 
 
 def check_and_warn(bench, output, *, lock_held_by_caller: bool = False) -> BenchLeftovers:
-    """``check_leftovers`` + ``warn`` in one call -- what the command-layer hook uses."""
+    """``check_leftovers`` + ``warn`` in one call -- what the command-layer hook uses.
+
+    One leftover gets more than a warning: `maintenance_abandoned` is repaired HERE, right
+    after `check_leftovers` found it, rather than just reported -- see `BenchLeftovers` and
+    `_maintenance_abandoned` for why this is the one leftover of the five fmx can prove it
+    owns. A failed repair leaves the flag set, so `warn` still names the manual command.
+    """
     leftovers = check_leftovers(bench, lock_held_by_caller=lock_held_by_caller)
+    if leftovers.maintenance_abandoned and clear_abandoned_maintenance_page(_bench_name(bench), output):
+        leftovers.maintenance_abandoned = False
     warn(bench, output, leftovers)
     return leftovers

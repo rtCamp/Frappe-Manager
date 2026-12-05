@@ -1,17 +1,21 @@
-"""`fm prune`: one bench's disk hygiene -- releases, backup sessions, log rotation.
+"""`fm prune`: one bench's disk hygiene -- releases, backup sessions, log rotation, leaked
+run containers.
 
 Cleanup in fm is COMMAND-TRIGGERED only: nothing prunes as a side effect of a deploy or a
 migration (those print a size-aware hint at most). This command is the bench-tier trigger;
 `fm services prune` is the host-tier one.
 
-Three categories, all run by default, narrowed with --only:
+Four categories, all run by default, narrowed with --only:
 
-- releases: deploy history rows, their unreferenced DB-dump dirs and local images
+- releases:   deploy history rows, their unreferenced DB-dump dirs and local images
   (exactly the old `fm prune`; retention from [switch].keep_releases or --keep-releases)
-- backups:  migration and workers backup sessions under <bench>/backups/
+- backups:    migration and workers backup sessions under <bench>/backups/
   (retention from [prune].keep_backup_sessions, bench overriding host)
-- logs:     gzip + truncate-in-place rotation of the bench's frappe and nginx logs
+- logs:       gzip + truncate-in-place rotation of the bench's frappe and nginx logs
   (threshold [prune].rotate_logs_over, archives kept per [prune].keep_log_archives)
+- containers: `docker compose run --rm` containers under this bench that the compose CLI
+  never got to remove (its `--rm` is client-side; a killed CLI leaks a running container --
+  see utils/uninstall.py's `leaked_run_containers`)
 
 Deliberately whitelisted from the migration gate: reclaiming disk must work on a bench that
 is behind (a full disk is exactly when you cannot migrate). Holds the bench's EXCLUSIVE
@@ -32,9 +36,10 @@ from frappe_manager.commands.arguments import (
     _apply_fields,
 )
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import BenchRuntime
 from frappe_manager.site_manager.site import Bench
+from frappe_manager.utils.helpers import get_container_name_prefix
 from frappe_manager.utils.process_lock import bench_lock
 from frappe_manager.utils.prune import (
     LogPrune,
@@ -46,12 +51,14 @@ from frappe_manager.utils.prune import (
     plan_log_prune,
     plan_session_prune,
 )
+from frappe_manager.utils.uninstall import leaked_run_containers
 
 
 class PruneCategory(str, Enum):
     releases = "releases"
     backups = "backups"
     logs = "logs"
+    containers = "containers"
 
 
 def resolve_prune_settings(
@@ -197,7 +204,7 @@ def prune(
         list[PruneCategory] | None,
         typer.Option(
             "--only",
-            help="Run only this category (repeatable): releases, backups, logs. Default: all three.",
+            help="Run only this category (repeatable): releases, backups, logs, containers. Default: all four.",
             show_default=False,
         ),
     ] = None,
@@ -325,6 +332,20 @@ def prune(
         logs_bytes = report_log_plan(output, log_plan, dry_run=True)
         total += logs_bytes
 
+    leaked_containers: list[str] = []
+    if PruneCategory.containers in categories:
+        if bench.docker_client.server_running():
+            known = set(bench.docker_client.container_names(get_container_name_prefix(bench.name)))
+            leaked_containers = leaked_run_containers(bench.docker_client, [str(bench.path)], known=known)
+            if leaked_containers:
+                output.print(f"Containers: {len(leaked_containers)}  leaked 'docker compose run' container(s)", emoji_code="")
+                for name in leaked_containers:
+                    output.print(f"rm          {name}", emoji_code="", prefix="  ")
+            else:
+                output.print("Containers: none leaked", emoji_code="")
+        else:
+            output.print("Containers: docker is not reachable, skipped", emoji_code="")
+
     if total:
         output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
 
@@ -340,11 +361,14 @@ def prune(
         )
     if PruneCategory.logs in categories:
         plan_payload["categories"].append({"category": "logs", **log_plan_payload(log_plan)})
+    if PruneCategory.containers in categories:
+        plan_payload["categories"].append({"category": "containers", "stale": leaked_containers})
 
     nothing_to_do = (
         (release_summary is None or not release_summary["entries"])
         and not any(plan.count for plan in session_plans)
         and (log_plan is None or (not log_plan.rotations and not log_plan.drop_count))
+        and not leaked_containers
     )
     if dry_run:
         if output.wants_structured_data:
@@ -378,6 +402,14 @@ def prune(
         freed, failed = execute_session_prune(plan)
         reclaimed += freed
         failed_paths += failed
+    if leaked_containers:
+        with spinner(output, "Removing leaked containers"):
+            for name in leaked_containers:
+                output.change_head(f"Removing container {name}")
+                try:
+                    bench.docker_client.rm(name, force=True, volumes=True, stream=False)
+                except Exception as e:
+                    failed_paths.append(f"container {name}: {e}")
     if log_plan is not None:
         freed, failed = execute_log_prune(log_plan)
         # The live files being rotated shrink rather than vanish, so their size is always

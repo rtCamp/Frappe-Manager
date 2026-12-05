@@ -1645,7 +1645,9 @@ class TestMultiSiteRemoval:
 
 
 class TestRemoveContainersAndDirs:
-    def _bench(self, harness, *, main=True, workers=True, admin=True, leftover=(), volumes=(), stuck=()):
+    def _bench(
+        self, harness, *, main=True, workers=True, admin=True, leftover=(), volumes=(), stuck=(), networks=(), stuck_networks=()
+    ):
         bench = harness.bench
         bench.docker_ops = MagicMock()
         bench.compose_file_manager.exists.return_value = main
@@ -1661,6 +1663,9 @@ class TestRemoveContainersAndDirs:
         # Docker's own volume list, and which of them it refuses to drop.
         bench.docker_client.volume_ls.return_value = list(volumes)
         bench.docker_client.volume_rm.side_effect = lambda name: name not in stuck
+        # Docker's own network list, and which of them it refuses to drop (still attached).
+        bench.docker_client.network_ls.return_value = list(networks)
+        bench.docker_client.network_rm.side_effect = lambda name: name not in stuck_networks
         return bench
 
     def test_all_three_compose_projects_are_torn_down_then_the_directory(self, harness):
@@ -1749,6 +1754,42 @@ class TestRemoveContainersAndDirs:
 
         bench.docker_client.volume_rm.assert_not_called()
         assert not any("volume" in str(c) for c in bench.output.effect.call_args_list)
+
+    def test_a_network_docker_refuses_to_drop_is_named_instead_of_reported_as_removed(self, harness):
+        """A refusal here means something OUTSIDE this bench still holds the network -- by this
+        point the container sweep above has already cleared every container of THIS bench's own."""
+        bench = self._bench(
+            harness,
+            networks=[f"{VOL}__site-network", "fm__other__site-network"],
+            stuck_networks=[f"{VOL}__site-network"],
+        )
+
+        bench.remove_containers_and_dirs()
+
+        warning = " ".join(str(c) for c in bench.output.warning.call_args_list)
+        assert f"{VOL}__site-network" in warning
+        assert f"docker network rm {VOL}__site-network" in warning
+        # Another bench's network is not this delete's business.
+        assert "fm__other__site-network" not in warning
+        assert [c.args[0] for c in bench.docker_client.network_rm.call_args_list] == [f"{VOL}__site-network"]
+
+    def test_networks_that_go_quietly_are_counted_not_warned_about(self, harness):
+        bench = self._bench(harness, networks=[f"{VOL}__site-network"])
+
+        bench.remove_containers_and_dirs()
+
+        bench.output.warning.assert_not_called()
+        assert any("Removed 1 leftover network(s)" in str(c) for c in bench.output.effect.call_args_list)
+
+    def test_a_bench_with_no_networks_left_says_nothing_about_them(self, harness):
+        """The common path: `compose down` on the main project already removed it (it is not
+        `external` there), so there is nothing left to chase or report."""
+        bench = self._bench(harness)
+
+        bench.remove_containers_and_dirs()
+
+        bench.docker_client.network_rm.assert_not_called()
+        assert not any("network" in str(c) for c in bench.output.effect.call_args_list)
 
     def test_a_failing_admin_tools_teardown_does_not_block_removal_but_warns(self, harness):
         """Containers are re-checked by the leftover sweep, volumes are not: a failed

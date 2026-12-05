@@ -929,3 +929,38 @@ class TestGetContainerNames:
         cf = ComposeFile(loadfile=path)
         assert cf.get_container_names() == {"socketio": "custom-name-nobody-renamed"}
 
+
+class TestWriteToFileFailureStopsRatherThanContinues:
+    """`write_to_file` used to catch every exception, print an error, and return -- the next
+    `docker compose` invocation, or the next `commit()`, then read whatever partial content a
+    failed write left on disk as if the save had succeeded. The real risky call is the one that
+    reaches the device, so failure is simulated at `os.fsync` (inside `write_text_atomic`), never
+    by mocking `write_to_file` itself."""
+
+    def test_a_failed_write_raises_instead_of_being_swallowed(self, tmp_path):
+        compose_path = tmp_path / "docker-compose.yml"
+        cf = ComposeFile(compose_path)  # fresh: loads from the real template, nothing on disk yet
+
+        with (
+            patch("frappe_manager.utils.atomic_write.os.fsync", side_effect=OSError(28, "No space left on device")),
+            pytest.raises(OSError),
+        ):
+            cf.write_to_file()
+
+        assert not compose_path.exists()  # never wrote a partial file either
+
+    def test_a_failed_write_leaves_the_original_compose_file_intact(self, tmp_path):
+        compose_path = tmp_path / "docker-compose.yml"
+        cf = ComposeFile(compose_path)
+        cf.write_to_file()  # establishes the "original" a reader has already seen
+        original = compose_path.read_text()
+
+        cf.yml["services"]["frappe"]["image"] = "corrupted:should-not-land"
+        with (
+            patch("frappe_manager.utils.atomic_write.os.fsync", side_effect=OSError(28, "No space left on device")),
+            pytest.raises(OSError),
+        ):
+            cf.write_to_file()
+
+        assert compose_path.read_text() == original  # not truncated, not half-written
+

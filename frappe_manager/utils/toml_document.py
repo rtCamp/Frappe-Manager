@@ -11,8 +11,6 @@ true: a key the model no longer produces is deleted, so retired keys and removed
 disappear, which is what the whole-file overwrite achieved by accident.
 """
 
-import os
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -20,6 +18,8 @@ from typing import Any
 import tomlkit
 from tomlkit import TOMLDocument
 from tomlkit.exceptions import TOMLKitError
+
+from frappe_manager.utils.atomic_write import write_text_atomic
 
 
 def load_or_new(path: Path) -> TOMLDocument:
@@ -61,30 +61,14 @@ def apply(doc: Any, desired: Mapping[str, Any], *, keep: frozenset[str] = frozen
 def save_text(path: Path, text: str) -> None:
     """Write `text` to `path` atomically, at mode 0600.
 
-    `open(path, "w")` truncates before the content is even serialised, so a serialisation error, a
-    full disk, or a Ctrl-C (a BaseException, which no `except Exception` here catches) left the ONLY
-    copy of the config empty: a 425-byte bench_config.toml became 0 bytes, no longer parsed, and had
-    no backup beside it. An empty fm_config.toml breaks every fm command on the host, so that is not
-    a recoverable state to leave a user in.
-
-    The temp file goes in the SAME directory, so `os.replace` is a rename within one filesystem and
-    therefore atomic: a reader sees either the old file or the new one, never a partial one. mkstemp
-    creates it 0600, rather than chmod'ing after the secrets are already on disk, so the DNS tokens,
-    GitHub token and basic-auth password are never briefly readable at the process umask. Every
-    config writer goes through here for that reason: the raw `write_text` calls in the migrations
-    left real hosts sitting at 664 with a Cloudflare token in the file.
+    Mode 0600 rather than `write_text_atomic`'s default of matching whatever is already there:
+    mkstemp creates the temp file 0600 regardless, so matching the existing mode would mean an
+    extra `chmod` widening it right back open, and every TOML file here carries a secret (DNS
+    tokens, GitHub token, basic-auth password) that must never be briefly readable at the process
+    umask the way the old `write_text` calls left real hosts sitting at 664 with a Cloudflare
+    token in the file. Every config writer goes through here for that reason.
     """
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp_path.replace(path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    write_text_atomic(path, text, mode=0o600)
 
 
 def save(path: Path, doc: TOMLDocument) -> None:

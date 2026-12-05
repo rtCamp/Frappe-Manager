@@ -27,6 +27,7 @@ from frappe_manager import (
     ProgressMode,
 )
 from frappe_manager.commands.gating import (
+    BrokenHostCommand,
     FMCommand,
     FMGroup,
     asked_for_json_result,
@@ -39,6 +40,7 @@ from frappe_manager.commands.self import self_app
 from frappe_manager.commands.services import services_app
 from frappe_manager.commands.ssl import ssl_app
 from frappe_manager.docker import ComposeFile, DockerClient
+from frappe_manager.exceptions import NonInteractiveError
 from frappe_manager.logger import log, set_context
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import (
@@ -200,12 +202,21 @@ def _prompt_and_run_migration(
     output.print(detail, emoji_code=detail_emoji)
     output.print("", emoji_code="")
 
-    choice = output.prompt_ask(
-        prompt=prompt,
-        choices=choices,
-        default="update",
-        required_flag=required_flag,
-    )
+    try:
+        choice = output.prompt_ask(
+            prompt=prompt,
+            choices=choices,
+            default="update",
+            required_flag=required_flag,
+        )
+    except NonInteractiveError:
+        # The generic prompt_ask error echoes the PROMPT QUESTION as the failure reason; this
+        # gate states the actual refusal and the one flag that unblocks it non-interactively
+        # (`--yes` is the only confirmation bypass; see the CLI flag vocabulary).
+        command = required_flag.split("'")[1]
+        output.display_error(skip_error)
+        output.print(f"No terminal to confirm; run '{command} --yes' to proceed without a prompt", emoji_code="")
+        raise typer.Exit(1) from None
 
     if choice == "update":
         output.print(start_notice, emoji_code=start_emoji)
@@ -712,8 +723,13 @@ def app_callback(
                     process_lock.migration_lock_path(), exclusive=False, holder=full_command
                 )
                 if host_lock is None:
-                    culprit = process_lock.read_holder(process_lock.migration_lock_path()) or "a migration"
-                    output.display_error(f"{culprit} is in progress on this host; wait for it to finish and retry.")
+                    output.display_error(
+                        process_lock.busy_reason(
+                            process_lock.migration_lock_path(),
+                            default="a migration",
+                            alive_suffix="is in progress on this host; wait for it to finish and retry.",
+                        )
+                    )
                     raise typer.Exit(1)
                 # Referenced for the command's whole lifetime; the grip dies with the process.
                 ctx.obj["host_lock"] = host_lock
@@ -799,7 +815,13 @@ app.command(name="bake", cls=FMCommand, no_args_is_help=True, rich_help_panel=_P
 app.command(name="switch", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_BENCH)(switch)
 app.command(name="prune", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_BENCH)(prune)
 app.command(name="create", cls=FMCommand, no_args_is_help=True, rich_help_panel=_PANEL_SITE)(create)
-app.command(name="delete", rich_help_panel=_PANEL_SITE)(delete)
+# A teardown, not an ordinary bench command (the per-bench gate already exempts it via
+# `commands_skip_bench_migration`): an operator must be able to delete a bench while fmx's
+# global services sit mid-migration-limbo, the same way `self uninstall` tolerates a broken
+# host. Without this, `fmx delete` refused with the services-migration prompt on any host a
+# rolled-back `fmx services migrate` left behind -- measured live, it stranded a bench a
+# migration drill had already rolled back, visible only as the harness's own cleanup failing.
+app.command(name="delete", cls=BrokenHostCommand, rich_help_panel=_PANEL_SITE)(delete)
 app.command(
     name="shell",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},

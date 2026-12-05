@@ -1,6 +1,7 @@
 import re
 from abc import ABC
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_DIR, COMMON_SITE_CONFIG_FILE
@@ -10,6 +11,7 @@ from frappe_manager.migration_manager.bench_migration_state import get_bench_mig
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import (
     MigrationExceptionInBench,
+    TerminalRollbackFailure,
 )
 from frappe_manager.migration_manager.migration_helpers import (
     MigrationBench,
@@ -20,12 +22,101 @@ from frappe_manager.migration_manager.migration_helpers import (
 )
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
-from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
+from frappe_manager.services_manager.database_service_manager import (
+    DatabaseServerServiceInfo,
+    DatabaseServiceManager,
+    MariaDBManager,
+)
+from frappe_manager.services_manager.postgres_service_manager import PostgresManager
+from frappe_manager.site_manager.bench_config import DatabaseEngine, read_sites_on_disk
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
 from frappe_manager.utils.helpers import capture_and_format_exception
 from frappe_manager.utils.prune import format_size
 from frappe_manager.utils.site import host_bench_dir
+
+# `untouched` in a migration plan is checked against this closed set. Adding an area here
+# that no step ever declares is a true, checkable "nothing here changed" -- the alternative,
+# a step asserting it left an area alone, is unverifiable boilerplate (see StepDeclaration).
+PLAN_AREAS: tuple[str, ...] = ("database", "compose", "ssl", "proxy", "benches", "config")
+
+
+@dataclass(frozen=True)
+class StepDeclaration:
+    """`order` is DISPLAY ONLY: the migration still calls its steps in its own hand-ordered,
+    load-bearing sequence, and nothing here may be read to decide when or whether a step runs.
+
+    `facts` names a zero-argument instance method, resolved by NAME rather than bound at
+    decoration time because the method it points at is defined later in the same class body.
+    It returns the step's own plan rows, or None when the step's own check (never this
+    declaration) says it will not run this time. A step with no `facts` companion is assumed
+    to always run and contributes one row built from `does`/`changes`/`cost` alone.
+    """
+
+    area: str
+    order: int
+    does: str
+    cost: str | None = None
+    changes: str | None = None
+    irreversible: bool = False
+    keeps: str | None = None
+    undo: str | None = None
+    stops_benches: bool = False
+    facts: str | None = None
+
+
+def step(
+    *,
+    area: str,
+    order: int,
+    does: str,
+    cost: str | None = None,
+    changes: str | None = None,
+    irreversible: bool = False,
+    keeps: str | None = None,
+    undo: str | None = None,
+    stops_benches: bool = False,
+    facts: str | None = None,
+):
+    """A step declares what it WOULD do, for the plan an operator reads before confirming --
+    never when or whether it runs. Lives as a decorator so the declaration sits in the same
+    diff as the behaviour it describes; the migration's own hand-ordered call sequence is what
+    actually decides execution.
+    """
+    declaration = StepDeclaration(
+        area=area,
+        order=order,
+        does=does,
+        cost=cost,
+        changes=changes,
+        irreversible=irreversible,
+        keeps=keeps,
+        undo=undo,
+        stops_benches=stops_benches,
+        facts=facts,
+    )
+
+    def decorator(fn):
+        fn._step_declaration = declaration
+        return fn
+
+    return decorator
+
+
+def declared_steps(migration: "MigrationBase") -> list[tuple[StepDeclaration, Callable | None]]:
+    """Every `@step`-declared method on `migration`'s class, in `order`, paired with its facts
+    companion bound to THIS instance. Read off `type(migration)`: the decorator stamps the
+    plain function at class-body time, before any instance exists to stamp instead.
+    """
+    found = []
+    for name in dir(type(migration)):
+        declaration = getattr(getattr(type(migration), name, None), "_step_declaration", None)
+        if declaration is None:
+            continue
+        facts_fn = getattr(migration, declaration.facts) if declaration.facts else None
+        found.append((declaration, facts_fn))
+    return sorted(found, key=lambda pair: pair[0].order)
+
 
 FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?")
 
@@ -34,7 +125,39 @@ class MigrationBase(ABC):
     version: Version = Version("0.0.0")
     benches_dir: Path = CLI_DIR / "sites"
     skip: bool = False
+    # Set True only by a migration whose every step carries a `@step` declaration. It is what
+    # lets the plan print an `untouched` section: the complement is checkable only when the
+    # declarations are complete, and claiming an area is untouched because nobody declared it
+    # would be a promise made out of an omission.
+    declares_every_step: bool = False
     migration_executor = None
+
+    @property
+    def rollback_incomplete(self) -> list[str]:
+        """Named items THIS run's `down()` could not actually put back: a missing backup, an
+        engine rung that warned instead of restoring, a bench that never came back up, a
+        network never recreated. Filled by `down()` and whatever it calls, read by the
+        orchestrator once `down()` returns, so the closing line can name what is still broken
+        instead of the mere fact that rollback code ran.
+
+        A lazy per-instance list rather than one set in `__init__`: several tests build a
+        migration via `__new__` (bypassing `__init__` entirely) to exercise one rollback method
+        in isolation, and a class-level mutable default would hand every instance the SAME list.
+        """
+        incomplete = self.__dict__.get("_rollback_incomplete")
+        if incomplete is None:
+            incomplete = self.__dict__["_rollback_incomplete"] = []
+        return incomplete
+
+    @property
+    def rollback_reverted(self) -> list[str]:
+        """The counterpart to `rollback_incomplete`: what `down()` verified it actually put
+        back, so "some things reverted, X did not" can be told apart from "nothing could be
+        reverted" instead of both collapsing into one generic failure line."""
+        reverted = self.__dict__.get("_rollback_reverted")
+        if reverted is None:
+            reverted = self.__dict__["_rollback_reverted"] = []
+        return reverted
 
     def __init__(self, output_handler: OutputHandler | None = None):
         self.output = output_handler or get_global_output_handler()
@@ -112,9 +235,15 @@ class MigrationBase(ABC):
         if result.exit_code != 0:
             raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
 
-        self.output.print(f"✓ Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
+        self.output.print(f"Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
 
     def init(self):
+        if getattr(self, "services_manager", None) is not None:
+            # A plan's facts companion may have already called this (to read the services
+            # compose, or the backup location it will use) before `up()` ever does. Rebuilding
+            # the managers here would hand `backup_manager` a SECOND session timestamp, so a
+            # path already shown in the plan would stop matching where the real backup lands.
+            return
         # The kind-scoped backup policy is wired into the two chokepoints ONCE, here:
         # every file backup flows through BackupManager.backup (gated at construction),
         # every per-site dump through bench_db_backup (gated at its top). Individual
@@ -160,19 +289,64 @@ class MigrationBase(ABC):
 
     def down(self):
         self.output.change_head(f"Working on v{self.version!s} rollback")
+        self.rollback_incomplete.clear()
+        self.rollback_reverted.clear()
 
         for bench_name, bench_data in self.migration_executor.migrate_benches.items():
             if not bench_data["exception"]:
                 self.undo_bench_migrate(bench_data["object"])
 
         for backup in self.backup_manager.backups:
-            self.backup_manager.restore(backup, force=True)
+            if not backup.allow_restore:
+                # Deliberately not meant to come back this way (e.g. a `park_directory` entry
+                # the engine ladder restores on its own terms) -- `restore()` returning None here
+                # is the design, not a failure, and must never read as one below.
+                continue
+            self._restore_and_track(backup, str(backup.src))
 
         self.backup_manager.cleanup_new_files()
 
-        self.undo_services_migrate()
+        # A ladder that exhausted every rung raises `TerminalRollbackFailure` -- correctly,
+        # there is nothing left to retry -- but this migration's own success/incomplete/failed
+        # line below is still true and still owed to the operator; deferring the raise past it
+        # is what lets it print instead of being skipped by the exception escaping first.
+        pending_failure: TerminalRollbackFailure | None = None
+        try:
+            self.undo_services_migrate()
+        except TerminalRollbackFailure as e:
+            pending_failure = e
 
-        self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
+        if not self.rollback_incomplete:
+            self.output.effect(f"[bold]v{self.version!s}[/bold] rollback successful")
+        elif self.rollback_reverted:
+            named = ", ".join(dict.fromkeys(self.rollback_incomplete))
+            self.output.display_error(
+                f"[bold]v{self.version!s}[/bold] rollback incomplete: {named} could not be restored"
+            )
+        else:
+            named = ", ".join(dict.fromkeys(self.rollback_incomplete))
+            self.output.display_error(f"[bold]v{self.version!s}[/bold] rollback failed: nothing could be restored ({named})")
+
+        if pending_failure is not None:
+            raise pending_failure
+
+    def _restore_and_track(self, backup, label: str) -> None:
+        """Restore `backup` and record what actually happened, rather than printing "restored"
+        over whatever `BackupManager.restore` returns: it returns `None` for a backup that is
+        not where it was recorded, indistinguishable by shape alone from a restore that worked."""
+        if self.backup_manager.restore(backup, force=True) is None:
+            self.rollback_incomplete.append(label)
+        else:
+            self.rollback_reverted.append(label)
+            self.output.effect(f"Restored {label}")
+
+    def on_migration_success(self) -> None:
+        """Called once per selected migration, only after the WHOLE run (every bench and the
+        services tier) has succeeded -- for post-success housekeeping that only makes sense
+        once nothing will roll back. An override must swallow its own errors: the migration
+        already worked, so nothing here may turn that success into a failure.
+        """
+        return
 
     def services_basic_backup(self):
         if not self.services_manager.compose_file_manager.exists():
@@ -228,6 +402,14 @@ class MigrationBase(ABC):
             # again as a brand-new process, and this marker is the only thing that survives
             # between the two to tell "stopped because it was always stopped" from "stopped
             # because the last attempt stopped it".
+            from frappe_manager.migration_manager.migration_helpers import bench_was_running_marker
+
+            # Present BEFORE `record_bench_was_running` runs again means a PRIOR attempt wrote
+            # it and never reached the consume below -- i.e. this bench carries an abandoned
+            # run's leftover maintenance page, not one this attempt is about to raise itself.
+            # `migration_guard` already skips re-raising a page it finds up (an operator's page
+            # must survive it too), so only this retry path -- not the guard -- ever lowers it.
+            retrying_abandoned_run = bench_was_running_marker(bench.path) is True
             record_bench_was_running(bench.path, bench.running)
             bench_was_touched = False
             try:
@@ -244,6 +426,10 @@ class MigrationBase(ABC):
                             f"{bench.name}: migrated but did not restart ({e}); start it with: "
                             f"fmx start {bench.name}"
                         )
+                if retrying_abandoned_run and bench.running:
+                    from frappe_manager.site_manager.modules.leftovers import clear_abandoned_maintenance_page
+
+                    clear_abandoned_maintenance_page(bench.name, self.output)
             except Exception as e:
                 traceback_str = capture_and_format_exception()
                 self.logger.error(f"{bench.name} [ EXCEPTION TRACEBACK ]:\n {traceback_str}")
@@ -309,12 +495,23 @@ class MigrationBase(ABC):
         bench_common_site_config = host_bench_dir(bench.path) / "sites" / COMMON_SITE_CONFIG_FILE
         self.backup_manager.backup(bench_common_site_config, bench_name=bench.name)
 
-        # Every recorded site, not just the one named after the bench: a multi-site bench
+        # Every site that actually EXISTS, not just what `bench_config.toml` already names: this
+        # runs BEFORE `_write_sites_table`, so a bench migrated from before 1.0.0 has no `[sites]`
+        # table yet and `site_names` falls back to the bench's own name alone -- a second site
+        # added by a plain `bench new-site` would reach this loop invisible, its dump skipped
+        # before the migration ever had a chance to fail and need it back. `read_sites_on_disk`
+        # is what still sees it, through the directory Frappe itself made. Appended rather than
+        # merged in: `site_names` orders the primary first when the table already has one, and an
+        # unordered union would scatter it wherever a set happens to put it.
+        #
+        # Also every RECORDED site, not just the one named after the bench: a multi-site bench
         # (e.g. `shop` serving `shop.localhost`) has no `sites/shop/site_config.json`, and
         # `DatabaseServerServiceInfo` would raise ValidationError there even with
         # `raise_exception=False` (which only guards the password check further down),
         # aborting the migration before any site got backed up.
-        for site in bench.site_names:
+        recorded = bench.site_names
+        sites_to_backup = [*recorded, *(name for name in sorted(read_sites_on_disk(bench.path)) if name not in recorded)]
+        for site in sites_to_backup:
             site_config = host_bench_dir(bench.path) / "sites" / site / "site_config.json"
             if not site_config.is_file():
                 self.output.warning(
@@ -402,6 +599,39 @@ class MigrationBase(ABC):
         )
         return db_tls.site_mysql_home(site) if external else None
 
+    def _resolve_database_engine(
+        self, bench: MigrationBench, site: str | None = None
+    ) -> tuple[DatabaseEngine, str | None]:
+        """Which engine one site's own schema lives on, and its CA path when one was installed.
+
+        Same dual-shape read `_resolve_mysql_home` does and for the same reason: this runs
+        before `_write_sites_table`, so a pre-1.0.0 bench -- the only kind that could already
+        carry an EXTERNAL postgres site, since fm's own postgres server is new this release --
+        still carries `[database."<site>"]` at the top level, and a migration already partway
+        through carries `[sites."<site>".database]` instead. No entry at all means fm's own
+        mariadb, `DatabaseConfig`'s own default for a site this table never described.
+        """
+        site = site or bench.name
+        bench_config_path = bench.path / CLI_BENCH_CONFIG_FILE_NAME
+        if not bench_config_path.exists():
+            return DatabaseEngine.mariadb, None
+
+        try:
+            import tomlkit
+
+            doc = tomlkit.parse(bench_config_path.read_text())
+        except Exception as e:
+            self.output.warning(f"Failed to read database table from bench_config.toml: {e}")
+            return DatabaseEngine.mariadb, None
+
+        entry = (doc.get("database") or {}).get(site) or ((doc.get("sites") or {}).get(site) or {}).get("database")
+        if not isinstance(entry, MutableMapping):
+            return DatabaseEngine.mariadb, None
+
+        engine = DatabaseEngine(entry.get("type", DatabaseEngine.mariadb))
+        ca = entry.get("ca")
+        return engine, (str(ca) if ca else None)
+
     def bench_db_backup(
         self,
         bench: MigrationBench,
@@ -454,13 +684,27 @@ class MigrationBase(ABC):
             self.output.warning(f"Skipping database backup for site '{site}'")
             return
 
-        mariadb_manager = MariaDBManager(
-            db_info,
-            bench_compose_file,
-            bench_docker,
-            run_on_compose_service="frappe",
-            mysql_home=self._resolve_mysql_home(bench, site),
-        )
+        engine, ca = self._resolve_database_engine(bench, site)
+        db_manager: DatabaseServiceManager
+        if engine is DatabaseEngine.postgres:
+            db_manager = PostgresManager(
+                db_info,
+                bench_compose_file,
+                bench_docker,
+                run_on_compose_service="frappe",
+                # Unset unless a CA was actually installed: PostgresManager forces
+                # PGSSLMODE=verify-full whenever sslrootcert is non-None, which would
+                # refuse a plaintext external server that never had one.
+                sslrootcert=db_tls.site_ca_container_path(site) if ca else None,
+            )
+        else:
+            db_manager = MariaDBManager(
+                db_info,
+                bench_compose_file,
+                bench_docker,
+                run_on_compose_service="frappe",
+                mysql_home=self._resolve_mysql_home(bench, site),
+            )
 
         from datetime import datetime
 
@@ -483,7 +727,7 @@ class MigrationBase(ABC):
             bench.path / backup_manager.bench_backup_dir / self.version.version / f"{db_sql_file_name}.gz"
         )
 
-        mariadb_manager.db_export(db_name, container_db_sql_file_path)
+        db_manager.db_export(db_name, container_db_sql_file_path)
 
         if not host_db_sql_file_path.exists():
             # The export reported success but nothing reached the host, which means the transit
@@ -512,4 +756,18 @@ class MigrationBase(ABC):
         self.output.effect(
             f"[fm.info]{site}[/fm.info] db backup completed: "
             f"{backup_gz_file_backup_data_path} ({format_size(size)})"
+        )
+
+        backup_manager.manifest_for(backup_gz_file_backup_data_path.parent).record(
+            name=backup_gz_file_backup_data_path.name,
+            what=f"Pre-migration dump of site {site}'s database ({db_name}), taken before this migration changed its schema.",
+            location=backup_gz_file_backup_data_path,
+            restore=(
+                f"Make sure a database server for {site} is reachable (the shared engine, or the "
+                f"site's own external server named in {site}/site_config.json).",
+                f"Load it: zcat {backup_gz_file_backup_data_path} | <client> {db_name}  -- mariadb for a "
+                f"MariaDB site, psql for Postgres (site_config.json's db_type says which; neither "
+                "password is repeated here).",
+            ),
+            verify=(f"{site} loads normally and its data matches what you expect from before the migration.",),
         )

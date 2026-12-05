@@ -18,7 +18,7 @@ from frappe_manager import (
     OBSERVE_ONLY_COMMANDS,
     STACK_AUTOSTART_EXEMPT_PREFIXES,
 )
-from frappe_manager.docker import ComposeFile, DockerClient, DockerException
+from frappe_manager.docker import ComposeFile, ComposeServiceNotFound, DockerClient, DockerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
@@ -210,7 +210,19 @@ class ServicesManager:
         if engines is None:
             engines = self.engines_in_use()
 
+        # Both names here are new as of the v1.0.0 rename: a host still on 0.19.0/0.20.0 compose
+        # (`global-db`, no `postgres` at all), or one a migration's rollback put back
+        # (migrate_1_0_0.SERVICE_RENAMES), has no profile under either name for this to flip --
+        # and `fmx delete` now reaches here on exactly that host, having skipped the gate that
+        # would otherwise have refused first (commands/__init__.py's BrokenHostCommand escape).
+        # There is nothing BY that name to reconcile, old shape or partly-built, so skipping is
+        # the fix: the alternative is `set_service_disabled` raising `ComposeServiceNotFound` for
+        # a key that was never there to begin with.
+        present = set(self.compose_file_manager.get_services_list())
+
         for service in DATABASE_SERVICES:
+            if service not in present:
+                continue
             needed = service in engines
             # Before the no-op shortcut below: a host whose postgres is ALREADY enabled changes no
             # profile, so a check that ran only on the transition would never fire on the one host
@@ -361,7 +373,7 @@ class ServicesManager:
                 port=5432,
                 password=secret.read_text().strip(),
             )
-        return self.database_manager.database_server_info
+        return self._resolved_database_manager().database_server_info
 
     def database_manager_for(self, engine) -> DatabaseServiceManager:
         """The manager for one of fm's OWN database servers, keyed by engine.
@@ -389,6 +401,38 @@ class ServicesManager:
             )
         if engine is not DatabaseEngine.mariadb:
             raise ValueError(f"no fm-managed database server for engine {engine!r}")
+        return self._resolved_database_manager()
+
+    def _resolved_database_manager(self) -> DatabaseServiceManager:
+        """fm's own mariadb manager, built here if `entrypoint_checks` never wired it.
+
+        `entrypoint_checks` builds `self.database_manager` eagerly for ordinary commands, right
+        after the stack is confirmed up -- always against the literal "mariadb", because by the
+        time it gets there the pre-rename gate above it has already refused or returned early
+        for an unwireable host. `fmx delete` does not reach `entrypoint_checks` at all: it
+        tolerates a broken host (commands/__init__.py), the same escape `self uninstall` has,
+        and that escape skips the whole method -- so a bench whose schema needs dropping has to
+        resolve its own server here, by whichever of the two names the compose file actually
+        carries. Memoized, so a multi-site bench dropping more than one schema in the same run
+        does not re-read the root password file per site.
+        """
+        manager = getattr(self, "database_manager", None)
+        if manager is not None:
+            return manager
+        present = set(self.compose_file_manager.get_services_list())
+        name = next((n for n in ("mariadb", "global-db") if n in present), None)
+        if name is None:
+            raise ComposeServiceNotFound(
+                "mariadb",
+                "has neither a 'mariadb' nor a 'global-db' compose service -- there is no "
+                "database server on this host to drop a schema from.",
+            )
+        self.database_manager = MariaDBManager(
+            DatabaseServerServiceInfo.import_from_compose_file(name, self.compose_file_manager),
+            self.compose_file_manager,
+            self.docker_client,
+            output_handler=self.output,
+        )
         return self.database_manager
 
     def wait_for_database_services(self, services: list[str] | None = None) -> None:
@@ -466,6 +510,12 @@ class ServicesManager:
             self.compose_file_manager.set_service_disabled(service, disabled=False)
             self.compose_file_manager.write_to_file()
             self._start_shared_service(service)
+
+        # Compose marks a container "running" the moment its entrypoint execs, well before the
+        # engine actually answers a client (crash recovery, WAL replay) -- see start_service's
+        # own comment. Without this an operator-requested `fmx services start mariadb` on an
+        # otherwise-empty host could report "Started" over a database still crash-looping.
+        self.wait_for_database_services([service])
 
         self.output.effect(
             f"Started fmx's {service}. No site uses it yet, so fmx stops it again at the next "
@@ -1311,6 +1361,14 @@ class ServicesManager:
             # After the up either way: a failed start must not leave a bench container off the
             # shared network, which would break it far worse than the address clash did.
             self.reattach_to_frontend(displaced)
+        # Compose marks a container "running" the moment its entrypoint execs, well before
+        # mariadb/postgres actually answers a client (crash recovery / MARIADB_AUTO_UPGRADE), so
+        # a crash-looping database passes the `up` above happily. `services=[]` means "started
+        # everything" to docker (and to the `up` call above), so re-derive the active set the
+        # same way `wait_for_database_services(None)` already does instead of waiting on
+        # nothing; a non-database service (nginx-proxy) has no equivalent answer here and this
+        # is a no-op for it.
+        self.wait_for_database_services(services=services or None)
 
     def stop_service(self, services: list[str] | None = None, timeout: int = 10):
         services = services or []
@@ -1325,3 +1383,7 @@ class ServicesManager:
             self.docker_client.compose.up(services=services, detach=True, force_recreate=True, stream=False)
         else:
             self.docker_client.compose.restart(services=services)
+        # See start_service's own comment: a restart answers no sooner than a fresh start does,
+        # and "apply a config change" (e.g. after `fm services trusted-proxies set`) is exactly
+        # when an operator runs this.
+        self.wait_for_database_services(services=services or None)

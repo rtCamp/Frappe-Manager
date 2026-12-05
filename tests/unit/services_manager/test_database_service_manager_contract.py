@@ -35,6 +35,9 @@ from frappe_manager.docker import DOCKER_LINE_NOISE
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.database_service_manager import (
+    DB_PING_PROBE_TIMEOUT_SECONDS,
+    DB_SHORT_QUERY_TIMEOUT_SECONDS,
+    DDL_STATEMENT_COUNTERS,
     DatabaseServerServiceInfo,
     MariaDBManager,
 )
@@ -396,6 +399,7 @@ def test_a_running_service_gets_a_compose_exec_carrying_the_command_and_env():
         stream=False,
         env=["MYSQL_HOME=/opt/tls"],
         expected_failure=False,
+        exec_timeout=None,
     )
     manager.docker_client.compose.run.assert_not_called()
 
@@ -411,11 +415,47 @@ def test_a_stopped_service_gets_a_compose_run_that_smuggles_the_command_in_as_th
         stream=False,
         user="frappe",
         rm=True,
+        name=None,
         entrypoint="SOME COMMAND",
         env=None,
         expected_failure=False,
+        exec_timeout=None,
     )
     manager.docker_client.compose.exec.assert_not_called()
+
+
+def test_a_bounded_run_fallback_gets_a_name_a_killed_cli_can_be_cleaned_up_by():
+    """`compose.run`'s own `--rm` is client-side cleanup tied to the CLI's own exit; SIGKILLing
+    that CLI on `exec_timeout` leaves its container running and un-removed. A name is the only
+    way `docker rm -f` can still reach it afterward, so a bounded run must always carry one."""
+    manager = make_manager(running=False)
+
+    manager._compose_exec_or_run("SOME COMMAND", rm=True, exec_timeout=DB_PING_PROBE_TIMEOUT_SECONDS)
+
+    run_name = manager.docker_client.compose.run.call_args.kwargs["name"]
+    assert run_name is not None
+    assert run_name.startswith("fm-db-probe-")
+
+
+def test_an_unbounded_run_fallback_gets_no_name():
+    """Export/import stay unbounded on purpose; they are never at risk of a killed CLI leaving
+    an orphan, so they pay no naming cost either."""
+    manager = make_manager(running=False)
+
+    manager._compose_exec_or_run("SOME COMMAND", rm=True)
+
+    assert manager.docker_client.compose.run.call_args.kwargs["name"] is None
+
+
+def test_the_ping_fallback_run_also_carries_a_name():
+    manager = make_manager(running=False)
+    manager.docker_client.compose.run.return_value = make_output(["mysqld is alive"])
+
+    manager.is_db_running()
+
+    run_name = manager.docker_client.compose.run.call_args.kwargs["name"]
+    assert run_name is not None
+    assert run_name.startswith("fm-db-probe-")
 
 
 def test_a_captured_query_asks_for_machine_readable_output_and_returns_it_verbatim():
@@ -430,6 +470,33 @@ def test_a_captured_query_asks_for_machine_readable_output_and_returns_it_verbat
     assert sent == f"/usr/bin/mariadb {manager.client_flags} --batch --skip-column-names -e 'SELECT 1;'"
     assert manager.docker_client.compose.exec.call_args.kwargs["stream"] is False
     manager.output.live_lines.assert_not_called()
+
+
+def test_a_query_carries_the_short_query_exec_timeout_by_default():
+    """`db_run_query`'s own callers -- create/drop a database, drop a user, list users or
+    databases, the rollback ladder's `information_schema` verification -- are schema admin or a
+    metadata SELECT. Unbounded, the per-attempt docker exec inside `retry_on_connection_refused`
+    can hang forever against a crash-looping container, which the retry's own 30s deadline --
+    checked only BETWEEN attempts -- can never recover from."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output(["row1"])
+
+    manager.db_run_query("'SELECT 1;'", capture_output=True)
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] == DB_SHORT_QUERY_TIMEOUT_SECONDS
+
+
+def test_a_query_can_opt_out_of_the_short_bound_for_a_legitimately_long_one():
+    """The rollback ladder's deepest rung loads a whole-engine dump through this same method,
+    which can honestly run for a long time against a big engine -- the same reason
+    `db_export`/`db_import` stay unbounded. An explicit `exec_timeout=None` must override the
+    short-query default rather than being silently re-bounded."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output([])
+
+    manager.db_run_query("'source /tmp/dump.sql'", exec_timeout=None)
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] is None
 
 
 def test_an_uncaptured_query_streams_and_is_rendered_through_the_docker_noise_filter():
@@ -480,6 +547,19 @@ def test_liveness_is_decided_by_a_mariadb_admin_ping_reporting_mysqld_alive():
     )
 
 
+def test_the_ping_itself_carries_a_subprocess_timeout_not_just_the_outer_retry_count():
+    """`docker compose run`/`exec` has no timeout of its own: a crash-looping container that
+    never answers hangs this call forever, which wait_till_db_start's attempt COUNT around it
+    cannot recover from -- a hang is not a failure. Measured live: fmx hung 480s+ past the point
+    a corrupted-datadir restore should have failed over to loading the dump."""
+    manager = make_manager(running=True)
+    manager.docker_client.compose.exec.return_value = make_output(["mysqld is alive"])
+
+    manager.is_db_running()
+
+    assert manager.docker_client.compose.exec.call_args.kwargs["exec_timeout"] == DB_PING_PROBE_TIMEOUT_SECONDS
+
+
 def test_a_ping_that_does_not_say_alive_is_not_liveness():
     manager = make_manager(running=True)
     manager.docker_client.compose.exec.return_value = make_output(["connection refused"])
@@ -522,6 +602,46 @@ def test_waiting_gives_up_after_timeout_attempts_and_reports_interval_times_time
     assert sleep.call_count == 4
     assert "8" in str(excinfo.value)
     assert excinfo.value.service_name == "mariadb"
+
+
+@pytest.mark.timeout(15)
+def test_a_climbing_restart_count_fails_fast_instead_of_exhausting_every_attempt():
+    """M10: a corrupted datadir backup makes the restored engine crash on startup, and
+    `restart: always` recreates it -- the container's own RestartCount climbs between polls,
+    the one signal that tells "will never answer" apart from "still recovering, same
+    container". This must fail right after the climb, not after all `timeout` attempts.
+    """
+    manager = make_manager()
+    manager.docker_client.container_inspect.side_effect = [0, 1]  # baseline, then climbed
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=5, timeout=30)
+
+    assert ping.call_count == 1
+    sleep.assert_not_called()
+    assert "crash-looping" in str(excinfo.value)
+    assert "5" in str(excinfo.value)  # interval * 1 attempt, not interval * timeout (150)
+
+
+@pytest.mark.timeout(15)
+def test_a_restart_count_that_stays_flat_does_not_fail_a_slow_but_healthy_start():
+    """A server still replaying crash recovery inside the SAME container never restarts, so
+    RestartCount never climbs however many attempts it takes -- the fast path must not cut that
+    patience short."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", side_effect=[False, False, True]) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+    ):
+        assert manager.wait_till_db_start(interval=5, timeout=30) is True
+
+    assert ping.call_count == 3
+    assert sleep.call_count == 2
+
 
 
 # --- MariaDBManager: users ---
@@ -651,13 +771,34 @@ def test_exporting_a_missing_database_is_refused_before_any_docker_call(tmp_path
 
 
 def test_exporting_one_database_dumps_it_to_an_absolute_result_file(tmp_path):
+    """Carries the same single-transaction/routines/events flags as db_export_all, per schema.
+
+    `db_export` now brackets the dump with two DDL-counter queries of its own (see
+    `DDL_STATEMENT_COUNTERS`), so the dump command is the SECOND of three exec calls, not the last.
+    """
     manager = make_manager(running=True)
     target = tmp_path / "dump.sql"
     with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
         manager.db_export("bench_db", target)
 
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
-        f"mariadb-dump {manager.client_flags} bench_db --result-file={target.absolute()}"
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
+        f"mariadb-dump {manager.client_flags} bench_db "
+        "--single-transaction --quick --routines --events --triggers "
+        f"--result-file={target.absolute()}"
+    )
+
+
+def test_exporting_an_external_database_still_carries_the_consistent_snapshot_flags(tmp_path):
+    """LOCK TABLES is commonly denied on a managed external server; --single-transaction needs none."""
+    manager = make_manager(make_info(host="db.example.com", external=True), running=True)
+    target = tmp_path / "dump.sql"
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        manager.db_export("bench_db", target)
+
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
+        f"mariadb-dump {manager.client_flags} bench_db "
+        "--single-transaction --quick --routines --events --triggers "
+        f"--result-file={target.absolute()}"
     )
 
 
@@ -678,11 +819,25 @@ def test_an_engine_wide_export_includes_the_grant_tables_and_a_consistent_snapsh
 
     manager.db_export_all(target)
 
-    assert manager.docker_client.compose.exec.call_args.kwargs["command"] == (
+    assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
         f"mariadb-dump {manager.client_flags} "
         "--all-databases --single-transaction --quick --routines --events --triggers "
-        f"--result-file={target.absolute()}"
+        f"--flush-privileges --result-file={target.absolute()}"
     )
+
+
+def test_an_engine_wide_export_flushes_privileges_so_a_restored_server_can_authenticate(tmp_path):
+    """MariaDB loads grant tables into memory only at startup or on FLUSH PRIVILEGES: a dump
+    `source`d into a fresh server restores every user row to disk while the running server keeps
+    serving the fresh-init privilege set, so every site's login fails (measured: case M10, a
+    restored bench served 500 for 240s and never recovered). --flush-privileges bakes a trailing
+    FLUSH PRIVILEGES statement into the dump FILE itself, so it fires inside whichever session
+    loads it -- fmx's restore rung or an operator's hand restore from RESTORE.txt alike."""
+    manager = make_manager(running=True)
+
+    manager.db_export_all(tmp_path / "all.sql")
+
+    assert "--flush-privileges" in manager.docker_client.compose.exec.call_args_list[1].kwargs["command"]
 
 
 def test_a_failed_engine_wide_export_names_all_databases_as_the_subject(tmp_path):
@@ -693,6 +848,74 @@ def test_a_failed_engine_wide_export_names_all_databases_as_the_subject(tmp_path
         manager.db_export_all(tmp_path / "all.sql")
 
     assert "--all-databases" in str(excinfo.value)
+
+
+def _counters_output(**overrides: int) -> SubprocessOutput:
+    """A `SHOW GLOBAL STATUS`-shaped response for `DDL_STATEMENT_COUNTERS`, all zero unless
+    `overrides` names one by its counter name."""
+    values = dict.fromkeys(DDL_STATEMENT_COUNTERS, 0)
+    values.update(overrides)
+    return make_output(stdout=[f"{name}\t{value}" for name, value in values.items()])
+
+
+def test_a_clean_export_reports_no_ddl_activity(tmp_path):
+    """Both counter snapshots agree -- nothing in `DDL_STATEMENT_COUNTERS` moved during the dump,
+    the most `db_export` can ever honestly attest to about its own `--single-transaction`
+    snapshot."""
+    manager = make_manager(running=True)
+    target = tmp_path / "dump.sql"
+    counters = _counters_output(Com_alter_table=3)
+    manager.docker_client.compose.exec.side_effect = [counters, make_output(), counters]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result == {}
+
+
+def test_ddl_activity_during_the_dump_is_recorded_and_warned_about(tmp_path):
+    """A statement `DDL_STATEMENT_COUNTERS` names as unsafe ran somewhere on the server while the
+    dump was in flight: the one case mariadb-dump's own exit code cannot see."""
+    manager = make_manager(running=True)
+    manager.logger = mock.MagicMock()
+    target = tmp_path / "dump.sql"
+    before = _counters_output(Com_alter_table=3)
+    after = _counters_output(Com_alter_table=4)
+    manager.docker_client.compose.exec.side_effect = [before, make_output(), after]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result == {"Com_alter_table": 1}
+    manager.logger.warning.assert_called_once()
+
+
+def test_unreadable_ddl_counters_return_none_without_blocking_the_dump(tmp_path):
+    """A stricter external server (or a mid-dump hiccup) refusing the counter query must not
+    retry, delay or fail the dump itself -- it is a nice-to-have, never a gate."""
+    manager = make_manager(running=True)
+    target = tmp_path / "dump.sql"
+    manager.docker_client.compose.exec.side_effect = [docker_error(stderr=["access denied"]), make_output()]
+
+    with mock.patch.object(MariaDBManager, "check_db_exists", return_value=True):
+        result = manager.db_export("bench_db", target)
+
+    assert result is None
+    # the "before" snapshot failed, so the "after" one is never even attempted: dump + one counter query.
+    assert manager.docker_client.compose.exec.call_count == 2
+
+
+def test_an_engine_wide_export_also_reports_ddl_activity_observed_during_it(tmp_path):
+    """Same mechanism as `db_export`, pinned separately because `db_export_all` builds its own
+    command string and is the rollback ladder's last rung -- the one dump this matters most for."""
+    manager = make_manager(running=True)
+    before = _counters_output(Com_truncate=1)
+    after = _counters_output(Com_truncate=2)
+    manager.docker_client.compose.exec.side_effect = [before, make_output(), after]
+
+    result = manager.db_export_all(tmp_path / "all.sql")
+
+    assert result == {"Com_truncate": 1}
 
 
 def test_importing_into_a_missing_database_is_refused_before_anything_is_staged(tmp_path):
@@ -796,15 +1019,20 @@ def test_a_refused_connection_is_retried_until_the_query_gets_through():
 def test_a_refused_db_export_all_is_retried_until_it_gets_through(tmp_path):
     """Pins the exact failure measured in a real upgrade: `mariadb-dump --all-databases` hit
     "Can't connect ... (115)" ~0.3s after the server started, because the wait that preceded it
-    had no-op'd (gap a) -- this is the second, independent guard."""
+    had no-op'd (gap a) -- this is the second, independent guard.
+
+    The DDL-counter queries bracketing the dump (see `DDL_STATEMENT_COUNTERS`) do not retry on
+    their own -- only the dump's own connection-refused retry sleeps -- so they get their own
+    successful responses either side of the refused/retried pair.
+    """
     manager = make_manager(running=True)
     refused = docker_error(stderr=["Can't connect to server on 'global-db' (115)"])
-    manager.docker_client.compose.exec.side_effect = [refused, make_output()]
+    manager.docker_client.compose.exec.side_effect = [make_output(), refused, make_output(), make_output()]
 
     with mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep:
         manager.db_export_all(tmp_path / "all.sql")
 
-    assert manager.docker_client.compose.exec.call_count == 2
+    assert manager.docker_client.compose.exec.call_count == 4
     sleep.assert_called_once()
 
 
@@ -848,3 +1076,30 @@ def test_exhausting_the_retry_window_raises_the_same_timeout_wait_till_db_start_
             interval=0,
         )
 
+
+
+def test_a_failed_dump_names_the_tool_s_own_error_not_just_that_it_failed(tmp_path):
+    """"DB export failed for db name --all-databases" names nothing an operator can act on.
+
+    Measured live during a migration: the real cause sat in the debug log while the console
+    showed only the summary, so the run looked like a mystery instead of a version refusal.
+    """
+    from frappe_manager.docker.docker_exceptions import DockerException
+    from frappe_manager.docker.subprocess_output import SubprocessOutput
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceDBExportFailed, dump_tool_reason
+
+    refusal = "mariadb-dump: Got error: 1045: Access denied for user 'root'@'localhost'"
+    error = DockerException(
+        ["docker", "compose", "run", "global-db"],
+        SubprocessOutput(stdout=[], stderr=["connecting", refusal], combined=[], exit_code=2),
+    )
+
+    assert dump_tool_reason(error) == f"connecting\n{refusal}"
+    assert refusal in str(DatabaseServiceDBExportFailed("global-db", "--all-databases", dump_tool_reason(error)))
+
+
+def test_a_dump_failure_with_nothing_on_stderr_still_reads_as_a_sentence():
+    """No stderr must not produce a dangling colon."""
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceDBExportFailed
+
+    assert str(DatabaseServiceDBExportFailed("global-db", "bench_db")).endswith("bench_db.")

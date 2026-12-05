@@ -43,7 +43,7 @@ _a6_children() {
 describe A1 "self uninstall --dry-run matches the real removal, wipes ~/frappe and ~/.cache/fm, and leaves a foreign container alone (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
 case_A1() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; A1 would wipe this host's fmx install, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; A1 would wipe this host's fmx install"
         return 0
     fi
 
@@ -81,7 +81,7 @@ case_A1() {
 describe A2 "the first command on a bare host installs the whole stack"
 case_A2() {
     if ! _bare_host; then
-        log "host already has an fmx install; A2 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A2 needs a bare host"
         return 0
     fi
 
@@ -104,7 +104,7 @@ case_A2() {
 describe A3 "the first command refuses when port 80 is already taken, names services ports, and leaves nothing behind"
 case_A3() {
     if ! _bare_host; then
-        log "host already has an fmx install; A3 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A3 needs a bare host"
         return 0
     fi
 
@@ -120,7 +120,7 @@ case_A3() {
 describe A4 "services ports before any install only records the setting; the next create publishes there"
 case_A4() {
     if ! _bare_host; then
-        log "host already has an fmx install; A4 needs a bare host, skipping"
+        skip_case "host already has an fmx install; A4 needs a bare host"
         return 0
     fi
 
@@ -154,6 +154,13 @@ for info in get_all_docker_images().values():
 }
 
 case_A5() {
+    # Every earlier `create` in this run already pulled these, so rc 0 + "image exists" alone
+    # cannot tell "update-images just pulled it" from "something else already did". Force a real
+    # gap in one of them first: adminer is the lightest and least contended of the six, touched
+    # only by `tools enable`, never a bare `create`. Best-effort -- a concurrent lane holding it
+    # open just leaves the older, weaker check for this one image.
+    docker rmi adminer:5 >/dev/null 2>&1
+
     fmx self update-images
     expect_rc 0 "self update-images (first run)"
     expect_not_out 'Could not pull'
@@ -236,7 +243,23 @@ case_J1() {
     fmx prune "$bench" --only backups --dry-run
     expect_rc 0 "prune --only backups"
 
-    fmx prune "$bench" --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
+    # Only a dry run touches --keep-backups anywhere else in this file; plant real session dirs
+    # so one real run proves the flag deletes, not just prints a plan (releases' own real
+    # deletion is already exercised by E5's `switch --keep`, the same prune_releases() call).
+    local backups_root="$HOME/frappe/sites/e2ej1/backups/migrations"
+    mkdir -p "$backups_root/s1" "$backups_root/s2" "$backups_root/s3"
+    touch -t 202001010000 "$backups_root/s1"
+    touch -t 202001020000 "$backups_root/s2"
+    touch -t 202001030000 "$backups_root/s3"
+
+    fmx prune e2ej1 --only backups --keep-backups 1 --yes
+    expect_rc 0 "prune --only backups --keep-backups 1 (real deletion)"
+    expect_out 'Done'
+    expect_dir "$backups_root/s3"
+    expect_absent "$backups_root/s1"
+    expect_absent "$backups_root/s2"
+
+    fmx prune e2ej1 --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
     expect_rc 0 "prune with every --keep* flag and --rotate-over, dry-run"
 
     fmx prune "$bench" --only logs --rotate-over 1 --yes
@@ -353,7 +376,7 @@ case_J4() {
 describe J5 "self uninstall --only acts on exactly one tier at a time (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
 case_J5() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; J5 would tear this host's fmx install apart tier by tier, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; J5 would tear this host's fmx install apart tier by tier"
         return 0
     fi
 

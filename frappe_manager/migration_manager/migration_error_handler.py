@@ -8,6 +8,8 @@ archive operations, rollback coordination, and user-facing error reports.
 import shutil
 from typing import TYPE_CHECKING
 
+import typer
+
 from frappe_manager import CLI_DIR, CLI_SITES_ARCHIVE
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 
@@ -255,7 +257,7 @@ class MigrationErrorHandler:
 
         orchestrator = MigrationOrchestrator(self.executor)
         orchestrator.undo_stack = self.executor.undo_stack
-        orchestrator.rollback_migrations()
+        summary = orchestrator.rollback_migrations()
 
         # `rollback_version` is a FLOOR that picks which migrations rollback_migrations() just
         # undid (version > floor) -- it is not necessarily the version of anything still
@@ -274,7 +276,17 @@ class MigrationErrorHandler:
         if self.executor.global_services_need_migration:
             self.executor.fm_config_manager.set_system_migration_version(self.executor.rollback_version)
 
-        self.executor.output.effect("Rollback complete", emoji_code="")
+        # The outcome rollback_migrations() actually achieved, not the fact that it ran: an
+        # operator reads only the LAST line, and "Rollback complete" printed over a database
+        # that warned its way through every rung is the exact contradiction this replaces.
+        if summary.outcome == "complete":
+            self.executor.output.effect("Rollback complete", emoji_code="")
+        elif summary.outcome == "partial":
+            named = ", ".join(dict.fromkeys(summary.incomplete))
+            self.executor.output.display_error(f"Rollback incomplete: {named} could not be restored", emoji_code="")
+        else:
+            named = ", ".join(dict.fromkeys(summary.incomplete))
+            self.executor.output.display_error(f"Rollback failed: nothing could be restored ({named})", emoji_code="")
 
         if show_cli_downgrade_instructions:
             self.executor.output.print(
@@ -286,6 +298,15 @@ class MigrationErrorHandler:
                 emoji_code="",
             )
 
+        if summary.pending_failure is not None:
+            # The whole unwind is finished -- every migration's `down()` ran, the ledger is
+            # rewound, the outcome line above is printed -- so this is the one place in the
+            # chain that actually displays a ladder's own terminal message, as the true LAST
+            # thing the operator reads, with the exit code the exhausted ladder always meant.
+            for message in summary.pending_failure.messages:
+                self.executor.output.display_error(message, emoji_code="")
+            raise typer.Exit(1)
+
     def finalize_success(self):
         """
         Stamp the services-tier ledger after a successful migration run.
@@ -296,3 +317,10 @@ class MigrationErrorHandler:
         """
         if self.executor.global_services_need_migration:
             self.executor.fm_config_manager.set_system_migration_version(self.executor.current_version)
+
+        # Runs here, not inside orchestrator.execute_migrations(): this method is reached
+        # ONLY on total success, which is the one time a migration's post-success cleanup
+        # (e.g. compressing a bulky pre-upgrade backup) is safe -- nothing after this point
+        # still needs the rollback ladder it would otherwise feed.
+        for migration in self.executor.migrations:
+            migration.on_migration_success()

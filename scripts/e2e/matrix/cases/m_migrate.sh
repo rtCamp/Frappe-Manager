@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
-# Group M -- upgrading an install that already exists.
+# Group M -- upgrading an install that already exists, split into two groups on different terms.
 #
-# Every case REPLACES ~/frappe and restarts the shared services, so the group takes the whole
-# host instead of a lane:
-#   scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M
+# MS is the services tier: the engine, the rename, disk tiers, the rollback ladder, every
+# interrupt, and the gate's own refusal before the services tier is done. It still REPLACES
+# ~/frappe and restarts the shared services, so it still takes the whole host instead of a lane:
+#   scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh MS
+#
+# MB is the bench tier: it only ever rewrites one bench's own directory, compose files and
+# database schema against services already at MS's version, so it runs in a lane instead (see
+# _mb_source below). Its fixture cache is built OUTSIDE a lane -- an MS run builds the 'prod'
+# cache as a side effect of _m_source; M20 is the only MS case that touches a 'dev' bench, so
+# it alone builds and caches that one (cheap once snap-dev exists, same restore-and-reseed
+# every other MS case already pays for 'prod'; expensive, like M2's own 570s used to be, only
+# the first time it has no snapshot to restore from). `run.sh M` is kept as the union of both,
+# unchanged.
 #
 # The install to migrate FROM is built once by the old fmx and kept under $M_STATE as ~/frappe
 # PLUS every fm docker volume. The volumes are not an optimisation: a bench's database lives in
@@ -13,6 +23,10 @@
 # The last published release: what an operator actually upgrades from. M5 overrides this with
 # 0.19.0, the oldest version fmx will migrate at all.
 M_OLD_SPEC="${M_OLD_SPEC:-frappe-manager==0.20.0}"
+# MB (M2/M4/M6, and every MS case that doesn't override M_OLD_SPEC) always restores THIS spec;
+# only M5 overrides it (to the oldest supported release), so a fixture keyed to that one is
+# never read by anything -- compared against in _m_seed_bench_cache to skip seeding it.
+readonly M_MB_SPEC="$M_OLD_SPEC"
 # 0.19.0 and 0.20.0 both pin >=3.13,<3.14; an older release needs an older interpreter here.
 M_OLD_PYTHON="${M_OLD_PYTHON:-3.13}"
 # The day after $M_OLD_SPEC was published. An old release's transitive dependencies are not
@@ -25,11 +39,11 @@ M_STATE="${M_STATE:-$HOME/fm-migsnap}"
 # group that is simply not allowed to run there.
 _m_allowed() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; the M group replaces ~/frappe, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; the M group replaces ~/frappe"
         return 1
     fi
     if [[ -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/fm-lanes}/exclusive" ]]; then
-        log "the host is not held; run: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M"
+        skip_case "the host is not held; run: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh M"
         return 1
     fi
     # `lane.sh exclusive` waits for lanes to go IDLE; it does not end their leases. That is
@@ -38,7 +52,7 @@ _m_allowed() {
     local lease
     for lease in "${LANE_ROOT:-$HOME/fm-lanes}"/*.lease; do
         [[ -e "$lease" ]] || continue
-        log "lane $(basename "$lease" .lease) is leased and this group would delete its benches, skipping"
+        skip_case "lane $(basename "$lease" .lease) is leased and this group would delete its benches"
         return 1
     done
     local stale
@@ -56,42 +70,45 @@ _m_migrations_dir() {
     _m_py -c 'import frappe_manager.migration_manager.migrations as m; print(m.__path__[0])' 2>/dev/null
 }
 
+# Sets $M_UV. Call plainly: a `$( )` would run the `fail` inside a subshell, where CASE_FAILURES
+# dies with it and the case reports no failure at all.
 _m_uv() {
     local uv
     uv="$(command -v uv || true)"
     [[ -n "$uv" ]] || uv="$HOME/.local/bin/uv"
     [[ -x "$uv" ]] || { fail "no uv on this host, so the old fmx cannot be built"; return 1; }
-    printf '%s' "$uv"
+    M_UV="$uv"
 }
 
-# The binary to migrate FROM, built into a venv of its own. Releases before 1.0.0 ship only the
-# `fm` entry point, later ones only `fmx`, so the name is discovered rather than assumed.
+# The binary to migrate FROM, built into a venv of its own, in $M_OLD_BIN. Releases before 1.0.0
+# ship only the `fm` entry point, later ones only `fmx`, so the name is discovered rather than
+# assumed. Call plainly, never in a `$( )`: every `fail` below would be lost in the subshell.
 _m_old_bin() {
-    local uv dir key bin
-    uv="$(_m_uv)" || return 1
+    local dir key bin
+    _m_uv || return 1
     key="$(printf '%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" | tr -c 'A-Za-z0-9._-' '_')"
     dir="$M_STATE/old-$key"
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
-            printf '%s' "$bin"
+            M_OLD_BIN="$bin"
             return 0
         fi
     done
     log "  $(c_dim "building the fmx to migrate from: $M_OLD_SPEC")"
     mkdir -p "$M_STATE"
     rm -rf "$dir"
-    if ! "$uv" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
+    if ! "$M_UV" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
         fail "uv venv --python $M_OLD_PYTHON failed"
         return 1
     fi
-    if ! "$uv" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
+    if ! "$M_UV" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
         "$M_OLD_SPEC" >>"$CURRENT_LOG" 2>&1; then
         fail "installing $M_OLD_SPEC as of $M_OLD_AS_OF failed"
         return 1
     fi
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
-            printf '%s' "$bin"
+            M_OLD_BIN="$bin"
             return 0
         fi
     done
@@ -107,7 +124,16 @@ _m_old_run() {
     "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
 }
 
-_m_volumes() { docker volume ls -q | grep -E '^fm' || true; }
+# `services_fm-global-db-data` (and any future services_* volume) is fm's own too: docker
+# compose prefixes an UNNAMED volume with its project name, and the global services stack's
+# project is always `services` (the directory name, singular and shared). Missing that prefix
+# here left a pre-rename named-volume datadir surviving `_m_wipe_docker`/`_m_restore`
+# untouched across runs -- carrying whatever engine version a PRIOR run last upgraded it to
+# into a fixture that assumes a clean pre-upgrade datadir, and a snapshot/restore that silently
+# never captured or replaced it at all. Measured live: a restored (pre-upgrade, 10.6) compose
+# booting against a volume an earlier run had already upgraded to 11.8, crashing with
+# "Unsupported redo log format" exactly like a halted real migration would.
+_m_volumes() { docker volume ls -q | grep -E '^(fm|services_)' || true; }
 
 _m_containers_gone() {
     docker ps -aq --filter 'name=^fm' | xargs -r docker rm -f >/dev/null 2>&1
@@ -132,6 +158,14 @@ _m_wipe_docker() {
 # the host drops under its disk floor.
 _m_snapshot() {
     local dir="$1" v
+    # The engine must be shut down GRACEFULLY first, not killed: a datadir tarred at kill-point
+    # carries unapplied redo, and every case restoring this cached fixture then inherits it.
+    # Measured twice as `mariadb-dump` refusing with "Table ... doesn't exist in engine (1932)",
+    # a table definition whose tablespace was never finished, and blamed on fmx both times.
+    if [[ -f "$HOME/frappe/services/docker-compose.yml" ]]; then
+        (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1 || true
+    fi
+    _m_containers_gone
     rm -rf "$dir"
     mkdir -p "$dir"
     if ! docker run --rm -v "$HOME/frappe:/d:ro" -v "$dir:/snap" busybox:latest \
@@ -163,6 +197,13 @@ _m_restore() {
         [[ -e "$tarball" ]] || continue
         v="$(basename "$tarball" .tgz)"
         v="${v#vol-}"
+        # REPLACE the volume, never extract over it: `docker volume create` is a no-op when the
+        # volume already exists, so a snapshot taken at 10.6 and restored after a run that
+        # upgraded to 11.8 left the newer engine's redo logs in place, and the old engine then
+        # refused to start at all -- "Unsupported redo log format. The redo log was created with
+        # MariaDB 11.8.10". Measured live; it also produced the torn-tablespace 1932 errors,
+        # since which files survived depended on what the extract happened to overwrite.
+        docker volume rm -f "$v" >/dev/null 2>&1
         docker volume create "$v" >/dev/null
         if ! docker run --rm -v "$v:/d" -v "$dir:/snap:ro" busybox:latest \
             tar -xzf "/snap/$(basename "$tarball")" -C /d >>"$CURRENT_LOG" 2>&1; then
@@ -188,8 +229,51 @@ _m_pull_restored_images() {
         sed -E "s/^[[:space:]]*image:[[:space:]]*['\"]?//" | sort -u)
 }
 
-# Prints the bench name of an install sitting at $M_OLD_SPEC, restored from the snapshot when
-# there is one. $M_FRESH=1 rebuilds it from the old fmx instead.
+# A restored snapshot can be structurally complete and hold a database nobody can read: a
+# datadir tarred at kill-point carries unapplied redo, and the damage only surfaces later as
+# `mariadb-dump` refusing with "Table ... doesn't exist in engine (1932)" -- measured twice, and
+# blamed on fmx both times, because every case restores the same cached fixture. So the engine
+# itself is asked, with the cheapest question that reads every table's definition: a schema-only
+# dump. A snapshot that cannot answer it is deleted and rebuilt rather than handed to a case.
+_m_snapshot_sound() {
+    local compose="$HOME/frappe/services/docker-compose.yml" pw out
+    [[ -f "$compose" ]] || return 1
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)" || return 1
+    [[ -n "$pw" ]] || return 1
+    (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1 || return 1
+    local i
+    for ((i = 0; i < 60; i++)); do
+        out="$(cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb-admin -uroot -p"$pw" ping 2>&1)" && break
+        sleep 2
+    done
+    [[ "$out" == *"alive"* ]] || { log "  $(c_dim "snapshot engine never answered: $out")"; return 1; }
+    if ! out="$(cd "$HOME/frappe/services" && docker compose exec -T global-db \
+        mariadb-dump -uroot -p"$pw" --all-databases --no-data 2>&1 >/dev/null)"; then
+        log "  $(c_dim "snapshot database is unreadable: ${out##*$'\n'}")"
+        return 1
+    fi
+    return 0
+}
+
+# MB restores one bench rather than a whole home, and building that cache needs the old release
+# on disk -- which is exactly the state MS is in right here and MB never is. So MS seeds it in
+# passing. Best-effort: a failure costs MB a skip naming MS, never MS its own case.
+_m_seed_bench_cache() {
+    local env_name="$1" bench="$2" dir
+    [[ "$M_OLD_SPEC" == "$M_MB_SPEC" ]] || return 0
+    dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
+    [[ -s "$dir/sites.tsv" ]] && return 0
+    _mb_snapshot "$bench" "$dir" ||
+        log "  $(c_dim "could not seed the per-bench fixture for $env_name; MB will skip until MS runs again")"
+    return 0
+}
+
+# Sets $M_SOURCE_BENCH to the bench name of an install sitting at $M_OLD_SPEC, restored from
+# the snapshot when there is one ($M_FRESH=1 rebuilds it from the old fmx instead). MUST be
+# called as a plain statement, never `bench="$(_m_source env)"`: a command substitution runs
+# the whole function in a SUBSHELL, so every skip_case/fail it raises is discarded silently --
+# measured live as M6 logging a skip and the report recording a bare FAIL with no failure text.
 _m_source() {
     local env_name="$1" bench key snap old
     bench="${LANE_PREFIX:-}mig${env_name}.localhost"
@@ -199,14 +283,17 @@ _m_source() {
 
     if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
         _m_restore "$snap" || return 1
-        if [[ -d "$HOME/frappe/sites/$bench" ]]; then
-            printf '%s' "$bench"
+        if [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
+            _m_seed_bench_cache "$env_name" "$bench"
+            M_SOURCE_BENCH="$bench"
             return 0
         fi
-        log "  $(c_dim "the snapshot holds no $bench; rebuilding it")"
+        log "  $(c_dim "the snapshot holds no usable $bench; rebuilding it")"
+        rm -rf "$snap"
     fi
 
-    old="$(_m_old_bin)" || return 1
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     if [[ "$env_name" == dev ]]; then
@@ -219,7 +306,230 @@ _m_source() {
     }
     _m_containers_gone
     _m_snapshot "$snap" || return 1
-    printf '%s' "$bench"
+    _m_seed_bench_cache "$env_name" "$bench"
+    M_SOURCE_BENCH="$bench"
+}
+
+# A site's own [db_name, db_user, db_password] off site_config.json, one per line; db_user
+# falls back to db_name, the same convention fmx's own site creation uses.
+_mb_site_creds() {
+    _m_py - "$1" <<'PYEOF'
+import json, sys
+
+cfg = json.load(open(sys.argv[1]))
+print(cfg["db_name"])
+print(cfg.get("db_user") or cfg["db_name"])
+print(cfg["db_password"])
+PYEOF
+}
+
+# Every real site directory under a bench, not common_site_config.json.
+_mb_bench_sites() {
+    local bench="$1" d
+    for d in "$HOME/frappe/sites/$bench"/workspace/frappe-bench/sites/*/; do
+        [[ -f "${d}site_config.json" ]] || continue
+        basename "${d%/}"
+    done
+}
+
+_mb_key() { printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+
+# Captures one bench's own directory tree and a per-site dump of its own database -- never the
+# engine's mysql/information_schema tables, never a volume: a dump restores onto ANY
+# already-migrated engine, a datadir tar only onto the exact MariaDB version that wrote it
+# (_m_restore's own invariant, applied here at one schema instead of the whole engine).
+_mb_snapshot() {
+    local bench="$1" dir="$2" site creds name user pass pw
+    rm -rf "$dir"
+    mkdir -p "$dir/db"
+    # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
+    # costs MB a skip, never the MS case snapshotting it) -- `fail` would still count against
+    # the MS case's own verdict despite the `||` at that call site, since the counter lives in
+    # CASE_FAILURES, not in the return value the `||` discards. Same dim, uncounted log as there.
+    if ! docker run --rm -v "$HOME/frappe/sites/$bench:/d:ro" -v "$dir:/snap" busybox:latest \
+        tar -czf /snap/bench.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
+        log "  $(c_dim "could not snapshot the bench directory for $bench")"
+        return 1
+    fi
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
+    [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to dump $bench's own database")"; return 1; }
+    : >"$dir/sites.tsv"
+    while read -r site; do
+        [[ -n "$site" ]] || continue
+        creds="$(_mb_site_creds "$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")" ||
+            { log "  $(c_dim "could not read $site's db credentials")"; return 1; }
+        name="$(sed -n 1p <<<"$creds")"
+        user="$(sed -n 2p <<<"$creds")"
+        pass="$(sed -n 3p <<<"$creds")"
+        if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb-dump -uroot -p"$pw" --single-transaction --quick --routines --events --triggers "$name") \
+            >"$dir/db/$site.sql" 2>>"$CURRENT_LOG"; then
+            log "  $(c_dim "could not dump $site's database ($name)")"
+            return 1
+        fi
+        [[ -s "$dir/db/$site.sql" ]] || { log "  $(c_dim "the dump of $site's database is empty")"; return 1; }
+        printf '%s\t%s\t%s\t%s\n' "$site" "$name" "$user" "$pass" >>"$dir/sites.tsv"
+    done < <(_mb_bench_sites "$bench")
+    [[ -s "$dir/sites.tsv" ]] || { log "  $(c_dim "$bench carries no site to dump")"; return 1; }
+}
+
+# Rewrites one hostname throughout a restored bench directory: the raw name (the site
+# directory, bench_config.toml's own keys) and get_container_name_prefix's dot-to-underscore
+# form (every container, volume and network name a compose file carries literally, baked in at
+# CREATE time and never re-derived). Without this, two lanes restoring the SAME cached
+# snapshot would fight over one container set and one site directory.
+_mb_rename_site() {
+    local path="$1" old="$2" new="$3" old_u="${2//./_}" new_u="${3//./_}" f
+    [[ "$old" == "$new" ]] && return 0
+    while IFS= read -r -d '' f; do
+        sed -i "s/${old//./\\.}/${new}/g; s/${old_u}/${new_u}/g" "$f"
+    done < <(find "$path" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.json' -o -name '*.conf' \) -print0)
+    [[ -d "$path/workspace/frappe-bench/sites/$old" ]] &&
+        mv "$path/workspace/frappe-bench/sites/$old" "$path/workspace/frappe-bench/sites/$new"
+}
+
+_mb_set_site_db() {
+    _m_py - "$1" "$2" "$3" <<'PYEOF'
+import json, sys
+
+path, name, user = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as f:
+    cfg = json.load(f)
+cfg["db_name"] = name
+cfg["db_user"] = user
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=1)
+PYEOF
+}
+
+# Restores the bench directory under THIS lane's own name and recreates each site's database
+# AND its own login on the CURRENT engine, both lane-suffixed: a schema-only dump carries
+# neither CREATE USER nor CREATE DATABASE, and the cached name is shared by every lane.
+_mb_restore() {
+    local old_bench="$1" dir="$2" new_bench="$3"
+    local pw site name user pass new_site new_name new_user suffix sql
+    rm -rf "$HOME/frappe/sites/$new_bench"
+    mkdir -p "$HOME/frappe/sites/$new_bench"
+    # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
+    # has no branch that leaves a failure standing) -- `fail` here would double-report the same
+    # event as both a counted FAIL and the skip that follows it, and lib.sh's run_case counts
+    # the FAIL first. Use the dim, uncounted log `_m_seed_bench_cache` already uses for the same
+    # best-effort shape.
+    if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$dir:/snap:ro" busybox:latest \
+        tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
+        log "  $(c_dim "could not restore the bench directory for $old_bench")"
+        return 1
+    fi
+    # The previous case may have left the shared stack down (M18 does). M16/M17 never hit this:
+    # their first action is `fmx bake`/`fmx create`, and app_callback brings services up before
+    # either runs. This is the only MB path that talks to the engine over raw `docker compose
+    # exec` before any fmx command has had the chance to. `service_name` is a required
+    # positional argument (`all`/`mariadb`/`nginx-proxy`); a bare `services start` only prints
+    # usage and starts nothing -- measured live as every M4/M6 restore then failing to
+    # provision. No extra wait needed once the argument is right: `start_service` already blocks
+    # on `wait_till_db_start()` before returning, so success here means mariadb is actually
+    # answering, not just that the container exec'd.
+    if ! "$FM_BIN" services start all >>"$CURRENT_LOG" 2>&1; then
+        log "  $(c_dim "could not start the global services before restoring $old_bench")"
+        return 2
+    fi
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
+    [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to restore $old_bench's own database")"; return 2; }
+    suffix="${LANE:-0}"
+    while IFS=$'\t' read -r site name user pass; do
+        [[ -n "$name" ]] || continue
+        if [[ "$site" == "$old_bench" ]]; then
+            new_site="$new_bench"
+        else
+            new_site="${LANE_PREFIX:-}${site}"
+        fi
+        _mb_rename_site "$HOME/frappe/sites/$new_bench" "$site" "$new_site"
+        new_name="${name}_l${suffix}"
+        new_user="${user}_l${suffix}"
+        _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
+            "$new_name" "$new_user" || {
+            log "  $(c_dim "could not rewrite $new_site's db_name/db_user")"
+            return 1
+        }
+        # DROP first: this name is lane-scoped, not case-scoped, so M4 and M6 (both 'prod')
+        # provision the SAME db/user here. cleanup_bench's `fmx delete` refuses a directory it
+        # did not create ("exists on disk but is not in bench_config.toml") and leaves the
+        # schema behind, so without the drop a migration M4 ran leaks into what M6 restores as
+        # a supposedly fresh fixture -- the dump's own DROP TABLEs cover only tables the dump
+        # itself holds, never ones a migration added since.
+        sql="DROP DATABASE IF EXISTS \`$new_name\`;
+CREATE DATABASE \`$new_name\`;
+CREATE USER IF NOT EXISTS '$new_user'@'%' IDENTIFIED BY '$pass';
+GRANT ALL PRIVILEGES ON \`$new_name\`.* TO '$new_user'@'%';
+FLUSH PRIVILEGES;"
+        if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb -uroot -p"$pw") \
+            >>"$CURRENT_LOG" 2>&1; then
+            log "  $(c_dim "could not provision the database/login for $new_site ($new_name)")"
+            return 2
+        fi
+        if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
+            mariadb -uroot -p"$pw" "$new_name") <"$dir/db/$site.sql" >>"$CURRENT_LOG" 2>&1; then
+            log "  $(c_dim "could not import $new_site's database dump")"
+            return 1
+        fi
+    done <"$dir/sites.tsv"
+}
+
+# MB's own gate: fmx migrate itself refuses until the services tier is current (M1's own
+# assertion), so a host still behind is a reason to skip a scoped bench migrate, not to fail it.
+_mb_allowed() {
+    local current schema
+    current="$(_m_py -c 'from frappe_manager.utils.helpers import get_current_fm_version; print(get_current_fm_version())' 2>/dev/null)"
+    # NOT `_m_ledger`: that one deliberately reads only the keys before the first table, because
+    # a pre-1.0 release writes a bare top-level `version` and the new CLI rewrites
+    # `[schema].version` on every read -- trusting it would report a migration that never ran.
+    # Here the question is the opposite one, "is this host ALREADY current", and on a migrated
+    # host `[schema]` is the only place the version lives.
+    schema="$(sed -n '/^\[schema\]/,/^\[/p' "${FM_HOME:-$HOME/frappe}/fm_config.toml" 2>/dev/null |
+        sed -n 's/^version[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' | head -1)"
+    if [[ -z "$current" || "$schema" != "$current" ]]; then
+        skip_case "the host's services tier is not migrated yet; run MS first: lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 ./run.sh MS"
+        return 1
+    fi
+    return 0
+}
+
+# MB's analogue of _m_source: a single-site bench at $M_OLD_SPEC, restored under this lane's
+# own name onto the host's already-current services. Same contract: sets $M_SOURCE_BENCH and
+# MUST be called as a plain statement, never `$(_mb_source env)` -- see _m_source's own note.
+_mb_source() {
+    local env_name="$1" old_bench new_bench dir
+    old_bench="mig${env_name}.localhost"
+    new_bench="${LANE_PREFIX:-}${old_bench}"
+    dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
+    cleanup_bench "$new_bench"
+
+    if [[ ! -s "$dir/sites.tsv" ]]; then
+        # Building the cache goes through `_m_source`, which restores a whole 0.20 HOME and so
+        # puts the host's services BACK to the old release -- the opposite of what every MB case
+        # needs. Measured: it ran here once, M2's own migrate then failed because the services
+        # tier was behind, and every later MB case skipped for the same reason. A missing cache
+        # is a skip whatever the lane state; MS builds it as a side effect of its own run.
+        skip_case "no per-bench fixture cached for '$env_name' yet -- run MS first, which builds it; rebuilding it here would restore a 0.20 home over this host's migrated services"
+        return 1
+    fi
+
+    # Exit 2 means the HOST was wrong (no engine, no secret), not the fixture. Deleting the cache
+    # then costs an hour of MS to rebuild something that was never broken -- measured, once.
+    _mb_restore "$old_bench" "$dir" "$new_bench"
+    case $? in
+        0) ;;
+        2)
+            skip_case "the host could not serve the cached fixture for '$env_name' (see the log); the cache is kept"
+            return 1
+            ;;
+        *)
+            rm -rf "$dir"
+            skip_case "the cached per-bench fixture for '$env_name' failed to restore and has been cleared -- run MS again to rebuild it"
+            return 1
+            ;;
+    esac
+    M_SOURCE_BENCH="$new_bench"
 }
 
 # The services-tier ledger. Current spelling first, then the two a pre-1.0.0 release writes --
@@ -243,6 +553,20 @@ _m_migrate_tiers() {
     expect_rc 0 "fmx migrate all"
 }
 
+# Asserts the claim an HTTP 200 alone cannot make: every container the bench is running NOW
+# matches its CURRENT compose file, not a pre-migration stack `fmx start` left untouched
+# because it was already up. `fmx info --json`'s `leftovers.mismatched_containers` is the
+# same drift `fmx start` itself prints as "N container(s) ... do not match their compose
+# file" and then leaves alone ("already running") -- a retag that never reaches the daemon
+# serves fine on its old containers and would pass an HTTP-only check whole.
+_m_expect_no_drift() {
+    local bench="$1" mismatched
+    fmx info "$bench" --json
+    expect_rc 0 "fmx info $bench --json, to check for container drift"
+    mismatched="$(json_res 'leftovers.mismatched_containers')"
+    [[ "$mismatched" == "[]" ]] || fail "$bench has containers that do not match its current compose file after migrating: $mismatched"
+}
+
 # A real migration class dropped into the package fmx is running from: discovery picks it up
 # like any shipped one, and its VERSION decides where in the chain it fails. No fmx code knows
 # the file exists.
@@ -250,6 +574,8 @@ _m_migrate_tiers() {
 #                                run and the rollback is the deepest one
 #   _m_inject_failure 0.20.1     between the last release and 1.0.0, so nothing has been
 #                                mutated yet and the rollback has nothing to undo
+# Sets $M_INJECTED. Call plainly: a `$( )` would run the `fail` inside a subshell, where
+# CASE_FAILURES dies with it and the case reports no failure at all.
 _m_inject_failure() {
     local at="${1:-}" dir file
     dir="$(_m_migrations_dir)"
@@ -276,7 +602,7 @@ class MigrationRollbackDrill(MigrationBase):
     def down(self):
         self.output.print("e2e rollback drill: nothing to undo for the injected failure")
 PYEOF
-    printf '%s' "$file"
+    M_INJECTED="$file"
 }
 
 # Named volumes only. Bind-mount sources carry the bench name and the host's home, which differ
@@ -316,7 +642,8 @@ describe M1 "an install on the last release upgrades: fmx migrate refuses until 
 case_M1() {
     _m_allowed || return 0
     local bench before
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
 
     before="$(_m_ledger)"
     [[ -n "$before" ]] || fail "the restored install carries no services-tier ledger version"
@@ -330,37 +657,62 @@ case_M1() {
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
+}
+
+describe M20 "MS seeds the dev bench fixture cache M2 needs, since no MS case otherwise touches a dev bench"
+# A dedicated case over folding this into M1/M3/M5/M7's own `_m_source prod`: those four share
+# one snap-prod/benchsnap-prod pair, but a dev fixture needs its OWN old-fmx create and
+# snapshot, and piling that onto an existing case would make all four pay for a dev install
+# only M2 consumes. `_m_source` already does the whole build+cache dance for env_name=dev
+# (see its own dev branch); this case only has to call it. Once snap-dev exists it is cache-
+# restore-cheap like the other four already are; the first run pays the old fmx's own dev
+# create, well under M2's old 570s standalone figure since there is no migrate or http check
+# here -- just the fixture.
+case_M20() {
+    _m_allowed || return 0
+    local bench cache
+    _m_source dev || return 1
+    bench="$M_SOURCE_BENCH"
+    [[ -d "$HOME/frappe/sites/$bench" ]] || fail "_m_source dev restored no $bench directory"
+    cache="$M_STATE/benchsnap-$(_mb_key dev)"
+    expect_file "$cache/sites.tsv"
 }
 
 describe M2 "a dev bench upgrades and serves"
 case_M2() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench
-    bench="$(_m_source dev)" || return 1
+    _mb_source dev || return 1
+    bench="$M_SOURCE_BENCH"
 
-    _m_migrate_tiers
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating a dev bench"
     expect_http_until "$bench" 200
 }
 
-describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry (KNOWN DEFECT: fails today)"
-# Measured on 2 December: the services tier upgrades the MariaDB datadir in place, which is
-# one-way, so rollback restores a 10.6 compose onto an 11.8 datadir and the stack cannot boot.
-# "Rollback complete" is printed over a host with no database, and the retry then dies with
-# "Failed to get list of all databases" -- the bench can never be migrated again. This case
-# pins that promise and is RED until the rollback restores its own dump.
+describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry"
+# This case is why the rollback was rebuilt. Measured on 2 December, it was red for the worst
+# possible reason: the services tier upgraded the MariaDB datadir in place, which is one-way,
+# so the rollback restored a 10.6 compose onto an 11.8 datadir, the stack could not boot, and
+# "Rollback complete" printed over a host with no database. The datadir is now COPIED before
+# the engine is touched and restored from that copy, which is what makes this green.
 case_M3() {
     _m_allowed || return 0
     local bench injected old
-    bench="$(_m_source prod)" || return 1
-    old="$(_m_old_bin)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     # The rewind is asserted through what the operator sees, not by parsing a key: the ledger's
@@ -382,14 +734,17 @@ case_M3() {
     fmx start "$bench"
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
+    _m_expect_no_drift "$bench"
 }
 
 describe M4 "a migrated bench declares every named volume a bench created today declares"
 case_M4() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench fresh migrated_shape fresh_shape
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
+    _mb_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
     fresh="${LANE_PREFIX:-}migfresh.localhost"
     cleanup_bench "$fresh"
@@ -411,12 +766,14 @@ case_M5() {
     # later, so resolving as of that day has no solution at all.
     local M_OLD_SPEC="frappe-manager==0.19.0" M_OLD_AS_OF="2026-10-27"
     local bench
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     _m_migrate_tiers
 
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating the oldest supported install"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
 
     # A key the migration leaves behind that the model does not know is not inert: once the
     # bench reads as current, every later command prints an unrecognised-key warning for it.
@@ -427,13 +784,15 @@ case_M5() {
 
 describe M6 "migrating a second time is clean and the bench still serves"
 case_M6() {
-    _m_allowed || return 0
+    _mb_allowed || return 0
     local bench
-    bench="$(_m_source prod)" || return 1
-    _m_migrate_tiers
+    _mb_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+    fmx migrate "$bench" --yes --on-failure rollback
+    expect_rc 0 "fmx migrate $bench"
 
-    fmx migrate all --yes --rerun
-    expect_rc 0 "fmx migrate all --rerun on an up-to-date bench"
+    fmx migrate "$bench" --yes --rerun
+    expect_rc 0 "fmx migrate $bench --rerun on an up-to-date bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after the second migration"
@@ -448,13 +807,16 @@ describe M7 "a migration that fails BEFORE the engine upgrade rolls back clean, 
 case_M7() {
     _m_allowed || return 0
     local bench injected old
-    bench="$(_m_source prod)" || return 1
-    old="$(_m_old_bin)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+    _m_old_bin || return 1
+    old="$M_OLD_BIN"
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
-    injected="$(_m_inject_failure 0.20.1)" || return 1
+    _m_inject_failure 0.20.1 || return 1
+    injected="$M_INJECTED"
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     # Same reasoning as M3: the rewind is read from the refusal, not from a key whose spelling
@@ -469,4 +831,5 @@ case_M7() {
     fmx start "$bench"
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
 }

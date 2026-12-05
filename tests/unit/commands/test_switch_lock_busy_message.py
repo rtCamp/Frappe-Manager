@@ -5,9 +5,11 @@ naming who -- unit twin of e2e S1(d) (scripts/e2e/matrix/cases/s_restart_deploy.
 (pinned generically, prefix-only, in test_bench_mutators_take_the_lock.py), but nothing asserted
 the FULL text -- the "(pid N) is running on it. Let it finish, then re-run." tail was never
 checked anywhere, and `switch` itself (as opposed to start/stop/apps add/telemetry/ssl) was never
-exercised through this path at all.
+exercised through this path at all. The holder's pid must belong to a LIVE process: `busy_reason`
+(B175) answers a dead one with a different message naming the lock file instead.
 """
 
+import os
 from unittest.mock import MagicMock, patch
 
 import typer
@@ -37,10 +39,11 @@ def test_switch_refuses_naming_the_holder_pid_and_the_full_sentence(tmp_path):
     app, benches = _cli(tmp_path)
     handle = acquire(bench_lock_path("x.localhost"), exclusive=True)
     assert handle is not None
-    # The real holder's actual pid is irrelevant to the wording this pins; a literal fake one
-    # (matching the e2e case's `printf 'switch (pid 99999)' >&9`) makes the assertion exact
-    # instead of chasing this test's own pid.
-    bench_lock_path("x.localhost").write_text("switch (pid 99999)")
+    # The holder's pid must belong to a process that is actually running -- `busy_reason`
+    # (B175) answers a confirmed-dead pid with a different message naming the lock file
+    # instead of this one, so this test's own pid stands in for "switch"'s real one.
+    pid = os.getpid()
+    bench_lock_path("x.localhost").write_text(f"switch (pid {pid})")
     try:
         with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", benches):
             result = runner.invoke(app, ["switch", "x.localhost"])
@@ -49,6 +52,6 @@ def test_switch_refuses_naming_the_holder_pid_and_the_full_sentence(tmp_path):
 
     assert result.exit_code == 1
     assert (
-        "Bench x.localhost is busy: switch (pid 99999) is running on it. Let it finish, then re-run."
+        f"Bench x.localhost is busy: switch (pid {pid}) is running on it. Let it finish, then re-run."
         in " ".join(result.output.split())
     )

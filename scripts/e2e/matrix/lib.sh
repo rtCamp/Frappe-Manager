@@ -4,7 +4,10 @@
 # A case is a bash function `case_<ID>`. It never calls `exit`: a failed assertion marks the
 # case and returns, so a run of 70 cases reports 70 results instead of stopping at the first.
 
-FM_BIN="${FM_BIN:-$HOME/fm-src/.venv/bin/fmx}"
+# Default to the venv of the checkout these cases live in, NOT a fixed path: a run launched from
+# a second checkout silently exercised ~/fm-src and reported a whole pass against code that did
+# not contain the fixes under test.
+FM_BIN="${FM_BIN:-$(cd "${BASH_SOURCE[0]%/*}/../../.." && pwd)/.venv/bin/fmx}"
 E2E_RUN_DIR="${E2E_RUN_DIR:-$HOME/fm-e2e}"
 E2E_REPORT="${E2E_REPORT:-$E2E_RUN_DIR/report.tsv}"
 
@@ -489,13 +492,26 @@ _case_bench_collision() {
     return 1
 }
 
+skip_case() {
+    CASE_SKIP="$1"
+    log "skipping: $1"
+}
+
 run_case() {
-    local id="$1" start end secs status avail collision other_lane other_bench
+    local id="$1" start end secs status avail collision other_lane other_bench rc
     avail="$(free_gb)"
     if [[ -n "$avail" && "$avail" -lt "$E2E_MIN_FREE_GB" ]]; then
         printf '%s %sG free, floor is %sG. Stopping before %s rather than reporting junk.\n' \
             "$(c_red 'DISK')" "$avail" "$E2E_MIN_FREE_GB" "$id" >&2
         printf 'Reclaim with: ./scripts/e2e/matrix/run.sh --clean-images && docker image prune -af\n' >&2
+        # Marked IN the artifact, not just the exit code: without this row report.tsv ends on
+        # an unbroken run of green cases and a later reader cannot tell a cutoff from a clean
+        # short run.
+        printf '%s\tABORT\t0\tdisk floor hit (%sG free, %sG floor) before this case ran\n' \
+            "$id" "$avail" "$E2E_MIN_FREE_GB" >>"$E2E_REPORT"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" ABORT 0 \
+            "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
+            >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
         exit 3
     fi
     if collision="$(_case_bench_collision "$id")"; then
@@ -507,24 +523,49 @@ run_case() {
     fi
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0
+    CASE_SKIP=""
     CASE_CLEANUP=()
     mkdir -p "$(dirname "$CURRENT_LOG")"
     : >"$CURRENT_LOG"
 
     printf '%s %s %s\n' "$(c_yellow "▶ $id")" "${CASE_DESC[$id]}" "" >&2
     start=$(date +%s)
-    "case_$id" || CASE_FAILURES=$((CASE_FAILURES + 1))
+    "case_$id"
+    rc=$?
     _run_cleanup
+    # `fail` already counts itself; only count the function's own return when nothing was
+    # recorded, i.e. a bare command left as the case's last statement failed silently.
+    # Counting unconditionally double-counted every case whose own last assertion was the
+    # failure: one `fail` call plus this, for a single logged FAIL line. A case that called
+    # skip_case and returned 1 to stop is not that bug -- CASE_SKIP being set means the non-zero
+    # return was the deliberate way to abort a skip, not a silently swallowed failure.
+    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" ]]; then
+        CASE_FAILURES=1
+        log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
+    fi
     end=$(date +%s)
     secs=$((end - start))
 
-    if [[ $CASE_FAILURES -eq 0 ]]; then
-        status=PASS
-        printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
-    else
+    # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
+    # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
+    # exists to prevent. Checked before SKIP: a case that recorded a real failure and only
+    # later skipped must not have the skip erase it from the count.
+    if [[ $CASE_FAILURES -gt 0 ]]; then
         status=FAIL
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
+    elif [[ -n "$CASE_SKIP" ]]; then
+        status=SKIP
+        printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
+    else
+        status=PASS
+        printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
     fi
     printf '%s\t%s\t%s\t%s\n' "$id" "$status" "$secs" "${CASE_DESC[$id]}" >>"$E2E_REPORT"
+    # The report is truncated at the start of every run, so without this nothing on the host
+    # remembers what a case cost last week -- and a case that doubles in time is the cheapest
+    # early sign that something now retries, waits, or rebuilds when it used to not.
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" "$status" "$secs" \
+        "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
+        >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
 }

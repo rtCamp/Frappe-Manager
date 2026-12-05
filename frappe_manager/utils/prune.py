@@ -6,6 +6,11 @@ Three kinds of reclaimable state, one vocabulary:
   under (`backups/migrations/<ts>/`, `backups/workers/<ts>/`, and the host-tier equivalents).
   Ordered by directory mtime, NEVER by name: the ``DD-Mon-YY--HH-MM-SS`` format sorts by
   day-of-month lexically, so a name sort would prune the wrong sessions twelve months a year.
+  A live engine-upgrade park marker (`utils.datadir_park`) protects the one session it still
+  points into, past the keep count.
+- **Rollback-ladder volumes**: the `<volume>-pre-upgrade/upgraded/restored-mismatch-<ts>`
+  copies an engine upgrade's rollback ladder leaves on the daemon (utils/uninstall.py sweeps
+  these wholesale; this module sweeps only the ones no live park marker still names).
 - **Log rotation**: gzip-copy then TRUNCATE IN PLACE. The writing processes (gunicorn,
   workers, nginx) hold their log files open and never reopen them, so renaming a file out
   from under them silently stops the logging -- the same reason the documented logrotate
@@ -66,12 +71,14 @@ def dir_size(path: Path) -> int:
 
 @dataclass
 class SessionPrune:
-    """One backups root's plan/result: the stale session dirs beyond the newest ``keep``."""
+    """One backups root's plan/result: the stale session dirs beyond the newest ``keep``, and
+    any of those a live park marker still needs (``protected``), which survive the sweep too."""
 
     root: Path
     kept: int
     stale: list[Path]  # oldest first
     size: int  # bytes across all stale sessions
+    protected: list[Path] = field(default_factory=list)
 
     @property
     def count(self) -> int:
@@ -90,12 +97,31 @@ def stale_sessions(root: Path, keep: int) -> list[Path]:
     return list(reversed(sessions[keep:]))
 
 
-def plan_session_prune(root: Path, keep: int) -> SessionPrune:
-    stale = stale_sessions(root, keep)
+def _names_run(candidate: str, protect: str) -> bool:
+    """True when `protect` (a live park marker's `parked_to`) names the SAME run `candidate`
+    belongs to: an exact path segment (the datadir-tier shape, a real path through the session
+    directory) or a `-<candidate>` suffix (the volume-tier shape, `<volume>-<stage>-<ts>`, no
+    path at all). A bare substring check would also fire on a session whose short name happens
+    to appear inside an unrelated path component (a temp-dir name, another session's name).
+    """
+    return candidate in Path(protect).parts or protect.endswith(f"-{candidate}")
+
+
+def plan_session_prune(root: Path, keep: int, *, protect: str | None = None) -> SessionPrune:
+    candidates = stale_sessions(root, keep)
+    stale, protected = [], []
+    for session in candidates:
+        # A live park marker's `parked_to` embeds the migration run's timestamp, which is
+        # exactly this session directory's name -- so a session the marker still points into
+        # survives past the keep count instead of deleting the one copy a rollback needs.
+        if protect and _names_run(session.name, protect):
+            protected.append(session)
+        else:
+            stale.append(session)
     kept = 0
     if root.is_dir():
         kept = sum(1 for p in root.iterdir() if p.is_dir()) - len(stale)
-    return SessionPrune(root=root, kept=kept, stale=stale, size=sum(dir_size(p) for p in stale))
+    return SessionPrune(root=root, kept=kept, stale=stale, protected=protected, size=sum(dir_size(p) for p in stale))
 
 
 def execute_session_prune(plan: SessionPrune) -> tuple[int, list[Path]]:
@@ -116,6 +142,50 @@ def execute_session_prune(plan: SessionPrune) -> tuple[int, list[Path]]:
         else:
             reclaimed += size
     return reclaimed, failed
+
+# The pair utils/uninstall.py's GLOBAL_VOLUMES names -- duplicated rather than imported so the
+# two modules don't import each other (uninstall.py already imports dir_size from here).
+ROLLBACK_VOLUME_BASES = ("fm-mariadb-data", "fm-postgres-data")
+ROLLBACK_VOLUME_STAGES = ("pre-upgrade", "upgraded", "restored-mismatch")
+_ROLLBACK_VOLUME_RE = re.compile(
+    rf"^(?:{'|'.join(re.escape(b) for b in ROLLBACK_VOLUME_BASES)})-"
+    rf"(?:{'|'.join(ROLLBACK_VOLUME_STAGES)})-(.+)$"
+)
+
+
+def rollback_volume_timestamp(name: str) -> str | None:
+    """``None`` unless ``name`` is one of migrate_1_0_0.py's engine-upgrade rollback volumes, in
+    which case the run-identifying suffix after ``<volume>-<stage>-`` -- the same string a live
+    park marker's ``parked_to`` embeds, which is what lets a sweep and the marker agree on which
+    run a volume belongs to without either tracking run identity explicitly.
+    """
+    match = _ROLLBACK_VOLUME_RE.match(name)
+    return match.group(1) if match else None
+
+
+@dataclass
+class RollbackVolumePrune:
+    stale: list[str]
+    protected: list[str]
+
+
+def plan_rollback_volume_prune(volumes: list[str], *, protect: str | None = None) -> RollbackVolumePrune:
+    """No ``keep N`` here, unlike a backup session: an engine upgrade makes at most one set of
+    these volumes, so once nothing protects one the upgrade it was for is already resolved.
+    ``protect`` is a live park marker's raw ``parked_to`` (``utils.datadir_park.read_marker``),
+    or ``None`` when nothing on this host claims to be mid-rollback -- in which case every match
+    is stale.
+    """
+    stale, protected = [], []
+    for name in volumes:
+        timestamp = rollback_volume_timestamp(name)
+        if timestamp is None:
+            continue
+        if protect and _names_run(timestamp, protect):
+            protected.append(name)
+        else:
+            stale.append(name)
+    return RollbackVolumePrune(stale=sorted(stale), protected=sorted(protected))
 
 
 

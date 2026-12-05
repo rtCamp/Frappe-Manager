@@ -111,6 +111,42 @@ class DockerClient:
             return []
         return [line for line in (n.strip() for n in result.stdout.splitlines()) if line.startswith(name_prefix)]
 
+    def containers_by_compose_working_dir(self, working_dirs: list[str]) -> list[str]:
+        """Names of every container, running or not, whose compose project's working directory
+        is one of ``working_dirs``.
+
+        Reads compose's OWN bookkeeping label (``com.docker.compose.project.working_dir``, the
+        absolute directory ``-f`` pointed it at) rather than the container's name. A ``docker
+        compose run`` container is named by compose itself (``<project>-<service>-run-<id>``),
+        never by fm, so matching by name means either re-deriving compose's naming scheme or
+        matching a prefix loose enough to also catch an operator's own unrelated container that
+        happens to look the same. Nothing outside fm has any reason to set this label to one of
+        fm's own directories, so the match cannot land on a stranger's container.
+        """
+        if not working_dirs:
+            return []
+        result = subprocess.run(  # noqa: S603
+            [
+                *self.docker_cmd,
+                "ps",
+                "-a",
+                "--format",
+                '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return []
+        wanted = set(working_dirs)
+        names = []
+        for line in result.stdout.splitlines():
+            name, _, working_dir = line.partition("\t")
+            if working_dir.strip() in wanted:
+                names.append(name.strip())
+        return sorted(names)
+
     def container_images(self) -> dict[str, str]:
         """``{container name: image reference}`` for every container, running or not."""
         result = subprocess.run(  # noqa: S603
@@ -619,7 +655,11 @@ class DockerClient:
         if name is None:
             from frappe_manager.utils.docker import generate_random_text
 
-            name = f"temp_{generate_random_text(10)}"
+            # `fm-` is what `fmx self uninstall`'s sweep and an operator's own `docker ps` trace
+            # back to fmx; the bare `temp_<random>` this replaces could belong to anything on the
+            # host and a kill mid-copy (no signal handler catches it, see worker_drain.py) strands
+            # it unattributable.
+            name = f"fm-temp-{generate_random_text(10)}"
 
         return TempContainer(self, image, name, run_kwargs)
 
@@ -648,6 +688,11 @@ class TempContainer:
                 name=self.name,
                 detach=True,
                 entrypoint="bash",
+                # No `rm=True` here: AutoRemove only fires when the container EXITS, and this
+                # one never does on its own -- `tail -f /dev/null` has to keep running so the
+                # caller's `docker cp` calls inside the `with` block have a live target. A
+                # killed fmx (no signal handler catches SIGTERM/SIGKILL) leaves this running
+                # exactly the same with or without `--rm`, so it would be a no-op, not a fix.
                 command="tail -f /dev/null",
                 stream=False,
                 **self.run_kwargs,

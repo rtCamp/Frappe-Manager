@@ -153,6 +153,16 @@ def _lower_page(domains: list[str], dropins, services, output: OutputHandler) ->
     from frappe_manager.commands.maintenance._helpers import clear_maintenance_fragments
 
     disabled = clear_maintenance_fragments(dropins, domains)
-    if disabled:
-        services.nginx_controller.reload()
+    if not disabled:
+        return
+    if services.nginx_controller.reload():
         output.effect(f"Maintenance disabled for: {', '.join(disabled)}")
+    else:
+        # reload() already warned why -- and right after a FAILED migration the proxy is the
+        # likeliest thing to be down, so this is not a rare branch. The fragments are gone from
+        # disk but the proxy is still running the OLD config, page included: claiming "disabled"
+        # here would leave every bench dark while the run says it put them back.
+        output.warning(
+            f"Maintenance fragments cleared for: {', '.join(disabled)}, but the proxy did not reload; "
+            "it is still serving the maintenance page. Run 'fmx services restart nginx-proxy' to apply it."
+        )

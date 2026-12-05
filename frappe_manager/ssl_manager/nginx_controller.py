@@ -10,6 +10,12 @@ import time
 from frappe_manager.docker import ComposeFile, DockerClient, DockerException
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 
+# A reload signals a process already running inside a healthy container (docker-gen's
+# `kill -HUP`, nginx's `-s reload`): both are sub-second operations against anything actually
+# alive. Nothing about a reload is legitimately slow, so unlike a pull or a recreate this stays
+# tight -- only a wedged daemon or a crash-looping proxy would ever take longer.
+NGINX_RELOAD_EXEC_TIMEOUT_SECONDS = 10
+
 
 class NginxController:
     """
@@ -79,6 +85,7 @@ class NginxController:
                     service=self.service_name,
                     command="sh -c 'kill -HUP $(pidof docker-gen)'",
                     stream=False,
+                    exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
                 )
                 # Follow-up graceful reload for vhost.d content-only edits
                 # (those leave default.conf byte-identical, so docker-gen sends
@@ -96,6 +103,7 @@ class NginxController:
                             command="nginx -s reload",
                             stream=False,
                             expected_failure=attempt < 2,
+                            exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
                         )
                         break
                     except DockerException:
@@ -107,7 +115,12 @@ class NginxController:
                         else:
                             time.sleep(0.5)
             else:
-                self.docker_client.compose.exec(service=self.service_name, command="nginx -s reload", stream=False)
+                self.docker_client.compose.exec(
+                    service=self.service_name,
+                    command="nginx -s reload",
+                    stream=False,
+                    exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+                )
             if reloaded:
                 self.output.effect(f"Reloaded {which}")
             return reloaded

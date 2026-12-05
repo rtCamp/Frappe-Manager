@@ -587,12 +587,14 @@ class TestCreateTempContainer:
         assert container.docker is client
         assert container.run_kwargs == {}
 
-    def test_an_omitted_name_is_generated_with_a_temp_prefix(self, client):
+    def test_an_omitted_name_is_generated_with_the_fm_prefix(self, client):
+        """`fm-temp-` (not the bare `temp_` this replaces) is what lets `fmx self uninstall`'s
+        sweep and an operator reading `docker ps` trace an orphaned one back to fmx."""
         with patch("frappe_manager.utils.docker.generate_random_text", return_value="abc1234567") as gen:
             container = client.create_temp_container(image="alpine")
 
         gen.assert_called_once_with(10)
-        assert container.name == "temp_abc1234567"
+        assert container.name == "fm-temp-abc1234567"
 
     def test_extra_kwargs_are_captured_for_the_eventual_run(self, client):
         container = client.create_temp_container(image="alpine", name="t", volume=["/a:/b"], user="root")

@@ -79,6 +79,7 @@ def _patched(
             "clear": clear_fragments,
             "rq_suspended": rq_suspended_mock,
             "orchestrator_cls": orchestrator_cls,
+            "services_cls": services_cls,
         }
 
 
@@ -179,6 +180,61 @@ def test_a_clean_run_lowers_the_page_immediately():
             pass
         mocks["clear"].assert_called_once()
         out.warning.assert_not_called()
+
+
+def test_a_clean_run_reports_honestly_when_the_proxy_does_not_reload():
+    """_lower_page must not claim the page is down when nginx never reloaded: right after a
+    FAILED migration the proxy is the likeliest thing to be down, so claiming success here is
+    exactly how the benches stay dark while the run says it put them back."""
+    out = _out()
+    with _patched(running={"a": True}) as mocks:
+        mocks["services_cls"].return_value.nginx_controller.reload.return_value = False
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["clear"].assert_called_once()
+        out.effect.assert_not_called()
+        assert "did not reload" in str(out.warning.call_args)
+        assert "a" in str(out.warning.call_args)
+
+
+def test_a_refusal_lowers_every_page_it_raised_and_leaves_a_pre_existing_one_alone():
+    """The disk-too-small gate (and any other mid-run refusal) raises an exception out of the
+    guarded block with every targeted bench never actually stopped -- the same shape as a clean
+    run, just unsuccessful. The guard cannot special-case "refusal" by catching anything (the
+    body's exception is the caller's to handle), so this pins the only signal it actually has:
+    a bench still running when the block ends means its page comes straight back down, exactly
+    as a halt (bench left down) must NOT.
+    """
+    out = _out()
+    with _patched(running={"a": True, "b": True}, already_in_maintenance={"b"}) as mocks:
+        with pytest.raises(RuntimeError):
+            with migration_guard(
+                ["a", "b"], drain=False, maintenance=True, action="services migrate", output=out, benches_dir=BENCHES_DIR
+            ):
+                # Nothing in the body ever reached a bench: both are still running when it
+                # gives up, the same as a disk-gate refusal that failed before touching anything.
+                raise RuntimeError("not enough disk space")
+
+        # "a" is this run's own page: raised, then lowered because "a" never went down.
+        mocks["write"].assert_called_once()
+        assert mocks["write"].call_args.args[0] == "a"
+        mocks["clear"].assert_called_once()
+        assert mocks["clear"].call_args.args[1] == ["a"]
+        # "b" was already in maintenance before this run started: never written, never cleared.
+        out.warning.assert_not_called()
+
+
+def test_a_genuine_halt_names_the_disable_command_for_the_bench_left_up():
+    """A halt is not a refusal: something ran and stopped with the bench down, so the page
+    MUST stay up, and the operator is told the one command that takes it back down."""
+    out = _out()
+    running = {"a": True}
+    with _patched(running=running) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            running["a"] = False
+
+        mocks["clear"].assert_not_called()
+        assert "fmx maintenance disable a" in str(out.warning.call_args)
 
 
 def test_no_benches_or_nothing_enabled_is_a_pure_no_op():

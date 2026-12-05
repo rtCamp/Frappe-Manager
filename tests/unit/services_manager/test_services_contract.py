@@ -28,6 +28,7 @@ import pytest
 import typer
 
 from frappe_manager import MARIADB_IMAGE
+from frappe_manager.docker import ComposeServiceNotFound
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.output_manager.rich_output import RichOutputHandler
@@ -37,6 +38,7 @@ from frappe_manager.services_manager.services_exceptions import (
     ServicesException,
     ServicesNotCreated,
 )
+from frappe_manager.site_manager.bench_config import DatabaseEngine
 from frappe_manager.utils.datadir_park import write_marker
 from frappe_manager.utils.helpers import get_template_path
 
@@ -608,6 +610,74 @@ def test_wait_for_database_services_waits_on_neither_name_when_the_engine_is_dis
 
     maria_cls.assert_not_called()
 
+# --- database_manager_for(mariadb) / database_server_info_for(mariadb): resilient when
+# entrypoint_checks never wired `database_manager` (gap b) ---
+
+
+def test_database_manager_for_mariadb_returns_the_wired_instance_untouched(tmp_path):
+    """The ordinary path: entrypoint_checks already built it, so this must not rebuild it."""
+    manager = make_manager(tmp_path)
+    wired = mock.MagicMock()
+    manager.database_manager = wired
+
+    assert manager.database_manager_for(DatabaseEngine.mariadb) is wired
+
+
+def test_database_manager_for_mariadb_builds_one_against_mariadb_when_unwired(tmp_path):
+    """`fmx delete` tolerates a broken host and skips entrypoint_checks outright, so
+    `database_manager` is never set -- this is where a schema drop has to resolve it instead."""
+    manager = make_manager(tmp_path, services=("mariadb", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info as info_cls:
+        result = manager.database_manager_for(DatabaseEngine.mariadb)
+
+    info_cls.import_from_compose_file.assert_called_once_with("mariadb", manager.compose_file_manager)
+    assert result is maria_cls.return_value
+    assert manager.database_manager is maria_cls.return_value
+
+
+def test_database_manager_for_mariadb_builds_one_against_global_db_when_unwired(tmp_path):
+    """The same unwired case, on a host still on 0.19.0/0.20.0 compose or one a migration's
+    rollback put back -- `global-db`, not `mariadb`."""
+    manager = make_manager(tmp_path, services=("global-db", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria, info as info_cls:
+        manager.database_manager_for(DatabaseEngine.mariadb)
+
+    info_cls.import_from_compose_file.assert_called_once_with("global-db", manager.compose_file_manager)
+
+
+def test_database_manager_for_mariadb_raises_when_neither_name_is_present(tmp_path):
+    """A real state on a partly created install: the services directory exists but the engine was
+    never added under either name. Raising here is what lets `fmx delete` report the one site this
+    could not resolve and leave its bench directory intact, instead of crashing or guessing."""
+    manager = make_manager(tmp_path, services=("nginx-proxy",))
+
+    with pytest.raises(ComposeServiceNotFound):
+        manager.database_manager_for(DatabaseEngine.mariadb)
+
+
+def test_database_manager_for_mariadb_only_builds_once_across_repeat_calls(tmp_path):
+    """A multi-site bench drops more than one schema in the same `fmx delete` run; the second
+    call must not re-read the root password file."""
+    manager = make_manager(tmp_path, services=("mariadb", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info as info_cls:
+        manager.database_manager_for(DatabaseEngine.mariadb)
+        manager.database_manager_for(DatabaseEngine.mariadb)
+
+    info_cls.import_from_compose_file.assert_called_once()
+    maria_cls.assert_called_once()
+
+
+def test_database_server_info_for_mariadb_also_resolves_when_unwired(tmp_path):
+    manager = make_manager(tmp_path, services=("global-db", "nginx-proxy"))
+    maria, info = _patch_database_manager()
+    with maria as maria_cls, info:
+        result = manager.database_server_info_for(DatabaseEngine.mariadb)
+
+    assert result is maria_cls.return_value.database_server_info
+
 
 # --- is_service_running: absent vs stopped vs running ---
 
@@ -689,6 +759,7 @@ def test_starting_the_stack_reconciles_standalone_vhosts_first(tmp_path):
     """Written before the proxy reads conf.d; afterwards would need an extra reload and would have
     served 503 in the meantime."""
     manager, proxy = _standalone_world(tmp_path, linked=True)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service()
 
@@ -698,6 +769,7 @@ def test_starting_the_stack_reconciles_standalone_vhosts_first(tmp_path):
 
 def test_starting_with_no_names_starts_the_whole_stack_without_pulling(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service()
 
@@ -708,12 +780,75 @@ def test_starting_with_no_names_starts_the_whole_stack_without_pulling(tmp_path)
 
 def test_starting_named_services_passes_them_through_and_can_force_a_recreate(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.start_service(["mariadb"], force_recreate=True)
 
     manager.docker_client.compose.up.assert_called_once_with(
         services=["mariadb"], detach=True, pull="never", force_recreate=True
     )
+
+
+def test_start_service_waits_for_database_readiness_before_returning(tmp_path):
+    """The dishonest version returned (and let the caller print "Started service mariadb")
+    straight after a bare `compose up`, which docker marks done the moment the container is
+    CREATED -- a crash-looping database passes that happily. The caller must not be able to act
+    on a return here until the same readiness check the migration path already trusts
+    (`wait_for_database_services`) has run."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.start_service(["mariadb"])
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_start_service_waits_on_the_whole_active_set_when_no_names_are_given(tmp_path):
+    """`services=[]` means "start everything" to docker's own `up` above; the readiness wait
+    must mean the same thing -- re-derive the active set the way `wait_for_database_services(None)`
+    already does -- not "wait on nothing"."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.start_service()
+
+    manager.wait_for_database_services.assert_called_once_with(services=None)
+
+
+def test_start_service_does_not_report_success_over_a_database_that_never_answers(tmp_path):
+    """A service that never becomes ready must not be reported started: the exception from the
+    readiness wait is not caught here, so a caller's own "Started" line is never reached."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(
+        side_effect=DatabaseServiceStartTimeout(150, "mariadb")
+    )
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        manager.start_service(["mariadb"])
+
+
+def test_start_service_is_not_failed_by_a_slow_but_healthy_database(tmp_path):
+    """A large database can take several retries to answer (`wait_till_db_start`'s own
+    interval*timeout budget covers that); start_service imposes no bound of its own on top, so a
+    wait that eventually succeeds -- however many retries it took -- must not raise here."""
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(return_value=None)
+
+    manager.start_service(["mariadb"])  # must not raise
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_start_service_waits_on_neither_name_when_only_nginx_was_touched(tmp_path):
+    """nginx-proxy has no equivalent of a database answering a client; `wait_for_database_services`
+    is already a no-op for it (see the gap (a) tests below), proven here through the real method
+    instead of mocked away: no database manager is built, so nothing probes docker at all."""
+    manager = make_manager(tmp_path)
+
+    manager.start_service(["nginx-proxy"])
+
+    manager.docker_client.compose.exec.assert_not_called()
+    manager.docker_client.compose.run.assert_not_called()
 
 
 def test_stopping_uses_a_bounded_default_timeout_and_honours_an_override(tmp_path):
@@ -730,6 +865,7 @@ def test_stopping_uses_a_bounded_default_timeout_and_honours_an_override(tmp_pat
 
 def test_restarting_with_no_names_restarts_the_whole_stack(tmp_path):
     manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
 
     manager.restart_service()
 
@@ -749,6 +885,23 @@ def test_restarting_with_recreate_force_recreates_instead_of_restarting_in_place
         services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
     )
 
+def test_restart_service_waits_for_database_readiness_before_returning(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.MagicMock()
+
+    manager.restart_service(["mariadb"])
+
+    manager.wait_for_database_services.assert_called_once_with(services=["mariadb"])
+
+
+def test_restart_service_does_not_report_success_over_a_database_that_never_answers(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.wait_for_database_services = mock.Mock(
+        side_effect=DatabaseServiceStartTimeout(150, "mariadb")
+    )
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        manager.restart_service(["mariadb"])
 
 def test_generate_compose_converts_user_dicts_into_uid_gid_pairs_and_commits_once(tmp_path):
     manager = make_manager(tmp_path)
@@ -1238,6 +1391,7 @@ class TestProxyAddressConflict:
         manager = make_manager(tmp_path)
         manager.free_pinned_proxy_address = mock.Mock(return_value=holder)
         manager.reattach_to_frontend = mock.Mock()
+        manager.wait_for_database_services = mock.MagicMock()
         return manager
 
     def test_the_intruder_is_reattached_only_after_the_proxy_has_claimed_its_address(self, tmp_path):
