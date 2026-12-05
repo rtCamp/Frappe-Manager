@@ -1,0 +1,301 @@
+name: E2E matrix (fork)
+
+# Runs the scripts/e2e/matrix case groups (A-Y) on throwaway GitHub-hosted runners, one job
+# per slice, in parallel with the same matrix running on the project's own test hosts. Every
+# runner is single-use, so DESTRUCTIVE cases and ones needing a whole server run too -- there
+# is no second tenant to protect, unlike scripts/e2e/lane.sh's shared-host model (E2E_CI=1,
+# see run.sh). Left out: group M (migrations; already covered by e2e-migration.yml's own
+# sequential job), G5 and G6's real dns01 half (need a public domain / a real Cloudflare
+# zone this fork has no credential for), and H11's ngrok half (needs a real auth token).
+on:
+  push:
+    branches:
+      - work/restart
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1"). Empty runs every slice.'
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FM_E2E_DESTRUCTIVE: "1"
+
+jobs:
+  # Computes which of the 20 slices below actually run, from the workflow_dispatch `groups`
+  # input (a push event has none, so every slice runs). Matching is the same "id, or a
+  # single letter matches its whole group" rule run.sh itself uses, so the input reads the
+  # same for both.
+  prepare:
+    if: github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - id: build
+        env:
+          GROUPS_INPUT: ${{ github.event.inputs.groups }}
+        run: |
+          cat >/tmp/slices.json <<'JSON'
+          [
+            {"slice": "01-bare-host", "cases": "A1 A2 A3 A4 A5 A6 J5"},
+            {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
+            {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
+            {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
+            {"slice": "05-create-image-bake", "cases": "B8 B10"},
+            {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
+            {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
+            {"slice": "08-bake-combos", "cases": "B17 B18 W2"},
+            {"slice": "09-deploy-image-a", "cases": "D1 D4 D6 D7 W5 X6"},
+            {"slice": "10-deploy-image-b", "cases": "D2 D3 X5 Y2"},
+            {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5"},
+            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9"},
+            {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
+            {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
+            {"slice": "15-surfaces-services", "cases": "H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2 I3 I4 V6 V9 V10 W1"},
+            {"slice": "16-restart-deploy-a", "cases": "S1 S2 S3 S4 S5"},
+            {"slice": "17-restart-deploy-b", "cases": "S6 S7 S8 S9 S10 S11"},
+            {"slice": "18-update-restart", "cases": "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14", "ext_mariadb": true},
+            {"slice": "19-services", "cases": "V1 V2 V3 V4 V5 V7 V8"},
+            {"slice": "20-switch-lifecycle-external", "cases": "X1 X2 X3 X4 X7 Y1 Y3 Y4 Y5 Y6 Y7 Y8", "ext_mariadb": true, "ext_postgres": true}
+          ]
+          JSON
+          python3 - "$GROUPS_INPUT" <<'PY' >/tmp/matrix.json
+          import json, sys
+          wanted = sys.argv[1].split()
+          slices = json.load(open("/tmp/slices.json"))
+          for s in slices:
+              s.setdefault("ext_mariadb", False)
+              s.setdefault("ext_postgres", False)
+              s.setdefault("ext_redis", False)
+          if wanted:
+              def keep(s):
+                  ids = s["cases"].split()
+                  return any(w == i or (len(w) == 1 and i.startswith(w)) for w in wanted for i in ids)
+              slices = [s for s in slices if keep(s)]
+          json.dump({"include": slices}, sys.stdout)
+          PY
+          echo "matrix=$(cat /tmp/matrix.json)" >>"$GITHUB_OUTPUT"
+
+  # Pulls fmx's own stock images (mariadb, postgres, redis, nginx-proxy, ...) once and
+  # caches them, so 20 parallel jobs don't each pay for the same pull against the registry's
+  # rate limit.
+  prewarm:
+    needs: prepare
+    if: github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Docker images
+        id: cache-docker-images
+        uses: actions/cache@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Install uv
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Pull fmx's stock images
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          uv sync --frozen
+          ./.venv/bin/fmx --non-interactive self update-images
+
+      - name: Save Docker images
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/docker-images
+          docker save $(docker images -q) >/tmp/docker-images/images.tar
+
+  matrix:
+    name: e2e (${{ matrix.slice }})
+    needs: [prepare, prewarm]
+    if: github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      # The matrix refuses to start a case below this floor (notes/e2e-matrix.md); a runner
+      # starts with ~21 GB free and the disk-freeing step below buys back a good deal more,
+      # but a bake-heavy slice can still consume most of it.
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Load cached Docker images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: |
+          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      - name: Install database clients
+        if: matrix.ext_mariadb || matrix.ext_postgres
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client postgresql-client
+
+      # The external services join fm-backend-network (the same bridge fmx's bench
+      # containers use) instead of guessing a reachable address: forcing it into existence
+      # first means FM_E2E_EXT_*_HOST can be that network's own gateway IP, one address
+      # that is reachable both from a bench container (as its default gateway) and from
+      # this step's plain shell (as one of the runner's own interfaces) -- no cross-bridge
+      # routing, which Docker's own inter-network isolation would otherwise block.
+      - name: Bring up external services (MariaDB TLS / Postgres 18 / Redis)
+        if: matrix.ext_mariadb || matrix.ext_postgres || matrix.ext_redis
+        run: |
+          set -euo pipefail
+          "$FM_BIN" --non-interactive services start all --yes >/dev/null
+          GATEWAY="$(docker network inspect fm-backend-network --format '{{(index .IPAM.Config 0).Gateway}}')"
+          echo "external services will publish at the bench network's own gateway, $GATEWAY" >&2
+
+          if [[ "${{ matrix.ext_mariadb }}" == "true" ]]; then
+            mkdir -p "$RUNNER_TEMP/ext-tls"
+            openssl req -x509 -newkey rsa:4096 -nodes -days 1 \
+              -keyout "$RUNNER_TEMP/ext-tls/ca-key.pem" -out "$RUNNER_TEMP/ext-tls/ca.pem" -subj "/CN=e2e throwaway CA"
+            openssl req -newkey rsa:2048 -nodes \
+              -keyout "$RUNNER_TEMP/ext-tls/server-key.pem" -out "$RUNNER_TEMP/ext-tls/server.csr" -subj "/CN=$GATEWAY"
+            # SAN is the gateway IP the bench containers actually dial, not a name: the two
+            # cases that pin a CA both pass --db-no-verify-hostname, but a real IP keeps the
+            # cert honest regardless.
+            openssl x509 -req -days 1 -in "$RUNNER_TEMP/ext-tls/server.csr" \
+              -CA "$RUNNER_TEMP/ext-tls/ca.pem" -CAkey "$RUNNER_TEMP/ext-tls/ca-key.pem" -CAcreateserial \
+              -out "$RUNNER_TEMP/ext-tls/server-cert.pem" -extfile <(printf 'subjectAltName=IP:%s' "$GATEWAY")
+            MARIADB_PASS="$(openssl rand -hex 16)"
+            docker run -d --name ext-mariadb --network host \
+              -e MARIADB_ROOT_PASSWORD="$MARIADB_PASS" \
+              -v "$RUNNER_TEMP/ext-tls:/certs:ro" \
+              mariadb:11.8 --port=3306 \
+              --ssl-ca=/certs/ca.pem --ssl-cert=/certs/server-cert.pem --ssl-key=/certs/server-key.pem
+            for _ in $(seq 1 60); do docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && break; sleep 2; done
+            {
+              echo "FM_E2E_EXT_MARIADB_HOST=$GATEWAY"
+              echo "FM_E2E_EXT_MARIADB_PORT=3306"
+              echo "FM_E2E_EXT_MARIADB_ADMIN_USER=root"
+              echo "FM_E2E_EXT_MARIADB_ADMIN_PASSWORD=$MARIADB_PASS"
+              echo "FM_E2E_EXT_MARIADB_CA=$RUNNER_TEMP/ext-tls/ca.pem"
+            } >>"$GITHUB_ENV"
+          fi
+
+          if [[ "${{ matrix.ext_postgres }}" == "true" ]]; then
+            PG_PASS="$(openssl rand -hex 16)"
+            docker run -d --name ext-postgres --network host \
+              -e POSTGRES_PASSWORD="$PG_PASS" \
+              -v ext-postgres-data:/var/lib/postgresql \
+              postgres:18
+            for _ in $(seq 1 60); do docker exec ext-postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2; done
+            {
+              echo "FM_E2E_EXT_POSTGRES_HOST=$GATEWAY"
+              echo "FM_E2E_EXT_POSTGRES_PORT=5432"
+              echo "FM_E2E_EXT_POSTGRES_ADMIN_USER=postgres"
+              echo "FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD=$PG_PASS"
+            } >>"$GITHUB_ENV"
+          fi
+
+          if [[ "${{ matrix.ext_redis }}" == "true" ]]; then
+            docker run -d --name ext-redis --network host redis:7
+            echo "FM_E2E_EXT_REDIS_URL=redis://$GATEWAY:6379" >>"$GITHUB_ENV"
+          fi
+
+      - name: Run matrix slice
+        run: scripts/e2e/matrix/run.sh ${{ matrix.cases }}
+
+      # A fork runner never touches our hosts in the first place, so this is a backstop,
+      # not evidence something leaked -- and the patterns stay generic (a login string, a
+      # /home/<user> path) rather than naming anything, since a scrubber that names what
+      # it redacts would itself be the leak. An operator-set E2E_SCRUB_PATTERN secret adds
+      # an extra extended-regex pattern without it ever living in this file.
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.slice }}
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: |
+          docker rm -f ext-mariadb ext-postgres ext-redis 2>/dev/null || true
+          sudo rm -rf ~/frappe
+
+  summary:
+    name: summary
+    needs: matrix
+    if: always() && github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download every slice's report
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: e2e-logs-*
+
+      - name: Build the summary table
+        run: |
+          {
+            echo "| case | result | seconds |"
+            echo "|---|---|---|"
+          } >>"$GITHUB_STEP_SUMMARY"
+          total=0; passed=0; failed=0
+          for f in artifacts/*/report.tsv; do
+            [ -f "$f" ] || continue
+            while IFS=$'\t' read -r id status secs _desc; do
+              [ -n "$id" ] || continue
+              echo "| $id | $status | ${secs}s |" >>"$GITHUB_STEP_SUMMARY"
+              total=$((total + 1))
+              case "$status" in
+                PASS) passed=$((passed + 1)) ;;
+                FAIL) failed=$((failed + 1)) ;;
+              esac
+            done <"$f"
+          done
+          { echo; echo "**$passed passed, $failed failed, $total total**"; } >>"$GITHUB_STEP_SUMMARY"

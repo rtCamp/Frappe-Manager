@@ -6,12 +6,24 @@
 #   ./run.sh B8 C1 G2        those cases
 #   ./run.sh --list          ids and descriptions, run nothing
 #   ./run.sh --clean-images  delete the kept fixture images (~7 GB), run nothing
+#   E2E_CI=1 ./run.sh ...    no lane claimed: for a throwaway CI runner, never a shared host
 #
 # Cases never stop the run. A failure is recorded and the next case starts, because the
 # hour already spent getting to case 40 is the expensive part.
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# E2E_CI=1: a GitHub Actions runner has no second tenant to protect against, so lane.sh's
+# protections (a prefixed bench name, a host lock, one build slot) stand in for a real
+# `lane.sh claim` -- just pointed at the runner's own temp disk instead of $HOME. lane.sh
+# itself is untouched: a shared host still claims a lane exactly as before.
+if [[ -n "${E2E_CI:-}" ]]; then
+    export E2E_ALLOW_NO_LANE=1
+    : "${LANE_ROOT:=${RUNNER_TEMP:-$HOME}/fm-lanes}"
+    : "${E2E_RUN_DIR:=${RUNNER_TEMP:-$HOME}/fm-e2e}"
+    export LANE_ROOT E2E_RUN_DIR
+fi
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
 
