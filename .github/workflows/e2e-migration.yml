@@ -15,10 +15,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Group M cases replace ~/frappe and restart the shared services, so this is one job, not
+  # Group MS cases replace ~/frappe and restart the shared services, so this is one job, not
   # one per case: run.sh runs its selected cases in a single sequential process regardless of
   # job boundaries, and splitting the ids across runners would only pay for a second checkout,
   # uv sync and old-fmx build without shortening that sequence.
+  #
+  # Only MS runs here. MB (M2, M4, M6, M16, M17) needs the services tier already migrated AND
+  # a per-bench fixture cache seeded by a PRIOR services-tier run; a blank runner has neither,
+  # and M2's own fixture env ('dev') is never seeded by any MS case even after one runs, so it
+  # would skip regardless of run order. MB's cache is meant to outlive one invocation -- that
+  # is what makes it a cache -- so it is only ever exercised on the long-lived test hosts where
+  # a lane's fixtures and a prior MS run's migrated services actually persist between runs.
+  #
+  # M8 and M9 (the disk-tier refusal gate) need fmx's home ON a small loopback filesystem,
+  # built by the root-only scripts/e2e/matrix/disk_tier_host.sh, which this MS run would seed
+  # the 0.20 fixture for (it hard-exits without one). Time is not what stops them: measured MS
+  # totals ~78 minutes against this job's own 120-minute step timeout. Disk is the open
+  # question -- a runner starts with ~21 GB, and this job's own floor already assumes only
+  # ~11 GB of margin for the 7.2 GB restored fixture plus two image sets and two old-fmx venvs,
+  # none of it measured on a runner. M8 also stages a 3 GB filler and a second restore inside
+  # the loopback, almost certainly over budget; M9 skips the filler and may fit, but
+  # disk_tier_host.sh builds its loopback image outside run.sh's own disk-floor check, so
+  # running out of space mid-build is a hard script failure there, not a graceful ABORT row.
+  # Until a measured run says otherwise, M8/M9 stay host-only: run them by hand with
+  # `sudo scripts/e2e/matrix/disk_tier_host.sh M8` (then M9) on a test host.
   migrate-and-roll-back:
     name: upgrade from an old fmx, and roll back cleanly
     runs-on: ubuntu-latest
@@ -60,7 +80,7 @@ jobs:
       - name: Build the working tree's fmx
         run: uv sync --frozen
 
-      - name: Run migration matrix (group M)
+      - name: Run migration matrix (group MS)
         timeout-minutes: 120
         env:
           FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
@@ -68,14 +88,42 @@ jobs:
           # A GitHub runner is nobody else's host, and there is no lane daemon on it to claim
           # a slot from.
           E2E_ALLOW_NO_LANE: "1"
-        run: scripts/e2e/matrix/run.sh M
+          # report.tsv is truncated every run anyway on a throwaway runner; pointed inside
+          # E2E_RUN_DIR so the one history line this run writes uploads with everything else
+          # instead of vanishing with the runner's $HOME.
+          E2E_HISTORY: ${{ env.E2E_RUN_DIR }}/history.tsv
+        run: scripts/e2e/matrix/run.sh MS
 
-      - name: Upload e2e logs
-        if: failure()
+      - name: Record matrix verdicts in the job summary
+        # A green job here used to mean "nothing failed", which a reader reads as "it ran" --
+        # true even for a run that skipped all 14 cases. The table makes PASS/FAIL/SKIP/ABORT
+        # visible without opening a step log, on both a red run and a green one.
+        if: always()
+        run: |
+          {
+            echo "### E2E migration matrix -- group MS"
+            echo
+            if [[ -s "$E2E_RUN_DIR/report.tsv" ]]; then
+              echo "| case | status | seconds | description |"
+              echo "|---|---|---|---|"
+              while IFS=$'\t' read -r id status secs desc; do
+                echo "| $id | $status | $secs | $desc |"
+              done <"$E2E_RUN_DIR/report.tsv"
+            else
+              echo "run.sh exited before writing a report -- see the step log above."
+            fi
+            echo
+            echo "MB, M8 and M9 do not run in this job -- see the comment on this job for why."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Upload e2e matrix verdicts
+        # Uploaded on success too: a green job that quietly skipped every case is exactly the
+        # run nobody could previously inspect, because the old upload only fired on failure().
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-migration-logs
-          path: ${{ env.E2E_RUN_DIR }}/logs
+          name: e2e-migration-results
+          path: ${{ env.E2E_RUN_DIR }}
           retention-days: 2
 
       - name: Save Docker images
