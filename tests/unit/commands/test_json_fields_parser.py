@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 from frappe_manager.commands.apps.list import list_apps
 from frappe_manager.commands.arguments import _apply_fields
 from frappe_manager.commands.deploy import switch
-from frappe_manager.output_manager import get_global_output_handler, set_global_output_handler
+from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.envelope import select_fields
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.site_manager.bench_config import BenchRuntime
