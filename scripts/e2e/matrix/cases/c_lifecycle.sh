@@ -19,16 +19,13 @@ _c_wait_http() {
     done
 }
 
-# fmx's `services start` only enables the compose profile and issues `docker compose up`; the
-# container can still be mid-initdb for several seconds after that returns, so C1 polls fmx's
-# own healthcheck rather than trusting the command's exit code to mean "ready for connections".
+# fm_mariadb has no compose healthcheck, so readiness is `mariadb-admin ping`: it exits 0 once the
+# server accepts connections, even when the login is refused, so it needs no password.
 _c_wait_mariadb_healthy() {
-    local deadline=$((SECONDS + 120)) status
-    while true; do
-        status="$(docker inspect -f '{{.State.Health.Status}}' fm_mariadb 2>/dev/null)"
-        [[ "$status" == "healthy" ]] && return 0
+    local deadline=$((SECONDS + 120))
+    until docker exec fm_mariadb mariadb-admin ping --silent >/dev/null 2>&1; do
         (( SECONDS >= deadline )) && {
-            fail "fm_mariadb did not report healthy within 120s (last status: ${status:-<none>})"
+            fail "fm_mariadb did not accept connections within 120s"
             return 1
         }
         sleep 2
