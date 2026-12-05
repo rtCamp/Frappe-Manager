@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from frappe_manager import CLI_SERVICES_DIRECTORY, SiteServicesEnum
@@ -22,6 +23,38 @@ if TYPE_CHECKING:
 
 # fmx ships inside the frappe image; used for the worker-cycle kill ladder.
 FMX_BIN = "/opt/uv-tools/fmx/bin/fmx"
+
+
+@dataclass(frozen=True)
+class WorkerSyncDecision:
+    """Which worker services a reconfigure must touch, decided once and shared by
+    `BenchWorkers.generate_compose` (compose-level add/remove) and
+    `BenchWorkerCoordinator.sync_workers_compose` (which `compose up` recreates) so
+    the two never disagree about what changed."""
+
+    to_remove: list[str] = field(default_factory=list)
+    to_recreate: list[str] = field(default_factory=list)
+
+    @property
+    def unchanged(self) -> bool:
+        return not self.to_remove and not self.to_recreate
+
+
+def decide_worker_sync(
+    prev_services: list[str],
+    expected_services: list[str],
+    changed_workers: frozenset[str] = frozenset(),
+) -> WorkerSyncDecision:
+    """A queue present in both sets with an unchanged name is still a candidate
+    for `to_recreate` if its name is in `changed_workers` (a per-queue setting,
+    e.g. a `background_workers` count, differs from before this sync began --
+    see `BenchWorkers.worker_conf_signatures`). A queue only in one set is
+    "added" or "removed" regardless of `changed_workers`."""
+    prev_set, expected_set = set(prev_services), set(expected_services)
+    added = expected_set - prev_set
+    removed = prev_set - expected_set
+    changed = (changed_workers & expected_set) - added
+    return WorkerSyncDecision(to_remove=sorted(removed), to_recreate=sorted(added | changed))
 
 
 class BenchWorkers:
@@ -100,20 +133,57 @@ class BenchWorkers:
 
         return workers_expected_service_names
 
-    def is_new_workers_added(self, include_default_workers: bool = False) -> bool:
-        """
-        Check if worker configuration has changed.
+    def worker_conf_signatures(self) -> dict[str, str]:
+        """Map each worker's service name to the raw content of its own
+        ``<name>.workers.fm.supervisor.conf``.
 
-        Args:
-            include_default_workers: Whether to include default workers in comparison
+        Used to catch a per-queue setting change (``background_workers`` count,
+        ``timeout``, ...) that moves no worker NAME, which the set comparison in
+        `is_new_workers_added` cannot see on its own. Diffing the whole file
+        rather than one named field means any setting the supervisor template
+        renders today, or gains later, is covered without this method knowing
+        its name.
 
         Returns:
-            True if workers configuration matches expected, False otherwise
+            ``{worker_name: file_content}``, empty before the config directory
+            (and so any worker conf) exists.
+        """
+        signatures: dict[str, str] = {}
+        if not self.config_dir.exists():
+            return signatures
+        for file_path in self.config_dir.iterdir():
+            if not file_path.is_file():
+                continue
+            if not file_path.name.endswith(".workers.fm.supervisor.conf"):
+                continue
+            worker_name = file_path.name.replace("frappe-bench-frappe-", "")
+            worker_name = worker_name.replace(".workers.fm.supervisor.conf", "")
+            signatures[worker_name] = file_path.read_text()
+        return signatures
+
+    def is_new_workers_added(
+        self,
+        include_default_workers: bool = False,
+        include_custom_workers: bool = True,
+        changed_workers: frozenset[str] = frozenset(),
+    ) -> bool:
+        """
+        Args:
+            include_custom_workers: ``False`` means the caller wants custom queues GONE,
+                so a running custom worker is "changed" even though nothing in
+                common_site_config.json moved.
+            changed_workers: worker service names whose supervisor conf content
+                differs from immediately before this sync began (see
+                `worker_conf_signatures`). Any of these inside the expected set
+                forces a "changed" verdict even when every NAME still matches.
         """
         if not self.compose_file_manager.is_template_loaded:
             prev_workers = self.compose_file_manager.get_services_list()
             prev_workers.sort()
-            expected_workers = self.get_expected_workers(include_default_workers=include_default_workers)
+            expected_workers = self.get_expected_workers(
+                include_default_workers=include_default_workers,
+                include_custom_workers=include_custom_workers,
+            )
 
             common_site_config_data = self.bench.get_common_bench_config()
 
@@ -122,27 +192,29 @@ class BenchWorkers:
                 # Malformed key: treat as changed so the regen path surfaces the
                 # validation error instead of silently reporting "unchanged".
                 return False
-            expected_custom = {f"{name}-worker" for name in custom_workers}
+            expected_custom = (
+                {f"{name}-worker" for name in custom_workers} if include_custom_workers else set()
+            )
 
             # A queue added to the config must appear in the compose...
             for worker in expected_custom:
                 if worker not in prev_workers:
                     return False
-            # ...and a queue removed from the config must disappear from it.
+            # ...and a queue removed from the config, or excluded by
+            # --no-include-custom-workers, must disappear from it.
             for worker in prev_workers:
                 if not is_default_worker(worker) and worker not in expected_custom:
                     return False
-            return prev_workers == expected_workers
+            if prev_workers != expected_workers:
+                return False
+            # Every name still matches; a per-queue setting on one of them may not.
+            return not (changed_workers & set(expected_workers))
 
         return False
 
     def generate_compose(self, include_default_workers: bool = True, include_custom_workers: bool = True) -> bool:
         """
         Generate worker compose file from template.
-
-        Args:
-            include_default_workers: Whether to include default workers
-            include_custom_workers: Whether to include custom workers
 
         Returns:
             True if workers were configured and need starting, False otherwise
@@ -176,7 +248,7 @@ class BenchWorkers:
         # NEVER use `up/down --remove-orphans` for this: all bench compose files
         # share one directory and therefore one compose project, so orphan
         # removal on the workers file removes every main-stack container too.
-        removed_services = sorted(set(prev_services) - set(workers_expected_service_names))
+        removed_services = decide_worker_sync(prev_services, workers_expected_service_names).to_remove
         if removed_services:
             self.output.change_head(f"Removing dropped worker service(s): {', '.join(removed_services)}")
             try:
@@ -332,11 +404,12 @@ class BenchWorkerCoordinator:
         Synchronize workers compose file and optionally setup supervisor.
 
         Args:
-            force_recreate: Force recreate containers
-            setup_supervisor: Whether to setup supervisor
-            include_default_workers: Include default workers
-            include_custom_workers: Include custom workers
+            setup_supervisor: Whether to regenerate the supervisor confs this call reads
+                `worker_conf_signatures` against, to notice a per-queue setting change.
+                ``False`` skips that regen, so no such change can be detected this call.
         """
+        prev_conf_signatures = self.workers.worker_conf_signatures() if setup_supervisor else {}
+
         if setup_supervisor:
             workers_backup_manager = self.backup_workers_supervisor_conf()
             try:
@@ -347,7 +420,21 @@ class BenchWorkerCoordinator:
                 # must fail the sync loudly, not fall through as "unchanged".
                 raise
 
-        are_workers_not_changed = self.workers.is_new_workers_added(include_default_workers=include_default_workers)
+        new_conf_signatures = self.workers.worker_conf_signatures() if setup_supervisor else {}
+        # A worker name present on both sides with different content: its count, timeout, or
+        # any other per-queue field the template renders, moved without its NAME moving --
+        # the one change `is_new_workers_added`'s set comparison cannot see on its own.
+        changed_workers = frozenset(
+            name
+            for name in prev_conf_signatures.keys() & new_conf_signatures.keys()
+            if prev_conf_signatures[name] != new_conf_signatures[name]
+        )
+
+        are_workers_not_changed = self.workers.is_new_workers_added(
+            include_default_workers=include_default_workers,
+            include_custom_workers=include_custom_workers,
+            changed_workers=changed_workers,
+        )
 
         if are_workers_not_changed:
             # Nothing happened. The always-on channel is for effects; announcing their absence on
@@ -355,18 +442,30 @@ class BenchWorkerCoordinator:
             self.output.info("Workers configuration remains unchanged")
             return
 
+        # Captured before generate_compose() replaces `compose_file_manager.yml` with a fresh
+        # template render, which is the same reason generate_compose captures its own copy.
+        prev_services = self.workers.compose_file_manager.get_services_list()
+
         start_required = self.workers.generate_compose(
             include_default_workers=include_default_workers,
             include_custom_workers=include_custom_workers,
         )
 
         if start_required and start:
-            self.workers.docker_client.compose.up(
-                services=[],
-                detach=True,
-                pull="never",
-                force_recreate=force_recreate,
+            expected_services = self.workers.get_expected_workers(
+                include_default_workers=include_default_workers,
+                include_custom_workers=include_custom_workers,
             )
+            # Scoped to added + changed services only: an unaffected worker already running
+            # must not be force-recreated just because a SIBLING queue's count changed.
+            to_recreate = decide_worker_sync(prev_services, expected_services, changed_workers).to_recreate
+            if to_recreate:
+                self.workers.docker_client.compose.up(
+                    services=to_recreate,
+                    detach=True,
+                    pull="never",
+                    force_recreate=force_recreate,
+                )
 
     def backup_restore_workers_supervisor(self, backup_manager: BackupManager):
         """
