@@ -22,7 +22,11 @@ if [[ -n "${E2E_CI:-}" ]]; then
     export E2E_ALLOW_NO_LANE=1
     : "${LANE_ROOT:=${RUNNER_TEMP:-$HOME}/fm-lanes}"
     : "${E2E_RUN_DIR:=${RUNNER_TEMP:-$HOME}/fm-e2e}"
-    export LANE_ROOT E2E_RUN_DIR
+    # lib.sh/lane.sh read $LANE_PREFIX unguarded (snapshot_bench's bench name, lane.sh's
+    # own delete filter); a real lane always sets it, and `set -u` below refuses to start
+    # over one nobody set at all.
+    : "${LANE_PREFIX:=}"
+    export LANE_ROOT E2E_RUN_DIR LANE_PREFIX
 fi
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
