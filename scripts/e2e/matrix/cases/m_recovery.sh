@@ -184,13 +184,10 @@ print(" ".join(sorted(want - have)))
     fi
 }
 
-describe M11 "--skip-db-backup: the plan should say the engine upgrade becomes unrecoverable, no db backup lands in the session directory, and a failed run must not claim a rollback it could not perform (KNOWN DEFECT x2: reproduced live)"
-# Two reds, both confirmed live (3 December, alok): the dry-run plan never mentions
-# --skip-db-backup at all (reading migration_executor.py's `_build_plan` -- it takes no skip
-# flags; measured: the plan's output carries no such word), and a failed run's own log prints
-# "...It is NOT rolled back." immediately followed by "v1.0.0 rollback successful" / "Rollback
-# complete" -- `_rollback_all`'s unconditional summary, said over the exact thing it just
-# admitted it could not do. Both are pinned here rather than worked around.
+describe M11 "--skip-db-backup: the plan says the engine upgrade becomes unrecoverable, no db backup lands in the session directory, and a failed run does not claim a rollback it could not perform"
+# Both halves were red when this case was written (3 December, alok) and are now fixed: the plan
+# reads the skip flags, and a run that admits "It is NOT rolled back" no longer prints "Rollback
+# complete" underneath it. The case stays as the regression guard for that pair.
 case_M11() {
     _m_allowed || return 0
     local bench injected marker session_dirs leftover
