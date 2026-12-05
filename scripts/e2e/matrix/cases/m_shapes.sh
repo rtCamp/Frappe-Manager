@@ -3,7 +3,7 @@
 # bench, a legacy named-volume database, a baked image, a certificate, a second database
 # engine. Reuses every helper m_migrate.sh defines (_m_allowed, _m_source, _m_old_bin,
 # _m_old_run, _m_migrate_tiers, _m_wipe_docker, _m_snapshot, _m_restore, _m_containers_gone,
-# _m_py, _m_migrations_dir, _mb_allowed) -- this file never redefines them.
+# _m_py, _m_migrations_dir, _mb_allowed, _m_expect_no_drift) -- this file never redefines them.
 #
 # Postgres, --db-host, a baked image and a dev-CA certificate all postdate every release this
 # group migrates FROM (0.19.0/0.20.0 ship none of them: no bake.py at all, no --db-type, and
@@ -121,6 +121,7 @@ case_M13() {
     fmx start "$good"
     expect_rc 0 "fmx start the surviving bench after its sibling was archived"
     expect_http_until "$good" 200
+    _m_expect_no_drift "$good"
 
     # --- half 2: plain rollback reverts BOTH benches to their pre-migration state ---
     _m_restore "$snap" || return 1
@@ -366,6 +367,7 @@ case_M15() {
     # returns; this proves each hostname is answered by its own site.
     expect_served_by "$bench" "$bench" "$bench"
     expect_served_by "$site2" "$bench" "$site2"
+    _m_expect_no_drift "$bench"
 
     local dumps
     dumps="$(find "$HOME/frappe/sites/$bench/backups" -type f -name 'db-*.sql.gz' 2>/dev/null)"
@@ -409,6 +411,7 @@ case_M16() {
     fmx start "$img"
     expect_rc 0 "fmx start the image bench after the rerun"
     expect_http_until "$img" 200
+    _m_expect_no_drift "$img"
 }
 
 describe M17 "a bench with a dev-CA certificate survives a second migration pass: certificate intact, still serving https"
@@ -443,6 +446,7 @@ case_M17() {
     fmx start "$sslb"
     expect_rc 0 "fmx start after the rerun"
     _https_probe "$sslb" "200" "after rerun" --cacert "$ca"
+    _m_expect_no_drift "$sslb"
 }
 
 describe M18 "fm's own postgres, switched on after migrating, survives a second migration pass"
@@ -470,5 +474,6 @@ case_M18() {
     fmx start "$pg"
     expect_rc 0 "fmx start the postgres bench after the rerun"
     expect_http_until "$pg" 200
+    _m_expect_no_drift "$pg"
     expect_container_running fm_postgres
 }

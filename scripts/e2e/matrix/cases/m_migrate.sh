@@ -304,9 +304,15 @@ _m_source() {
         fail "the old fmx could not create $bench"
         return 1
     }
+    # Seed the per-bench cache HERE, while the old fmx's own global-db from the create above is
+    # still up: _m_snapshot below stops and force-removes every fm* container for the tar, and
+    # _mb_snapshot's mariadb-dump needs a running global-db -- called after that teardown it
+    # always fails ("service "global-db" is not running"). Measured live building the 'dev'
+    # fixture, which (unlike 'prod') has no later MS case to retry it from _m_source's restore
+    # branch, where _m_snapshot_sound happens to bring global-db back up first.
+    _m_seed_bench_cache "$env_name" "$bench"
     _m_containers_gone
     _m_snapshot "$snap" || return 1
-    _m_seed_bench_cache "$env_name" "$bench"
     M_SOURCE_BENCH="$bench"
 }
 
@@ -339,7 +345,7 @@ _mb_key() { printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$1" | tr -c 'A-Za-z0
 # already-migrated engine, a datadir tar only onto the exact MariaDB version that wrote it
 # (_m_restore's own invariant, applied here at one schema instead of the whole engine).
 _mb_snapshot() {
-    local bench="$1" dir="$2" site creds name user pass pw
+    local bench="$1" dir="$2" site creds name user pass pw ping i
     rm -rf "$dir"
     mkdir -p "$dir/db"
     # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
@@ -353,6 +359,15 @@ _mb_snapshot() {
     fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
     [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to dump $bench's own database")"; return 1; }
+    # Mirrors the bypass in _mb_restore below: a caller is not required to seed this fixture
+    # before any teardown, so this does not trust timing either -- it brings global-db up
+    # itself. Named explicitly, `docker compose up` starts a service regardless of its profile.
+    (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
+    for ((i = 0; i < 60; i++)); do
+        ping="$(cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb-admin -uroot -p"$pw" ping 2>&1)" && break
+        sleep 2
+    done
+    [[ "$ping" == *"alive"* ]] || { log "  $(c_dim "global-db never answered before dumping $bench's own database")"; return 1; }
     : >"$dir/sites.tsv"
     while read -r site; do
         [[ -n "$site" ]] || continue
@@ -402,12 +417,24 @@ with open(path, "w") as f:
 PYEOF
 }
 
+# Resolves to whatever this host's shared database service is ACTUALLY called: "mariadb" once
+# `fmx services migrate` has renamed it, "global-db" on a host still mid-upgrade -- the same
+# two names `wait_for_database_services` (services_manager/services.py) checks for, read off
+# the compose file instead of assumed, since hardcoding either one is wrong on the other host.
+_mb_db_service() {
+    local compose="$HOME/frappe/services/docker-compose.yml" name
+    for name in mariadb global-db; do
+        grep -q "^  $name:" "$compose" 2>/dev/null && { printf '%s' "$name"; return; }
+    done
+    printf 'mariadb'
+}
+
 # Restores the bench directory under THIS lane's own name and recreates each site's database
 # AND its own login on the CURRENT engine, both lane-suffixed: a schema-only dump carries
 # neither CREATE USER nor CREATE DATABASE, and the cached name is shared by every lane.
 _mb_restore() {
     local old_bench="$1" dir="$2" new_bench="$3"
-    local pw site name user pass new_site new_name new_user suffix sql
+    local pw site name user pass new_site new_name new_user suffix sql ping i db_service
     rm -rf "$HOME/frappe/sites/$new_bench"
     mkdir -p "$HOME/frappe/sites/$new_bench"
     # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
@@ -420,21 +447,35 @@ _mb_restore() {
         log "  $(c_dim "could not restore the bench directory for $old_bench")"
         return 1
     fi
+    db_service="$(_mb_db_service)"
     # The previous case may have left the shared stack down (M18 does). M16/M17 never hit this:
     # their first action is `fmx bake`/`fmx create`, and app_callback brings services up before
     # either runs. This is the only MB path that talks to the engine over raw `docker compose
-    # exec` before any fmx command has had the chance to. `service_name` is a required
-    # positional argument (`all`/`mariadb`/`nginx-proxy`); a bare `services start` only prints
-    # usage and starts nothing -- measured live as every M4/M6 restore then failing to
-    # provision. No extra wait needed once the argument is right: `start_service` already blocks
-    # on `wait_till_db_start()` before returning, so success here means mariadb is actually
-    # answering, not just that the container exec'd.
+    # exec` before any fmx command has had the chance to.
     if ! "$FM_BIN" services start all >>"$CURRENT_LOG" 2>&1; then
         log "  $(c_dim "could not start the global services before restoring $old_bench")"
         return 2
     fi
+    # `services start` SKIPS $db_service with only a warning when bench_config.toml's CURRENTLY
+    # registered sites don't need it (switched_off_reason, services_manager/services.py) --
+    # true whenever the only bench still registered uses a different engine (M18 leaves a
+    # postgres-only bench registered) or none is registered at all, since the bench this
+    # function is about to restore is raw files on disk, never registered through fmx. Named
+    # explicitly on the command line, `docker compose up` starts a service regardless of its
+    # profile -- the same bypass `_m_snapshot_sound` above already relies on. Measured live as
+    # M4/M6 still failing to provision ("service "global-db" is not running") after b10cf077,
+    # despite `services start all` reporting success.
+    if ! (cd "$HOME/frappe/services" && docker compose up -d "$db_service") >>"$CURRENT_LOG" 2>&1; then
+        log "  $(c_dim "could not start $db_service before restoring $old_bench")"
+        return 2
+    fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
     [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to restore $old_bench's own database")"; return 2; }
+    for ((i = 0; i < 60; i++)); do
+        ping="$(cd "$HOME/frappe/services" && docker compose exec -T "$db_service" mariadb-admin -uroot -p"$pw" ping 2>&1)" && break
+        sleep 2
+    done
+    [[ "$ping" == *"alive"* ]] || { log "  $(c_dim "$db_service never answered before restoring $old_bench: $ping")"; return 2; }
     suffix="${LANE:-0}"
     while IFS=$'\t' read -r site name user pass; do
         [[ -n "$name" ]] || continue
@@ -462,12 +503,12 @@ CREATE DATABASE \`$new_name\`;
 CREATE USER IF NOT EXISTS '$new_user'@'%' IDENTIFIED BY '$pass';
 GRANT ALL PRIVILEGES ON \`$new_name\`.* TO '$new_user'@'%';
 FLUSH PRIVILEGES;"
-        if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb -uroot -p"$pw") \
+        if ! printf '%s\n' "$sql" | (cd "$HOME/frappe/services" && docker compose exec -T "$db_service" mariadb -uroot -p"$pw") \
             >>"$CURRENT_LOG" 2>&1; then
             log "  $(c_dim "could not provision the database/login for $new_site ($new_name)")"
             return 2
         fi
-        if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
+        if ! (cd "$HOME/frappe/services" && docker compose exec -T "$db_service" \
             mariadb -uroot -p"$pw" "$new_name") <"$dir/db/$site.sql" >>"$CURRENT_LOG" 2>&1; then
             log "  $(c_dim "could not import $new_site's database dump")"
             return 1
@@ -558,7 +599,10 @@ _m_migrate_tiers() {
 # because it was already up. `fmx info --json`'s `leftovers.mismatched_containers` is the
 # same drift `fmx start` itself prints as "N container(s) ... do not match their compose
 # file" and then leaves alone ("already running") -- a retag that never reaches the daemon
-# serves fine on its old containers and would pass an HTTP-only check whole.
+# serves fine on its old containers and would pass an HTTP-only check whole. M3, M7 and M10
+# pass this only because their migration leaves the bench STOPPED, so the `fmx start` right
+# before this check recreates every container fresh -- a green result there proves `fmx start`
+# itself doesn't drift, not that a migration leaving containers RUNNING doesn't.
 _m_expect_no_drift() {
     local bench="$1" mismatched
     fmx info "$bench" --json
@@ -673,12 +717,15 @@ describe M20 "MS seeds the dev bench fixture cache M2 needs, since no MS case ot
 # here -- just the fixture.
 case_M20() {
     _m_allowed || return 0
-    local bench cache
+    local bench cache want got
     _m_source dev || return 1
     bench="$M_SOURCE_BENCH"
     [[ -d "$HOME/frappe/sites/$bench" ]] || fail "_m_source dev restored no $bench directory"
     cache="$M_STATE/benchsnap-$(_mb_key dev)"
-    expect_file "$cache/sites.tsv"
+    want="$(_mb_bench_sites "$bench" | wc -l | tr -d ' ')"
+    got="$(wc -l <"$cache/sites.tsv" 2>/dev/null | tr -d ' ')"
+    [[ "$got" -gt 0 && "$got" == "$want" ]] ||
+        fail "$cache/sites.tsv lists $got site(s), the bench has $want -- _mb_snapshot did not actually seed it"
 }
 
 describe M2 "a dev bench upgrades and serves"
