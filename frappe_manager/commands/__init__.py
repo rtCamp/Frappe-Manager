@@ -40,6 +40,7 @@ from frappe_manager.commands.self import self_app
 from frappe_manager.commands.services import services_app
 from frappe_manager.commands.ssl import ssl_app
 from frappe_manager.docker import ComposeFile, DockerClient
+from frappe_manager.exceptions import NonInteractiveError
 from frappe_manager.logger import log, set_context
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import (
@@ -201,12 +202,21 @@ def _prompt_and_run_migration(
     output.print(detail, emoji_code=detail_emoji)
     output.print("", emoji_code="")
 
-    choice = output.prompt_ask(
-        prompt=prompt,
-        choices=choices,
-        default="update",
-        required_flag=required_flag,
-    )
+    try:
+        choice = output.prompt_ask(
+            prompt=prompt,
+            choices=choices,
+            default="update",
+            required_flag=required_flag,
+        )
+    except NonInteractiveError:
+        # The generic prompt_ask error echoes the PROMPT QUESTION as the failure reason; this
+        # gate states the actual refusal and the one flag that unblocks it non-interactively
+        # (`--yes` is the only confirmation bypass; see the CLI flag vocabulary).
+        command = required_flag.split("'")[1]
+        output.display_error(skip_error)
+        output.print(f"No terminal to confirm; run '{command} --yes' to proceed without a prompt", emoji_code="")
+        raise typer.Exit(1) from None
 
     if choice == "update":
         output.print(start_notice, emoji_code=start_emoji)

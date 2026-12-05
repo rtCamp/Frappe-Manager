@@ -496,6 +496,20 @@ _m_migrate_tiers() {
     expect_rc 0 "fmx migrate all"
 }
 
+# Asserts the claim an HTTP 200 alone cannot make: every container the bench is running NOW
+# matches its CURRENT compose file, not a pre-migration stack `fmx start` left untouched
+# because it was already up. `fmx info --json`'s `leftovers.mismatched_containers` is the
+# same drift `fmx start` itself prints as "N container(s) ... do not match their compose
+# file" and then leaves alone ("already running") -- a retag that never reaches the daemon
+# serves fine on its old containers and would pass an HTTP-only check whole.
+_m_expect_no_drift() {
+    local bench="$1" mismatched
+    fmx info "$bench" --json
+    expect_rc 0 "fmx info $bench --json, to check for container drift"
+    mismatched="$(json_res 'leftovers.mismatched_containers')"
+    [[ "$mismatched" == "[]" ]] || fail "$bench has containers that do not match its current compose file after migrating: $mismatched"
+}
+
 # A real migration class dropped into the package fmx is running from: discovery picks it up
 # like any shipped one, and its VERSION decides where in the chain it fails. No fmx code knows
 # the file exists.
@@ -585,6 +599,7 @@ case_M1() {
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
 }
 
 describe M2 "a dev bench upgrades and serves"
@@ -638,6 +653,7 @@ case_M3() {
     fmx start "$bench"
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
+    _m_expect_no_drift "$bench"
 }
 
 describe M4 "a migrated bench declares every named volume a bench created today declares"
@@ -674,6 +690,7 @@ case_M5() {
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating the oldest supported install"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
 
     # A key the migration leaves behind that the model does not know is not inert: once the
     # bench reads as current, every later command prints an unrecognised-key warning for it.
@@ -727,4 +744,5 @@ case_M7() {
     fmx start "$bench"
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200
+    _m_expect_no_drift "$bench"
 }

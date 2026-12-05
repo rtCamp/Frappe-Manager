@@ -8,7 +8,6 @@ from frappe_manager.migration_manager.migration_base import (
     PLAN_AREAS,
     StepDeclaration,
     declared_steps,
-    migration_plan_steps,
 )
 from frappe_manager.migration_manager.migration_constants import MIGRATION_DOCS_URL, MINIMUM_SUPPORTED_VERSION
 from frappe_manager.migration_manager.migration_discovery import MigrationDiscovery
@@ -249,7 +248,8 @@ class MigrationExecutor:
         """The one `Plan` behind both the pre-migration card and `--dry-run --json`: a fact
         added here reaches both, so the two can never show something the other forgot.
         """
-        steps = len(self.migrations)
+        step_rows = self._plan_step_rows()
+        steps = len(step_rows)
         # `effective_prev_version`, not `self.prev_version`: the latter is the SERVICES
         # ledger, so a bench-only upgrade read "re-running v1.0.0" while the bench in the
         # scope below was plainly moving from v0.19.0. The effective version is the lowest
@@ -280,9 +280,8 @@ class MigrationExecutor:
             )
             labelled = True
 
-        for migration in self.migrations:
-            for description, cost in migration_plan_steps(migration):
-                plan.step(description, cost)
+        for description, cost in step_rows:
+            plan.step(description, cost)
 
         if running:
             warning = plan.section("warning")
@@ -293,6 +292,29 @@ class MigrationExecutor:
 
         plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
         return plan
+
+    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
+        """(description, cost) rows for the plan's numbered steps list: every declared step
+        THIS run's own `facts` check kept, for a migration that declares every one of them --
+        else one row naming the migration itself, so a partial per-step list never reads as
+        the whole plan (the same reasoning `declares_every_step` already applies to
+        `untouched`), and never a bare version number standing in for an action. The headline
+        above is built from `len()` of what this returns, so the two can never disagree on
+        what "step" counts.
+        """
+        rows: list[tuple[str, str | None]] = []
+        for migration in self.migrations:
+            if not getattr(migration, "declares_every_step", False):
+                rows.append((f"apply the v{migration.version} migration", None))
+                continue
+            for declaration, facts_fn in declared_steps(migration):
+                # Same check `_add_step_declarations` makes for `will change`/`untouched`: a
+                # step whose own facts say it will not run this time (e.g. the engine is
+                # already on the target tag) must not be listed as something this run does.
+                if facts_fn is not None and facts_fn() is None:
+                    continue
+                rows.append((declaration.does, declaration.cost))
+        return rows
 
     def _add_step_declarations(self, plan: Plan, running: list[str]) -> None:
         """One pass over every selected migration's `@step` declarations, building the
@@ -305,8 +327,14 @@ class MigrationExecutor:
         for migration in self.migrations:
             for declaration, facts_fn in declared_steps(migration):
                 if facts_fn is None:
-                    value = declaration.changes or declaration.does
-                    rows = [Fact(declaration.does, f"{value} ({declaration.cost})" if declaration.cost else value)]
+                    # No `changes`/`cost` beyond `does`: that text is already the row `will
+                    # change` prints for this area, so a second row here would just repeat the
+                    # label as its own value instead of adding anything.
+                    if declaration.changes is None and declaration.cost is None:
+                        rows = []
+                    else:
+                        value = declaration.changes or declaration.does
+                        rows = [Fact(declaration.does, f"{value} ({declaration.cost})" if declaration.cost else value)]
                 else:
                     rows = facts_fn()
                     if rows is None:

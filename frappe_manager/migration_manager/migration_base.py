@@ -118,17 +118,6 @@ def declared_steps(migration: "MigrationBase") -> list[tuple[StepDeclaration, Ca
     return sorted(found, key=lambda pair: pair[0].order)
 
 
-def migration_plan_steps(migration: "MigrationBase") -> list[tuple[str, str | None]]:
-    """(description, cost) rows for the plan's numbered steps list: one per declared step when
-    the migration declares every one of them, else a single row naming just the version -- a
-    partial per-step list would read as the whole plan, the same reasoning `declares_every_step`
-    already applies to `untouched`.
-    """
-    if not getattr(migration, "declares_every_step", False):
-        return [(str(migration.version), None)]
-    return [(declaration.does, declaration.cost) for declaration, _ in declared_steps(migration)]
-
-
 FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?")
 
 
@@ -246,7 +235,7 @@ class MigrationBase(ABC):
         if result.exit_code != 0:
             raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
 
-        self.output.print(f"✓ Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
+        self.output.print(f"Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
 
     def init(self):
         if getattr(self, "services_manager", None) is not None:

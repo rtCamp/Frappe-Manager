@@ -1333,8 +1333,6 @@ class MigrationV100(MigrationBase):
         if not compose_path.exists():
             return
 
-        self.backup_manager.backup(compose_path, bench_name=bench.name)
-
         yaml = YAML()
         yaml.preserve_quotes = True
         compose_data = yaml.load(compose_path.read_text())
@@ -1342,6 +1340,8 @@ class MigrationV100(MigrationBase):
         adminer = (compose_data.get("services") or {}).get("adminer")
         if adminer is None:
             return
+
+        before = (adminer.get("image"), list(adminer.get("volumes") or []), dict(adminer.get("environment") or {}))
 
         adminer["image"] = "adminer:5"
 
@@ -1353,12 +1353,24 @@ class MigrationV100(MigrationBase):
 
         adminer["volumes"] = ADMINER_VOLUMES
 
+        after = (adminer.get("image"), list(adminer.get("volumes") or []), dict(adminer.get("environment") or {}))
+        if before == after:
+            return
+
+        self.backup_manager.backup(compose_path, bench_name=bench.name)
         compose_data["x-version"] = str(self.version)
 
         with compose_path.open("w") as f:
             yaml.dump(compose_data, f)
 
         self._heal_adminer_mount(bench, compose_path)
+        # Admin tools run independent of the main bench -- a STOPPED bench can still leave
+        # `adminer` up, and the compose just written on disk now disagrees with whatever image
+        # and volumes that running container was created from. Only recreate what is actually
+        # up: force-recreating a container that was off would turn admin tools back on for an
+        # operator who deliberately disabled them.
+        if self._container_running(compose_path, "adminer"):
+            self._recreate_adminer_container(bench, compose_path)
         self.output.effect(f"Updated admin tools (Adminer 5 + login plugin) for {bench.name}")
 
     @step(
@@ -1524,6 +1536,16 @@ class MigrationV100(MigrationBase):
                 f"its container ({e}); its login cards will stay stale until it is restarted "
                 f"(`docker compose -f {compose_path} up -d --force-recreate adminer`)."
             )
+
+    def _container_running(self, compose_path: Path, service: str) -> bool:
+        """Whether `service` is up on `compose_path` right now -- read live from docker, since
+        admin tools (and a bench's main containers) can be running or not independent of
+        anything this migration has written to disk yet."""
+        try:
+            statuses = DockerClient(compose_file_path=compose_path, output=self.output).compose.get_all_services_status()
+        except DockerException:
+            return False
+        return any(status.get("Service") == service and status.get("State") == "running" for status in statuses)
 
     @step(
         area="benches",
@@ -3979,14 +4001,54 @@ class MigrationV100(MigrationBase):
             return
         if not state.new_image_started:
             # Stopped for the pre-upgrade copy/dump, then refused (disk gate, archive-tier
-            # floor, ...) before the new image ever ran against this data: parking it now
-            # would discard the one intact copy to "recover" from a risk that never happened.
+            # floor, ...), or interrupted (Ctrl-C) before the new image ever ran against this
+            # data: parking it now would discard the one intact copy to "recover" from a risk
+            # that never happened.
             location = state.datadir if state.datadir is not None else state.volume
-            self.output.effect(
-                f"The global database engine was stopped for the upgrade but never started on "
-                f"the new image before the failure; {location} is untouched. It will come back "
-                f"up on {state.old_image} unchanged."
-            )
+            compose_file_manager = self.services_manager.compose_file_manager
+            # The stop that got this far may itself have been interrupted mid-flight -- the
+            # SIGTERM it sent can still be draining when this runs. A later, UNTARGETED
+            # `compose up` (`_start_restored_global_stack`) sees whatever state docker reports
+            # at THAT instant and does nothing if the container still looks "running"; the
+            # pending SIGTERM then finishes it off moments later, with nothing left to retry
+            # it. Confirming the stop and force-recreating HERE, instead of trusting that
+            # later call, is what closes that race -- measured leaving a host with every bench
+            # dark until an unrelated later command happened to start the services back up.
+            with contextlib.suppress(DockerException):
+                self.services_manager.compose.stop(
+                    services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
+                )
+            self._confirm_global_db_stopped(compose_file_manager)
+            try:
+                with spinner(self.output, f"Starting {state.old_image} back up; its datadir was never touched"):  # type: ignore[arg-type]
+                    self.services_manager.compose.up(
+                        services=["global-db"],
+                        force_recreate=True,
+                        detach=True,
+                        pull="missing",
+                        exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
+                    )
+                MariaDBManager(
+                    DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
+                    compose_file_manager,
+                    self.services_manager.docker,
+                    output_handler=self.output,
+                ).wait_till_db_start()
+            except (DockerException, DatabaseServiceStartTimeout) as e:
+                self.rollback_incomplete.append(
+                    "the global database engine (stopped for the upgrade, did not come back up)"
+                )
+                self.output.warning(
+                    f"The global database engine was stopped for the upgrade but never started "
+                    f"on the new image; {location} is untouched, but it did not come back up on "
+                    f"{state.old_image} ({e}). Start it with: fmx services start"
+                )
+            else:
+                self.rollback_reverted.append("the global database engine")
+                self.output.effect(
+                    f"The global database engine was stopped for the upgrade but never started "
+                    f"on the new image; {location} is untouched, and {state.old_image} is back up."
+                )
             self._engine_rollback_state = None
             return
         if state.datadir is not None:
@@ -4697,13 +4759,26 @@ class MigrationV100(MigrationBase):
     @step(
         area="benches",
         order=32,
-        does="retag and rewrite this bench's compose onto the renamed services",
+        does="retag and rewrite this bench's compose onto the renamed services, recreating its containers",
+        changes="this bench's compose and running containers",
+        stops_benches=True,
     )
     def _service_rename_bench(self, bench: MigrationBench):
         # Idempotent re-application: normally `migrate_services` already rewrote this
         # bench; this run covers a bench restored from backup or migrated later through
         # the bench gate, and stamps its version through the executor as usual.
-        self._rewrite_bench_files(bench)
+        was_running = bench.running
+        changed = self._rewrite_bench_files(bench)
+        # `fmx start` can SEE a bench whose containers no longer match this just-rewritten
+        # compose, but it only reports the mismatch -- recreating is this migration's call to
+        # make, not a later command's. Left alone, every container keeps running the
+        # PRE-rewrite image and config until an operator happens to run `fmx restart
+        # --recreate` by hand.
+        if changed and was_running:
+            bench.compose.down(
+                remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
+            )
+            self._start_bench(bench)
 
     def _check_bench_tier_images_pullable(self) -> None:
         """Abort the migration, with every bench still up, if the bench-tier images this
@@ -5040,7 +5115,7 @@ class MigrationV100(MigrationBase):
 
         return [f"{domain}:{proxy_ip}" for domain in dict.fromkeys(domains)]
 
-    def _rewrite_bench_files(self, bench: MigrationBench):
+    def _rewrite_bench_files(self, bench: MigrationBench) -> bool:
         extra_hosts = self._bench_extra_hosts(bench)
         changed_any = False
         self._images_retagged = False
@@ -5080,6 +5155,7 @@ class MigrationV100(MigrationBase):
         # Reported separately, and deliberately not folded into `changed_any`: this is the
         # telemetry table rename, not the shared-service rename, and it prints its own line.
         self._rewrite_telemetry_table(bench)
+        return changed_any
 
     def _rewrite_db_hosts(self, bench: MigrationBench) -> bool:
         """`db_host: global-db` -> `mariadb`, in every site config and the legacy common
@@ -5175,8 +5251,10 @@ class MigrationV100(MigrationBase):
         """Bring a previously-running bench back on the renamed networks. Best-effort
         with a loud report: the cutover itself is complete at this point, and failing
         the whole migration because one bench would not start would roll back every
-        other bench's working state. Returns whether it ended up verified answering, so
-        the rollback summary can name it rather than assuming "started" means "working".
+        other bench's working state. Returns whether its containers actually came back up --
+        never answering within the wait is reported (see `_wait_bench_answers`) but still
+        counts as reverted, since "up" and "answering yet" are different claims and only the
+        first is this method's own responsibility.
         """
         # The nginx entrypoint renders `conf.d/default.conf` once, when it is missing, and
         # never again -- so whichever image this call is about to bring up (a freshly
@@ -5256,8 +5334,14 @@ class MigrationV100(MigrationBase):
         if self._wait_bench_answers(bench):
             self.rollback_reverted.append(bench.name)
             return True
-        self.rollback_incomplete.append(f"{bench.name} (not answering)")
-        return False
+        # Containers up and the proxy reloaded are both already confirmed by this point --
+        # "not answering" only means gunicorn has not finished booting yet, a materially
+        # weaker claim than "could not be restored" (reserved for a bench whose containers
+        # never came back at all, above). `_wait_bench_answers` already warned; recording it
+        # as reverted keeps the rollback's final line from escalating "give it a moment" into
+        # a failure the operator has to act on.
+        self.rollback_reverted.append(f"{bench.name} (up, not yet answering)")
+        return True
 
     def _wait_bench_answers(self, bench: MigrationBench, deadline_seconds: int = 90) -> bool:
         """A bench's containers being up is not the bench answering: gunicorn still has to boot and
@@ -5281,8 +5365,12 @@ class MigrationV100(MigrationBase):
                 with contextlib.suppress(Exception):
                     conn.close()
             time.sleep(2)
+        # `domain` repeats `bench.name` for the common single-site case; naming it again reads
+        # as the bench answering twice over instead of once.
+        where = f" ({domain})" if domain != bench.name else ""
         self.output.warning(
-            f"{bench.name} is up but {domain} did not answer within {deadline_seconds}s; check it with: fmx info {bench.name}"
+            f"{bench.name} is up{where} but did not answer within {deadline_seconds}s; give it a "
+            f"moment, then check with: fmx info {bench.name}"
         )
         return False
 

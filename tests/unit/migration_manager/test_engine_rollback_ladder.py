@@ -423,6 +423,63 @@ def test_a_refusal_before_the_new_image_ever_started_leaves_the_datadir_untouche
     assert step._engine_rollback_state is None
 
 
+def test_a_refusal_before_the_new_image_ever_started_actually_restarts_the_old_engine(step, tmp_path):
+    """The datadir is untouched, but the container itself may be mid-shutdown from an
+    interrupted `compose stop` (Ctrl-C) -- a later, untargeted `compose up` elsewhere
+    (`_start_restored_global_stack`) can see it as still "running" and do nothing, leaving the
+    host dark once the pending SIGTERM finishes it off. This pins the restart as targeted and
+    explicit here, not left to that later call."""
+    datadir = _upgraded_datadir(tmp_path)
+    step._engine_rollback_state = _EngineUpgradeRollbackState(
+        datadir=datadir,
+        datadir_backup=None,
+        pre_upgrade_record=PRE_UPGRADE_RECORD,
+        dump_path=tmp_path / "dump.sql.gz",
+        old_image="mariadb:10.6",
+        new_image_started=False,
+    )
+
+    step._rollback_engine_datadir()
+
+    step.services_manager.compose.stop.assert_called_once_with(
+        services=["global-db"], timeout=120, exec_timeout=migrate_mod.ENGINE_STOP_EXEC_TIMEOUT_SECONDS
+    )
+    step.services_manager.compose.up.assert_called_once_with(
+        services=["global-db"],
+        force_recreate=True,
+        detach=True,
+        pull="missing",
+        exec_timeout=migrate_mod.COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
+    )
+    assert "the global database engine" in step.rollback_reverted
+
+
+def test_a_restart_that_fails_is_reported_incomplete_not_a_silent_promise(step, tmp_path):
+    """SIGINT mid-stop, then the restart ALSO fails: the operator must be told the engine is
+    down, not reassured it "will come back up" when nothing actually brought it back."""
+    datadir = _upgraded_datadir(tmp_path)
+    step._engine_rollback_state = _EngineUpgradeRollbackState(
+        datadir=datadir,
+        datadir_backup=None,
+        pre_upgrade_record=PRE_UPGRADE_RECORD,
+        dump_path=tmp_path / "dump.sql.gz",
+        old_image="mariadb:10.6",
+        new_image_started=False,
+    )
+    step.services_manager.compose.up.side_effect = DockerException(
+        ["docker", "compose", "up"],
+        SubprocessOutput(stdout=[], stderr=["boom"], combined=[], exit_code=1),
+    )
+
+    step._rollback_engine_datadir()
+
+    assert any("did not come back up" in entry for entry in step.rollback_incomplete)
+    effects = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
+    assert "will come back up" not in effects
+    step.output.warning.assert_called_once()
+    assert step._engine_rollback_state is None
+
+
 
 def test_no_rollback_state_at_all_is_a_silent_no_op(step, tmp_path):
     """The engine step never ran this migration (no upgrade was needed, or it never got far

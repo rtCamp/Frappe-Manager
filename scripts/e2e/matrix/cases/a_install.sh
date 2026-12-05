@@ -154,6 +154,13 @@ case_A4() {
 
 describe A5 "self update-images pulls the stock images, idempotently"
 case_A5() {
+    # Every earlier `create` in this run already pulled these, so rc 0 + "image exists" alone
+    # cannot tell "update-images just pulled it" from "something else already did". Force a real
+    # gap in one of them first: adminer is the lightest and least contended of the six, touched
+    # only by `tools enable`, never a bare `create`. Best-effort -- a concurrent lane holding it
+    # open just leaves the older, weaker check for this one image.
+    docker rmi adminer:5 >/dev/null 2>&1
+
     fmx self update-images
     expect_rc 0 "self update-images (first run)"
     expect_not_out 'Could not pull'
@@ -225,6 +232,22 @@ case_J1() {
 
     fmx prune e2ej1 --only backups --dry-run
     expect_rc 0 "prune --only backups"
+
+    # Only a dry run touches --keep-backups anywhere else in this file; plant real session dirs
+    # so one real run proves the flag deletes, not just prints a plan (releases' own real
+    # deletion is already exercised by E5's `switch --keep`, the same prune_releases() call).
+    local backups_root="$HOME/frappe/sites/e2ej1/backups/migrations"
+    mkdir -p "$backups_root/s1" "$backups_root/s2" "$backups_root/s3"
+    touch -t 202001010000 "$backups_root/s1"
+    touch -t 202001020000 "$backups_root/s2"
+    touch -t 202001030000 "$backups_root/s3"
+
+    fmx prune e2ej1 --only backups --keep-backups 1 --yes
+    expect_rc 0 "prune --only backups --keep-backups 1 (real deletion)"
+    expect_out 'Done'
+    expect_dir "$backups_root/s3"
+    expect_absent "$backups_root/s1"
+    expect_absent "$backups_root/s2"
 
     fmx prune e2ej1 --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
     expect_rc 0 "prune with every --keep* flag and --rotate-over, dry-run"

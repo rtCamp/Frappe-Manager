@@ -692,7 +692,7 @@ class TestDryRunJsonPlan:
         plan = mock_output.print_data.call_args.args[0]
         assert plan["from_version"] == "0.19.0"
         assert plan["to_version"] == "1.0.0"
-        assert plan["migrations"] == ["1.0.0"]
+        assert plan["migrations"] == ["apply the v1.0.0 migration"]
         assert plan["benches"] == [{"bench": "test-bench", "from_version": "0.0.0"}]
 
     @pytest.mark.timeout(15)
@@ -726,6 +726,6 @@ class TestDryRunJsonPlan:
         plan = mock_output.print_data.call_args.args[0]
         assert plan["from_version"] == "0.19.0"
         assert plan["to_version"] == "0.20.0"
-        assert plan["migrations"] == ["0.20.0"]
+        assert plan["migrations"] == ["apply the v0.20.0 migration"]
         assert plan["services"] is True
         assert plan["benches"] == []

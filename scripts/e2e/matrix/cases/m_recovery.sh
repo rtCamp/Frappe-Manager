@@ -71,7 +71,7 @@ _mr_fmx_collect() {
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
 }
 
-describe M10 "the rollback ladder's second rung: a corrupted datadir backup should fail over to the pre-upgrade dump (KNOWN DEFECT: never reaches it, reproduced 3x live)"
+describe M10 "the rollback ladder's second rung: a corrupted datadir backup fails over to the pre-upgrade dump, and the recovered host is proven to serve again"
 # Measured live on 3 December, three times, across two different fmx builds:
 #   - Pre-846320dd: once the datadir copy is corrupted and the restored old engine will not
 #     boot, `MariaDBManager.wait_till_db_start()` is supposed to give up within its own
@@ -84,8 +84,11 @@ describe M10 "the rollback ladder's second rung: a corrupted datadir backup shou
 #     injected failure is even reached (migrate_1_0_0.py:3406-3408 passes `exec_timeout=...` to
 #     `compose.stop()`, whose signature the fix never extended to accept it -- only `exec()`/
 #     `run()` got the new parameter). See M12 for the same crash, reached a different way.
-# Either way the dump rung has never been observed to run. The watchdog below bounds the first
-# failure mode; the assertions below report whichever of the two actually happens.
+# A later run (5 December) reached the dump rung cleanly and restored every database: the
+# watchdog and the exec_timeout check below still bound the first two failure modes in case
+# either regresses, but the normal path -- the one most live runs now take -- is asserted in
+# depth below, including that the recovered host actually serves again, not just that the
+# engine answers.
 case_M10() {
     _m_allowed || return 0
     local bench old injected logfile pid backup_path session_dir root_pass container record_file missing
@@ -153,6 +156,12 @@ print(" ".join(sorted(want - have)))
             [[ -z "$missing" ]] || fail "the dump-restored engine is missing databases from the pre-upgrade record: $missing"
         fi
 
+        # Same claim M3 and M7 pin for their own rollback: restoring the global engine must
+        # leave the BENCH it was protecting actually serving, not merely restored on disk.
+        # "Rollback incomplete: BENCH (not answering)" (migration_base.py) is exactly the
+        # per-bench failure this would otherwise pass over silently.
+        expect_http_until "$bench" 200 / 240
+
         # A rollback that falls through to the dump rung restores fm's global services &
         # configuration to the pre-upgrade version (v0.20.0): this is what makes the host
         # RECOVERABLE, not what makes it instantly usable again. `fmx start` must refuse
@@ -168,6 +177,7 @@ print(" ".join(sorted(want - have)))
         fmx start "$bench"
         expect_rc 0 "fmx start once the recovered host is re-migrated through both tiers"
         expect_http_until "$bench" 200 / 240
+        _m_expect_no_drift "$bench"
     fi
 }
 
@@ -205,9 +215,31 @@ case_M11() {
         leftover="$(find $session_dirs -maxdepth 1 \( -name 'mariadb-datadir*' -o -name 'global-db-all-databases*' \) 2>/dev/null)"
         [[ -z "$leftover" ]] || fail "a database backup landed in the session directory despite --skip-db-backup: $leftover"
     fi
+
+    # The claim left unproven above: the compose the rollback refused to touch (the "NOT
+    # rolled back" / "It is NOT rolled back" wording) DOES describe a bootable engine, not a
+    # stale pre-upgrade compose paired with the already one-way-upgraded datadir -- the
+    # "Unsupported redo log format" shape M3's own docstring measured once, which would read
+    # identically to every assertion above and still be broken.
+    local pw ping_out i
+    pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
+    if [[ -z "$pw" ]]; then
+        fail "no mariadb root secret to verify the engine the rollback left behind"
+    else
+        (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
+        for ((i = 0; i < 60; i++)); do
+            ping_out="$(cd "$HOME/frappe/services" && docker compose exec -T global-db mariadb-admin -uroot -p"$pw" ping 2>&1)" && break
+            sleep 2
+        done
+        [[ "$ping_out" == *"alive"* ]] ||
+            fail "the global-db engine on the compose the rollback left behind never answered: $ping_out"
+    fi
 }
 
-describe M12 "SIGINT during the engine upgrade step exits 130 and rolls back cleanly"
+describe M12 "SIGINT right as the engine upgrade begins (before the datadir is touched) exits 130 and rolls back cleanly"
+# M19's twin: nothing is mutated yet at this signal point (`_engine_rollback_state.new_image_started`
+# is still false), so a red M12 means plain interrupt handling itself is broken, while M19 alone
+# covers the window where a rollback must actually restore a datadir.
 case_M12() {
     _m_allowed || return 0
     local bench old logfile pid
@@ -283,4 +315,63 @@ case_M12() {
     fmx start "$bench"
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
+    _m_expect_no_drift "$bench"
+}
+
+describe M19 "SIGINT after the new engine has booted exits 130 and the rollback actually restores the pre-upgrade datadir"
+# M12's twin: `_mr_wait_for` here holds off for `self.output.effect(f"Global database engine
+# is now {target_image}")` (migrate_1_0_0.py, printed right after `wait_till_db_start()`
+# confirms the new image is answering) -- the one moment `_engine_rollback_state.new_image_started`
+# is true and `_rollback_datadir_bind_mount` has an actual datadir to undo, rather than one the
+# forward run never touched (M12's own window).
+case_M19() {
+    _m_allowed || return 0
+    local bench old logfile pid
+
+    bench="$(_m_source prod)" || return 1
+    old="$(_m_old_bin)" || return 1
+    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    expect_http_until "$bench" 200
+
+    logfile="$E2E_RUN_DIR/logs/M19-services-migrate.log"
+    _mr_fmx_bg "$logfile" services migrate --yes --on-failure rollback
+    pid="$_MR_PID"
+
+    if ! _mr_wait_for "$logfile" 'Global database engine is now' 240; then
+        kill -9 "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        fail "fmx never reported the new engine as up; nothing to interrupt past its boot"
+        log "  $(c_dim "--- $logfile so far ---")"
+        log "$(cat "$logfile" 2>/dev/null)"
+        return 1
+    fi
+    kill -INT "$pid" 2>/dev/null
+
+    _mr_fmx_collect "$pid" "$logfile"
+
+    log "  $(c_dim "--- M19 output after SIGINT ---")"
+    log "$FM_OUT"
+    log "  $(c_dim "--- end M19 output ---")"
+
+    if grep -q "unexpected keyword argument 'exec_timeout'" "$logfile" 2>/dev/null; then
+        fail "SIGINT crashed the rollback with TypeError: got an unexpected keyword argument 'exec_timeout', and exited $FM_RC instead of 130 (see $logfile)"
+        return 1
+    fi
+
+    expect_rc 130 "fmx services migrate interrupted after the new engine booted"
+    expect_not_out "Traceback \(most recent call last\)"
+
+    # Unconditional, unlike M12's: this window has something real to undo, so the host MUST
+    # come back on exactly the pre-upgrade services version -- not one of two legitimate
+    # shapes, the only one a correct restore can leave behind.
+    fmx start "$bench"
+    expect_rc 1 "fmx start on a host whose rollback restored the pre-upgrade engine after the interrupt"
+    expect_out "services & configuration need migration"
+    expect_out "fmx services migrate"
+
+    _m_migrate_tiers
+    fmx start "$bench"
+    expect_rc 0 "fmx start after the retried migration"
+    expect_http_until "$bench" 200 / 240
+    _m_expect_no_drift "$bench"
 }

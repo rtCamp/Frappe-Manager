@@ -58,6 +58,21 @@ class _SkippedStep(MigrationBase):
         return None
 
 
+class _BareDoesStep(MigrationBase):
+    version = Version("9.9.9")
+
+    @step(area="proxy", order=1, does="refresh the proxy access-log format")
+    def _refresh(self):
+        pass
+
+
+class _NonDeclaringStep(MigrationBase):
+    """No `@step` at all -- the shape of a migration whose `migrate_bench` is one opaque
+    unit, same as a real `migrate_0_20_0`."""
+
+    version = Version("9.9.1")
+
+
 def _migration(cls, declares_every_step=True):
     """Fixtures claim complete declarations by default: `untouched` is only rendered by a
     migration that says every one of its steps carries one, so a fixture that wants to assert
@@ -98,6 +113,23 @@ def test_a_declared_step_without_a_facts_companion_contributes_a_synthesized_row
     assert "brief restart" in compose.facts[0].render()
     (will_change,) = [s for s in plan.sections if s.name == "will change"]
     assert will_change.facts[0].label == "compose"
+
+
+def test_a_step_with_no_changes_or_cost_adds_no_duplicate_row():
+    """`does` already names the area once in `will change`; a step with nothing further to
+    say (no `changes`, no `cost`) must not add a second row that just repeats that label as
+    its own value."""
+    executor, running = _executor([_migration(_BareDoesStep)])
+    plan = Plan("migration plan")
+
+    executor._add_step_declarations(plan, running)
+
+    (proxy,) = [s for s in plan.sections if s.name == "proxy"]
+    assert proxy.facts == []
+    assert proxy.is_empty()
+    (will_change,) = [s for s in plan.sections if s.name == "will change"]
+    assert will_change.facts[0].label == "proxy"
+    assert will_change.facts[0].render() == "refresh the proxy access-log format"
 
 
 def test_a_step_whose_check_says_it_will_not_run_contributes_no_block_and_no_summary_row():
@@ -244,3 +276,39 @@ class TestUntouchedIsEarned:
         self._executor(migration)._add_untouched_section(plan, {"database"})
 
         assert [s.name for s in plan.sections] == ["untouched"]
+
+
+class TestPlanStepRows:
+    """The numbered steps list behind both the card and the headline's "`N` steps" count --
+    it must never show a migration's bare version standing in for an action, and it must
+    agree with `will change`/`untouched` on whether a step runs THIS time, not just list
+    every declaration regardless.
+    """
+
+    def test_a_non_declaring_migration_contributes_one_named_action_never_its_bare_version(self):
+        executor, _ = _executor([_migration(_NonDeclaringStep, declares_every_step=False)])
+
+        rows = executor._plan_step_rows()
+
+        assert rows == [("apply the v9.9.1 migration", None)]
+        assert all(description != "9.9.1" for description, _ in rows)
+
+    def test_headline_count_and_list_length_always_agree(self):
+        """A chain mixing a non-declaring and a fully-declaring migration: the headline's
+        count is `len()` of the same rows the card lists, never the number of migrations."""
+        executor, _ = _executor(
+            [_migration(_NonDeclaringStep, declares_every_step=False), _migration(_RenameStep)]
+        )
+
+        rows = executor._plan_step_rows()
+
+        assert len(rows) == 2  # 1 fallback row + 1 declared step, not 2 migrations' worth
+        assert rows[1] == ("rename shared services", "brief restart")
+
+    def test_a_step_whose_facts_say_it_will_not_run_is_absent_from_the_steps_list_too(self):
+        """`will change`/`untouched` already skip a step whose own check returns None; the
+        numbered list must agree, or a bench-tier plan can list an engine upgrade as a step
+        while `untouched` claims the database area in the same breath."""
+        executor, _ = _executor([_migration(_SkippedStep)])
+
+        assert executor._plan_step_rows() == []

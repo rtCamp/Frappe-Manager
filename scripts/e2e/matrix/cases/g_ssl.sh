@@ -50,7 +50,16 @@ case_G1() {
 
     fmx_t 15 ssl ca status --json
     expect_rc 0 "ssl ca status (after install)"
+    # `exists` is only the CA-on-disk flag -- true before this install too. The install's actual
+    # claim is a host trust store, so rc 0 with trusted_stores still empty IS the failure.
     expect_jv 'result.exists' 'true'
+    if [[ $install_rc -eq 0 ]]; then
+        local post_stores
+        post_stores="$(json_get 'result.trusted_stores' <<<"$FM_STDOUT")"
+        [[ "$post_stores" != "[]" ]] || fail "ssl ca install exited 0 but no trust store now holds the CA"
+    else
+        log "ssl ca install exited 1 (no sudo / locked keychain) -- trust-store growth not checked"
+    fi
 
     # The sentinel's whole job: a second explicit install must not error just because the first
     # one already ran.

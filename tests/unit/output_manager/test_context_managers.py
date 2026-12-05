@@ -6,6 +6,7 @@ narration inside them is not.
 
 import io
 import json
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -65,6 +66,23 @@ def test_a_keyboard_interrupt_still_closes_the_step():
 
     assert "step.finished" in _events(stream, output)
 
+
+@pytest.mark.unit
+def test_nested_spinners_report_one_interrupt_once():
+    """A migration's own per-step spinner (e.g. "Stopping global-db...") nests inside a
+    command's whole-run spinner (e.g. `fmx migrate`'s "Starting migration..."): a single
+    Ctrl-C unwinds through both, and each used to print its own "cancelled" line for the SAME
+    interrupt -- only the first (innermost) catch should ever report it."""
+    output = MagicMock()
+
+    with pytest.raises(KeyboardInterrupt), spinner(output, "Starting migration..."), spinner(
+        output, "Stopping global-db for the engine upgrade"
+    ):
+        raise KeyboardInterrupt
+
+    cancelled = [c for c in output.print.call_args_list if c.args and c.args[0] == "Operation cancelled by user"]
+    assert len(cancelled) == 1
+    assert output.stop.call_count == 2
 
 @pytest.mark.unit
 def test_narration_inside_the_scope_does_not_open_a_step():

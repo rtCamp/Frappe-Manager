@@ -206,7 +206,9 @@ def migrate(
         if dry_run
         else migration_guard(target_benches, drain=drain, maintenance=maintenance, action="bench migrate", output=output_handler)
     )
-    with guard, spinner(output_handler, "Starting migration..."):
+    # A dry run changes nothing, so it must never claim to be "starting" one -- the spinner
+    # label names what this run actually does instead.
+    with guard, spinner(output_handler, "Checking migration plan..." if dry_run else "Starting migration..."):
         migration_status = migrations.execute()
 
     if not migration_status:

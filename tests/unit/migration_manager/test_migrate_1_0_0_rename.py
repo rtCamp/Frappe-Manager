@@ -640,6 +640,68 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         admin_tools_client.compose.pull.assert_called_once_with(
             stream=False, exec_timeout=migrate_mod.ADMIN_TOOLS_PULL_EXEC_TIMEOUT_SECONDS
         )
+
+
+class TestBenchUpButSlowIsNotReportedAsUnrestorable:
+    """A bench whose containers came back and whose proxy route was reloaded, but that has not
+    finished booting by the time `_wait_bench_answers` gives up, is a materially different claim
+    than a bench that never came back at all -- the e2e rollback drill (M10) escalated the first
+    into the second: `fmx migrate` reported "could not be restored" on a bench the very next
+    `fmx start` showed ten containers up and answering on."""
+
+    def _bench(self, tmp_path, name="migprod.localhost"):
+        (tmp_path / "docker-compose.yml").write_text("services: {}\n")
+        return SimpleNamespace(name=name, path=tmp_path)
+
+    def test_a_bench_up_but_slow_counts_as_reverted_not_incomplete(self, tmp_path, monkeypatch):
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock(return_value=False)
+
+        result = m._start_bench(self._bench(tmp_path))
+
+        assert result is True
+        assert not any("could not be restored" in str(e) for e in m.rollback_incomplete)
+        assert not any(e == "migprod.localhost (not answering)" for e in m.rollback_incomplete)
+        assert any("migprod.localhost" in e and "up" in e for e in m.rollback_reverted)
+
+    def test_a_bench_that_never_comes_back_up_is_still_incomplete(self, tmp_path, monkeypatch):
+        """The actually-worse failure (containers never started) must keep its own, stronger
+        claim -- this fix narrows "not answering yet" without blunting a real non-start."""
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: MagicMock())
+        m.services_manager = MagicMock()
+
+        def _raise_up(*_a, **_k):
+            raise _docker_exception()
+
+        bench = self._bench(tmp_path)
+        client = MagicMock()
+        client.compose.up.side_effect = _raise_up
+        monkeypatch.setattr(migrate_mod, "DockerClient", lambda compose_file_path, output=None: client)
+
+        result = m._start_bench(bench)
+
+        assert result is False
+        assert "migprod.localhost (did not come back up)" in m.rollback_incomplete
+
+    def test_the_wait_warning_does_not_repeat_the_bench_name(self, tmp_path, monkeypatch):
+        """`domain` is the bench's own name for the common single-site case; the old wording
+        named it twice in one clause ("X is up but X did not answer"). Naming it once more in
+        the actionable `fmx info` hint at the end is a different, legitimate purpose."""
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.bench_docker.get_proxy_ip_on_frontend", lambda: None
+        )
+
+        m._wait_bench_answers(self._bench(tmp_path), deadline_seconds=0)
+
+        message = m.output.warning.call_args.args[0]
+        assert "is up but migprod.localhost did not answer" not in message
+        assert message.count("migprod.localhost") == 2  # the subject, and the `fmx info` hint
+
+
 class _StopHereError(Exception):
     """Raised from a mock to prove execution reached that call, without running the
     (heavily docker-dependent) code past it."""

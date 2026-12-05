@@ -257,8 +257,14 @@ case_E6() {
         second="${EF_APP_IMAGE%:*}:e6-$(date +%s)"
         docker tag "$EF_APP_IMAGE" "$second"
 
+        fmx shell e2ee6 --bench-console -c 'import frappe; frappe.get_doc({"doctype": "ToDo", "description": "fm-e2e-e6-before"}).insert(ignore_permissions=True); frappe.db.commit()'
+        expect_rc 0 "write a row the pre-switch backup must carry"
+
         fmx switch e2ee6 "$second"
         expect_rc 0 "first switch records a DB backup on the deploy it leaves behind"
+
+        fmx shell e2ee6 --bench-console -c 'import frappe; frappe.get_doc({"doctype": "ToDo", "description": "fm-e2e-e6-after"}).insert(ignore_permissions=True); frappe.db.commit()'
+        expect_rc 0 "write a row only --restore-db's snapshot should lack"
 
         fmx switch e2ee6 "$EF_APP_IMAGE" --restore-db --no-migrate
         expect_rc 1 "--restore-db refuses unattended without --yes"
@@ -270,6 +276,13 @@ case_E6() {
         fmx info e2ee6 --json
         expect_res 'image' "$EF_APP_IMAGE"
         expect_res 'deploys.0.migrate_status' 'skipped'
+
+        # Proves --restore-db actually moved data, not just the words and the image field: the
+        # row written before the backed-up switch survives, the row written only afterward does
+        # not -- a restore that moves zero rows, or imports the wrong dump, fails one of these.
+        fmx shell e2ee6 --bench-console -c 'import frappe; before = 1 if frappe.db.exists("ToDo", {"description": "fm-e2e-e6-before"}) else 0; after = 1 if frappe.db.exists("ToDo", {"description": "fm-e2e-e6-after"}) else 0; print(f"RESTORE_CHECK before={before} after={after}")'
+        expect_rc 0 "read back the restored data"
+        expect_out 'RESTORE_CHECK before=1 after=0'
     fi
 
     [[ -n "$second" ]] && docker rmi -f "$second" >/dev/null 2>&1
@@ -364,8 +377,20 @@ case_F2() {
     expect_rc 0 "read the venv's python version"
     expect_out '3\.14'
 
+    local venv_dir="${EF_FRAPPE_HOME}/sites/e2ef2/workspace/frappe-bench/env"
+    expect_dir "$venv_dir"
+    local marker
+    marker="$(mktemp)"
+    sleep 1 # guarantee a visible mtime gap before proving the rebuild actually wrote into env/
+
     fmx update e2ef2 --recreate-python-env --yes
     expect_rc 0 "rebuild the venv in place at the recorded versions, reinstalling every app"
+    find "$venv_dir" -newer "$marker" 2>/dev/null | grep -q . || fail "--recreate-python-env left env/ untouched"
+    rm -f "$marker"
+
+    fmx shell e2ef2 -c 'python3 --version'
+    expect_rc 0 "read the venv's python version after the rebuild"
+    expect_out '3\.14'
     expect_http e2ef2.localhost 200
 }
 
