@@ -242,7 +242,27 @@ def record_volume_backup(manifest: RestoreManifest, backup: dict, volume: str, e
     )
 
 
-def record_dump_backup(manifest: RestoreManifest, dump_path: Path, engine_image: str) -> None:
+def record_dump_backup(
+    manifest: RestoreManifest, dump_path: Path, engine_image: str, *, sample_site: tuple[str, str] | None = None
+) -> None:
+    """`sample_site`, when known, is `(site_name, db_user)` for one real site on this host: a
+    root connect and `SHOW DATABASES` both pass on a restored server whose site grants never
+    got flushed back into memory (MariaDB only reads grant tables at startup or on an explicit
+    FLUSH PRIVILEGES), so neither verify step below can tell that state apart from a genuinely
+    working one. A login as an actual site is the one check that can.
+    """
+    verify = [
+        "The engine starts and accepts connections.",
+        "SHOW DATABASES; lists the databases you expect to have had before the upgrade.",
+    ]
+    if sample_site is not None:
+        site, db_user = sample_site
+        verify.append(
+            f"As a site, not just root -- the two checks above pass even when a site's own login is broken: "
+            f"docker exec -it <container for the db service> mariadb -u'{db_user}' -p {db_user} -e 'SELECT 1' "
+            f"(enter the password already set for {site} in its site_config.json when prompted -- it is not "
+            "repeated here)."
+        )
     manifest.record(
         name=dump_path.name,
         what=(
@@ -257,10 +277,7 @@ def record_dump_backup(manifest: RestoreManifest, dump_path: Path, engine_image:
             "docker exec -i <container for the db service> mariadb -uroot -p (enter the root "
             "password already set for this install when prompted -- it is not repeated here).",
         ),
-        verify=(
-            "The engine starts and accepts connections.",
-            "SHOW DATABASES; lists the databases you expect to have had before the upgrade.",
-        ),
+        verify=tuple(verify),
         engine_image=engine_image,
     )
 

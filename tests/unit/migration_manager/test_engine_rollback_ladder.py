@@ -515,7 +515,7 @@ def test_the_dump_load_does_not_duplicate_the_e_flag(tmp_path, monkeypatch):
 
     step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
 
-    sent = manager.db_run_query.call_args.args[0]
+    sent = manager.db_run_query.call_args_list[0].args[0]
     assert not sent.lstrip("'\"").startswith("-e"), f"a second -e reached mysql: {sent}"
     assert "source " in sent
 
@@ -542,7 +542,7 @@ def test_the_dump_load_opts_out_of_the_short_query_bound(tmp_path, monkeypatch):
 
     step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
 
-    assert manager.db_run_query.call_args.kwargs["exec_timeout"] is None
+    assert manager.db_run_query.call_args_list[0].kwargs["exec_timeout"] is None
 
 
 def test_archive_tier_restore_extracts_without_double_nesting(tmp_path):

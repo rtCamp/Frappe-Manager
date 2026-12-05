@@ -822,8 +822,22 @@ def test_an_engine_wide_export_includes_the_grant_tables_and_a_consistent_snapsh
     assert manager.docker_client.compose.exec.call_args_list[1].kwargs["command"] == (
         f"mariadb-dump {manager.client_flags} "
         "--all-databases --single-transaction --quick --routines --events --triggers "
-        f"--result-file={target.absolute()}"
+        f"--flush-privileges --result-file={target.absolute()}"
     )
+
+
+def test_an_engine_wide_export_flushes_privileges_so_a_restored_server_can_authenticate(tmp_path):
+    """MariaDB loads grant tables into memory only at startup or on FLUSH PRIVILEGES: a dump
+    `source`d into a fresh server restores every user row to disk while the running server keeps
+    serving the fresh-init privilege set, so every site's login fails (measured: case M10, a
+    restored bench served 500 for 240s and never recovered). --flush-privileges bakes a trailing
+    FLUSH PRIVILEGES statement into the dump FILE itself, so it fires inside whichever session
+    loads it -- fmx's restore rung or an operator's hand restore from RESTORE.txt alike."""
+    manager = make_manager(running=True)
+
+    manager.db_export_all(tmp_path / "all.sql")
+
+    assert "--flush-privileges" in manager.docker_client.compose.exec.call_args_list[1].kwargs["command"]
 
 
 def test_a_failed_engine_wide_export_names_all_databases_as_the_subject(tmp_path):

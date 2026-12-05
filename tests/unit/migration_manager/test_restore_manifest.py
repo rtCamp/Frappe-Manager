@@ -221,6 +221,23 @@ class TestDatadirAndVolumeAndDumpRecipes:
             "password already set for this install when prompted", ""
         )
 
+    def test_dump_backup_with_a_sample_site_names_a_site_login_check(self, tmp_path):
+        """A root connect and SHOW DATABASES both pass on a restored server whose site grants
+        never got flushed back into memory -- a login as a real site is the one check that
+        catches that state, so it must appear whenever the caller could name a site."""
+        manifest = RestoreManifest(tmp_path)
+        dump_path = tmp_path / "global-db-all-databases-123.sql.gz"
+
+        record_dump_backup(manifest, dump_path, engine_image="mariadb:10.6.18", sample_site=("shop", "shop"))
+
+        text = (tmp_path / RESTORE_FILENAME).read_text()
+        assert "As a site, not just root" in text
+        assert "-u'shop'" in text
+        assert "shop.localhost" not in text  # the site NAME, not a guessed FQDN
+        assert "not repeated here" in text
+        # No literal password anywhere, same bar the root-only test above holds.
+        assert "password already set for shop in its site_config.json" in text
+
     def test_compressing_a_copy_tier_backup_replaces_its_entry_not_adds_one(self, tmp_path):
         """Regression: `_compress_datadir_backup` writes `tarfile.add(src, arcname=src.name)`
         where `src.name` is the SESSION backup's own name ("mariadb-datadir"), not the live

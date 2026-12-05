@@ -3994,8 +3994,38 @@ class MigrationV100(MigrationBase):
                 shutil.copyfileobj(plain, compressed)
             host_dump_path.unlink()
 
-        record_dump_backup(self.backup_manager.restore_manifest, compressed_dump_path, engine_image)
+        record_dump_backup(
+            self.backup_manager.restore_manifest,
+            compressed_dump_path,
+            engine_image,
+            sample_site=self._sample_site_for_restore_doc(),
+        )
         return compressed_dump_path
+
+    def _sample_site_for_restore_doc(self) -> tuple[str, str] | None:
+        """One real site + its db login user, best-effort, for RESTORE.txt's dump entry.
+
+        `SHOW DATABASES` and a root connect both pass on a restored server whose site grants
+        never got flushed back into memory -- a root-scoped verify cannot tell that state apart
+        from a genuinely working one (see `_restore_dump_into_server`'s docstring). Naming one
+        real site lets the restore text include the one check that can: a login as that site.
+        """
+        for _bench_name, compose_path in self.benches_manager.get_all_benches().items():
+            bench_path = compose_path.parent
+            sites_dir = host_bench_dir(bench_path) / "sites"
+            if not sites_dir.is_dir():
+                continue
+            for site in sorted(read_sites_on_disk(bench_path)):
+                site_config_path = sites_dir / site / "site_config.json"
+                if not site_config_path.is_file():
+                    continue
+                try:
+                    site_config = json.loads(site_config_path.read_text())
+                    db_user = site_config.get("db_user") or site_config["db_name"]
+                except (OSError, ValueError, KeyError):
+                    continue
+                return site, db_user
+        return None
 
     def _undo_admin_tools_and_config_services(self):
         """Put the compose file and the global fm config back, then run the engine datadir
@@ -4733,6 +4763,16 @@ class MigrationV100(MigrationBase):
         wedged by ENOSPC for 36 minutes, not a slow-but-honest load, so `exec_timeout=None` below
         stays unbounded on purpose -- a timeout would both miss this failure and falsely kill a
         legitimately long restore against a big engine.
+
+        Unlike the datadir/volume rungs above it, this one never restarts the engine after
+        loading: MariaDB reads grant tables into memory only at startup or on an explicit FLUSH
+        PRIVILEGES, so a `source` into this already-running fresh server restores every user row
+        to disk while the server keeps answering with the empty-datadir privilege set it booted
+        with -- every site's connect then fails Access denied against an engine that is otherwise
+        healthy (measured: case M10, 500 for 240s, never recovering). The flush below is needed
+        even though `db_export_all` also bakes `--flush-privileges` into the dump FILE: a dump
+        taken by an older fmx, already sitting on an operator's host, has none of that, and this
+        rung has to restore those too.
         """
         # The filesystem that actually fills is the one under the ENGINE's datadir, not the host
         # path the dump happened to land on: a bind mount is a real host path `shutil.disk_usage`
@@ -4778,6 +4818,9 @@ class MigrationV100(MigrationBase):
                 watch_free_bytes=watch_free_bytes,
                 container_name=container_name,
             )
+            # See the docstring's trap: this server never restarts after the source above, so
+            # nothing else makes it reread the grant tables the dump just restored to disk.
+            database_manager.db_run_query("'FLUSH PRIVILEGES;'")
         finally:
             host_plain_path.unlink(missing_ok=True)
 

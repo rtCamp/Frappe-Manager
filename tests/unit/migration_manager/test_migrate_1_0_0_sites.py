@@ -65,6 +65,8 @@ check_hostname = false
 def step():
     migration = MigrationV100.__new__(MigrationV100)  # bypass __init__: no executor, no backups
     migration.output = MagicMock()
+    migration.benches_manager = MagicMock()
+    migration.benches_manager.get_all_benches.return_value = {}
     return migration
 
 
@@ -1247,6 +1249,52 @@ def test_an_export_that_never_lands_does_not_yield_a_dump(step, tmp_path):
         step._dump_whole_engine(db, "mariadb:10.6")
 
     assert list(step.backup_manager.backup_dir.glob("*.sql.gz")) == []
+
+
+def test_sample_site_for_restore_doc_finds_a_real_sites_db_login(step, tmp_path):
+    """A root connect and SHOW DATABASES both pass on a restored server whose site grants never
+    got flushed back into memory -- RESTORE.txt needs a real site's login to catch that, and this
+    is what finds one."""
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123", "db_password": "secret"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+
+    assert step._sample_site_for_restore_doc() == (SITE, "_abc123")
+
+
+def test_sample_site_for_restore_doc_prefers_a_real_db_user_over_the_schema_name(step, tmp_path):
+    """v16 site_config.json carries a real `db_user` key, which can differ from `db_name` --
+    the login check must use it, not assume the pre-v16 convention that the two are equal."""
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123", "db_user": "_abc123_ro"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+
+    assert step._sample_site_for_restore_doc() == (SITE, "_abc123_ro")
+
+
+def test_sample_site_for_restore_doc_is_none_with_no_site_on_disk(step):
+    """No bench yet, or every bench mid-create with nothing on disk: RESTORE.txt's dump entry
+    must fall back to its root-only checks rather than naming a site that does not exist."""
+    assert step._sample_site_for_restore_doc() is None
+
+
+def test_dump_whole_engine_passes_the_sample_site_through_to_restore_txt(step, tmp_path, monkeypatch):
+    db = _dump_step(step, tmp_path)
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+    recorded = MagicMock()
+    monkeypatch.setattr(migrate_mod, "record_dump_backup", recorded)
+
+    step._dump_whole_engine(db, "mariadb:10.6")
+
+    assert recorded.call_args.kwargs["sample_site"] == (SITE, "_abc123")
 
 
 # ------------------------------------------- the adminer login plugin

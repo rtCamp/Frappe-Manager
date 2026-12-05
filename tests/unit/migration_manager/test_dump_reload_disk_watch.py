@@ -124,7 +124,7 @@ def test_volume_case_watches_the_live_container_not_the_host_dump_directory(tmp_
         expected_failure=True,
         exec_timeout=migrate_mod.LIVE_ENGINE_FREE_BYTES_PROBE_EXEC_TIMEOUT_SECONDS,
     )
-    manager.db_run_query.assert_called_once()
+    assert manager.db_run_query.call_count == 2  # the `source` load, then FLUSH PRIVILEGES
 
 
 def test_mid_load_disk_floor_breach_kills_the_engine_and_fails_fast(monkeypatch):
@@ -168,3 +168,44 @@ def test_mid_load_disk_floor_breach_kills_the_engine_and_fails_fast(monkeypatch)
     assert "safety floor" in message
     assert "PARTIALLY LOADED" in message
     assert "do not start the engine against it as-is" in message
+
+
+def test_a_successful_dump_load_flushes_privileges_so_the_restored_server_can_authenticate(tmp_path, monkeypatch):
+    """MariaDB reads grant tables into memory only at startup or on FLUSH PRIVILEGES. The
+    datadir/volume rungs above this one restart the engine after restoring, which reloads grants
+    for free -- this rung is the one case that sources a dump into a server ALREADY running, so
+    nothing else makes it reread what the dump just restored to disk. Pinned against the real
+    command string, not a mock's echo: without this, every site's connect fails Access denied
+    against an otherwise-healthy engine (measured: case M10, 500 for 240s, never recovering).
+    """
+    step = _step()
+    dump = _dump(tmp_path)
+    datadir = tmp_path / "datadir"
+    datadir.mkdir()
+    monkeypatch.setattr(migrate_mod.shutil, "disk_usage", lambda _p: MagicMock(free=10 * 1024**3))
+    manager = MagicMock()
+
+    step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
+
+    calls = manager.db_run_query.call_args_list
+    assert len(calls) == 2
+    assert "source " in calls[0].args[0]
+    assert calls[1].args[0] == "'FLUSH PRIVILEGES;'"
+
+
+def test_a_failed_dump_load_never_reaches_the_flush(tmp_path, monkeypatch):
+    """A `source` that fails leaves the fresh datadir in an unknown state -- flushing privileges
+    against it would claim a success that never happened."""
+    step = _step()
+    dump = _dump(tmp_path)
+    datadir = tmp_path / "datadir"
+    datadir.mkdir()
+    monkeypatch.setattr(migrate_mod.shutil, "disk_usage", lambda _p: MagicMock(free=10 * 1024**3))
+    manager = MagicMock()
+    manager.db_run_query.side_effect = migrate_mod.DockerException(["docker", "compose", "exec"], MagicMock(exit_code=1))
+
+    with pytest.raises(migrate_mod.DockerException):
+        step._restore_dump_into_server(manager, dump, datadir=datadir, pre_upgrade_datadir_bytes=0)
+
+    manager.db_run_query.assert_called_once()  # the failed `source` attempt, no flush after it
+

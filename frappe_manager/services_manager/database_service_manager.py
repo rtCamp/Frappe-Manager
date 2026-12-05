@@ -648,6 +648,14 @@ class MariaDBManager(DatabaseServiceManager):
         db_export_command = (
             f"mariadb-dump {self.client_flags} "
             "--all-databases --single-transaction --quick --routines --events --triggers "
+            # MariaDB loads grant tables into memory only at startup or on an explicit
+            # FLUSH PRIVILEGES -- `source`ing this dump into a fresh server otherwise restores
+            # every user row to disk while the running server keeps serving the fresh-init
+            # privilege set, so every site's auth fails until something flushes. This flag makes
+            # mariadb-dump append that FLUSH PRIVILEGES statement to the file itself, so it fires
+            # inside whatever session loads the dump -- fmx's restore rung or an operator's hand
+            # restore from RESTORE.txt alike.
+            "--flush-privileges "
             f"--result-file={export_file_path}"
         )
 

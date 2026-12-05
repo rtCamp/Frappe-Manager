@@ -1461,6 +1461,10 @@ def v100(output, tmp_path):
         backup_dir=tmp_path / "backups",
     )
     migration.migration_executor = _executor()
+    # `init()` (which would normally set this) never runs in these tests: the fixture
+    # builds backup_manager by hand instead, so this needs the same bypass.
+    migration.benches_manager = MagicMock()
+    migration.benches_manager.get_all_benches.return_value = {}
     return migration
 
 
