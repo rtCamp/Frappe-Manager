@@ -93,7 +93,8 @@ case_M10() {
     _m_allowed || return 0
     local bench old injected logfile pid backup_path session_dir root_pass container record_file missing
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
@@ -192,7 +193,8 @@ case_M11() {
     _m_allowed || return 0
     local bench injected marker session_dirs leftover
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
 
     fmx services migrate --dry-run --skip-db-backup --yes
     expect_rc 0 "fmx services migrate --dry-run --skip-db-backup"
@@ -244,7 +246,8 @@ case_M12() {
     _m_allowed || return 0
     local bench old logfile pid
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
@@ -328,7 +331,8 @@ case_M19() {
     _m_allowed || return 0
     local bench old logfile pid
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200

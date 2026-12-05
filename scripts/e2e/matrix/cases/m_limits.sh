@@ -81,7 +81,8 @@ case_M8() {
     _m_small_fs || return 0
     local bench old archive marker
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
@@ -132,7 +133,8 @@ from it costs: an operator cannot learn either before committing to the run"
     # "never returning" look identical from inside the rung; a size-aware refusal, or at least a
     # disk floor like the write side already has, is the fix -- not a clock, since this host's
     # rollback legitimately could take minutes on a slower disk.
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench (second build)"
     expect_http_until "$bench" 200
 
@@ -162,7 +164,8 @@ case_M9() {
     _m_small_fs || return 0
     local bench old marker before_compose datadir refuse_floor current_free target_free ballast
 
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200

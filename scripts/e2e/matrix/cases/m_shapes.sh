@@ -445,7 +445,8 @@ case_M18() {
     # enabled -- the closest real gap is this: migrate first (the services tier adds postgres
     # switched off), enable it with a bench, then migrate again.
     local bench pg
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     _m_migrate_tiers
 
     pg="${LANE_PREFIX:-}mspg.localhost"

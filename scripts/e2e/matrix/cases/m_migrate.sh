@@ -259,8 +259,11 @@ _m_seed_bench_cache() {
     return 0
 }
 
-# Prints the bench name of an install sitting at $M_OLD_SPEC, restored from the snapshot when
-# there is one. $M_FRESH=1 rebuilds it from the old fmx instead.
+# Sets $M_SOURCE_BENCH to the bench name of an install sitting at $M_OLD_SPEC, restored from
+# the snapshot when there is one ($M_FRESH=1 rebuilds it from the old fmx instead). MUST be
+# called as a plain statement, never `bench="$(_m_source env)"`: a command substitution runs
+# the whole function in a SUBSHELL, so every skip_case/fail it raises is discarded silently --
+# measured live as M6 logging a skip and the report recording a bare FAIL with no failure text.
 _m_source() {
     local env_name="$1" bench key snap old
     bench="${LANE_PREFIX:-}mig${env_name}.localhost"
@@ -272,7 +275,7 @@ _m_source() {
         _m_restore "$snap" || return 1
         if [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
             _m_seed_bench_cache "$env_name" "$bench"
-            printf '%s' "$bench"
+            M_SOURCE_BENCH="$bench"
             return 0
         fi
         log "  $(c_dim "the snapshot holds no usable $bench; rebuilding it")"
@@ -293,7 +296,7 @@ _m_source() {
     _m_containers_gone
     _m_snapshot "$snap" || return 1
     _m_seed_bench_cache "$env_name" "$bench"
-    printf '%s' "$bench"
+    M_SOURCE_BENCH="$bench"
 }
 
 # A site's own [db_name, db_user, db_password] off site_config.json, one per line; db_user
@@ -452,7 +455,8 @@ _mb_allowed() {
 }
 
 # MB's analogue of _m_source: a single-site bench at $M_OLD_SPEC, restored under this lane's
-# own name onto the host's already-current services.
+# own name onto the host's already-current services. Same contract: sets $M_SOURCE_BENCH and
+# MUST be called as a plain statement, never `$(_mb_source env)` -- see _m_source's own note.
 _mb_source() {
     local env_name="$1" old_bench new_bench dir
     old_bench="mig${env_name}.localhost"
@@ -485,7 +489,7 @@ _mb_source() {
             return 1
             ;;
     esac
-    printf '%s' "$new_bench"
+    M_SOURCE_BENCH="$new_bench"
 }
 
 # The services-tier ledger. Current spelling first, then the two a pre-1.0.0 release writes --
@@ -596,7 +600,8 @@ describe M1 "an install on the last release upgrades: fmx migrate refuses until 
 case_M1() {
     _m_allowed || return 0
     local bench before
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
 
     before="$(_m_ledger)"
     [[ -n "$before" ]] || fail "the restored install carries no services-tier ledger version"
@@ -619,7 +624,8 @@ describe M2 "a dev bench upgrades and serves"
 case_M2() {
     _mb_allowed || return 0
     local bench
-    bench="$(_mb_source dev)" || return 1
+    _mb_source dev || return 1
+    bench="$M_SOURCE_BENCH"
 
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
@@ -638,7 +644,8 @@ describe M3 "a migration that fails at the END of the chain rewinds the ledger, 
 case_M3() {
     _m_allowed || return 0
     local bench injected old
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
@@ -673,7 +680,8 @@ describe M4 "a migrated bench declares every named volume a bench created today 
 case_M4() {
     _mb_allowed || return 0
     local bench fresh migrated_shape fresh_shape
-    bench="$(_mb_source prod)" || return 1
+    _mb_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
 
@@ -697,7 +705,8 @@ case_M5() {
     # later, so resolving as of that day has no solution at all.
     local M_OLD_SPEC="frappe-manager==0.19.0" M_OLD_AS_OF="2026-10-27"
     local bench
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     _m_migrate_tiers
 
     fmx start "$bench"
@@ -716,7 +725,8 @@ describe M6 "migrating a second time is clean and the bench still serves"
 case_M6() {
     _mb_allowed || return 0
     local bench
-    bench="$(_mb_source prod)" || return 1
+    _mb_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
 
@@ -736,7 +746,8 @@ describe M7 "a migration that fails BEFORE the engine upgrade rolls back clean, 
 case_M7() {
     _m_allowed || return 0
     local bench injected old
-    bench="$(_m_source prod)" || return 1
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
     old="$(_m_old_bin)" || return 1
 
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
