@@ -54,8 +54,13 @@ _u_failed_depth() {
 
 _u_enqueue_sleep_job() {
     local bench="$1" seconds="$2"
+    # Not "frappe.db.sql": frappe.enqueue resolves `method` by importing everything before the
+    # last dot as a MODULE, and frappe.db is a runtime attribute (frappe.local.db), not an
+    # importable module, so every job died in ~25ms with ModuleNotFoundError instead of
+    # sleeping. frappe.utils.background_jobs.test_job(s=...) is frappe's own dummy job for
+    # exactly this: time.sleep(s) inside a real worker, a real module path.
     fmx shell "$bench" --bench-console -c \
-        "import frappe; frappe.enqueue(\"frappe.db.sql\", query=\"select sleep($seconds)\", queue=\"default\", timeout=$((seconds + 30)))"
+        "import frappe; frappe.enqueue(\"frappe.utils.background_jobs.test_job\", s=$seconds, queue=\"default\", timeout=$((seconds + 30)))"
 }
 
 describe U1 "update --reconfigure-workers PICK-UP: a new custom queue and its process count land on the running bench"
@@ -312,7 +317,9 @@ describe U7 "restart's scope flags restart exactly the processes/containers they
 case_U7() {
     local bench
     # Same reason as U3: fm-web-server.sh (gunicorn) is the prod web program; a dev bench's web
-    # tier is the baked-in werkzeug dev server instead.
+    # tier is the baked-in werkzeug dev server instead. The pattern below matches U3's, not the
+    # wrapper script's name: fm-web-server.sh `exec`s into gunicorn, replacing its own argv, so
+    # "fm-web-server.sh" never again appears in any live process's /proc/*/cmdline.
     snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
@@ -324,7 +331,7 @@ case_U7() {
     nginx_before="$(_u_started_at "$nginx")"
     rcache_before="$(_u_started_at "$rcache")"
     rqueue_before="$(_u_started_at "$rqueue")"
-    web_before="$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')"
+    web_before="$(_u_oldest_pid "$bench" frappe 'frappe.app:application')"
     sched_before="$(_u_oldest_pid "$bench" schedule 'schedule')"
 
     fmx restart "$bench"
@@ -333,7 +340,7 @@ case_U7() {
     [[ "$(_u_started_at "$rcache")" == "$rcache_before" ]] || fail "default restart touched redis-cache"
     [[ "$(_u_started_at "$rqueue")" == "$rqueue_before" ]] || fail "default restart touched redis-queue"
     local web_after1 sched_after1
-    web_after1="$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')"
+    web_after1="$(_u_oldest_pid "$bench" frappe 'frappe.app:application')"
     sched_after1="$(_u_oldest_pid "$bench" schedule 'schedule')"
     [[ -n "$web_after1" && "$web_after1" != "$web_before" ]] || fail "default restart did not bounce the web process"
     [[ -n "$sched_after1" && "$sched_after1" != "$sched_before" ]] || fail "default restart did not bounce the schedule process"
@@ -341,19 +348,19 @@ case_U7() {
     # --no-web: the worker tier alone moves.
     fmx restart "$bench" --no-web
     expect_rc 0 "restart --no-web"
-    [[ "$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')" == "$web_after1" ]] ||
+    [[ "$(_u_oldest_pid "$bench" frappe 'frappe.app:application')" == "$web_after1" ]] ||
         fail "--no-web restarted the web process anyway"
     [[ "$(_u_oldest_pid "$bench" schedule 'schedule')" != "$sched_after1" ]] ||
         fail "--no-web did not restart the schedule process"
 
     # --no-workers: the web tier alone moves.
     local web_after2
-    web_after2="$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')"
+    web_after2="$(_u_oldest_pid "$bench" frappe 'frappe.app:application')"
     local sched_after2
     sched_after2="$(_u_oldest_pid "$bench" schedule 'schedule')"
     fmx restart "$bench" --no-workers
     expect_rc 0 "restart --no-workers"
-    [[ "$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')" != "$web_after2" ]] ||
+    [[ "$(_u_oldest_pid "$bench" frappe 'frappe.app:application')" != "$web_after2" ]] ||
         fail "--no-workers did not restart the web process"
     [[ "$(_u_oldest_pid "$bench" schedule 'schedule')" == "$sched_after2" ]] ||
         fail "--no-workers restarted the schedule process anyway"
@@ -362,13 +369,13 @@ case_U7() {
     rcache_before="$(_u_started_at "$rcache")"
     rqueue_before="$(_u_started_at "$rqueue")"
     local web_before3 sched_before3
-    web_before3="$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')"
+    web_before3="$(_u_oldest_pid "$bench" frappe 'frappe.app:application')"
     sched_before3="$(_u_oldest_pid "$bench" schedule 'schedule')"
     fmx restart "$bench" --no-web --no-workers --redis
     expect_rc 0 "restart --no-web --no-workers --redis"
     [[ "$(_u_started_at "$rcache")" != "$rcache_before" ]] || fail "--redis did not restart redis-cache"
     [[ "$(_u_started_at "$rqueue")" != "$rqueue_before" ]] || fail "--redis did not restart redis-queue"
-    [[ "$(_u_oldest_pid "$bench" frappe 'fm-web-server.sh')" == "$web_before3" ]] ||
+    [[ "$(_u_oldest_pid "$bench" frappe 'frappe.app:application')" == "$web_before3" ]] ||
         fail "--redis alone also restarted the web process"
     [[ "$(_u_oldest_pid "$bench" schedule 'schedule')" == "$sched_before3" ]] ||
         fail "--redis alone also restarted the schedule process"
@@ -507,7 +514,9 @@ case_U11() {
 
     diff -q "$ca_path" "$FM_E2E_EXT_MARIADB_CA" >/dev/null 2>&1 ||
         fail "config/tls/.../db-ca.pem does not match the real CA after --db-ca reinstalled it"
-    grep -qF "$(cat "$FM_E2E_EXT_MARIADB_CA")" "$(_b_workspace "$bench")/config/tls/ca-bundle.pem" ||
+    # grep -qF without `--`: a PEM's first line is a run of dashes, which grep reads as an
+    # option, not the pattern, and dies with "unrecognized option" before the real check runs.
+    grep -qF -- "$(cat "$FM_E2E_EXT_MARIADB_CA")" "$(_b_workspace "$bench")/config/tls/ca-bundle.pem" ||
         fail "the bench-wide ca-bundle.pem was not rebuilt from the reinstalled CA"
 
     fmx shell "$bench" --bench-console -c "import frappe; print(frappe.db.sql(\"SHOW STATUS LIKE 'Ssl_cipher'\"))"
