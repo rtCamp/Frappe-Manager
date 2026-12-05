@@ -141,7 +141,8 @@ from it costs: an operator cannot learn either before committing to the run"
 
     marker="$(mktemp)"
     local injected
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     fmx_t 300 services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     archive="$(find "$HOME/frappe/backups" -name 'mariadb-datadir.tar.gz' -newer "$marker" 2>/dev/null | head -1)"

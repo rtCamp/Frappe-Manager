@@ -44,6 +44,8 @@ _ms_allowed() {
 # v1.0.0 step: nothing is mutated yet when it fails, which is what lets a plain rollback undo
 # everything through the real migration's own undo_bench_migrate/backups instead of a second,
 # competing one at the same version that would float the rollback floor past it.
+# Sets $MS_INJECTED. Call plainly: a `$( )` would run the `fail` inside a subshell, where
+# CASE_FAILURES dies with it and the case reports no failure at all.
 _ms_inject_bench_failure() {
     local bad="$1" dir file
     dir="$(_m_migrations_dir)"
@@ -69,7 +71,7 @@ class MigrationBenchFailureDrill(MigrationBase):
     def undo_bench_migrate(self, bench):
         self.output.print("e2e bench failure drill: nothing to undo for the injected failure")
 PYEOF
-    printf '%s' "$file"
+    MS_INJECTED="$file"
 }
 
 describe M13 "a multi-bench host where one bench fails: --on-failure archive keeps the other migrated, plain rollback reverts both"
@@ -102,7 +104,8 @@ case_M13() {
     # bench's own FIRST migrate attempt below.
     fmx services migrate --yes --on-failure rollback
     expect_rc 0 "fmx services migrate"
-    injected="$(_ms_inject_bench_failure "$bad")" || return 1
+    _ms_inject_bench_failure "$bad" || return 1
+    injected="$MS_INJECTED"
 
     fmx migrate all --yes --on-failure archive
     # A bench failed, so the RUN is not clean: migrate.py exits 1 whenever benches_failed is
@@ -123,7 +126,8 @@ case_M13() {
     _m_restore "$snap" || return 1
     fmx services migrate --yes --on-failure rollback
     expect_rc 0 "fmx services migrate"
-    injected="$(_ms_inject_bench_failure "$bad")" || return 1
+    _ms_inject_bench_failure "$bad" || return 1
+    injected="$MS_INJECTED"
 
     fmx migrate all --yes --on-failure rollback
     expect_rc 1 "fmx migrate all --on-failure rollback with one bad bench"
@@ -298,7 +302,8 @@ case_M14() {
     # of half 1's call once did here) left the ledger already AT that version, so discovery
     # found nothing to do and the injected migration never ran at all -- `fmx services migrate`
     # returned 0, and the refusal assertions below failed on a host that was never rolled back.
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     rm -f "$injected"

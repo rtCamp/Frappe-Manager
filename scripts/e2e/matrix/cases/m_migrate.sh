@@ -538,6 +538,8 @@ _m_expect_no_drift() {
 #                                run and the rollback is the deepest one
 #   _m_inject_failure 0.20.1     between the last release and 1.0.0, so nothing has been
 #                                mutated yet and the rollback has nothing to undo
+# Sets $M_INJECTED. Call plainly: a `$( )` would run the `fail` inside a subshell, where
+# CASE_FAILURES dies with it and the case reports no failure at all.
 _m_inject_failure() {
     local at="${1:-}" dir file
     dir="$(_m_migrations_dir)"
@@ -564,7 +566,7 @@ class MigrationRollbackDrill(MigrationBase):
     def down(self):
         self.output.print("e2e rollback drill: nothing to undo for the injected failure")
 PYEOF
-    printf '%s' "$file"
+    M_INJECTED="$file"
 }
 
 # Named volumes only. Bind-mount sources carry the bench name and the host's home, which differ
@@ -656,7 +658,8 @@ case_M3() {
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     # The rewind is asserted through what the operator sees, not by parsing a key: the ledger's
@@ -759,7 +762,8 @@ case_M7() {
     _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
     expect_http_until "$bench" 200
 
-    injected="$(_m_inject_failure 0.20.1)" || return 1
+    _m_inject_failure 0.20.1 || return 1
+    injected="$M_INJECTED"
     fmx services migrate --yes --on-failure rollback
     [[ $FM_RC -ne 0 ]] || fail "services migrate succeeded with a failing migration injected"
     # Same reasoning as M3: the rewind is read from the refusal, not from a key whose spelling

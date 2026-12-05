@@ -103,7 +103,8 @@ case_M10() {
     # At the current version: every real migration (including the engine upgrade) has already
     # run by the time this one's up() raises, so the rollback reaches the engine datadir ladder
     # rather than stopping at an earlier, untouched migration.
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     logfile="$E2E_RUN_DIR/logs/M10-services-migrate.log"
     _mr_fmx_bg "$logfile" services migrate --yes --on-failure rollback
     pid="$_MR_PID"
@@ -201,7 +202,8 @@ case_M11() {
     expect_rc 0 "fmx services migrate --dry-run --skip-db-backup"
     expect_out "skip-db-backup|unrecoverable|no route back|not.*rolled back|cannot.*undo"
 
-    injected="$(_m_inject_failure)" || return 1
+    _m_inject_failure || return 1
+    injected="$M_INJECTED"
     marker="$(mktemp)"
     sleep 1 # coarse mtime filesystems need a visible gap before the "new" backup dir below
     fmx services migrate --yes --skip-db-backup --on-failure rollback
