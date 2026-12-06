@@ -129,7 +129,10 @@ jobs:
     needs: [prepare, prewarm]
     if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
+    # full 180 minutes silently; 60 is above the slowest real slice measured so far (S6 alone
+    # ran 2431s/~40min) but short enough that a genuine hang fails fast and visibly instead.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -450,9 +453,11 @@ jobs:
   # disk_tier_host.sh re-execs as root, then drops to its own `sudo -u` call with a
   # deliberately bare environment -- so FM_BIN and E2E_RUN_DIR have to be where its own
   # (unset) defaults already look, $HOME/fm-src and $HOME/fm-e2e, not wherever this job
-  # happened to check the repo out and build fmx. `sudo -E` carries this job's own env
-  # (E2E_CI included) into the outer root re-exec; the inner `sudo -u` drop keeps its own
-  # explicit E2E_CI=1 so the dropped-to run.sh still takes the no-lane CI path.
+  # happened to check the repo out and build fmx. `sudo -E` itself is refused outright on
+  # this runner ("preserving the entire environment is not supported, '-E' is ignored",
+  # exit 2 with nothing else run) -- `sudo env VAR=val ...` is what the inner `sudo -u` drop
+  # already relies on, unaffected by whatever sudoers policy blocks a blanket -E, so the
+  # outer re-exec uses the same pattern for the one var this job's own logic needs: E2E_CI.
   migrations_disk:
     name: e2e migrations disk-tier (${{ matrix.case }})
     needs: prewarm
@@ -508,7 +513,7 @@ jobs:
           ln -sfn "$E2E_RUN_DIR" "$HOME/fm-e2e"
 
       - name: Run disk-tier gate
-        run: sudo -E scripts/e2e/matrix/disk_tier_host.sh ${{ matrix.case }}
+        run: sudo env E2E_CI=1 scripts/e2e/matrix/disk_tier_host.sh ${{ matrix.case }}
 
       - name: Scrub logs before upload
         if: always()

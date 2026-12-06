@@ -65,12 +65,46 @@ describe() {
     CASE_DESC["$1"]="$2"
 }
 
-log() { printf '%s\n' "$*" | tee -a "$CURRENT_LOG" >&2; }
+log() { printf '%(%H:%M:%S)T %s\n' -1 "$*" | tee -a "$CURRENT_LOG" >&2; }
 
 fail() {
     CASE_FAILURES=$((CASE_FAILURES + 1))
     log "  $(c_red FAIL) $*"
     return 1
+}
+
+# E2E_CI-only: what a human debugging a stuck case next door would ask for first -- the
+# process tree, Docker's own view, who (if anyone) holds each lane.sh lock/lease file, and
+# the tail of fmx's own log -- written before anything gets killed, so a hang explains itself
+# instead of costing a second run just to reproduce it.
+_hang_diag() {
+    [[ -n "${E2E_CI:-}" ]] || return 0
+    local label="$1" f
+    log "  -- hang diagnostics ($label) --"
+    log "  $(ps -ef --forest 2>&1)"
+    log "  $(docker ps -a --format '{{.Names}}\t{{.Status}}' 2>&1)"
+    for f in "${LANE_ROOT:-$HOME/fm-lanes}"/*.lock "${LANE_ROOT:-$HOME/fm-lanes}"/*.lease "${LANE_ROOT:-$HOME/fm-lanes}"/*.run.lock; do
+        [[ -e "$f" ]] || continue
+        log "  $f held by: $(fuser "$f" 2>&1)"
+    done
+    log "  fmx log (tail):"
+    log "  $(tail -n 50 "${FRAPPE_MANAGER_HOME:-$HOME/frappe}/logs/fm.log" 2>&1)"
+}
+
+# E2E_CI-only: lane.sh snapshot save/restore shells out to tar/docker/fmx itself with no
+# bound of its own -- a stuck step there (measured: a whole-bench zstd archive on a
+# CPU-starved runner, or a restore's own `fmx start` retrying forever against a server that
+# never answers) used to cost the full job timeout in silence. 20 minutes, killed outright
+# past it, with the same diagnostics a human would reach for first.
+_snap_cmd() {
+    if [[ -z "${E2E_CI:-}" ]]; then
+        "$@"
+        return $?
+    fi
+    timeout --kill-after=30 "${E2E_SNAP_TIMEOUT:-1200}" "$@"
+    local rc=$?
+    [[ $rc -eq 124 ]] && _hang_diag "timed out: $*"
+    return $rc
 }
 
 pass() { log "  $(c_green ok) $*"; }
@@ -506,7 +540,7 @@ snapshot_bench() {
     fi
 
     cleanup_bench "$name"
-    "$HERE/../lane.sh" snapshot restore "$kind" "$name" >>"$CURRENT_LOG" 2>&1
+    _snap_cmd "$HERE/../lane.sh" snapshot restore "$kind" "$name" >>"$CURRENT_LOG" 2>&1
     local rc=$?
     if [[ $rc -eq 0 ]]; then
         log "  $(c_dim "restored $kind from its snapshot onto $name")"
@@ -523,7 +557,11 @@ snapshot_bench() {
     if [[ "$kind" == image-two-site ]]; then
         _snapshot_add_second_site "$name" || return 1
     fi
-    if ! "$HERE/../lane.sh" snapshot save "$kind" "$name" >>"$CURRENT_LOG" 2>&1; then
+    if [[ -n "${E2E_CI:-}" && "${SNAPSHOT_KIND_USES[$kind]:-99}" -le 1 ]]; then
+        log "  $(c_dim "only one case in this run uses '$kind' -- skipping the snapshot save (saving only pays when a later case restores it)")"
+        return 0
+    fi
+    if ! _snap_cmd "$HERE/../lane.sh" snapshot save "$kind" "$name" >>"$CURRENT_LOG" 2>&1; then
         fail "could not save the $kind snapshot after creating $name -- see $CURRENT_LOG"
         return 1
     fi
@@ -642,6 +680,23 @@ append_history() {
         { echo "FATAL: could not record $1's result in $E2E_HISTORY -- stopping rather than report a result the history can't confirm" >&2; exit 4; }
 }
 
+# E2E_CI-only: run_case's own hang guard (see _snap_cmd for the narrower one around
+# lane.sh). _on_case_hang runs from a SIGALRM handler, so it reaches run_case's state through
+# globals rather than a closure -- a bash trap cannot see a calling function's locals. Goes
+# through append_history/rebuild_report like every other verdict, so a hung case still gets
+# history's commit column and never writes report.tsv directly.
+_CASE_HANG_ID=""
+_CASE_HANG_START=0
+_on_case_hang() {
+    _hang_diag "case $_CASE_HANG_ID"
+    log "  $(c_red FAIL) $_CASE_HANG_ID hung past ${CASE_HANG_MIN:-20}m -- killed"
+    _run_cleanup
+    CASE_REPORT_NOTE[$_CASE_HANG_ID]="${CASE_DESC[$_CASE_HANG_ID]} (hung, killed)"
+    append_history "$_CASE_HANG_ID" FAIL "$(($(date +%s) - _CASE_HANG_START))"
+    rebuild_report
+    exit 1
+}
+
 run_case() {
     local id="$1" start end secs status avail collision other_lane other_bench rc
     avail="$(free_gb)"
@@ -675,8 +730,21 @@ run_case() {
 
     printf '%s %s %s\n' "$(c_yellow "▶ $id")" "${CASE_DESC[$id]}" "" >&2
     start=$(date +%s)
-    "case_$id"
-    rc=$?
+    if [[ -n "${E2E_CI:-}" ]]; then
+        _CASE_HANG_ID="$id"
+        _CASE_HANG_START="$start"
+        ( sleep "${CASE_HANG_MIN:-20}m"; kill -ALRM $$ 2>/dev/null ) &
+        local alarm_pid=$!
+        trap _on_case_hang ALRM
+        "case_$id"
+        rc=$?
+        trap - ALRM
+        kill "$alarm_pid" 2>/dev/null
+        wait "$alarm_pid" 2>/dev/null
+    else
+        "case_$id"
+        rc=$?
+    fi
     _run_cleanup
     # `fail` already counts itself; only count the function's own return when nothing was
     # recorded, i.e. a bare command left as the case's last statement failed silently.
