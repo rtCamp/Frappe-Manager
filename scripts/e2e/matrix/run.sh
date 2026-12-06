@@ -90,6 +90,32 @@ else
     fi
 fi
 
+# Counts, for THIS invocation's own selected cases only, how many reach for each
+# snapshot_bench kind -- a save only pays when a LATER case in the same run restores it;
+# measured burning minutes on a whole-bench zstd archive (node_modules/venv/assets) for a
+# kind exactly one case in the slice ever touches. No brace-depth tracking: every case body
+# runs from its own `case_ID() {` header to the next one, with nothing but blank lines and
+# comments between, so attributing a snapshot_bench call to whichever header came before it
+# is exact for every case file as written, not an approximation.
+if [[ -n "${E2E_CI:-}" ]]; then
+    declare -gA SNAPSHOT_KIND_USES=()
+    while IFS=$'\t' read -r cid kind; do
+        [[ " ${selected[*]} " == *" $cid "* ]] || continue
+        SNAPSHOT_KIND_USES["$kind"]=$(( ${SNAPSHOT_KIND_USES["$kind"]:-0} + 1 ))
+    done < <(awk '
+        /^case_[A-Za-z0-9]+\(\)/ {
+            id = $0; sub(/^case_/, "", id); sub(/\(\).*/, "", id)
+            next
+        }
+        id != "" && /snapshot_bench[ \t]+[A-Za-z0-9_-]+/ {
+            match($0, /snapshot_bench[ \t]+[A-Za-z0-9_-]+/)
+            tok = substr($0, RSTART, RLENGTH)
+            sub(/^snapshot_bench[ \t]+/, "", tok)
+            print id "\t" tok
+        }
+    ' "$HERE"/cases/*.sh)
+fi
+
 # A run outside a lane is how 1 December's false failures happened: the wrong fmx copy, a
 # shared bench name, four uncapped builds at once. $E2E_ALLOW_NO_LANE opts a solo box out.
 # Holding the host exclusively (`lane.sh exclusive`, how group M must run) is stronger than a
