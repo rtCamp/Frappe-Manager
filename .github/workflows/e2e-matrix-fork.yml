@@ -337,13 +337,13 @@ jobs:
       - name: Build fmx
         run: uv sync --frozen
 
-      - name: Run migration matrix (group MS)
-        timeout-minutes: 150
-        run: scripts/e2e/matrix/run.sh MS
-
-      - name: Run migration matrix (group MB)
-        timeout-minutes: 90
-        run: scripts/e2e/matrix/run.sh MB
+      # "MS"/"MB" as two separate groups never existed in run.sh's own matching (exact id, or
+      # a single LETTER for a whole group) -- M8/M9 are the only ones that need root and a
+      # loop filesystem, and they self-gate (_m_small_fs) to a clean skip without one, so one
+      # `M` run here plus the two root-only cases below covers the whole group once.
+      - name: Run migration matrix (group M)
+        timeout-minutes: 240
+        run: scripts/e2e/matrix/run.sh M
 
       # disk_tier_host.sh re-execs as root, then drops to its own `sudo -u` call with a
       # deliberately bare environment -- so FM_BIN and E2E_RUN_DIR have to be where its own
