@@ -89,6 +89,15 @@ def test_the_site_is_created_before_its_address_is_published(run, events):
     assert events.index(f"new-site:{SECOND}") < events.index("publish")
 
 
+def test_the_shared_proxy_is_confirmed_after_the_address_is_published(run, bench):
+    """`republish_site_map` only proves the bench's OWN nginx re-rendered; the SHARED front
+    proxy (`fm_nginx-proxy`) still has to pick up the new container before the site is reachable
+    from outside, and that can only be asked for once publishing has actually run."""
+    run()
+
+    bench.orchestrator.confirm_proxy_serving.assert_called_once_with()
+
+
 def test_the_apps_are_installed_before_the_address_is_published(run, events):
     """A site reachable before its apps are in is a site serving errors to real traffic."""
     run()

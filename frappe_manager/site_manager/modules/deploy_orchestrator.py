@@ -60,6 +60,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
     container_transit_path,
     redis_server_identity,
 )
+from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
 from frappe_manager.utils.site import host_bench_dir
@@ -82,7 +83,6 @@ FMX_PYTHON = "/opt/uv-tools/fmx/bin/python"
 # 100ms:500ms`). 15s is generous headroom for exec/subprocess overhead on a loaded host; a
 # miss past it means the proxy genuinely never saw the change, not that it was merely slow.
 PROXY_CONFIRM_DEADLINE = 15.0
-PROXY_POLL_INTERVAL = 0.2
 # How long to wait for the front proxy to drop the OLD nginx replica's IP before giving up and
 # warning instead of aborting the swap. Measured under continuous load (148,033 requests, 0
 # failures): once `_retire_old_nginx` has actually stopped the container, a request still routed
@@ -104,9 +104,6 @@ PROXY_DROP_DEADLINE = 60.0
 # the restart policy immediately revives it -- measured serving again for this whole grace a
 # second time before `docker stop` (which never triggers the restart policy) finally landed.
 NGINX_QUIT_GRACE = 8.0
-# Where jwilder/nginx-proxy (container `fm_nginx-proxy`) writes its rendered vhost config --
-# the only ground truth for which container IPs it is actually routing to right now.
-PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
 # Frappe 16 caches the merged common/site config per web worker process for 60s (frappe/config.py
 # site_cache), so a `set-config` write is invisible to a request landing in the wrong worker until
 # either the reload below lands or the cache ages out -- and the same release made GETs survive
@@ -945,34 +942,13 @@ class DeployOrchestrator:
 
     def _container_ip(self, container_id: str, network: str = DEFAULT_NETWORK_NAME) -> str | None:
         """``container_id``'s address on ``network``, or None once it is no longer attached."""
-        try:
-            networks = self.docker.container_inspect(container_id, format="{{json .NetworkSettings.Networks}}")
-        except Exception:
-            return None
-        return (networks or {}).get(network, {}).get("IPAddress") or None
-
-    def _proxy_vhost_text(self) -> str:
-        """The front proxy's rendered vhost config, read fresh every call -- the only way to
-        know which container IPs it is ACTUALLY routing to, as opposed to which ones a
-        container add/remove was merely supposed to produce by now."""
-        out = self._raw_docker("exec", DEFAULT_PROXY_NAME, "cat", PROXY_VHOST_PATH, expected_failure=True)
-        return "".join(out.stdout)
+        return container_network_ip(self.docker, container_id, network)
 
     def _wait_for_proxy_ip(self, ip: str, present: bool, deadline: float = PROXY_CONFIRM_DEADLINE) -> bool:
         """Block until the front proxy's rendered config lists (``present=True``) or drops
         (``present=False``) ``ip``, up to ``deadline`` seconds. False means it never confirmed
         the transition -- callers must fail, not proceed as if the proxy had already caught up."""
-        end = time.monotonic() + deadline
-        while True:
-            try:
-                seen = ip in self._proxy_vhost_text()
-            except Exception:
-                seen = not present  # a failed read proves nothing; keep polling instead of failing on it
-            if seen == present:
-                return True
-            if time.monotonic() >= end:
-                return False
-            time.sleep(PROXY_POLL_INTERVAL)
+        return wait_for_proxy_ip(ip, present, deadline)
 
     def _require_proxy_confirmed(self, confirmed: bool, msg: str) -> None:
         """Raise ``DeployError(msg)`` unless ``confirmed`` -- keeps the raise itself out of

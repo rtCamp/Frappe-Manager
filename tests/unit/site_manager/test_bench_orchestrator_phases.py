@@ -319,6 +319,7 @@ class _Harness:
             "_phase3_start_and_verify_bench": None,
             "_phase4_create_site": None,
             "_phase5_finalize": None,
+            "confirm_proxy_serving": None,
             "_phase6_install_apps": True,
             "_skip_phase6_for_attach": True,
             "_report_bench_only_created": None,

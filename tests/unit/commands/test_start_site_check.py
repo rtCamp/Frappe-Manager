@@ -60,6 +60,31 @@ def test_start_exits_0_when_the_post_start_site_check_passes(cli, monkeypatch):
     bench.orchestrator.verify_site_serving.assert_called_once()
 
 
+def test_start_confirms_the_shared_proxy_once_the_site_check_passes(cli, monkeypatch):
+    """`verify_site_serving` only proves the bench's OWN nginx answers; the SHARED front proxy
+    still needs to be asked separately."""
+    bench = _bench_with_site()
+    monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
+    monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
+
+    result = runner.invoke(cli, ["x.localhost"], obj={"services": object()})
+
+    assert result.exit_code == 0
+    bench.orchestrator.confirm_proxy_serving.assert_called_once_with()
+
+
+def test_start_never_confirms_the_shared_proxy_when_the_site_check_fails(cli, monkeypatch):
+    """A bench that did not come back up is not a case to then ask the proxy about."""
+    bench = _bench_with_site()
+    bench.orchestrator.verify_site_serving.side_effect = Exception("boom")
+    monkeypatch.setattr(start_mod.Bench, "get_object", lambda *a, **k: bench)
+    monkeypatch.setattr(start_mod, "check_bench_migration_required", lambda *a, **k: None)
+
+    runner.invoke(cli, ["x.localhost"], obj={"services": object()})
+
+    bench.orchestrator.confirm_proxy_serving.assert_not_called()
+
+
 def test_start_skips_the_check_on_a_bench_only_bench(cli, monkeypatch):
     """No site recorded (`--bench-only`) means nothing for the nginx probe to ask about."""
     bench = MagicMock()

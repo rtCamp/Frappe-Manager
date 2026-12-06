@@ -780,6 +780,7 @@ def _add_site_to_bench(
     # works but is not reachable from outside, which is the safe half of the ordering.
     output.change_head("Publishing the new site's address")
     bench.republish_site_map()
+    bench.orchestrator.confirm_proxy_serving()
 
     output.effect(
         f"Added [fm.info]{site}[/fm.info]. The bench now serves "
