@@ -54,22 +54,23 @@ jobs:
             {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
             {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
             {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
-            {"slice": "05-create-image-bake", "cases": "B8 B10"},
+            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23"},
             {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
             {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
-            {"slice": "08-bake-combos", "cases": "B17 B18 W2"},
+            {"slice": "08-bake-combos", "cases": "B17 B18 W2 Z60"},
             {"slice": "09-deploy-image-a", "cases": "D1 D4 D6 D7 W5 X6"},
             {"slice": "10-deploy-image-b", "cases": "D2 D3 X5 Y2"},
-            {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5"},
-            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9"},
+            {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5 Z1 Z2 Z3", "ext_mariadb": true},
+            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6"},
             {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
             {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
             {"slice": "15-surfaces-services", "cases": "H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2 I3 I4 V6 V9 V10 W1"},
             {"slice": "16-restart-deploy-a", "cases": "S1 S2 S3 S4 S5"},
-            {"slice": "17-restart-deploy-b", "cases": "S6 S7 S8 S9 S10 S11"},
+            {"slice": "17-restart-deploy-b", "cases": "S6 S7 S8 S9 S10 S11 Z70"},
             {"slice": "18-update-restart", "cases": "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14", "ext_mariadb": true},
             {"slice": "19-services", "cases": "V1 V2 V3 V4 V5 V7 V8"},
-            {"slice": "20-switch-lifecycle-external", "cases": "X1 X2 X3 X4 X7 Y1 Y3 Y4 Y5 Y6 Y7 Y8", "ext_mariadb": true, "ext_postgres": true}
+            {"slice": "20-switch-lifecycle-external", "cases": "X1 X2 X3 X4 X7 Y1 Y3 Y4 Y5 Y6 Y7 Y8", "ext_mariadb": true, "ext_postgres": true},
+            {"slice": "21-image-ops-prod", "cases": "Z40 Z41 Z42 Z43 Z44 Z45 Z46 Z47 Z48 Z49"}
           ]
           JSON
           python3 - "$GROUPS_INPUT" <<'PY' >/tmp/matrix.json
@@ -252,6 +253,129 @@ jobs:
       - name: Run matrix slice
         run: scripts/e2e/matrix/run.sh ${{ matrix.cases }}
 
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
       # A fork runner never touches our hosts in the first place, so this is a backstop,
       # not evidence something leaked -- and the patterns stay generic (a login string, a
       # /home/<user> path) rather than naming anything, since a scrubber that names what
@@ -279,6 +403,7 @@ jobs:
           path: |
             ${{ env.E2E_RUN_DIR }}/logs
             ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
           retention-days: 7
           if-no-files-found: ignore
 
@@ -361,6 +486,129 @@ jobs:
       - name: Run migration case
         run: scripts/e2e/matrix/run.sh ${{ matrix.case }}
 
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
       - name: Scrub logs before upload
         if: always()
         env:
@@ -380,6 +628,7 @@ jobs:
           path: |
             ${{ env.E2E_RUN_DIR }}/logs
             ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
           retention-days: 7
           if-no-files-found: ignore
 
@@ -452,6 +701,129 @@ jobs:
       - name: Seed the MB fixture cache, then run the case
         run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
 
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
       - name: Scrub logs before upload
         if: always()
         env:
@@ -471,6 +843,7 @@ jobs:
           path: |
             ${{ env.E2E_RUN_DIR }}/logs
             ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
           retention-days: 7
           if-no-files-found: ignore
 
@@ -564,6 +937,129 @@ jobs:
       - name: Run disk-tier gate
         run: sudo env E2E_CI=1 scripts/e2e/matrix/disk_tier_host.sh ${{ matrix.case }}
 
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
       - name: Scrub logs before upload
         if: always()
         env:
@@ -583,6 +1079,7 @@ jobs:
           path: |
             ${{ env.E2E_RUN_DIR }}/logs
             ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
           retention-days: 7
           if-no-files-found: ignore
 

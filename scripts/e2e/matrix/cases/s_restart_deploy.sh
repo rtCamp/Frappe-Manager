@@ -448,6 +448,7 @@ DOCKERFILE
         fail "the one-shot migrate container never appeared within 120s"
         kill -9 "$switch_pid" 2>/dev/null
         wait "$switch_pid" 2>/dev/null
+        cat "$out" "$err" >>"$CURRENT_LOG"
         rm -f "$out" "$err"
         docker rmi -f "$second" >/dev/null 2>&1 || true
         return
