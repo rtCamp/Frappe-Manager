@@ -52,6 +52,7 @@ _m_allowed() {
     local lease
     for lease in "${LANE_ROOT:-$HOME/fm-lanes}"/*.lease; do
         [[ -e "$lease" ]] || continue
+        [[ "$(basename "$lease" .lease)" == "${LANE:-}" ]] && continue
         skip_case "lane $(basename "$lease" .lease) is leased and this group would delete its benches"
         return 1
     done

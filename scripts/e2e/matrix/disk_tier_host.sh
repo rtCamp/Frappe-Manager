@@ -158,6 +158,6 @@ printf 'fmx home is a %s filesystem carrying the fixture, %s bytes free, running
 # The hold is taken HERE rather than left to the caller: this script has already replaced the
 # operator's fmx home with a loopback filesystem, so anything else running on the box is
 # already working against a host that is not the one it started on.
-sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 ${M_STATE_DIR:+M_STATE="$M_STATE_DIR"} \
+sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 E2E_CI=1 ${M_STATE_DIR:+M_STATE="$M_STATE_DIR"} \
     "$REPO/scripts/e2e/lane.sh" exclusive "disk tier $CASE on a $(numfmt --to=iec "$TARGET_FREE")-free host" -- \
     "$REPO/scripts/e2e/matrix/run.sh" "$CASE"
