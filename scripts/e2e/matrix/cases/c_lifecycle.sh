@@ -248,7 +248,11 @@ case_D3() {
     wait "$pid"
     local rolling_rc=$?
     [[ $rolling_rc -eq 0 ]] || fail "restart --rolling exited $rolling_rc"
-    local bad
+    local bad total
+    total="$(wc -l <"$pollfile" | tr -d ' ')"
+    # bad=0 on an empty file is not "nothing dropped", it is "nothing probed" -- the window
+    # closed before the loop above ever ran.
+    [[ "${total:-0}" -gt 0 ]] || fail "rolling restart's probe loop produced no samples -- the drop count below would pass on nothing"
     bad="$(grep -vc '^200$' "$pollfile" 2>/dev/null)"
     # --no-workers scopes this to the web-tier swap the --rolling flag actually claims (it is
     # documented web-only): restarting the worker containers afterward -- which a bare

@@ -156,8 +156,9 @@ case_G3() {
 describe G4 "ssl add --standalone writes a server block whose ACME challenge path actually answers, for a domain fronting no container"
 case_G4() {
     local domain="e2eg4.invalid"
-    local out_file
+    local out_file confpath
     out_file="$(mktemp)"
+    confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
 
     "$FM_BIN" --non-interactive ssl add "$domain" --standalone --skip-dns-check >"$out_file" 2>&1 &
     local pid=$!
@@ -185,8 +186,15 @@ case_G4() {
 
     # The add was interrupted before it could fail and clean up after itself (no real DNS to
     # validate against); this is exactly the orphan 'ssl remove --standalone' is built to find.
+    # But if the add's own cleanup already won that race, the conf is gone before we get here,
+    # and `ssl remove` finding nothing would prove nothing about its orphan-finding path.
+    if [[ ! -e "$confpath" ]]; then
+        setup_error "the standalone conf for $domain was already gone before ssl remove ran -- add's own cleanup beat the kill, so the orphan-finding path was never exercised"
+        return 1
+    fi
+
     "$FM_BIN" --non-interactive ssl remove "$domain" --standalone --yes >/dev/null 2>&1
-    expect_absent "$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
+    expect_absent "$confpath"
 }
 
 describe G5 "ssl add --test-ca issues against Let's Encrypt staging, and the staging env var never leaks into the next issuance"
@@ -282,7 +290,7 @@ case_G7() {
     expect_rc 2 "--wait-for-dns without --standalone"
     expect_out "wait-for-dns"
 
-    local domain="e2eg7.invalid" confpath out
+    local domain="e2eg7.invalid" confpath out rc
     confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
 
     fmx_t 20 ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}"
@@ -291,13 +299,25 @@ case_G7() {
     expect_absent "$confpath"
 
     # What happens to the ACME issuance after the check is skipped is G4's concern, and real
-    # network timing makes that unbounded here, so only the check itself -- not the run's outcome
-    # -- is asserted on.
-    out="$(timeout 90 "$FM_BIN" --non-interactive ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}" --skip-dns-check 2>&1 || true)"
-    [[ "$out" != *"DNS validation failed"* ]] || fail "--skip-dns-check did not skip the DNS check"
-
+    # network timing makes that unbounded here, so only the check itself -- not the run's
+    # outcome -- is asserted on. But a run killed by the timeout before it ever reaches the
+    # check would ALSO show no "DNS validation failed", passing vacuously -- a POSITIVE marker
+    # reached only past the (skipped) DNS-check branch is required before the negative
+    # assertion below means anything.
+    out="$(timeout 90 "$FM_BIN" --non-interactive ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}" --skip-dns-check 2>&1)"
+    rc=$?
     "$FM_BIN" --non-interactive ssl remove "$domain" --standalone --yes >/dev/null 2>&1 || true
-    expect_absent "$confpath"
+
+    if [[ "$out" == *"Setting up nginx configuration for $domain"* ]]; then
+        [[ "$out" != *"DNS validation failed"* ]] || fail "--skip-dns-check did not skip the DNS check"
+        expect_absent "$confpath"
+    elif [[ $rc -eq 124 ]]; then
+        setup_error "ssl add --skip-dns-check never reached nginx setup within 90s; the skip is unverified"
+        return 1
+    else
+        fail "ssl add --skip-dns-check exited $rc before reaching nginx setup, with no DNS-check output either"
+        expect_absent "$confpath"
+    fi
 }
 
 describe G8 "ssl renew all --force renews every bench's certificates independently, one certificate per domain"
