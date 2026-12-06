@@ -137,10 +137,12 @@ class TestHowItConnects:
             SERVICE,
             stream=False,
             rm=True,
+            name=None,
             entrypoint="/exec-entrypoint.sh",
             command="SOME COMMAND",
             env=m._env,
             expected_failure=False,
+            exec_timeout=None,
         )
         docker.compose.exec.assert_not_called()
 

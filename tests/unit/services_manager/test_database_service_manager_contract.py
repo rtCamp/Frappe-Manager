@@ -20,8 +20,8 @@ Docker and the filesystem are mocked at their seams. No test reaches a daemon, a
 database.
 """
 
-# SLF001: `_run_user`, `_env`, `_is_service_running` and `_compose_exec_or_run` are exactly the
-# routing decisions this module is being characterized for -- they have no public surface.
+# SLF001: `_env`, `_is_service_running` and `_compose_exec_or_run` are exactly the routing
+# decisions this module is being characterized for -- they have no public surface.
 # S105/S106: every "password" here is a fixture string that never leaves the process.
 
 import json
@@ -468,10 +468,12 @@ def test_a_stopped_frappe_service_run_fallback_goes_through_exec_entrypoint_with
         "frappe",
         stream=False,
         rm=True,
+        name=None,
         entrypoint="/exec-entrypoint.sh",
         command="SOME COMMAND",
         env=None,
         expected_failure=False,
+        exec_timeout=None,
     )
     manager.docker_client.compose.exec.assert_not_called()
 

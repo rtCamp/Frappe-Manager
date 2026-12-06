@@ -125,15 +125,19 @@ class PostgresManager(DatabaseServiceManager):
             # Same trap MariaDBManager documents: a raw `--entrypoint <command>` skips
             # /entrypoint.sh's gosu/setpriv uid remap, so a name-based `--user frappe` would
             # resolve to the image's baked uid 1000, not the host's. /exec-entrypoint.sh keeps
-            # the remap and needs no user override at all.
+            # the remap and needs no user override at all -- the bounded, named probe shape
+            # just below still applies: a killed CLI orphans this container the same way.
+            run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
             return self.docker_client.compose.run(
                 self.run_on_compose_service,
                 stream=stream,
                 rm=True,
+                name=run_name,
                 entrypoint="/exec-entrypoint.sh",
                 command=entrypoint or command,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
         # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
         # leaves the container it started running and un-removed (compose's own --rm is

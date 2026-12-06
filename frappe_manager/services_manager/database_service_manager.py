@@ -344,15 +344,20 @@ class MariaDBManager(DatabaseServiceManager):
             # resolved by NAME to the image's baked uid 1000, not the host's. Routing through
             # the image's lightweight /exec-entrypoint.sh instead keeps the remap and drops
             # the name-based user override, same as every other one-shot run against this
-            # service (bench_app.py, bench_orchestrator.py, bench_docker.py).
+            # service (bench_app.py, bench_orchestrator.py, bench_docker.py) -- the bounded,
+            # named probe shape just below still applies: a killed CLI orphans this container
+            # exactly the same way it would any other one-shot run.
+            run_name = f"fm-db-probe-{uuid.uuid4().hex[:8]}" if exec_timeout is not None else None
             return self.docker_client.compose.run(
                 self.run_on_compose_service,
                 stream=stream,
                 rm=rm,
+                name=run_name,
                 entrypoint="/exec-entrypoint.sh",
                 command=command,
                 env=self._env,
                 expected_failure=expected_failure,
+                exec_timeout=exec_timeout,
             )
         # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
         # leaves the container it started running and un-removed (compose's own --rm is
@@ -483,7 +488,6 @@ class MariaDBManager(DatabaseServiceManager):
             output = self._compose_exec_or_run(
                 command,
                 stream=False,
-                user=self._run_user,
                 rm=True,
                 exec_timeout=DB_SHORT_QUERY_TIMEOUT_SECONDS,
             )
