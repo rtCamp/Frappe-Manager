@@ -65,11 +65,14 @@ case_A1() {
     [[ "$dry_out" != *"frappe-manager"* ]] ||
         fail "--dry-run already printed the package-removal hint, which only a real run should"
     dry_summary="$(grep -E '^(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
+    # Empty-equals-empty would pass on a renamed header; make the comparison below actually test something.
+    [[ -n "$dry_summary" ]] || fail "--dry-run printed no recognizable summary line (Benches/Container/.../Trust) -- the equality check below would be vacuous"
 
     fmx self uninstall --yes
     expect_rc 0 "self uninstall --yes"
     local real_summary
     real_summary="$(grep -E '^(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$FM_OUT")"
+    [[ -n "$real_summary" ]] || fail "the real run printed no recognizable summary line -- same vacuous-comparison risk as the dry-run extract"
     [[ "$dry_summary" == "$real_summary" ]] ||
         fail "--dry-run plan differs from what the real run removed:
 dry : $dry_summary
@@ -198,6 +201,10 @@ case_A6() {
             children+=("$child")
         done < <(_a6_children <<<"$FM_OUT")
 
+        # The root page always lists top-level commands; an empty read here means the panel
+        # regex rotted and the walk is about to terminate after one page.
+        [[ -n "$path" || ${#children[@]} -gt 0 ]] || fail "root --help listed no child commands -- the walk would visit only 1 page"
+
         for child in "${children[@]}"; do
             if [[ -z "$path" ]]; then
                 queue+=("$child")
@@ -207,6 +214,10 @@ case_A6() {
         done
     done
 
+    # A floor, not an exact count: fmx's command tree is well over 40 pages deep (self/services/ssl
+    # each nest further sub-groups), so a walk that found fewer than 10 means the regex stopped
+    # recursing somewhere, not that the CLI shrank.
+    [[ "$total" -ge 10 ]] || fail "walked only $total --help page(s), wanted at least 10 -- the panel-walk regex likely stopped recursing"
     log "walked $total --help page(s)"
 }
 

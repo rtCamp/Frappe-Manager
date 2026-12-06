@@ -112,6 +112,10 @@ case_C4() {
     fmx create "$bench_notapp" --apps octocat/Hello-World --remove-on-failure
     expect_rc 1 "repo that is not a Frappe app"
     expect_not_out 'not found'
+    # Names the actual, distinct cause (no pyproject.toml/setup.py in the cloned repo, so uv's
+    # editable install refuses it): an unrelated rc-1 (docker down, network, git rate-limit)
+    # never gets this far and never prints this, so it can no longer pass as this case.
+    expect_out 'does not appear to be a Python project'
     expect_absent "$HOME/frappe/sites/$bench_notapp"
     cleanup_bench "$bench_notapp"
 }

@@ -303,7 +303,10 @@ case_B10() {
     expect_rc 0 "create --bench-only"
     cleanup_bench e2eb10
     expect_container_running "fm__e2eb10__frappe"
-    expect_absent "$(_b_bench_root e2eb10)/sites/e2eb10.localhost"
+    # Sites live under workspace/frappe-bench/sites (_b_workspace), not bench-root/sites
+    # (_b_bench_root): the old path here was never created by any fmx run, so this absence
+    # proved nothing. D2/B14 assert the real path positively.
+    expect_absent "$(_b_workspace e2eb10)/sites/e2eb10.localhost"
 
     # The whole host sites/ directory is already bind-mounted at --bench-only create time, so
     # adding a site needs no recreate to mount it. The one recreate left is publishing the site
@@ -311,6 +314,9 @@ case_B10() {
     fmx create e2eb10/site10.localhost
     expect_rc 0 "add site"
     expect_http site10.localhost 200
+    # Proves the absence check above points somewhere real: the same path formula must find
+    # the site that DOES get created, or the --bench-only claim above is unfalsifiable.
+    expect_dir "$(_b_workspace e2eb10)/sites/site10.localhost"
 
     local recreates
     recreates="$(grep -c 'Container fm__e2eb10__frappe Recreated' <<<"$FM_OUT")"
