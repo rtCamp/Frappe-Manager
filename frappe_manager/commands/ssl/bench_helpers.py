@@ -283,6 +283,7 @@ def _add_bench_certificate(
                 f"  Set it: fmx shell {bench.name} -c 'bench --site {served} set-config host_name {host_name}'"
             )
         output.effect(f"SSL certificate added for {domain}", emoji_code=":white_check_mark:")
+        bench.orchestrator.confirm_proxy_serving_certificate(domain)
 
         if _regenerate_bench_compose(bench, output):
             output.print(

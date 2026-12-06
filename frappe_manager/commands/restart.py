@@ -363,6 +363,8 @@ def restart(
                 except Exception as e:
                     output.display_error(f"Restart completed but the site is not being served: {e}")
                     raise typer.Exit(1) from e
+                if bench.bench_config.sites:
+                    bench.orchestrator.confirm_proxy_serving()
         if output.wants_structured_data:
             targets = list(service)
             if moved_upstreams and "nginx" not in service:
@@ -437,6 +439,8 @@ def restart(
             except Exception as e:
                 output.display_error(f"Restart completed but the site is not being served: {e}")
                 raise typer.Exit(1) from e
+            if bench.bench_config.sites:
+                bench.orchestrator.confirm_proxy_serving()
 
         if output.wants_structured_data:
             targets = _restart_targets(

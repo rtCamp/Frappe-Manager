@@ -40,7 +40,11 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_probe_postgres, db_tls
-from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
+from frappe_manager.site_manager.modules.proxy_confirm import (
+    container_network_ip,
+    wait_for_proxy_ip,
+    wait_for_proxy_text,
+)
 from frappe_manager.site_manager.provisioner import provision
 from frappe_manager.utils.site import host_bench_dir
 
@@ -733,10 +737,34 @@ class BenchOrchestrator:
         nginx_container = bench.compose_file_manager.get_container_names().get("nginx")
         ip = container_network_ip(bench.docker_client, nginx_container) if nginx_container else None
         if not ip or not wait_for_proxy_ip(ip, present=True, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
-            self.output.warning(
-                f"{bench.name} is running, but the proxy is not serving it yet: "
-                f"run `fmx info {bench.name}` to check"
-            )
+            self._warn_proxy_not_serving()
+
+    def confirm_proxy_serving_domains(self, domains: list[str]) -> None:
+        """Warn (never raise) unless the SHARED front proxy's rendered config already carries
+        every one of ``domains`` -- the upstream comment docker-gen writes just above a
+        container's `upstream <domain> {` block (`# <domain>/`, the same marker
+        `proxy_backend_domains` parses). `domain add` never replaces the bench's own nginx
+        container, so `confirm_proxy_serving`'s IP check proves nothing about whether a BRAND NEW
+        alias is actually routable yet; this confirms the thing that actually changed instead."""
+        markers = [f"# {domain}/" for domain in domains]
+        if not wait_for_proxy_text(markers, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self._warn_proxy_not_serving()
+
+    def confirm_proxy_serving_certificate(self, domain: str) -> None:
+        """Warn (never raise) unless the SHARED front proxy's rendered config already serves
+        HTTPS for ``domain`` -- `ssl add` places the certificate on disk and HUPs docker-gen to
+        re-render (`NginxController.reload`), but never replaces the bench's own nginx container,
+        so `confirm_proxy_serving`'s IP check proves nothing about whether the NEW certificate is
+        actually live yet."""
+        marker = f"ssl_certificate /etc/nginx/certs/{domain}.crt;"
+        if not wait_for_proxy_text(marker, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self._warn_proxy_not_serving()
+
+    def _warn_proxy_not_serving(self) -> None:
+        self.output.warning(
+            f"{self.bench.name} is running, but the proxy is not serving it yet: "
+            f"run `fmx info {self.bench.name}` to check"
+        )
 
     def _phase4_create_site(self) -> None:
         """Phase 4: Create empty site (no apps installed yet)
@@ -1799,6 +1827,7 @@ class BenchOrchestrator:
             bench.save_bench_config()
 
             if added_domains:
+                self.confirm_proxy_serving_domains(added_domains)
                 self.output.print("To add SSL certificates for new alias domains, use:", emoji_code="")
                 for domain in added_domains:
                     self.output.print(f"  fmx ssl add {bench.name}/{domain}", emoji_code="")
