@@ -629,6 +629,10 @@ jobs:
           print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
           PY
 
+      # runner.os ("Linux") never changes on a hosted-image rollout; the runner's own uid and
+      # its docker group gid do, and both land baked into this fixture -- numeric ownership in
+      # bench.tgz/home.tgz, `user:` in the restored services compose. env.ImageVersion moves
+      # when those do, so a rollout misses the cache instead of restoring a subtly wrong fixture.
       - name: Restore migration fixture cache
         id: cache-migrations-fixture
         uses: actions/cache/restore@v6
@@ -636,7 +640,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
@@ -941,7 +945,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
       - name: Load cached migration fixture images
         if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit == 'true'
@@ -1197,7 +1201,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
@@ -1461,7 +1465,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'

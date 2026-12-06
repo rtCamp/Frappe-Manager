@@ -684,6 +684,27 @@ FLUSH PRIVILEGES;"
     done <"$dir/sites.tsv"
 }
 
+# bench.tgz was captured on whatever runner built the fixture, numeric ownership intact; `fmx
+# migrate`/`fmx start` next read and write these files NATIVELY, as THIS job's own unprivileged
+# user, no container and no sudo involved. A runner image rollout that moves that runner's own
+# uid leaves every restored file owned by a number this job's user no longer has, and the first
+# sign is one of those commands failing deep inside a case, blamed on fmx itself rather than the
+# fixture. Ask the same two things they are about to: read one site's own config, write next to
+# it -- cheap, and the exact operations a real migrate/start performs first.
+_mb_restore_sound() {
+    local bench="$1" site cfg probe
+    site="$(_mb_bench_sites "$bench" | head -1)"
+    [[ -n "$site" ]] || return 1
+    cfg="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+    [[ -r "$cfg" ]] || { log "  $(c_dim "restored $bench: $site/site_config.json is not readable by this job's own user")"; return 1; }
+    probe="$HOME/frappe/sites/$bench/.e2e-restore-probe"
+    if ! { : >"$probe"; } 2>/dev/null; then
+        log "  $(c_dim "restored $bench: this job's own user cannot write into its own directory")"
+        return 1
+    fi
+    rm -f "$probe"
+}
+
 # MB's own gate: fmx migrate itself refuses until the services tier is current (M1's own
 # assertion), so a host still behind is a reason to skip a scoped bench migrate, not to fail it.
 _mb_allowed() {
@@ -727,7 +748,16 @@ _mb_source() {
     # then costs an hour of MS to rebuild something that was never broken -- measured, once.
     _mb_restore "$old_bench" "$dir" "$new_bench"
     case $? in
-        0) ;;
+        0)
+            # Structurally restored but not provably usable: same shape as _m_snapshot_sound's
+            # own gate, and the same reason it reports ERROR, not a bare restore failure -- this
+            # is fixture setup finding itself broken, never the case's own subject.
+            if ! _mb_restore_sound "$new_bench"; then
+                rm -rf "$dir"
+                setup_error "the cached per-bench fixture for '$env_name' restored but failed a soundness check (see the log); it has been cleared -- run MS again to rebuild it"
+                return 1
+            fi
+            ;;
         2)
             skip_case "the host could not serve the cached fixture for '$env_name' (see the log); the cache is kept"
             return 1
