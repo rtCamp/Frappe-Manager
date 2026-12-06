@@ -105,7 +105,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Install uv
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -118,6 +118,20 @@ jobs:
         run: |
           uv sync --frozen
           ./.venv/bin/fmx --non-interactive self update-images
+
+      # The published ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0.dev0 (and the nginx twin)
+      # that `self update-images` just pulled is rebuilt only nightly/on a version tag
+      # (bake-images.yml) -- a change under Docker/frappe or Docker/nginx (e.g. 400ba160's
+      # group-share/setpriv entrypoint rework) stays invisible to every CI run until that next
+      # rebuild. Build from THIS commit's Docker/ instead, so it overrides the stale pull
+      # above rather than the other way around. Tagged at this checkout's own version
+      # (Docker/build.sh reads it the same way `fm_image()` does), so the result lands under
+      # the exact reference fmx asks for -- `docker image inspect` is the only thing anything
+      # here checks before using an image, and a local build under that reference is
+      # indistinguishable from a pull that never happened.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
 
       - name: Save Docker images
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -169,7 +183,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -470,7 +484,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -685,7 +699,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -908,7 +922,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
