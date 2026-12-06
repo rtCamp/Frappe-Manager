@@ -33,9 +33,9 @@ def test_recovered_certificates_get_their_own_plan_row():
     schemas = [SiteSchema(site=SITE, schema="fm_shop_a1", external_host=None)]
     certs = [SSLCertificate(domain=SITE, ssl_type=SUPPORTED_SSL_TYPES.dev)]
 
-    lines = _blast_radius(schemas, True, certificates=certs)
+    rows = _blast_radius(schemas, True, certificates=certs)
 
-    assert any("1 certificate" in line and SITE in line for line in lines)
+    assert any("1 certificate" in label and SITE in value for label, value in rows)
 
 
 def test_no_certificates_means_no_certificate_row():
@@ -43,9 +43,9 @@ def test_no_certificates_means_no_certificate_row():
     'containers, workspace, certificates' line."""
     schemas = [SiteSchema(site=SITE, schema="fm_shop_a1", external_host=None)]
 
-    lines = _blast_radius(schemas, True, certificates=[])
+    rows = _blast_radius(schemas, True, certificates=[])
 
-    assert not any("certificate" in line and "dropped" in line for line in lines)
+    assert not any("certificate" in label and "dropped" in label for label, _value in rows)
 
 
 def _deploy_state_bench(root, bench: str, *, current: str):
