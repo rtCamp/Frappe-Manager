@@ -296,12 +296,20 @@ case_Y6() {
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
-    local frappe="fm__${bench}__frappe" before_started
-    before_started="$(_u_started_at "$frappe")"
+    local sched_before
+    # A plain `fmx restart` (no --recreate) bounces the supervised processes inside the frappe
+    # container, not the container itself (restart.py's own docstring + U1's identical check):
+    # the container's StartedAt is NOT expected to move. The web program's own command line is
+    # gunicorn only in prod (U1/U3's own comment: a dev bench's web tier is the baked-in
+    # werkzeug dev server instead, so 'frappe.app:application' never appears there) -- this
+    # bench is a plain (dev) one, so schedule's PID is the environment-agnostic evidence
+    # (supervisor.conf.tmpl runs it identically either way): a changed oldest PID for the
+    # matched command across the restart is the real evidence the process actually got replaced.
+    sched_before="$(_u_oldest_pid "$bench" schedule 'schedule')"
     fmx restart "$bench"
     expect_rc 0 "restart on an external-postgres bench"
-    [[ "$(_u_started_at "$frappe")" != "$before_started" ]] ||
-        fail "restart left the frappe container's start time unchanged"
+    [[ "$(_u_oldest_pid "$bench" schedule 'schedule')" != "$sched_before" ]] ||
+        fail "restart did not replace the schedule process on an external-postgres bench"
     expect_http_until "${bench}.localhost" 200
 
     local common_config correct_redis
