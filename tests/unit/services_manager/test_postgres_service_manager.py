@@ -111,6 +111,36 @@ class TestHowItConnects:
 
         assert m.run_on_compose_service == "frappe"
 
+    def test_a_stopped_frappe_service_run_fallback_goes_through_exec_entrypoint_with_no_user(self):
+        """A raw `--entrypoint <command>` skips /entrypoint.sh's gosu/setpriv uid remap outright,
+        so a name-based `--user frappe` resolves to the image's baked uid 1000, not the host's
+        USERID/USERGROUP. Routing through /exec-entrypoint.sh instead keeps the remap and needs
+        no user override at all (same trap MariaDBManager documents)."""
+        docker = MagicMock()
+        docker.compose.get_all_services_status.return_value = [{"Name": SERVICE, "State": "exited"}]
+        compose = MagicMock()
+        compose.get_container_names.return_value = {SERVICE: SERVICE}
+        m = PostgresManager(
+            DatabaseServerServiceInfo(host="pg.example", port=5432, user="u", password="p", external=True),
+            compose,
+            docker,
+            run_on_compose_service=SERVICE,
+            output_handler=MagicMock(),
+        )
+
+        m._compose_exec_or_run("SOME COMMAND")
+
+        docker.compose.run.assert_called_once_with(
+            SERVICE,
+            stream=False,
+            rm=True,
+            entrypoint="/exec-entrypoint.sh",
+            command="SOME COMMAND",
+            env=m._env,
+            expected_failure=False,
+        )
+        docker.compose.exec.assert_not_called()
+
 
 class TestReadiness:
     def test_readiness_asks_the_server_rather_than_running_a_query(self, manager):
