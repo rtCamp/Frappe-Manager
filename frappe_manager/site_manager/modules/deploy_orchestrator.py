@@ -738,7 +738,12 @@ class DeployOrchestrator:
         Reached seconds after a rolling swap or recreate, on EITHER branch: the container's
         entrypoint may not have bound `/fm-sockets/frappe.sock` yet, which makes a one-shot
         `supervisorctl` silently no-op (exit 4) instead of actually reloading, so
-        `_wait_for_reload_supervisord_ready` closes that gap first.
+        `_wait_for_reload_supervisord_ready` closes that gap first. Sharing the same outer
+        `try` as the reload command itself: anything that escapes the readiness wait (today,
+        only a `DockerException` it does not recognise as "answered" ever reaches it, since its
+        own loop retries those) is blamed here exactly like a failed reload command would be,
+        never left to crash the switch instead of producing the warning `set_maintenance_mode`
+        is built to carry forward.
         """
         if self.config.environment_type == FMBenchEnvType.dev:
             command = (
@@ -747,15 +752,15 @@ class DeployOrchestrator:
             )
         else:
             command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
-        if not self._wait_for_reload_supervisord_ready():
-            wait_seconds = RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL
-            self.output.warning(
-                f"Supervisord for {self.site} was not answering commands within {wait_seconds:.0f}s "
-                "of a (re)create; skipped the web process reload -- it may take up to 60s to see "
-                "the maintenance-mode change."
-            )
-            return False
         try:
+            if not self._wait_for_reload_supervisord_ready():
+                wait_seconds = RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL
+                self.output.warning(
+                    f"Supervisord for {self.site} was not answering commands within {wait_seconds:.0f}s "
+                    "of a (re)create; skipped the web process reload -- it may take up to 60s to see "
+                    "the maintenance-mode change."
+                )
+                return False
             self._exec_frappe(command)
         except Exception as e:
             self.output.warning(
