@@ -193,7 +193,7 @@ jobs:
         if: matrix.ext_mariadb || matrix.ext_postgres || matrix.ext_redis
         run: |
           set -euo pipefail
-          "$FM_BIN" --non-interactive services start all --yes >/dev/null
+          "$FM_BIN" --non-interactive services start all >/dev/null
           GATEWAY="$(docker network inspect fm-backend-network --format '{{(index .IPAM.Config 0).Gateway}}')"
           echo "external services will publish at the bench network's own gateway, $GATEWAY" >&2
 
