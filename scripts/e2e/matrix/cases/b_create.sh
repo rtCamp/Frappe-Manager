@@ -94,6 +94,12 @@ describe B1 "mount + fmx mariadb + dev: baseline, serves over http"
 case_B1() {
     fmx create e2eb1 --environment dev
     expect_rc 0 "create"
+    # Create's own noise: the nginx reload skip on a never-started bench, dropping
+    # `--verbose` from `bench new-site`, and COMPOSE_IGNORE_ORPHANS all silence lines a
+    # clean create used to print on every single run.
+    expect_not_out 'Error in query'
+    expect_not_out 'bench nginx is not running'
+    expect_not_out 'Found orphan containers'
     cleanup_bench e2eb1
     expect_http e2eb1.localhost 200
 }

@@ -111,8 +111,13 @@ def run_command_with_exit_code(
             cmd_tag = {"cmd": uuid.uuid4().hex[:4]}
             logger.debug(f"COMMAND: {redact_command_line(full_cmd)}", extra_fields=cmd_tag)
 
+            # Merged, not replaced: subprocess.run() takes `env=` as the CHILD's entire
+            # environment, and an interactive caller (`fmx shell`) needs its real PATH/HOME/etc
+            # alongside whatever this call adds (e.g. COMPOSE_IGNORE_ORPHANS) -- the same contract
+            # stream_command_output() already keeps for the streaming paths below.
+            run_env = {**os.environ, **env} if env is not None else None
             try:
-                run_output = run(full_cmd, cwd=cwd, env=env, input=input_data, timeout=timeout)
+                run_output = run(full_cmd, cwd=cwd, env=run_env, input=input_data, timeout=timeout)
             except TimeoutExpired:
                 # `run()` already killed the child; -9 lines this up with the SIGKILL exit code
                 # the streaming path (stream_command_output) reports for the same situation, so

@@ -458,7 +458,7 @@ _ef_ensure_baked_image() {
     [[ -n "$EF_APP_IMAGE" ]] && return 0
     local app_tag="localhost/fm-e2e-matrix/ebake:shared"
     local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
-    if docker image inspect "$app_tag" >/dev/null 2>&1; then
+    if docker image inspect "$app_tag" >/dev/null 2>&1 && docker image inspect "$nginx_tag" >/dev/null 2>&1; then
         log "  $(c_dim "reusing cached fixture image $app_tag")"
         EF_APP_IMAGE="$app_tag"
         EF_NGINX_IMAGE="$nginx_tag"
