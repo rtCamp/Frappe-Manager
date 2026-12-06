@@ -553,7 +553,7 @@ class DeployOrchestrator:
 
         return run
 
-    def set_maintenance_mode(self, value: int) -> None:
+    def set_maintenance_mode(self, value: int, *, enable_confirm_required: bool = True) -> None:
         """Frappe's own `maintenance_mode`, not fm's nginx page.
 
         Public because `fm update`'s redis-queue cutover needs it: this is the flag that makes
@@ -569,10 +569,15 @@ class DeployOrchestrator:
         it, the belt `set_scheduler_paused` describes: a switch's OWN maintenance window needs
         that same protection against an operator clearing `maintenance_mode` by hand mid-migrate.
         Every non-switch caller (restart/update/apps add/stop) already gets that from
-        `worker_drain.frappe_maintenance_mode`, which would otherwise pause it a second time. A
-        bounded poll then confirms the site actually answers the maintenance page before this
+        `worker_drain.frappe_maintenance_mode`, which would otherwise pause it a second time.
+        A bounded poll then confirms the site actually answers the maintenance page before this
         returns; failing that raises, so a caller mid-switch aborts before anything schema-level
-        runs instead of trusting a page that was never really up.
+        runs instead of trusting a page that was never really up. ``enable_confirm_required=False``
+        (set only when resuming a park whose OWN earlier health gate already found these exact
+        live containers unresponsive -- see ``_deploy_impl``'s ``resolving_dead_health_gate_park``)
+        turns that abort into a warning instead: the container being polled is already known dead,
+        so nobody is being served an unprotected site while the schema step runs, which is the one
+        thing the confirm exists to catch.
 
         What this call finds BEFORE touching anything -- `allow_reads_during_maintenance`'s prior
         value (or its absence), and whether `maintenance_mode`/`pause_scheduler` were already on --
@@ -620,10 +625,17 @@ class DeployOrchestrator:
                     if not reloaded
                     else ""
                 )
-                raise DeployError(
+                message = (
                     f"{self.site} never answered the maintenance page within "
                     f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of enabling maintenance "
-                    f"mode{reload_blame}; aborting before anything schema-level runs."
+                    f"mode{reload_blame}"
+                )
+                if enable_confirm_required:
+                    raise DeployError(f"{message}; aborting before anything schema-level runs.")
+                self.output.warning(
+                    f"{message}; proceeding anyway -- recovering a park whose live containers "
+                    "already failed their own health check, so there is no live, unprotected site "
+                    "left for this confirm to protect."
                 )
         else:
             restore_maintenance = True
@@ -2625,16 +2637,21 @@ class DeployOrchestrator:
         )
 
 
-    def _raise_maintenance_window(self) -> None:
+    def _raise_maintenance_window(self, *, confirm_required: bool = True) -> None:
         """Turn Frappe's `maintenance_mode` on for THIS run and record that it did.
 
         Shared by both placements the `drain`/`migrate` maintenance values use in
         `_deploy_impl` -- before the drain gate for `drain`, after it for `migrate` -- so the
         two call sites cannot drift on what "raising the page" actually does.
+
+        `confirm_required=False` only when `_deploy_impl` is resolving a park whose own earlier
+        health gate already found THESE live containers unresponsive: see
+        `set_maintenance_mode`'s matching parameter for why a park recovery must not re-fail the
+        same dead confirm the original park already recorded.
         """
         self.output.change_head("Enabling maintenance mode")
         self._maintenance_touched_this_run = True
-        self.set_maintenance_mode(1)
+        self.set_maintenance_mode(1, enable_confirm_required=confirm_required)
         self.output.print("Enabled maintenance mode")
 
     def _report_maintenance_window(self, switch_maintenance: str, overridden: bool) -> None:
@@ -2818,6 +2835,14 @@ class DeployOrchestrator:
         # recorded dir: a second failure's `--previous --restore-db` reads `in_progress.backup_dir`
         # again, and only the original dumps still match the sites not yet migrated back.
         already_parked_backup_dir = pre_ip.backup_dir if pre_ip is not None else None
+        # `pre_ip.phase` is read here, before `_begin_in_progress` resets it to "prepare" below:
+        # "health" means the live containers right now are the ones THIS SAME park's own health
+        # gate already found unresponsive (`_set_phase("health")` runs immediately before the
+        # `_health_check()` call that parks on failure) -- "swap"/"finalize" both mean the live
+        # containers passed that gate, so only "health" identifies a known-dead target for the
+        # maintenance confirm below. Finish or go-back, the live container is the same one either
+        # way; only what phase the ORIGINAL failure stopped at says whether it ever answered.
+        resolving_dead_health_gate_park = pre_ip is not None and pre_ip.phase == "health"
         # Recorded BEFORE the compose re-render/worker pin below touch disk, and the render
         # moves inside the try right after this: a kill or a disk-full during the render itself
         # must land on one of two known states, never a silently re-pinned compose with nothing
@@ -2888,7 +2913,7 @@ class DeployOrchestrator:
             # window gets one name and three settings" (xdoc, What we will do). 'never' never
             # reaches here: `maintenance` is already False for it.
             if maintenance and self._frappe_running() and switch_maintenance != "migrate":
-                self._raise_maintenance_window()
+                self._raise_maintenance_window(confirm_required=not resolving_dead_health_gate_park)
 
             # Drain workers (old container); a gate like `fm restart`: proceeding past a
             # timed-out drain would take the backup while a still-busy worker keeps writing, so
@@ -2928,7 +2953,7 @@ class DeployOrchestrator:
                 )
 
             if maintenance and self._frappe_running() and switch_maintenance == "migrate":
-                self._raise_maintenance_window()
+                self._raise_maintenance_window(confirm_required=not resolving_dead_health_gate_park)
 
             # Backup at the quiesced point WHEN maintenance is up (requests already 503'd and
             # drained workers finished writing, so the dump is the exact pre-migrate state) -- or
