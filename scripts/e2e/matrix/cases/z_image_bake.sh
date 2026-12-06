@@ -28,7 +28,12 @@ _z_registry_port() {
 describe Z20 "bake --push publishes app+nginx to a registry; a second bench pulls the exact tag back after the local copies are gone"
 case_Z20() {
     local bench=e2ez20 reg=e2ez20-registry
-    trap 'docker rm -f "$reg" >/dev/null 2>&1 || true' RETURN
+    # Self-clearing: a `trap RETURN` set here is NOT scoped to this function -- left
+    # active, it fires again on the CALLER's own return (run_case's, once case_Z20 pops),
+    # by then reaching for a $reg that no longer exists. Under run.sh's `set -u` that is a
+    # silent `reg: unbound variable` abort between cases, with no assertion or fail() to
+    # explain it (measured: run.sh died right after Z20 PASSed, Z21-23 never even started).
+    trap 'docker rm -f "$reg" >/dev/null 2>&1 || true; trap - RETURN' RETURN
 
     fmx create "$bench" --environment dev --bench-only
     cleanup_bench "$bench"
@@ -79,7 +84,7 @@ case_Z20() {
 describe Z21 "a real --base-image bake is pinned by digest, and the result's own labels + layers prove it built FROM that base"
 case_Z21() {
     local bench=e2ez21 reg=e2ez21-registry
-    trap 'docker rm -f "$reg" >/dev/null 2>&1 || true' RETURN
+    trap 'docker rm -f "$reg" >/dev/null 2>&1 || true; trap - RETURN' RETURN
 
     fmx create "$bench" --environment dev --bench-only
     cleanup_bench "$bench"
@@ -158,7 +163,7 @@ case_Z22() {
 
     local tmp marker1 marker2
     tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' RETURN
+    trap 'rm -rf "$tmp"; trap - RETURN' RETURN
     marker1="$tmp/z22-marker.txt"
     printf 'z22 include marker\n' >"$marker1"
     marker2="$tmp/hooks_override.py"
@@ -194,7 +199,7 @@ describe Z23 "bake clones an app from a monorepo subdirectory (repo:ref#path) ov
 case_Z23() {
     local tmp workrepo bare logf pid="" port
     tmp="$(mktemp -d)"
-    trap 'kill "$pid" >/dev/null 2>&1; rm -rf "$tmp"' RETURN
+    trap 'kill "$pid" >/dev/null 2>&1; rm -rf "$tmp"; trap - RETURN' RETURN
 
     workrepo="$tmp/work"
     mkdir -p "$workrepo/apps/eftestapp/eftestapp"

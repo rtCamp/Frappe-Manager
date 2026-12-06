@@ -59,7 +59,7 @@ env:
   E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v2"
 
 jobs:
-  # Computes which of the 20 slices below actually run, from the workflow_dispatch `groups`
+  # Computes which of the 29 slices below actually run, from the workflow_dispatch `groups`
   # input (a push event has none, so every slice runs). Matching is the same "id, or a
   # single letter matches its whole group" rule run.sh itself uses, so the input reads the
   # same for both.
@@ -88,20 +88,28 @@ jobs:
             {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23"},
             {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
             {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
-            {"slice": "08-bake-combos", "cases": "B17 B18 W2 Z60"},
+            {"slice": "08a-bake-combos-ebake", "cases": "B17 Z60"},
+            {"slice": "08b-bake-combos-misc", "cases": "B18 W2"},
             {"slice": "09-deploy-image-a", "cases": "D1 D4 D6 D7 W5 X6"},
             {"slice": "10-deploy-image-b", "cases": "D2 D3 X5 Y2"},
             {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5 Z1 Z2 Z3", "ext_mariadb": true},
             {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6"},
             {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
             {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
-            {"slice": "15-surfaces-services", "cases": "H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2 I3 I4 V6 V9 V10 W1"},
-            {"slice": "16-restart-deploy-a", "cases": "S1 S2 S3 S4 S5"},
-            {"slice": "17-restart-deploy-b", "cases": "S6 S7 S8 S9 S10 S11 Z70"},
+            {"slice": "15a-surfaces-mount-dev", "cases": "H1 H2 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2"},
+            {"slice": "15b-surfaces-standalone", "cases": "H3 I3 I4 V6 V9 V10 W1"},
+            {"slice": "16a-restart-deploy-a", "cases": "S1 S2 S3"},
+            {"slice": "16b-restart-deploy-a2", "cases": "S4 S5"},
+            {"slice": "17a-restart-deploy-b", "cases": "S6 S7"},
+            {"slice": "17b-restart-deploy-b2", "cases": "S8 S9 Z70"},
+            {"slice": "17c-restart-deploy-b3", "cases": "S10 S11"},
             {"slice": "18-update-restart", "cases": "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14", "ext_mariadb": true},
             {"slice": "19-services", "cases": "V1 V2 V3 V4 V5 V7 V8"},
-            {"slice": "20-switch-lifecycle-external", "cases": "X1 X2 X3 X4 X7 Y1 Y3 Y4 Y5 Y6 Y7 Y8", "ext_mariadb": true, "ext_postgres": true},
-            {"slice": "21-image-ops-prod", "cases": "Z40 Z41 Z42 Z43 Z44 Z45 Z46 Z47 Z48 Z49"}
+            {"slice": "20a-switch-lifecycle-mariadb", "cases": "X1 Y1 X2 Y4", "ext_mariadb": true},
+            {"slice": "20b-switch-lifecycle-postgres", "cases": "X7 Y6 X3 Y7", "ext_postgres": true},
+            {"slice": "20c-switch-lifecycle-rest", "cases": "X4 Y3 Y5 Y8"},
+            {"slice": "21a-image-ops-prod", "cases": "Z40 Z41 Z42 Z43 Z44"},
+            {"slice": "21b-image-ops-prod2", "cases": "Z45 Z46 Z47 Z48 Z49"}
           ]
           JSON
           cat >/tmp/m_ms_cases.json <<'JSON'
@@ -264,9 +272,10 @@ jobs:
       needs.prepare.outputs.run_ay == 'true' 
     runs-on: ubuntu-latest
     # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
-    # full 180 minutes silently; 60 is above the slowest real slice measured so far (S6 alone
-    # ran 2431s/~40min) but short enough that a genuine hang fails fast and visibly instead.
-    timeout-minutes: 60
+    # full 180 minutes silently; slices are rebalanced (prepare's own slice list) to need
+    # ~60m each at most -- 90 gives that a real margin for variance while still short enough
+    # that a genuine hang fails fast and visibly instead of burning the whole run.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}

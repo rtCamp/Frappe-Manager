@@ -175,7 +175,27 @@ started=$(date +%s)
 
 printf '%s %s cases, fmx at %s\n  %s\n\n' "$(c_yellow '●')" "${#selected[@]}" \
     "$("$FM_BIN" --version 2>&1 | head -1)" "$(c_dim "$FM_BIN")" >&2
+
+# A run has died here before with NOTHING printed -- no fail(), no case's own exit message,
+# just the NEXT case's own ::group:: header never showing up (measured: run.sh exited 1
+# right after Z20 PASSed, Z21-23 never even logged a header). Traced to a leaked `trap ...
+# RETURN` reaching for a now-popped local under this script's own `set -u`; an ERR trap
+# cannot see that at all (a nounset abort isn't a command returning non-zero, it bypasses
+# ERR entirely), but EXIT fires on every way out, planned or not. Gated on
+# _RUN_SH_CASE_LOOP_ACTIVE so a normal failed-tests exit (every case ran, some just failed)
+# never prints this -- only a death mid-loop does.
+_RUN_SH_CASE_LOOP_ACTIVE=0
+if [[ -n "${E2E_CI:-}" ]]; then
+    trap '
+        rc=$?
+        if [[ "$_RUN_SH_CASE_LOOP_ACTIVE" -eq 1 && $rc -ne 0 ]]; then
+            printf "run.sh died at line %s (exit %d), last command: %s\n" "$LINENO" "$rc" "$BASH_COMMAND" >&2
+        fi
+    ' EXIT
+fi
+_RUN_SH_CASE_LOOP_ACTIVE=1
 for id in "${selected[@]}"; do run_case "$id"; done
+_RUN_SH_CASE_LOOP_ACTIVE=0
 
 total=$(($(date +%s) - started))
 # Counted from run_case's own in-memory tallies, not re-read from report.tsv: a run that

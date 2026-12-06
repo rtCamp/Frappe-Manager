@@ -735,7 +735,7 @@ case_S8() {
 
     # Unpause no matter how this case exits: the shared proxy stalls every other bench's
     # traffic on this host while paused.
-    trap 'docker unpause fm_nginx-proxy >/dev/null 2>&1 || true' RETURN
+    trap 'docker unpause fm_nginx-proxy >/dev/null 2>&1 || true; trap - RETURN' RETURN
 
     # (a) pausing the front proxy from BEFORE `fmx switch` even starts does not work: fmx's
     # own preflight brings the shared services compose up first (`docker compose ... up
