@@ -109,6 +109,11 @@ fi
 
 mkdir -p "$E2E_RUN_DIR/logs"
 : >"$E2E_REPORT"
+touch "$E2E_HISTORY"
+# report.tsv is rebuilt from history after every case (lib.sh's rebuild_report), from the point
+# this run itself starts appending -- so an earlier run's rows in the same durable file are
+# never mistaken for this one's.
+E2E_HIST_START=$(wc -l <"$E2E_HISTORY")
 started=$(date +%s)
 
 printf '%s %s cases, fmx at %s\n  %s\n\n' "$(c_yellow '●')" "${#selected[@]}" \
@@ -116,15 +121,22 @@ printf '%s %s cases, fmx at %s\n  %s\n\n' "$(c_yellow '●')" "${#selected[@]}" 
 for id in "${selected[@]}"; do run_case "$id"; done
 
 total=$(($(date +%s) - started))
-passed=$(grep -c $'\tPASS\t' "$E2E_REPORT" || true)
-failed=$(grep -c $'\tFAIL\t' "$E2E_REPORT" || true)
-skipped=$(grep -c $'\tSKIP\t' "$E2E_REPORT" || true)
+# Counted from run_case's own in-memory tallies, not re-read from report.tsv: a run that
+# wrote M8's PASS to history and then failed to write it to report.tsv (a disk that went full
+# mid-case) used to summarize from the file that lost that race, turning the same PASS into
+# "nothing passed". report.tsv is an artifact this run WRITES, never a source it reads back.
+passed=$E2E_PASSED
+failed=$E2E_FAILED
+skipped=$E2E_SKIPPED
 
 printf '\n%s\n' "────────────────────────────────────────────" >&2
 printf '%s passed, %s failed, %s skipped, %ss total\n' "$(c_green "$passed")" "$(c_red "$failed")" "$skipped" "$total" >&2
 if [[ $failed -gt 0 ]]; then
     printf '\nfailed:\n' >&2
-    awk -F'\t' '$2=="FAIL" {printf "  %-5s %s\n", $1, $4}' "$E2E_REPORT" >&2
+    for row in "${E2E_FAILED_LIST[@]}"; do
+        IFS=$'\t' read -r fid fdesc <<<"$row"
+        printf '  %-5s %s\n' "$fid" "$fdesc" >&2
+    done
     printf '\nlogs: %s\n' "$E2E_RUN_DIR/logs" >&2
 elif [[ $passed -eq 0 ]]; then
     # A run that skipped (or failed) everything it was asked to do has not passed -- this is
