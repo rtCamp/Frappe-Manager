@@ -252,9 +252,10 @@ jobs:
         run: |
           mkdir -p /tmp/docker-images
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
-          # re-pulls at use time. `<none>:<none>` (untagged/dangling) is not a valid
-          # reference and errors docker save, so it is excluded.
-          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '^<none>:<none>$' | sort -u) >/tmp/docker-images/images.tar
+          # re-pulls at use time. ANY `<none>` part makes an invalid reference: a digest-pinned
+          # image lists as `repo:<none>`, which errors `docker save` with "invalid reference
+          # format" -- measured, it failed the whole step.
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | sort -u) >/tmp/docker-images/images.tar
 
   matrix:
     name: e2e (${{ matrix.slice }})
@@ -703,10 +704,10 @@ jobs:
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
-          # re-pulls at use time. `<none>:<none>` (untagged/dangling) is not a valid
-          # reference and errors docker save, excluded the same way as the current-version
-          # frappe/nginx pair below -- the build step above just produced that pair from
-          # THIS commit's Docker/, but the fixture cache key never hashes Docker/**, so a
+          # re-pulls at use time. ANY `<none>` part makes an invalid reference -- a digest-pinned
+          # image lists as `repo:<none>` and errors docker save -- so those are dropped, as is
+          # the current-version frappe/nginx pair: the build step above just produced that pair
+          # from THIS commit's Docker/, but the fixture cache key never hashes Docker/**, so a
           # later run would re-load the frozen pair on top of a fresher one (docker load
           # re-points the tag) and silently undo its from-source build. Everything else --
           # the old release's OWN frappe/nginx pull (a different tag, e.g. v0.20.0) and its
@@ -714,7 +715,7 @@ jobs:
           # avoid re-pulling, so only that one pair is excluded by name.
           CUR_VERSION="v$(uv run python3 -c "import importlib.metadata; print(importlib.metadata.version('frappe-manager'))")"
           docker save $(docker images --format '{{.Repository}}:{{.Tag}}' |
-            awk -v cur="$CUR_VERSION" '$0 != "<none>:<none>" && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
+            awk -v cur="$CUR_VERSION" '$0 !~ /<none>/ && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
             sort -u) >/tmp/migrations-fixture-images.tar
 
       # Neither save step carries `if: always()`: a failed build or an unproven fixture skips
