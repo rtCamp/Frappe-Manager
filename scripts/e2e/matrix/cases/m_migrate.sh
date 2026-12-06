@@ -877,6 +877,24 @@ case_M5() {
     # bench reads as current, every later command prints an unrecognised-key warning for it.
     fmx info "$bench"
     expect_rc 0 "fmx info after migrating"
+
+    # Prove the warning fires at all before trusting its absence -- otherwise a renamed message
+    # leaves this green for the wrong reason. Plant a top-level key (before any `[table]`
+    # header, since a key placed after one belongs to THAT table, not the document root) no
+    # model recognises, confirm `fmx info` names it, then restore the migrated file byte-for-byte
+    # and recheck: that second check is the real leftover-key contract.
+    local toml="$HOME/frappe/sites/$bench/bench_config.toml" backup
+    backup="$(mktemp)"
+    cp "$toml" "$backup"
+    { printf 'e2e_m5_leftover_probe = "x"\n'; cat "$backup"; } >"$toml"
+    fmx info "$bench"
+    expect_rc 0 "fmx info with a planted unrecognised key"
+    expect_out "check for a typo"
+    cp "$backup" "$toml"
+    rm -f "$backup"
+
+    fmx info "$bench"
+    expect_rc 0 "fmx info after migrating"
     expect_not_out "check for a typo"
 }
 
