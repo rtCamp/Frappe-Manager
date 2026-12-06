@@ -510,6 +510,7 @@ cmd_reap() {
 # compose project/site config baked into the archive would disagree with its own directory.
 FM_HOME="$HOME/frappe"
 DB_ROOT_PW_FILE="$FM_HOME/services/secrets/db_root_password.txt"
+POSTGRES_ROOT_PW_FILE="$FM_HOME/services/secrets/postgres_root_password.txt"
 SNAP_VOLUMES=(fm-sockets redis-queue-data redis-cache-data mailpit-data)
 
 _snap_dir() { printf '%s/snapshots/%s' "$LANE_RUN" "$1"; }
@@ -527,9 +528,20 @@ _snap_root_pw() {
     cat "$DB_ROOT_PW_FILE"
 }
 
-_snap_db_query() { docker exec -i fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" -N "$@"; }
+_snap_postgres_pw() {
+    [[ -f "$POSTGRES_ROOT_PW_FILE" ]] ||
+        die "no postgres root secret at $POSTGRES_ROOT_PW_FILE -- is fm's postgres up? (fmx services start postgres)"
+    cat "$POSTGRES_ROOT_PW_FILE"
+}
+
+_snap_db_query() { docker exec -i fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" -N "$@" </dev/null; }
 _snap_db_feed() { docker exec -i fm_mariadb mariadb -uroot -p"$(_snap_root_pw)" "$@"; }
-_snap_dump() { docker exec -i fm_mariadb mariadb-dump -uroot -p"$(_snap_root_pw)" --add-drop-database "$@"; }
+# </dev/null: without it, this shares stdin with whatever `while read` loop over
+# `_snap_sites`/a mysql.user SELECT happens to be feeding it in the caller -- docker exec -i
+# then forwards (and so consumes) the loop's OWN input stream even though mariadb-dump never
+# asked for any, silently dropping a line the loop needed (measured: a bench's SECOND site
+# vanishing from both dump.sql and grants.sql because this ate its name off the pipe).
+_snap_dump() { docker exec -i fm_mariadb mariadb-dump -uroot -p"$(_snap_root_pw)" --add-drop-database "$@" </dev/null; }
 
 # Every site a bench actually serves: anything with its own site_config.json, never the
 # shared assets/apps.txt/common_site_config.json siblings in the same sites/ directory.
@@ -541,29 +553,129 @@ _snap_sites() {
     done
 }
 
-_snap_site_db() {
+_snap_site_field() {
     python3 -c '
 import json, sys
 try:
     doc = json.load(open(sys.argv[1]))
 except Exception:
     sys.exit(0)
-print(doc.get("db_name", ""))
-' "$1"
+print(doc.get(sys.argv[2], ""))
+' "$1" "$2"
 }
+
+_snap_site_db() { _snap_site_field "$1" db_name; }
 
 # The schema a site's data lives in is not necessarily the account it logs in as -- Frappe
 # usually makes them match, but site_config.json's own db_user is the one actually granted,
 # and the one a WHERE clause over mysql.user must match against.
-_snap_site_dbuser() {
-    python3 -c '
-import json, sys
-try:
-    doc = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(0)
-print(doc.get("db_user", ""))
-' "$1"
+_snap_site_dbuser() { _snap_site_field "$1" db_user; }
+
+# fmx's own managed servers put their compose SERVICE name in db_host ("mariadb"/"postgres",
+# never a real hostname -- see postgres-support-design.md); anything else is a real host/IP,
+# which is what --db-host puts there for an external one. db_type says the engine either way.
+# Four shapes, one function: fm-mariadb is the ORIGINAL snapshot kinds (unchanged below);
+# fm-postgres/ext-mariadb/ext-postgres are what the matrix's new kinds add.
+_snap_site_engine() {
+    local cfg="$1" type host
+    type="$(_snap_site_field "$cfg" db_type)"
+    host="$(_snap_site_field "$cfg" db_host)"
+    case "$host" in
+        mariadb | '') echo fm-mariadb ;;
+        postgres) echo fm-postgres ;;
+        *) [[ "$type" == postgres ]] && echo ext-postgres || echo ext-mariadb ;;
+    esac
+}
+
+# A bench's own engine, read from its first site -- every kind this matrix makes keeps one
+# engine per bench, never a mix, so the first site speaks for the whole save/restore. No site
+# yet (a --bench-only bench) has nothing to dump either way.
+_snap_bench_engine() {
+    local bench="$1" site
+    site="$(_snap_sites "$bench" | head -1)"
+    [[ -n "$site" ]] || { echo fm-mariadb; return; }
+    _snap_site_engine "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+}
+
+_snap_ext_mariadb_ready() {
+    [[ -n "${FM_E2E_EXT_MARIADB_HOST:-}" && -n "${FM_E2E_EXT_MARIADB_ADMIN_USER:-}" \
+        && -n "${FM_E2E_EXT_MARIADB_ADMIN_PASSWORD:-}" ]]
+}
+
+_snap_ext_postgres_ready() {
+    [[ -n "${FM_E2E_EXT_POSTGRES_HOST:-}" && -n "${FM_E2E_EXT_POSTGRES_ADMIN_USER:-}" \
+        && -n "${FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD:-}" ]]
+}
+
+# The external mariadb enforces TLS (fm-e2e-ext/README); --ssl-ca only applies when a CA was
+# actually handed to us, same as fmx's own --db-ca is optional on the create side. Runs through
+# a throwaway `docker run` of the SAME mariadb:11.8 image the fixture itself is
+# (fm-e2e-ext/README), never a host-native `mariadb` binary: test-host-2 (like most e2e hosts)
+# has no mariadb-client package installed at all, while 172.17.0.1 (the fixture's bind address,
+# the docker0 bridge gateway) is reachable from any bridge-network container already, so a
+# throwaway one reaches it the same way fmx's own benches do.
+_snap_ext_mariadb_client() {
+    docker run --rm -i ${FM_E2E_EXT_MARIADB_CA:+-v "$FM_E2E_EXT_MARIADB_CA:/ca.pem:ro"} mariadb:11.8 \
+        mariadb -h "$FM_E2E_EXT_MARIADB_HOST" -P "${FM_E2E_EXT_MARIADB_PORT:-3306}" \
+        -u "$FM_E2E_EXT_MARIADB_ADMIN_USER" -p"$FM_E2E_EXT_MARIADB_ADMIN_PASSWORD" \
+        ${FM_E2E_EXT_MARIADB_CA:+--ssl-ca=/ca.pem} "$@"
+}
+
+# <db_name> -- self-contained: --add-drop-database means the replay recreates the schema, so
+# unlike postgres below this needs no separate CREATE DATABASE step. </dev/null for the same
+# reason as `_snap_dump` above; same throwaway-container rationale as `_snap_ext_mariadb_client`.
+_snap_dump_ext_mariadb() {
+    docker run --rm -i ${FM_E2E_EXT_MARIADB_CA:+-v "$FM_E2E_EXT_MARIADB_CA:/ca.pem:ro"} mariadb:11.8 \
+        mariadb-dump -h "$FM_E2E_EXT_MARIADB_HOST" -P "${FM_E2E_EXT_MARIADB_PORT:-3306}" \
+        -u "$FM_E2E_EXT_MARIADB_ADMIN_USER" -p"$FM_E2E_EXT_MARIADB_ADMIN_PASSWORD" \
+        ${FM_E2E_EXT_MARIADB_CA:+--ssl-ca=/ca.pem} --add-drop-database --databases "$1" </dev/null
+}
+
+# fm's own postgres never publishes a host port (same as fm_mariadb), so this runs INSIDE the
+# container -- psql's default local connection there, no -h needed.
+_snap_pg_fm() {
+    docker exec -i fm_postgres env PGPASSWORD="$(_snap_postgres_pw)" psql -U postgres -v ON_ERROR_STOP=1 "$@"
+}
+
+# <db_name>
+_snap_dump_fm_postgres() {
+    docker exec -i fm_postgres env PGPASSWORD="$(_snap_postgres_pw)" pg_dump -U postgres --no-owner --no-privileges -d "$1" </dev/null
+}
+
+# Same throwaway-container rationale as `_snap_ext_mariadb_client` above -- no host-native
+# `psql`/`pg_dump` either, and 172.17.0.1 is reachable from any bridge-network container.
+_snap_pg_ext() {
+    docker run --rm -i -e PGPASSWORD="$FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD" postgres:18 \
+        psql -h "$FM_E2E_EXT_POSTGRES_HOST" -p "${FM_E2E_EXT_POSTGRES_PORT:-5432}" \
+        -U "$FM_E2E_EXT_POSTGRES_ADMIN_USER" -v ON_ERROR_STOP=1 "$@"
+}
+
+# Replaying a dump as the ADMIN user (above) would make admin the OWNER of every table it
+# creates; GRANT ALL ON DATABASE does not reach into existing tables the way MariaDB's
+# `db.*` wildcard does, so the site's own login would get "permission denied" on its first
+# query (measured restoring mount-postgres). PG15+ makes a database's OWNER also own its
+# `public` schema (pg_database_owner), so connecting as the site's OWN role for the data
+# replay -- after _snap_restore_roles_pg has made it that role -- creates every table already
+# owned by the login that needs to read it.
+_snap_pg_fm_as() {  # <db_user> <db_pass> [psql args...]
+    local user="$1" pass="$2"
+    shift 2
+    docker exec -i fm_postgres env PGPASSWORD="$pass" psql -U "$user" -v ON_ERROR_STOP=1 "$@"
+}
+
+_snap_pg_ext_as() {  # <db_user> <db_pass> [psql args...]
+    local user="$1" pass="$2"
+    shift 2
+    docker run --rm -i -e PGPASSWORD="$pass" postgres:18 \
+        psql -h "$FM_E2E_EXT_POSTGRES_HOST" -p "${FM_E2E_EXT_POSTGRES_PORT:-5432}" \
+        -U "$user" -v ON_ERROR_STOP=1 "$@"
+}
+
+# <db_name>
+_snap_dump_ext_postgres() {
+    docker run --rm -i -e PGPASSWORD="$FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD" postgres:18 \
+        pg_dump -h "$FM_E2E_EXT_POSTGRES_HOST" -p "${FM_E2E_EXT_POSTGRES_PORT:-5432}" \
+        -U "$FM_E2E_EXT_POSTGRES_ADMIN_USER" --no-owner --no-privileges -d "$1" </dev/null
 }
 
 cmd_snapshot() {
@@ -590,33 +702,22 @@ _snap_save() {
     echo "lane: stopping $bench to save '$name'" >&2
     "$LANE_FM_BIN" --non-interactive stop "$bench" >/dev/null 2>&1 || true
 
-    : >"$dir/db/dump.sql"
-    : >"$dir/db/grants.sql"
-    local site db_name db_user who
-    while IFS= read -r site; do
-        db_name="$(_snap_site_db "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
-        db_user="$(_snap_site_dbuser "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
-        [[ -n "$db_name" ]] || continue
-        _snap_dump --databases "$db_name" >>"$dir/db/dump.sql" || die "mariadb-dump of $db_name failed"
-        while IFS= read -r who; do
-            # DROP first: a bench whose own delete already dropped its user must not refuse the
-            # CREATE on replay, and one that didn't must not collide with a stale grant. Split
-            # CREATE USER / GRANT, never the combined GRANT ... IDENTIFIED BY PASSWORD MariaDB
-            # 11.8 removed.
-            {
-                echo "DROP USER IF EXISTS $who;"
-                _snap_db_query -e "SHOW CREATE USER $who"; echo ';'
-                # SHOW GRANTS can still emit a legacy `... IDENTIFIED BY PASSWORD 'hash'`
-                # clause on its first (account-definition) line for compatibility display;
-                # GRANT's own IDENTIFIED BY PASSWORD clause is gone in current MariaDB and
-                # CREATE USER above already set the password, so strip it. Each returned
-                # line is its own statement -- give each its own `;` instead of one shared
-                # terminator after however many GRANT lines came back.
-                _snap_db_query -e "SHOW GRANTS FOR $who" |
-                    sed -E "s/ IDENTIFIED BY PASSWORD '[^']*'//; s/\$/;/"
-            } >>"$dir/db/grants.sql"
-        done < <(_snap_db_query -e "SELECT CONCAT(QUOTE(User),'@',QUOTE(Host)) FROM mysql.user WHERE User='${db_user:-$db_name}'")
-    done < <(_snap_sites "$bench")
+    local engine; engine="$(_snap_bench_engine "$bench")"
+    printf '%s' "$engine" >"$dir/db/engine"
+    case "$engine" in
+        fm-mariadb) _snap_save_fm_mariadb "$dir" "$bench" ;;
+        fm-postgres) _snap_save_generic "$dir" "$bench" _snap_dump_fm_postgres ;;
+        ext-mariadb)
+            _snap_ext_mariadb_ready ||
+                die "engine ext-mariadb but FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set -- cannot save $bench"
+            _snap_save_generic "$dir" "$bench" _snap_dump_ext_mariadb
+            ;;
+        ext-postgres)
+            _snap_ext_postgres_ready ||
+                die "engine ext-postgres but FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set -- cannot save $bench"
+            _snap_save_generic "$dir" "$bench" _snap_dump_ext_postgres
+            ;;
+    esac
 
     echo "lane: archiving $bench" >&2
     tar -I 'zstd -T0' -cf "$dir/bench.tar.zst" -C "$FM_HOME/sites" "$bench" ||
@@ -647,6 +748,61 @@ _snap_save() {
     echo "lane: saved snapshot '$name' from $bench" >&2
 }
 
+# The ORIGINAL path, unchanged: every mount-dev/mount-prod/image/image-prod/image-two-site
+# bench lives in fmx's own mariadb, and SHOW CREATE USER/SHOW GRANTS captures whatever grant
+# shape is actually there rather than assuming it.
+_snap_save_fm_mariadb() {
+    local dir="$1" bench="$2" site db_name db_user who
+    : >"$dir/db/dump.sql"
+    : >"$dir/db/grants.sql"
+    while IFS= read -r site; do
+        db_name="$(_snap_site_db "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        db_user="$(_snap_site_dbuser "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        [[ -n "$db_name" ]] || continue
+        _snap_dump --databases "$db_name" >>"$dir/db/dump.sql" || die "mariadb-dump of $db_name failed"
+        while IFS= read -r who; do
+            # DROP first: a bench whose own delete already dropped its user must not refuse the
+            # CREATE on replay, and one that didn't must not collide with a stale grant. Split
+            # CREATE USER / GRANT, never the combined GRANT ... IDENTIFIED BY PASSWORD MariaDB
+            # 11.8 removed.
+            {
+                echo "DROP USER IF EXISTS $who;"
+                _snap_db_query -e "SHOW CREATE USER $who"; echo ';'
+                # SHOW GRANTS can still emit a legacy `... IDENTIFIED BY PASSWORD 'hash'`
+                # clause on its first (account-definition) line for compatibility display;
+                # GRANT's own IDENTIFIED BY PASSWORD clause is gone in current MariaDB and
+                # CREATE USER above already set the password, so strip it. Each returned
+                # line is its own statement -- give each its own `;` instead of one shared
+                # terminator after however many GRANT lines came back.
+                _snap_db_query -e "SHOW GRANTS FOR $who" |
+                    sed -E "s/ IDENTIFIED BY PASSWORD '[^']*'//; s/\$/;/"
+            } >>"$dir/db/grants.sql"
+        done < <(_snap_db_query -e "SELECT CONCAT(QUOTE(User),'@',QUOTE(Host)) FROM mysql.user WHERE User='${db_user:-$db_name}'")
+    done < <(_snap_sites "$bench")
+}
+
+# The three NEW engines share this instead: the user/role already has real privileges --
+# fmx's own create minted it, or the external server's operator did -- so unlike mariadb's
+# path above this does not need to read back the exact grant shape. It re-states the one
+# grant fmx itself would have made, from the plaintext credentials already sitting in the
+# site's own site_config.json, into roles.tsv (db_name<TAB>db_user<TAB>db_password), and dumps
+# each site's schema into its OWN file under db/data/ -- a single shared dump.sql cannot hold
+# more than one postgres database (pg_dump has no --databases the way mariadb-dump does).
+_snap_save_generic() {
+    local dir="$1" bench="$2" dump_fn="$3" site cfg db_name db_user db_pass
+    mkdir -p "$dir/db/data"
+    : >"$dir/db/roles.tsv"
+    while IFS= read -r site; do
+        cfg="$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+        db_name="$(_snap_site_field "$cfg" db_name)"
+        [[ -n "$db_name" ]] || continue
+        db_user="$(_snap_site_field "$cfg" db_user)"
+        db_pass="$(_snap_site_field "$cfg" db_password)"
+        "$dump_fn" "$db_name" >"$dir/db/data/$db_name.sql" || die "dumping $db_name ($bench) failed"
+        printf '%s\t%s\t%s\n' "$db_name" "${db_user:-$db_name}" "$db_pass" >>"$dir/db/roles.tsv"
+    done < <(_snap_sites "$bench")
+}
+
 _snap_restore_volumes() {
     local dir="$1" bench="$2" vol tarball vname
     for vol in "${SNAP_VOLUMES[@]}"; do
@@ -669,6 +825,18 @@ _snap_restore_volumes() {
 }
 
 _snap_restore_db() {
+    local dir="$1" engine
+    engine="$(cat "$dir/db/engine" 2>/dev/null || echo fm-mariadb)"
+    case "$engine" in
+        fm-mariadb) _snap_restore_fm_mariadb "$dir" ;;
+        fm-postgres) _snap_restore_fm_postgres "$dir" ;;
+        ext-mariadb) _snap_restore_ext_mariadb "$dir" ;;
+        ext-postgres) _snap_restore_ext_postgres "$dir" ;;
+        *) die "snapshot '$dir' names an unknown db engine '$engine'" ;;
+    esac
+}
+
+_snap_restore_fm_mariadb() {
     local dir="$1"
     [[ -s "$dir/db/dump.sql" ]] || return 0
     # restore just deleted the bench that may have been the last one on the host, and fmx
@@ -691,6 +859,78 @@ _snap_restore_db() {
         _snap_db_feed <"$dir/db/grants.sql" || die "replaying $dir/db/grants.sql failed"
     fi
     _snap_db_feed <"$dir/db/dump.sql" || die "replaying $dir/db/dump.sql failed"
+}
+
+# Shared by both new postgres engines: a role/database pair, DROP-then-CREATE so a repeat
+# restore is idempotent, from the plaintext creds roles.tsv carried out of site_config.json.
+_snap_restore_roles_pg() {
+    local dir="$1" psql_fn="$2" db_name db_user db_pass
+    [[ -s "$dir/db/roles.tsv" ]] || return 0
+    while IFS=$'\t' read -r db_name db_user db_pass; do
+        [[ -n "$db_name" ]] || continue
+        "$psql_fn" -c "DROP DATABASE IF EXISTS \"$db_name\";" \
+                   -c "DROP ROLE IF EXISTS \"$db_user\";" \
+                   -c "CREATE ROLE \"$db_user\" WITH LOGIN PASSWORD '$db_pass';" \
+                   -c "CREATE DATABASE \"$db_name\" OWNER \"$db_user\";" \
+                   -c "GRANT ALL PRIVILEGES ON DATABASE \"$db_name\" TO \"$db_user\";" ||
+            die "recreating postgres role/database $db_name failed"
+    done <"$dir/db/roles.tsv"
+}
+
+# mariadb-dump's own --add-drop-database recreates the SCHEMA on replay (see
+# _snap_dump_ext_mariadb); only the LOGIN needs restating here, and CREATE/DROP USER take
+# 'user'@'host', never identifier-quoted the way a database name is.
+_snap_restore_roles_mariadb() {
+    local dir="$1" client_fn="$2" db_name db_user db_pass
+    [[ -s "$dir/db/roles.tsv" ]] || return 0
+    while IFS=$'\t' read -r db_name db_user db_pass; do
+        [[ -n "$db_name" ]] || continue
+        "$client_fn" -e "DROP USER IF EXISTS '$db_user'@'%'; \
+CREATE USER '$db_user'@'%' IDENTIFIED BY '$db_pass'; \
+GRANT ALL PRIVILEGES ON \`$db_name\`.* TO '$db_user'@'%'; FLUSH PRIVILEGES;" ||
+            die "recreating mariadb user $db_user failed"
+    done <"$dir/db/roles.tsv"
+}
+
+_snap_restore_fm_postgres() {
+    local dir="$1" db_name db_user db_pass waited=0
+    [[ -s "$dir/db/roles.tsv" ]] || return 0
+    docker compose -f "$FM_HOME/services/docker-compose.yml" up -d postgres >/dev/null 2>&1 ||
+        die "could not start fm's postgres to replay $dir/db"
+    until docker exec fm_postgres env PGPASSWORD="$(_snap_postgres_pw)" psql -U postgres -c 'SELECT 1' >/dev/null 2>&1; do
+        (( waited >= 30 )) && die "fm's postgres never came up to replay $dir/db"
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    _snap_restore_roles_pg "$dir" _snap_pg_fm
+    while IFS=$'\t' read -r db_name db_user db_pass; do
+        [[ -n "$db_name" ]] || continue
+        _snap_pg_fm_as "$db_user" "$db_pass" -d "$db_name" <"$dir/db/data/$db_name.sql" ||
+            die "replaying $dir/db/data/$db_name.sql onto fm's postgres failed"
+    done <"$dir/db/roles.tsv"
+}
+
+_snap_restore_ext_mariadb() {
+    local dir="$1" f
+    [[ -d "$dir/db/data" ]] || return 0
+    _snap_ext_mariadb_ready || die "no FM_E2E_EXT_MARIADB_* creds set -- cannot restore an ext-mariadb snapshot"
+    _snap_restore_roles_mariadb "$dir" _snap_ext_mariadb_client
+    for f in "$dir/db/data"/*.sql; do
+        [[ -e "$f" ]] || continue
+        _snap_ext_mariadb_client <"$f" || die "replaying $f onto the external mariadb failed"
+    done
+}
+
+_snap_restore_ext_postgres() {
+    local dir="$1" db_name db_user db_pass
+    [[ -s "$dir/db/roles.tsv" ]] || return 0
+    _snap_ext_postgres_ready || die "no FM_E2E_EXT_POSTGRES_* creds set -- cannot restore an ext-postgres snapshot"
+    _snap_restore_roles_pg "$dir" _snap_pg_ext
+    while IFS=$'\t' read -r db_name db_user db_pass; do
+        [[ -n "$db_name" ]] || continue
+        _snap_pg_ext_as "$db_user" "$db_pass" -d "$db_name" <"$dir/db/data/$db_name.sql" ||
+            die "replaying $dir/db/data/$db_name.sql onto the external postgres failed"
+    done <"$dir/db/roles.tsv"
 }
 
 _snap_verify() {
