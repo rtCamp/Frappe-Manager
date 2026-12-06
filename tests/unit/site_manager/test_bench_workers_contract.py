@@ -598,13 +598,20 @@ class TestEnsureWorkersRunningIfAvailable:
 
 class TestSyncWorkersCompose:
     @pytest.mark.timeout(15)
-    def test_unchanged_configuration_short_circuits_before_generating(self, harness):
+    def test_unchanged_configuration_still_regenerates_but_recreates_nothing(self, harness):
+        """An fmx upgrade regenerates `docker-compose.workers.tmpl` on every run; the
+        compose file must always be rewritten from it even when no queue setting (and
+        so no `is_new_workers_added` signal) moved -- only the recreate must stay a
+        no-op."""
         h = harness()
         h.workers.is_new_workers_added.return_value = True
 
         h.coordinator.sync_workers_compose(setup_supervisor=False)
 
-        h.workers.generate_compose.assert_not_called()
+        h.workers.generate_compose.assert_called_once_with(
+            include_default_workers=True,
+            include_custom_workers=True,
+        )
         h.workers_client.compose.up.assert_not_called()
         # The announcement that NOTHING happened belongs at -v, not on every restart: the
         # always-on channel is for effects.
@@ -666,9 +673,10 @@ class TestSyncWorkersCompose:
         )
 
     @pytest.mark.timeout(15)
-    def test_no_change_in_conf_content_names_no_service_even_when_rewritten(self, harness):
+    def test_no_change_in_conf_content_regenerates_but_names_no_service(self, harness):
         """`setup_supervisor` rewrites every conf on every call; identical content on
-        both sides of that rewrite must still be a no-op, not a blanket recreate."""
+        both sides of that rewrite must still be a no-op for recreation, even though
+        the compose file itself is always rewritten."""
         h = harness()
         h.workers.is_new_workers_added.return_value = True
         h.workers.worker_conf_signatures.return_value = {"short-worker": "numprocs=1", "long-worker": "numprocs=1"}
@@ -678,8 +686,44 @@ class TestSyncWorkersCompose:
             h.workers.supervisor_config_path.exists.return_value = False
             h.coordinator.sync_workers_compose(setup_supervisor=True)
 
-        h.workers.generate_compose.assert_not_called()
+        h.workers.generate_compose.assert_called_once()
         h.workers_client.compose.up.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_template_only_change_recreates_the_affected_service(self, harness):
+        """A `docker-compose.workers.tmpl` change that moves no worker NAME and no
+        supervisor conf content (an fmx upgrade that bumped a pinned image, say) must
+        still recreate the worker(s) whose rendered body actually changed."""
+        h = harness()
+        h.workers.is_new_workers_added.return_value = True
+        h.workers.get_expected_workers.return_value = list(DEFAULT_WORKERS)
+        h.workers.compose_file_manager.yml = {
+            "services": {
+                "short-worker": {"image": "old-image"},
+                "long-worker": {"image": "old-image"},
+            }
+        }
+
+        def _regenerate(**kwargs):
+            h.workers.compose_file_manager.yml = {
+                "services": {
+                    "short-worker": {"image": "new-image"},
+                    "long-worker": {"image": "old-image"},
+                }
+            }
+            return True
+
+        h.workers.generate_compose.side_effect = _regenerate
+
+        h.coordinator.sync_workers_compose(setup_supervisor=False, force_recreate=True)
+
+        # long-worker's rendered body did not move and must not be named here.
+        h.workers_client.compose.up.assert_called_once_with(
+            services=["short-worker"],
+            detach=True,
+            pull="never",
+            force_recreate=True,
+        )
 
     @pytest.mark.timeout(15)
     def test_start_false_regenerates_without_starting(self, harness):

@@ -386,13 +386,13 @@ case_D7() {
     ' "$pyproject" 2>/dev/null)"
     [[ -n "$dev_pkg" ]] || fail "could not read a dev-dependency name off $pyproject"
 
-    fmx shell "$bench" -c "python3 -m pip show $dev_pkg"
+    fmx shell "$bench" -c "/workspace/frappe-bench/env/bin/python -m pip show $dev_pkg"
     [[ $FM_RC -ne 0 ]] || fail "$dev_pkg already installed before --sync-dev-packages"
 
     fmx update "$bench" --sync-dev-packages --yes
     expect_rc 0 "update --sync-dev-packages"
 
-    fmx shell "$bench" -c "python3 -m pip show $dev_pkg"
+    fmx shell "$bench" -c "/workspace/frappe-bench/env/bin/python -m pip show $dev_pkg"
     expect_rc 0 "$dev_pkg installed after --sync-dev-packages"
 
     local frappe_container="fm__${bench}__frappe"

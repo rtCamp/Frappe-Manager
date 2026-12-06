@@ -430,42 +430,63 @@ class BenchWorkerCoordinator:
             if prev_conf_signatures[name] != new_conf_signatures[name]
         )
 
+        # Only ever gates the ANNOUNCEMENT below. An fmx upgrade can change what the
+        # template itself renders (a pinned image, a new volume, a version label, ...)
+        # without moving a worker NAME or a queue setting -- that is invisible to this
+        # check, so it must never also gate `generate_compose()` below: the compose file
+        # is regenerated from the current template on every call, unconditionally.
         are_workers_not_changed = self.workers.is_new_workers_added(
             include_default_workers=include_default_workers,
             include_custom_workers=include_custom_workers,
             changed_workers=changed_workers,
         )
 
-        if are_workers_not_changed:
-            # Nothing happened. The always-on channel is for effects; announcing their absence on
-            # every restart is how 655 print calls accumulate.
-            self.output.info("Workers configuration remains unchanged")
-            return
-
-        # Captured before generate_compose() replaces `compose_file_manager.yml` with a fresh
-        # template render, which is the same reason generate_compose captures its own copy.
+        # Captured before generate_compose() replaces both the service list AND every
+        # surviving service's own rendered body with a fresh template render -- the only
+        # way to notice a template-only change that moves no worker NAME and no
+        # supervisor conf content (see `rendered_changed` below).
         prev_services = self.workers.compose_file_manager.get_services_list()
+        prev_rendered = dict((self.workers.compose_file_manager.yml or {}).get("services") or {})
 
         start_required = self.workers.generate_compose(
             include_default_workers=include_default_workers,
             include_custom_workers=include_custom_workers,
         )
 
-        if start_required and start:
-            expected_services = self.workers.get_expected_workers(
-                include_default_workers=include_default_workers,
-                include_custom_workers=include_custom_workers,
+        if are_workers_not_changed:
+            # Nothing a human asked for moved. The always-on channel is for effects;
+            # announcing their absence on every restart is how 655 print calls accumulate.
+            self.output.info("Workers configuration remains unchanged")
+
+        if not start_required or not start:
+            return
+
+        expected_services = self.workers.get_expected_workers(
+            include_default_workers=include_default_workers,
+            include_custom_workers=include_custom_workers,
+        )
+        new_rendered = dict((self.workers.compose_file_manager.yml or {}).get("services") or {})
+        # A service present (by name) on both sides of the regen whose rendered body
+        # moved anyway -- the template itself changed, not any queue setting.
+        rendered_changed = frozenset(
+            name
+            for name in prev_rendered.keys() & new_rendered.keys()
+            if prev_rendered[name] != new_rendered[name]
+        )
+
+        # Scoped to added + changed services only: an unaffected worker already running
+        # must not be force-recreated just because a SIBLING queue's count changed, or
+        # because the template render of an unrelated service moved.
+        to_recreate = decide_worker_sync(
+            prev_services, expected_services, changed_workers | rendered_changed
+        ).to_recreate
+        if to_recreate:
+            self.workers.docker_client.compose.up(
+                services=to_recreate,
+                detach=True,
+                pull="never",
+                force_recreate=force_recreate,
             )
-            # Scoped to added + changed services only: an unaffected worker already running
-            # must not be force-recreated just because a SIBLING queue's count changed.
-            to_recreate = decide_worker_sync(prev_services, expected_services, changed_workers).to_recreate
-            if to_recreate:
-                self.workers.docker_client.compose.up(
-                    services=to_recreate,
-                    detach=True,
-                    pull="never",
-                    force_recreate=force_recreate,
-                )
 
     def backup_restore_workers_supervisor(self, backup_manager: BackupManager):
         """
