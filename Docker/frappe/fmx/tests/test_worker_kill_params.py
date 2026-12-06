@@ -130,52 +130,16 @@ class TestKillProcess(unittest.TestCase):
 
         api.signalProcess.assert_called_once_with('long-worker', 'INT')
 
-    def test_force_step_fails_job_via_rq_instead_of_second_raw_signal(self):
-        """When RQ reports (and fails) the job the worker was running, the worker
-        exits on its own: no second signal, no stopProcess fallback needed."""
+    def test_second_signal_sent_immediately_after_warm_shutdown_timeout(self):
+        """After the warm shutdown timeout expires, escalate straight to a
+        second signal (RQ's cold shutdown) before ever touching supervisor's
+        own stopProcess."""
         api = MagicMock()
         api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
 
-        with (
-            patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, True]),
-            patch('fmx.supervisor.stop_helpers.fail_current_job_for_worker_pid', return_value=True) as mock_fail,
-        ):
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, True]):
             result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
 
-        mock_fail.assert_called_once_with(4242)
-        api.signalProcess.assert_called_once_with('long-worker', 'INT')
-        api.stopProcess.assert_not_called()
-        self.assertTrue(result)
-
-    def test_second_signal_sent_when_job_fail_does_not_stop_worker(self):
-        """RQ failed the job but the process is still lingering: escalate with a
-        second signal before ever touching supervisor's own stopProcess."""
-        api = MagicMock()
-        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
-
-        with (
-            patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, False, True]),
-            patch('fmx.supervisor.stop_helpers.fail_current_job_for_worker_pid', return_value=True),
-        ):
-            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
-
-        self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
-        api.stopProcess.assert_not_called()
-        self.assertTrue(result)
-
-    def test_second_signal_sent_immediately_when_no_job_found(self):
-        """No RQ job to fail (e.g. worker was idle): go straight to the second
-        signal instead of waiting out a job-fail grace period that can't happen."""
-        api = MagicMock()
-        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
-
-        with (
-            patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, True]),
-            patch('fmx.supervisor.stop_helpers.fail_current_job_for_worker_pid', return_value=False) as mock_fail,
-        ):
-            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
-
-        mock_fail.assert_called_once_with(4242)
         self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
         api.stopProcess.assert_not_called()
         self.assertTrue(result)
@@ -185,10 +149,7 @@ class TestKillProcess(unittest.TestCase):
         api = MagicMock()
         api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
 
-        with (
-            patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=False),
-            patch('fmx.supervisor.stop_helpers.fail_current_job_for_worker_pid', return_value=False),
-        ):
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=False):
             result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
 
         self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])

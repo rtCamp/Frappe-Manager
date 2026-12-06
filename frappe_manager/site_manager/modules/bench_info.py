@@ -698,6 +698,7 @@ class BenchInfo:
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
                 "python_split": leftovers.python_split,
+                "stale_started_jobs": leftovers.stale_started_jobs,
             },
         }
 
@@ -796,6 +797,12 @@ class BenchInfo:
             if leftovers.python_split:
                 web_version, workers_version = leftovers.python_split
                 card.fact("python split", f"web {web_version} / workers {workers_version} -- restart to reconcile")
+            if leftovers.stale_started_jobs:
+                n = leftovers.stale_started_jobs
+                noun = "job" if n == 1 else "jobs"
+                verb = "shows" if n == 1 else "show"
+                pronoun = "it" if n == 1 else "them"
+                card.fact("rq jobs", f"{n} interrupted {noun} still {verb} as running; RQ marks {pronoun} failed within ~10 min")
 
         card.section("site")
         if not sites:

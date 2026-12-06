@@ -55,7 +55,7 @@ fmx switch mybench ghcr.io/acme/mybench:v15.2.1
 
 ### Switch without draining
 
-Interrupted jobs land in the failed-jobs registry.
+Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.
 
 ```bash
 fmx switch mybench local/mybench:20260721-abc123 --no-drain

@@ -40,7 +40,7 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
 @example(
     "Install without draining in-flight RQ jobs",
     "{benchname}/all erpnext:version-15 --no-drain",
-    detail="Interrupted jobs land in the failed-jobs registry (SIGINT, force-stop after [workers].kill_timeout).",
+    detail="Interrupted; if the worker is still busy after [workers].kill_timeout, fmx stops it. RQ marks the job failed (or retries it) the next time a worker cleans up, within about 10 minutes.",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="apps add")

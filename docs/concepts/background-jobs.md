@@ -125,7 +125,7 @@ At each tick it checks the `scheduler_events` declared in every installed app's 
 | Mode | What happens to a running job | Speed |
 |---|---|---|
 | `fmx restart mybench` (default) | never killed: workers are suspended via a Redis flag, fmx waits for every in-flight job to finish (stale workers skipped, bounded at 300 seconds), then restarts and resumes; if jobs are still running when the budget expires, fmx resumes the workers and aborts the restart (exit 1, nothing restarted) | normal |
-| `fmx restart mybench --no-drain` | interrupted, and fmx says so: SIGINT to each worker; a worker still busy after 15 seconds (tunable via `[workers].kill_timeout`) has its job failed through RQ and gets a second SIGINT to end it, escalating to a supervisor stop only if that doesn't finish the job off | fast, lossy |
+| `fmx restart mybench --no-drain` | interrupted, and fmx says so: SIGINT to each worker; a worker still busy after 15 seconds (tunable via `[workers].kill_timeout`) gets a second SIGINT, escalating to a supervisor stop only if that doesn't end it; RQ marks the job failed (or retries it) the next time a worker cleans up, within about 10 minutes | fast, lossy |
 | `fmx restart mybench --force` | killed immediately along with everything else (supervisor stop + start) | fastest, lossiest |
 
 The gate is shared, not restart-specific: `fmx stop`, `fmx apps add`, `fmx update` and the `fmx switch` deploy pipeline all suspend workers and wait the same way before touching them, and each aborts its own operation rather than killing a job that overruns. `fmx stop` is the one to know about, because a stop that waits is surprising: it drains by default, carries its own `--drain`/`--no-drain`, and on timeout leaves the bench *running* rather than half-stopped.

@@ -52,6 +52,30 @@ _u_failed_depth() {
         awk '{s+=$1} END {print s+0}'
 }
 
+# _u_wip_member <bench> -- the MOST RECENTLY started member across every rq:wip:* registry (the
+# highest-score entry: RQ's score is a future expiry timestamp, so the job started last has the
+# largest one), or empty. A snapshot-restored bench can carry unrelated residue in rq:wip left
+# over from its own provisioning (a scheduler-triggered job mid-flight when the snapshot was
+# taken) -- the OLDEST entry would be that residue, so the LAST line of an ascending zrange,
+# not the first, is the job this case just enqueued.
+_u_wip_member() {
+    docker exec "fm__${1}__redis-queue" sh -c \
+        'for k in $(redis-cli --scan --pattern "rq:wip:*"); do redis-cli zrange "$k" 0 -1; done' 2>/dev/null |
+        tail -1
+}
+
+# _u_wip_score <bench> <member> -- MEMBER's own score (RQ's execution-expiry UTC timestamp) in
+# whichever rq:wip:* registry still holds it, or empty once RQ has removed it (cleaned up,
+# finished, or never found). A fixed sleep estimate for "has the lease expired yet" is fragile
+# against how long the restart ladder itself took to run; polling this directly is not.
+_u_wip_score() {
+    local bench="$1" member="$2" k score
+    for k in $(docker exec "fm__${bench}__redis-queue" redis-cli --scan --pattern "rq:wip:*" 2>/dev/null); do
+        score="$(docker exec "fm__${bench}__redis-queue" redis-cli zscore "$k" "$member" 2>/dev/null)"
+        [[ -n "$score" ]] && { printf '%s' "$score"; return; }
+    done
+}
+
 _u_enqueue_sleep_job() {
     local bench="$1" seconds="$2"
     # Not "frappe.db.sql": frappe.enqueue resolves `method` by importing everything before the
@@ -295,20 +319,45 @@ case_U6() {
         fail "a job 5s into a 30s run was killed by the default --drain restart (failed $baseline_failed -> $failed_after_drain)"
     expect_http_until "${bench}.localhost" 200
 
+    local job_member
     _u_enqueue_sleep_job "$bench" 30
     _u_wait_job_started "$bench" || { fail "the second 30s job never showed as in-flight on redis-queue"; return; }
+    job_member="$(_u_wip_member "$bench")"
 
     fmx restart "$bench" --no-drain
 
-    local waited=0 failed="$failed_after_drain"
-    while ((waited < 30)); do
+    # fmx's kill ladder only signals the worker (SIGINT, then a second SIGINT, then a
+    # supervisor stop); it does not fail the job itself. RQ's OWN periodic cleanup does that,
+    # but only on a worker's first dequeue-loop iteration (always runs once at startup) or
+    # every ~10 minutes after -- and the execution lease this job left behind does not expire
+    # until ~90s after it started (job_monitoring_interval(30)+60, capped there regardless of
+    # the job's own longer timeout; see rq Worker.get_heartbeat_ttl). A freshly started worker
+    # whose first check lands BEFORE that lease expires finds nothing to clean up, same as the
+    # fresh workers this --no-drain restart itself just started (its OWN duration already eats
+    # into that 90s, by an amount that varies with host load -- polling the job's own score
+    # directly shows it has actually expired, not a fixed sleep guessing how long that took).
+    local waited=0 score now
+    while ((waited < 150)); do
+        score="$(_u_wip_score "$bench" "$job_member")"
+        [[ -z "$score" ]] && break
+        now=$(date +%s)
+        (( ${score%.*} <= now )) && break
+        sleep 5
+        waited=$((waited + 5))
+    done
+
+    fmx restart "$bench" --workers --no-web --no-drain
+    expect_rc 0 "fast cleanup restart (a fresh worker runs RQ's maintenance on its first loop)"
+
+    local poll_waited=0 failed="$failed_after_drain"
+    while ((poll_waited < 120)); do
         failed="$(_u_failed_depth "$bench")"
         [[ "$failed" -gt "$failed_after_drain" ]] && break
-        sleep 2
-        waited=$((waited + 2))
+        sleep 3
+        poll_waited=$((poll_waited + 3))
     done
     [[ "$failed" -gt "$failed_after_drain" ]] ||
-        fail "--no-drain did not land the interrupted job in rq's failed registry within 30s"
+        fail "--no-drain interrupted the job, but RQ never failed it even after a fresh worker's own cleanup ran (waited ${poll_waited}s after forcing it)"
 
     expect_http_until "${bench}.localhost" 200
 }

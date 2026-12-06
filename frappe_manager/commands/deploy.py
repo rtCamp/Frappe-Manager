@@ -221,7 +221,7 @@ def _switch_result(bench: Bench) -> dict:
 @example(
     "Switch without draining",
     "{benchname} local/mybench:20260721-abc123 --no-drain",
-    detail="Interrupted jobs land in the failed-jobs registry.",
+    detail="Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.",
     benchname="mybench",
 )
 @example(

@@ -80,10 +80,11 @@ ServiceNamesEnum = ServiceNameEnumFactory()
     "--worker-kill-timeout 30 --worker-kill-poll 2",
     detail=(
         "After SIGINT, fmx polls every --worker-kill-poll seconds; if the worker is still busy "
-        "after --worker-kill-timeout seconds, fmx fails its running job through RQ and sends a "
-        "second SIGINT to end the process, escalating to supervisord stopProcess only if that "
-        "doesn't finish it off. Increase when workers need extra time to finish their current "
-        "loop before honouring the shutdown signal. Only applies to the non-drain path."
+        "after --worker-kill-timeout seconds, fmx sends a second SIGINT to end the process, "
+        "escalating to supervisord stopProcess only if that doesn't finish it off. RQ marks "
+        "the interrupted job failed (or retries it) the next time a worker cleans up, within "
+        "about 10 minutes. Increase when workers need extra time to finish their current loop "
+        "before honouring the shutdown signal. Only applies to the non-drain path."
     ),
 )
 def command(
