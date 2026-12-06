@@ -83,6 +83,18 @@ _m_uv() {
     M_UV="$uv"
 }
 
+# An executable file is not a working interpreter: `uv venv` points bin/python at an absolute
+# path (a symlink to, or a copy tied to, the interpreter that built it), and the fixture cache
+# now restores this venv onto a DIFFERENT runner than the one that built it -- so `bin/fm`
+# stays executable while its shebang target is gone. `--help` is the cheapest thing every
+# supported release's Typer app answers, so running it is what actually proves the interpreter
+# resolves, not just that the file's permission bit survived the tar.
+_m_old_bin_usable() {
+    local bin="$1"
+    [[ -x "$bin" ]] || return 1
+    "$bin" --help >/dev/null 2>&1
+}
+
 # The binary to migrate FROM, built into a venv of its own, in $M_OLD_BIN. Releases before 1.0.0
 # ship only the `fm` entry point, later ones only `fmx`, so the name is discovered rather than
 # assumed. Call plainly, never in a `$( )`: every `setup_error` below would be lost in the
@@ -94,12 +106,15 @@ _m_old_bin() {
     key="$(printf '%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" | tr -c 'A-Za-z0-9._-' '_')"
     dir="$M_STATE/old-$key"
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
-        if [[ -x "$bin" ]]; then
+        if _m_old_bin_usable "$bin"; then
             M_OLD_BIN="$bin"
             _m_patch_old_fm_subnets "$dir"
             return 0
         fi
     done
+    if [[ -d "$dir" ]]; then
+        log "  $(c_dim "the cached old fmx under $dir will not run (a venv is not relocatable); rebuilding it")"
+    fi
     log "  $(c_dim "building the fmx to migrate from: $M_OLD_SPEC")"
     mkdir -p "$M_STATE"
     rm -rf "$dir"
@@ -113,13 +128,13 @@ _m_old_bin() {
         return 1
     fi
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
-        if [[ -x "$bin" ]]; then
+        if _m_old_bin_usable "$bin"; then
             M_OLD_BIN="$bin"
             _m_patch_old_fm_subnets "$dir"
             return 0
         fi
     done
-    setup_error "$M_OLD_SPEC installed neither an fm nor an fmx entry point"
+    setup_error "$M_OLD_SPEC installed neither an fm nor an fmx entry point that runs"
     return 1
 }
 
