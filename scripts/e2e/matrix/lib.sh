@@ -312,12 +312,26 @@ _http_code() {
 # would ask for next, into the same per-case log `fail` already writes to.
 _diag_000() {
     [[ -n "${E2E_CI:-}" ]] || return 0
-    local host="$1"
+    local host="$1" net
     log "  -- 000 diagnostics for $host --"
-    log "  $(docker ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>&1 | grep -E 'nginx-proxy|frappe|^NAMES' )"
+    log "  $(docker ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>&1 | grep -E 'nginx-proxy|nginx|frappe|^NAMES' )"
+    log "  HTTP:"
     log "  $(curl -sv -o /dev/null --max-time 5 -H "Host: $host" "http://127.0.0.1/" 2>&1 | tail -20)"
-    log "  fm_nginx-proxy logs (tail):"
+    # Same bench, same proxy, the OTHER listener: a bench with no ssl cert refuses the TLS
+    # handshake outright (a different, earlier failure than a reset after the request), which
+    # is itself the answer for a bench that never configured one -- the comparison that
+    # matters is against a case that DID (ssl add --dev), read from ITS OWN diagnostic dump.
+    log "  HTTPS (--insecure: the point is whether the TCP/TLS layer resets, not cert trust):"
+    log "  $(curl -skv -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/" 2>&1 | tail -20)"
+    for net in fm-frontend-network fm-backend-network "fm__${host%%.*}__network"; do
+        log "  $net mtu: $(docker network inspect "$net" --format '{{index .Options "com.docker.network.driver.mtu"}}{{if not .Options}}(daemon default){{end}}' 2>&1)"
+    done
+    log "  fm_nginx-proxy docker-gen log (tail):"
     log "  $(docker logs --tail 15 fm_nginx-proxy 2>&1)"
+    log "  fm_nginx-proxy's own access.log (tail):"
+    log "  $(docker exec fm_nginx-proxy tail -n 15 /var/log/nginx/access.log 2>&1)"
+    log "  fm_nginx-proxy's own error.log (tail):"
+    log "  $(docker exec fm_nginx-proxy tail -n 15 /var/log/nginx/error.log 2>&1)"
 }
 
 # expect_http_until <host> <code> [path] [deadline-seconds]
