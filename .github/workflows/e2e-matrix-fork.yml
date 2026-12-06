@@ -226,7 +226,10 @@ jobs:
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
         run: |
           mkdir -p /tmp/docker-images
-          docker save $(docker images -q) >/tmp/docker-images/images.tar
+          # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
+          # re-pulls at use time. `<none>:<none>` (untagged/dangling) is not a valid
+          # reference and errors docker save, so it is excluded.
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '^<none>:<none>$' | sort -u) >/tmp/docker-images/images.tar
 
   matrix:
     name: e2e (${{ matrix.slice }})
@@ -286,8 +289,7 @@ jobs:
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         run: |
@@ -588,8 +590,7 @@ jobs:
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         run: |
@@ -639,8 +640,7 @@ jobs:
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/migrations-fixture-images.tar ] && docker load <"/tmp/migrations-fixture-images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
 
       - name: Build both fixtures and prove they serve
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
@@ -659,17 +659,19 @@ jobs:
       - name: Save the old release's images
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
-          # `docker images -q` unfiltered would also capture the current-version
-          # frappe-manager-{frappe,nginx} images the build step above just produced from
-          # this commit's Docker/ -- the fixture cache key never hashes Docker/**, so a
-          # later run re-loads that frozen pair on top of a fresher one in every M job
-          # (docker load re-points the tag) and silently undoes their from-source build.
-          # Everything else -- the old release's OWN frappe/nginx pull (a different tag,
-          # e.g. v0.20.0) and its stock images (mariadb, redis, nginx-proxy, ...) -- is what
-          # this cache exists to avoid re-pulling, so only that one pair is excluded by name.
+          # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
+          # re-pulls at use time. `<none>:<none>` (untagged/dangling) is not a valid
+          # reference and errors docker save, excluded the same way as the current-version
+          # frappe/nginx pair below -- the build step above just produced that pair from
+          # THIS commit's Docker/, but the fixture cache key never hashes Docker/**, so a
+          # later run would re-load the frozen pair on top of a fresher one (docker load
+          # re-points the tag) and silently undo its from-source build. Everything else --
+          # the old release's OWN frappe/nginx pull (a different tag, e.g. v0.20.0) and its
+          # stock images (mariadb, redis, nginx-proxy, ...) -- is what this cache exists to
+          # avoid re-pulling, so only that one pair is excluded by name.
           CUR_VERSION="v$(uv run python3 -c "import importlib.metadata; print(importlib.metadata.version('frappe-manager'))")"
-          docker save $(docker images --format '{{.ID}} {{.Repository}}:{{.Tag}}' |
-            awk -v cur="$CUR_VERSION" '$2 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $2 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur { print $1 }' |
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' |
+            awk -v cur="$CUR_VERSION" '$0 != "<none>:<none>" && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
             sort -u) >/tmp/migrations-fixture-images.tar
 
       # Neither save step carries `if: always()`: a failed build or an unproven fixture skips
@@ -880,8 +882,7 @@ jobs:
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         run: |
@@ -944,8 +945,7 @@ jobs:
 
       - name: Load cached migration fixture images
         if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/migrations-fixture-images.tar ] && docker load <"/tmp/migrations-fixture-images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
 
       - name: Run migration case
         run: scripts/e2e/matrix/run.sh ${{ matrix.case }}
@@ -1144,8 +1144,7 @@ jobs:
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         run: |
@@ -1202,8 +1201,7 @@ jobs:
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/migrations-fixture-images.tar ] && docker load <"/tmp/migrations-fixture-images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
 
       - name: Seed the MB fixture cache, then run the case
         run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
@@ -1410,8 +1408,7 @@ jobs:
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/docker-images/images.tar ] && docker load <"/tmp/docker-images/images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         run: |
@@ -1468,8 +1465,7 @@ jobs:
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: |
-          [ -f /tmp/migrations-fixture-images.tar ] && docker load <"/tmp/migrations-fixture-images.tar"
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
 
       # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
       # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
