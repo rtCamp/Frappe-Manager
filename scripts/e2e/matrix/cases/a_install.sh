@@ -247,13 +247,8 @@ case_A6() {
     [[ "$total" -ge 10 ]] || fail "walked only $total --help page(s), wanted at least 10 -- the panel-walk regex likely stopped recursing"
     log "walked $total --help page(s)"
 
-    # A walk that silently stopped early (a broken child-name parse, a `--help` that exits
-    # non-zero before `fail` ever ran) would still report green on a matrix with a handful of
-    # commands -- these two catch that, on fmx's OWN tree rather than a hard-coded page count
-    # that would go stale the moment a command is added or renamed.
-    if [[ $total -lt 10 ]]; then
-        fail "help walk visited only $total page(s), wanted at least 10"
-    fi
+    # The page floor above catches a walk that stopped recursing; this catches one that recursed
+    # but missed the tree fmx actually has, without pinning a page count that goes stale.
     if ! printf '%s\n' "${visited[@]}" | grep -qx 'create'; then
         fail "help walk never visited 'create'"
     fi
