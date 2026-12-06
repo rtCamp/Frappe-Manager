@@ -298,11 +298,26 @@ expect_absent() {
 expect_http() {
     local host="$1" want="$2" path="${3:-/}" code
     code="$(_http_code "$host" "$path")"
-    [[ "$code" == "$want" ]] || fail "http://$host$path returned $code, wanted $want"
+    [[ "$code" == "$want" ]] || { [[ "$code" == "000" ]] && _diag_000 "$host"; fail "http://$host$path returned $code, wanted $want"; }
 }
 
 _http_code() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: $1" "http://127.0.0.1${2:-/}"
+}
+
+# E2E_CI-only: a 000 means curl never got a response at all, which is a connectivity question
+# (proxy down, port not published, the bench container itself unreachable) rather than
+# anything the matrix's own assertions can narrow down further -- so when it is a fork runner
+# investigating a fresh symptom, not a human at a terminal, dump exactly the facts a human
+# would ask for next, into the same per-case log `fail` already writes to.
+_diag_000() {
+    [[ -n "${E2E_CI:-}" ]] || return 0
+    local host="$1"
+    log "  -- 000 diagnostics for $host --"
+    log "  $(docker ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>&1 | grep -E 'nginx-proxy|frappe|^NAMES' )"
+    log "  $(curl -sv -o /dev/null --max-time 5 -H "Host: $host" "http://127.0.0.1/" 2>&1 | tail -20)"
+    log "  fm_nginx-proxy logs (tail):"
+    log "  $(docker logs --tail 15 fm_nginx-proxy 2>&1)"
 }
 
 # expect_http_until <host> <code> [path] [deadline-seconds]
@@ -316,6 +331,7 @@ expect_http_until() {
         sleep 2
         waited=$((waited + 2))
     done
+    [[ "$code" == "000" ]] && _diag_000 "$host"
     fail "http://$host$path was $code after ${deadline}s, wanted $want"
 }
 
