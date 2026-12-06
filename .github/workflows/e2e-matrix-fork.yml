@@ -6,11 +6,11 @@ name: E2E matrix (fork)
 # is no second tenant to protect, unlike scripts/e2e/lane.sh's shared-host model (E2E_CI=1,
 # see run.sh). Left out everywhere: G5 and G6's real dns01 half (need a public domain / a
 # real Cloudflare zone this fork has no credential for), and H11's ngrok half (needs a real
-# auth token). Group M (migrations) stays in e2e-migration.yml's own sequential job for
-# work/restart; on work/merge-migrations it instead runs here, one job per case (MS, MB and
-# M8/M9's disk-tier gate) -- a throwaway runner has none of a long-lived test host's state
-# for MB/M8/M9 to inherit between separate case runs, so each job rebuilds what it needs
-# itself (see migrations_ms/migrations_mb/migrations_disk's own comments).
+# auth token). Group M (migrations) runs here too, one job per case (migrations_ms,
+# migrations_mb, migrations_disk's M8/M9 disk-tier gate) rather than e2e-migration.yml's
+# sequential job -- a throwaway runner has none of a long-lived test host's state for
+# MB/M8/M9 to inherit between separate case runs, so each job rebuilds what it needs itself
+# (see those jobs' own comments).
 on:
   push:
     branches:
@@ -299,7 +299,7 @@ jobs:
   migrations_ms:
     name: e2e migrations MS (${{ matrix.case }})
     needs: prewarm
-    if: github.repository_owner == 'Xieyt' && github.ref == 'refs/heads/work/merge-migrations'
+    if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -344,6 +344,20 @@ jobs:
       - name: Build fmx
         run: uv sync --frozen
 
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
       - name: Run migration case
         run: scripts/e2e/matrix/run.sh ${{ matrix.case }}
 
@@ -376,7 +390,7 @@ jobs:
   migrations_mb:
     name: e2e migrations MB (${{ matrix.case }})
     needs: prewarm
-    if: github.repository_owner == 'Xieyt' && github.ref == 'refs/heads/work/merge-migrations'
+    if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -421,6 +435,20 @@ jobs:
       - name: Build fmx
         run: uv sync --frozen
 
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
       - name: Seed the MB fixture cache, then run the case
         run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
 
@@ -461,7 +489,7 @@ jobs:
   migrations_disk:
     name: e2e migrations disk-tier (${{ matrix.case }})
     needs: prewarm
-    if: github.repository_owner == 'Xieyt' && github.ref == 'refs/heads/work/merge-migrations'
+    if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -505,6 +533,27 @@ jobs:
 
       - name: Build fmx
         run: uv sync --frozen
+
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
+      # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
+      # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
+      # seeds the same way via its own `run.sh M1 M20 <case>`, this job had no seeding step at
+      # all and never got past that guard. M1 (an MS "prod"-env case) is what builds it.
+      - name: Seed the 0.20.0 prod fixture snapshot disk_tier_host.sh requires
+        run: scripts/e2e/matrix/run.sh M1
 
       - name: Point fmx's home-relative defaults at this checkout
         run: |
