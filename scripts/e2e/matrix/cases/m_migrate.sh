@@ -276,6 +276,55 @@ _m_rewrite_subnet_if_colliding() {
     sed -i "s#$old#$new#g" "$file"
 }
 
+# The proxy's own docker-socket gid is baked at `fmx services create` time
+# (services_manager/services.py's get_unix_groups()["docker"]) and survives every migration
+# byte-identical -- a fixture built on one runner and restored on another therefore carries the
+# BUILDER's gid, not the RESTORER's. A live socket owned by a different group than `user:`
+# leaves docker-gen unable to list containers at all, so nginx-proxy never renders a single
+# vhost and every later case sees 502/503 with no error of its own (measured: CI run
+# 47676267818, gid 111 baked vs 112 live, zero "Generated" lines for the whole job). Same
+# nginx-proxy/global-nginx-proxy either-name lookup migrate_1_0_0.py itself uses (services.py
+# lines 835/880/995), so this runs on both sides of the rename; mariadb/postgres use the host
+# user's own primary group, which is stable across runners and is left alone. Best-effort like
+# the subnet rewrite above: logged, never fatal -- a parse failure here must not sink a restore
+# that would otherwise be fine.
+_m_rewrite_proxy_gid() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    _m_py - "$file" <<'PYEOF' >>"$CURRENT_LOG" 2>&1 || log "  $(c_dim "could not rewrite nginx-proxy's docker gid in $file")"
+import sys
+from ruamel.yaml import YAML
+from frappe_manager.utils.helpers import get_unix_groups
+
+path = sys.argv[1]
+try:
+    gid = get_unix_groups()["docker"]
+except KeyError:
+    sys.exit(0)
+
+yaml = YAML(typ="rt")
+yaml.default_flow_style = False
+yaml.width = 4096
+with open(path) as f:
+    doc = yaml.load(f)
+
+services = doc.get("services") or {}
+proxy = services.get("nginx-proxy") or services.get("global-nginx-proxy")
+if not isinstance(proxy, dict):
+    sys.exit(0)
+
+user = proxy.get("user")
+if not isinstance(user, str) or ":" not in user:
+    sys.exit(0)
+
+new_user = f"{user.split(':', 1)[0]}:{gid}"
+if new_user != user:
+    proxy["user"] = new_user
+    with open(path, "w") as f:
+        yaml.dump(doc, f)
+PYEOF
+}
+
 # Patches the OLD release's OWN installed template(s), before its `fm create` ever renders one
 # into a real compose file. Called from _m_old_bin on EVERY resolution (fresh build or a cache
 # hit on $M_STATE's own persisted venv) -- idempotent, so a venv patched by a prior run on a
@@ -350,6 +399,11 @@ _m_restore() {
         log "  $(c_dim "could not restore ~/frappe from $dir")"
         return 1
     fi
+    # Same drift as the subnet rewrite below, for the proxy's own docker-socket gid (see
+    # _m_rewrite_proxy_gid): fixed here, before _m_snapshot_sound or anything else brings
+    # the restored services up.
+    _m_rewrite_proxy_gid "$HOME/frappe/services/docker-compose.yml"
+
     # The RESTORE path never re-renders a template -- this subnet is whatever the ORIGINAL
     # capture baked in. Same risk, same fix as _m_patch_old_fm_subnets, applied to the file
     # on disk before anything (_m_snapshot_sound's own dump check included) brings it up.
@@ -616,6 +670,11 @@ _mb_restore() {
         return 1
     fi
     db_service="$(_mb_db_service)"
+    # _m_restore already fixes this when MS ran first in the same process (every M job does:
+    # workflow runs `run.sh M1 M20 <case>`), but _mb_restore restores-and-starts the services
+    # directly too and must not assume that ordering -- see _m_rewrite_proxy_gid.
+    _m_rewrite_proxy_gid "$HOME/frappe/services/docker-compose.yml"
+
     # The previous case may have left the shared stack down (M18 does). M16/M17 never hit this:
     # their first action is `fmx bake`/`fmx create`, and app_callback brings services up before
     # either runs. This is the only MB path that talks to the engine over raw `docker compose
