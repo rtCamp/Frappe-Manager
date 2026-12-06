@@ -766,10 +766,25 @@ case_S8() {
     local combined_a
     combined_a="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $retag_a --rolling --no-migrate  (backgrounded, pausing the proxy the instant it starts waiting on it)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_a" --rolling --no-migrate \
+    # PYTHONUNBUFFERED=1: Python fully buffers stdout once it is not a tty, so a marker grep is
+    # blind until the OS flushes it, which a fast run can bundle with fmx's own exit (measured
+    # on M19: FAIL at 332s vs PASS at 341s/343s). _mr_wait_for polls the file instead of
+    # `tail -F | grep`: under this script's `set -o pipefail` a MATCHED grep still leaves the
+    # pipeline's exit status at the mercy of `tail`'s own (SIGPIPE 141, or 124 on timeout),
+    # which makes the `if` false on a marker that was seen -- and even when true, the shell
+    # blocks until `tail` itself dies, so the pause lands late waiting on a flush that may
+    # never come.
+    COLUMNS=500 PYTHONUNBUFFERED=1 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_a" --rolling --no-migrate \
         >"$combined_a" 2>&1 &
     local switch_pid_a=$!
-    timeout 20 tail -F -n0 "$combined_a" 2>/dev/null | grep -m1 'waiting for the front proxy to add' >/dev/null
+    if ! _mr_wait_for "$combined_a" 'waiting for the front proxy to add' 20; then
+        kill -9 "$switch_pid_a" 2>/dev/null
+        wait "$switch_pid_a" 2>/dev/null
+        rm -f "$combined_a"
+        docker rmi -f "$retag_a" >/dev/null 2>&1 || true
+        setup_error "never saw 'waiting for the front proxy to add' within 20s; the proxy was never paused, so this run tested nothing"
+        return 1
+    fi
     docker pause fm_nginx-proxy
     wait "$switch_pid_a"
     FM_RC=$?
@@ -804,11 +819,12 @@ case_S8() {
     local combined_b
     combined_b="$(mktemp)"
     log "  $(c_dim "\$ fmx switch $bench $retag_b --rolling --no-migrate  (backgrounded, pausing the proxy the instant the old replica starts retiring)")"
-    COLUMNS=500 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_b" --rolling --no-migrate \
+    # PYTHONUNBUFFERED=1 + _mr_wait_for: same trap as part (a) above.
+    COLUMNS=500 PYTHONUNBUFFERED=1 setsid "$FM_BIN" --non-interactive switch "$bench" "$retag_b" --rolling --no-migrate \
         >"$combined_b" 2>&1 &
     local switch_pid_b=$!
     local landed=""
-    if timeout 20 tail -F -n0 "$combined_b" 2>/dev/null | grep -m1 'retiring old nginx replica' >/dev/null; then
+    if _mr_wait_for "$combined_b" 'retiring old nginx replica' 20; then
         docker pause fm_nginx-proxy
         landed=1
     fi
@@ -820,9 +836,6 @@ case_S8() {
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
     rm -f "$combined_b"
     docker unpause fm_nginx-proxy >/dev/null 2>&1 || true
-
-    [[ -n "$landed" ]] ||
-        log "  $(c_dim "never saw the 'retiring old nginx replica' heading within 20s; the pause never fired")"
 
     if grep -q 'Rolling: swap failed after old left' <<<"$FM_OUT"; then
         log "  $(c_dim "landed in the 'old already retiring' clean state")"
@@ -839,7 +852,13 @@ case_S8() {
         fmx info "$bench" --json
         expect_res 'image' "$before_image"
     else
-        log "  $(c_dim "the swap to $retag_b finished before the pause ever took effect (rc=$FM_RC); not asserting a failure here")"
+        docker rmi -f "$retag_b" >/dev/null 2>&1 || true
+        if [[ -n "$landed" ]]; then
+            setup_error "the proxy paused but fmx's output matched neither known clean-state message (rc=$FM_RC) -- part (b) landed in neither window"
+        else
+            setup_error "never saw 'retiring old nginx replica' within 20s; the proxy pause never fired -- part (b) tested nothing"
+        fi
+        return 1
     fi
     expect_http_until "${bench}.localhost" 200
     docker rmi -f "$retag_b" >/dev/null 2>&1 || true
