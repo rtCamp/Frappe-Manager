@@ -494,7 +494,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -508,6 +508,16 @@ jobs:
 
       - name: Build fmx
         run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
 
       # Same 10.1.0.0/16-vs-10.1.0.0/20 collision as migrations_ms below (see its comment):
       # this job runs the same old release.
@@ -774,6 +784,16 @@ jobs:
       - name: Build fmx
         run: uv sync --frozen
 
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
+
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
       # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
       # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
@@ -1025,6 +1045,16 @@ jobs:
 
       - name: Build fmx
         run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
 
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
       # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
@@ -1279,6 +1309,16 @@ jobs:
 
       - name: Build fmx
         run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
 
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
       # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
