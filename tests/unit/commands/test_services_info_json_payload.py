@@ -21,13 +21,17 @@ from frappe_manager.site_manager.modules.realip import PROXY_CONF_FILENAME, buil
 class _CardSpy:
     """Stand-in for railcard.Card: enough surface for `info()` to run without touching Rich."""
 
+    last: "_CardSpy | None" = None
+
     def __init__(self, *a, **k):
-        pass
+        self.facts: list[tuple[str, str]] = []
+        _CardSpy.last = self
 
     def section(self, *a, **k):
         return self
 
-    def fact(self, *a, **k):
+    def fact(self, key, text=""):
+        self.facts.append((key, text))
         return self
 
     def render(self):
@@ -202,7 +206,7 @@ def test_build_services_info_data_never_hardcodes_a_single_engine_key_name(tmp_p
     from frappe_manager.metadata_manager import FMPruneConfig
 
     data = build_services_info_data(
-        services, {"mariadb": "running"}, [], True, FMPruneConfig(), {"total": 0, "running": 0}
+        services, {"mariadb": "running"}, [], True, FMPruneConfig(), {"total": 0, "running": 0}, {}
     )
 
     assert set(data["database_servers"]) == {"mariadb"}
@@ -293,3 +297,48 @@ def test_json_payload_benches_running_comes_from_one_global_docker_call_not_one_
 
     assert handler.printed["benches"] == {"total": 2, "running": 1}
     h.services.docker_client.container_states.assert_called_once()
+
+
+def test_json_payload_network_overlaps_defaults_empty(tmp_path, monkeypatch):
+    """No collision configured on the host -> an empty dict, not a missing key."""
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.info.shared_network_host_route_overlaps",
+        lambda **k: {},
+    )
+    handler = ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["network_overlaps"] == {}
+
+
+def test_json_payload_network_overlaps_reports_the_colliding_subnet(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.info.shared_network_host_route_overlaps",
+        lambda **k: {"fm-frontend-network": "10.1.0.0/16"},
+    )
+    handler = ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["network_overlaps"] == {"fm-frontend-network": "10.1.0.0/16"}
+
+
+def test_card_gets_a_leftovers_row_naming_the_network_and_the_fix(tmp_path, monkeypatch):
+    """The human card, not just --json, must show the collision and the by-hand fix."""
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.info.shared_network_host_route_overlaps",
+        lambda **k: {"fm-frontend-network": "10.1.0.0/16"},
+    )
+    ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=False)
+
+    facts = dict(_CardSpy.last.facts)
+    assert "fm-frontend-network" in facts["network"]
+    assert "10.1.0.0/16" in facts["network"]
+    assert "subnet_cidr" in facts["network"]
+
+
+def test_card_has_no_leftovers_row_when_nothing_overlaps(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "frappe_manager.commands.services.info.shared_network_host_route_overlaps",
+        lambda **k: {},
+    )
+    ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=False)
+
+    assert "network" not in dict(_CardSpy.last.facts)

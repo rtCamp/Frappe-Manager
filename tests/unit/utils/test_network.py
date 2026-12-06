@@ -219,3 +219,43 @@ class TestComputeNetworkConfig:
             "subnet_cidr": "10.1.0.0/16",
             "proxy_ip": "10.1.0.2",
         }
+
+
+@pytest.mark.unit
+class TestSharedNetworkHostRouteOverlaps:
+    def _docker(self, frontend_subnet="10.1.0.0/16", backend_subnet="10.2.0.0/16"):
+        docker = make_docker(
+            inspects={
+                network.DEFAULT_NETWORK_NAME: [{"Subnet": frontend_subnet}],
+                network.DEFAULT_BACKEND_NETWORK_NAME: [{"Subnet": backend_subnet}],
+            }
+        )
+        docker.container_inspect.return_value = {}
+        return docker
+
+    def test_overlap_detected(self, monkeypatch):
+        # A host NIC inside 10.1.0.0/20 collides with the frontend network's 10.1.0.0/16.
+        monkeypatch.setattr(
+            network, "get_host_routed_subnets", lambda: [ipaddress.IPv4Network("10.1.0.0/20")]
+        )
+        docker = self._docker()
+        assert network.shared_network_host_route_overlaps(docker=docker) == {
+            network.DEFAULT_NETWORK_NAME: "10.1.0.0/16",
+        }
+
+    def test_overlap_not_detected(self, monkeypatch):
+        # A host route elsewhere entirely does not flag either shared network.
+        monkeypatch.setattr(
+            network, "get_host_routed_subnets", lambda: [ipaddress.IPv4Network("192.168.1.0/24")]
+        )
+        docker = self._docker()
+        assert network.shared_network_host_route_overlaps(docker=docker) == {}
+
+    def test_never_warns_when_no_route_information_is_available(self, monkeypatch):
+        # `get_host_routed_subnets` returns [] on anything but Linux with `ip` on PATH -- a host
+        # that cannot be checked must never be reported as colliding, even though the frontend
+        # network here WOULD overlap if routes were known.
+        monkeypatch.setattr(network, "get_host_routed_subnets", list)
+        docker = self._docker()
+        assert network.shared_network_host_route_overlaps(docker=docker) == {}
+        docker.network_inspect.assert_not_called()

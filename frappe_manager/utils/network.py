@@ -15,6 +15,14 @@ from frappe_manager.docker.docker_client import DockerClient
 PREFERRED_SUBNET = ipaddress.IPv4Network("10.1.0.0/16")
 DEFAULT_PROXY_NAME = "fm_nginx-proxy"
 DEFAULT_NETWORK_NAME = "fm-frontend-network"
+DEFAULT_BACKEND_NETWORK_NAME = "fm-backend-network"
+# Which `fm_config.network` field records each shared network's own subnet -- shared by the
+# 1.0.0 migration's seed/overlap-warning steps and `fmx services info`, so a fix-by-hand
+# message always names the field that is actually consulted.
+SUBNET_FIELD_BY_NETWORK: dict[str, str] = {
+    DEFAULT_NETWORK_NAME: "subnet_cidr",
+    DEFAULT_BACKEND_NETWORK_NAME: "backend_subnet_cidr",
+}
 
 
 def get_docker_network_subnets(docker: DockerClient | None = None) -> list[ipaddress.IPv4Network]:
@@ -82,6 +90,41 @@ def get_host_routed_subnets() -> list[ipaddress.IPv4Network]:
             continue
 
     return subnets
+
+
+def shared_network_host_route_overlaps(
+    network_names: tuple[str, ...] = (DEFAULT_NETWORK_NAME, DEFAULT_BACKEND_NETWORK_NAME),
+    docker: DockerClient | None = None,
+) -> dict[str, str]:
+    """Which of fm's OWN shared networks are running on a subnet the host's kernel also routes
+    directly -- the exact collision `find_available_subnet` now steers a NEW install away from
+    (see its docstring), but a running network keeps whatever subnet it already has: detect and
+    warn, never renumber, because a live network still has containers attached to it.
+
+    Returns ``{network_name: subnet_cidr}`` for each network that both EXISTS (`docker network
+    inspect` reports a subnet for it) and overlaps a host route. Empty when nothing overlaps --
+    including when `get_host_routed_subnets` has no information to give (anything but Linux with
+    `ip` on PATH): a host that cannot be checked must never be reported as colliding.
+    """
+    host_routes = get_host_routed_subnets()
+    if not host_routes:
+        return {}
+
+    if docker is None:
+        docker = DockerClient()
+
+    found: dict[str, str] = {}
+    for name in network_names:
+        running = detect_running_network(name, docker=docker)
+        if not running:
+            continue
+        try:
+            subnet = ipaddress.IPv4Network(running["subnet_cidr"], strict=False)
+        except ValueError:
+            continue
+        if any(subnet.overlaps(route) for route in host_routes):
+            found[name] = running["subnet_cidr"]
+    return found
 
 
 def find_available_subnet(

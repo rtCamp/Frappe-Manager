@@ -16,6 +16,7 @@ from frappe_manager.site_manager.modules.realip import (
     summarize_proxy_realip_conf,
 )
 from frappe_manager.utils.helpers import get_current_fm_version
+from frappe_manager.utils.network import SUBNET_FIELD_BY_NETWORK, shared_network_host_route_overlaps
 
 
 def _trusted_proxies_data(conf_path: Path) -> dict:
@@ -44,16 +45,22 @@ def _trusted_proxies_data(conf_path: Path) -> dict:
 
 
 def build_services_info_data(
-    services_manager: ServicesManager, statuses: dict, disabled: list, active: bool, prune_cfg, bench_counts: dict
+    services_manager: ServicesManager,
+    statuses: dict,
+    disabled: list,
+    active: bool,
+    prune_cfg,
+    bench_counts: dict,
+    network_overlaps: dict,
 ) -> dict:
     """Structured facts for ``fm services info --json``, mirroring the card built in ``info()``.
 
     ``database_servers`` is keyed by engine (not a flat ``root_db``) precisely so a second engine
     is a new key, never a breaking rename of this one: postgres is added here only when
     ``statuses`` names it, i.e. some site on this host actually uses fm's own postgres (the
-    `disabled` compose profile is off for it). ``bench_counts`` is computed once in ``info()``
-    (it costs a docker call) and threaded through rather than redone here, the same way
-    ``statuses``/``disabled``/``active`` already are.
+    `disabled` compose profile is off for it). ``bench_counts`` and ``network_overlaps`` are
+    computed once in ``info()`` (each costs a docker call) and threaded through rather than
+    redone here, the same way ``statuses``/``disabled``/``active`` already are.
     """
     from frappe_manager.migration_manager import backup_manager
     from frappe_manager.site_manager.bench_config import DatabaseEngine
@@ -104,6 +111,7 @@ def build_services_info_data(
         },
         "services": statuses,
         "disabled_services": disabled,
+        "network_overlaps": network_overlaps,
         "disk": {
             "stale_backup_sessions": stale_backup_sessions,
             "stale_backup_bytes": stale_backup_bytes,
@@ -145,6 +153,7 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     db = services_manager.database_manager.database_server_info
     bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, output_handler=output)
     bench_counts = bench_service.count_benches()
+    network_overlaps = shared_network_host_route_overlaps(docker=services_manager.docker_client)
 
     # Same read entrypoint_checks makes: the union of declared services, each marked with the
     # live container's state, and "stopped" for a service whose container does not exist at all
@@ -221,6 +230,17 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
         # the other engine. A service is off because nothing on this host needs THAT server.
         card.fact("", "[fm.muted]no site on this host uses it; starts when one does[/fm.muted]")
 
+    if network_overlaps:
+        card.section("leftovers")
+        for network_name, cidr in network_overlaps.items():
+            field = SUBNET_FIELD_BY_NETWORK[network_name]
+            card.fact(
+                "network",
+                f"{network_name} ({cidr}) is also used by this server's own network; see the fix "
+                f"in the migration warning, or: stop everything, docker network rm it, delete "
+                f"{field} in fm_config.toml, run any fmx command",
+            )
+
     # CLI_MIGARATIONS_DIR read as a module attribute: the test suite repoints it away from
     # the developer's real ~/frappe/backups (see tests/conftest.py).
     from frappe_manager.migration_manager import backup_manager
@@ -245,7 +265,9 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     # has no __str__ for json.dumps(default=str) to fall back on.
     if output.wants_structured_data:
         output.print_data(
-            build_services_info_data(services_manager, statuses, sorted(disabled), active, prune_cfg, bench_counts)
+            build_services_info_data(
+                services_manager, statuses, sorted(disabled), active, prune_cfg, bench_counts, network_overlaps
+            )
         )
     else:
         output.print_data(card)

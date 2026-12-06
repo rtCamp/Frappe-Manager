@@ -740,6 +740,7 @@ class MigrationV100(MigrationBase):
         self._add_postgres_service()
         # After the rename: the networks it recreates are the ones being recorded.
         self._seed_network_config()
+        self._warn_network_host_route_overlap()
         self._cap_container_logs(CLI_SERVICES_DIRECTORY)
         self._apply_services_compose_drift()
 
@@ -940,6 +941,29 @@ class MigrationV100(MigrationBase):
         if changed:
             fm_config.export_to_toml()
             self.output.info(f"Recorded the shared network range {fm_config.network.subnet_cidr}")
+
+    @step(
+        area="config",
+        order=11,
+        does="warn when a shared network's subnet collides with one of the host's own routes",
+    )
+    def _warn_network_host_route_overlap(self) -> None:
+        """A pre-1.0.0 install kept whatever subnet its shared network already had (see
+        `_seed_network_config`'s own docstring); `find_available_subnet` only steers a NEW
+        pick away from the host's own routes (`network.py`, e02132d2), so an existing network
+        already sitting on one is never renumbered here -- the operator's containers are
+        attached to it. This only reports the collision and names the by-hand fix.
+        """
+        from frappe_manager.utils.network import SUBNET_FIELD_BY_NETWORK, shared_network_host_route_overlaps
+
+        for network_name, cidr in shared_network_host_route_overlaps().items():
+            self.output.warning(
+                f"{network_name} uses {cidr}, which this server's own network also uses, so "
+                "sites may be unreachable. fmx won't change a live network. To fix: stop every "
+                "bench and fmx's services, run `docker network rm "
+                f"{network_name}`, delete `{SUBNET_FIELD_BY_NETWORK[network_name]}` under "
+                "`[network]` in ~/frappe/fm_config.toml, then run any fmx command."
+            )
 
     def _add_proxy_fmd_mount(self) -> bool:
         """Give an existing services compose the `fm.d` mount `ProxyDropins` fragments need.

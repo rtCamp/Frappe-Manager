@@ -67,6 +67,7 @@ def test_migrate_services_runs_the_drift_reconcile_last():
         "_service_rename_services",
         "_add_postgres_service",
         "_seed_network_config",
+        "_warn_network_host_route_overlap",
         "_cap_container_logs",
         "_apply_services_compose_drift",
     ):
