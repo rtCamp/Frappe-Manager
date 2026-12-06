@@ -795,10 +795,14 @@ class AppConfig(BaseModel):
                 f"{self.name} ({self.repo}): Branch/tag '{self.ref}' not found\n"
                 f"   Check branch name or use a valid tag/commit"
             )
-        elif "not found" in last_error.lower():
-            suffix = " on GitHub" if self._is_github_repo() else ""
-            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found{suffix}"
-        elif _is_auth_clone_error(last_error) or _is_auth_clone_error(https_error):
+        elif (
+            _is_auth_clone_error(last_error)
+            or _is_auth_clone_error(https_error)
+            or (
+                self._is_github_repo()
+                and ("not found" in last_error.lower() or (https_error and "not found" in https_error.lower()))
+            )
+        ):
             # SSH tried after an HTTPS auth failure (line ~718) often fails for an unrelated,
             # generic reason (no key configured, agent not running) rather than one of
             # `_AUTH_CLONE_ERROR_PATTERNS` itself -- classifying on `last_error` alone then fell
@@ -806,6 +810,14 @@ class AppConfig(BaseModel):
             # token/SSH-key hint that an HTTPS auth failure earned (measured on git 2.53: a
             # missing/private GitHub repo prints GitHub's 401, then a keyless SSH attempt's
             # generic refusal, and the operator deserves the auth hint either way).
+            #
+            # C7: GitHub's own git error text for a missing repo and a private one is identical
+            # -- `remote: Repository not found.` / `fatal: repository '...' not found`, with no
+            # "401"/"403" substring at all (measured directly against github.com) -- so on a
+            # GitHub repo a plain "not found" is exactly as ambiguous as an explicit 401/403 and
+            # belongs in this same bucket instead of the flat "Repository not found" below. A
+            # "not found" from any OTHER host is trusted at face value below: only GitHub is
+            # known to answer a missing and a private repo identically.
             logger.warning(f"Auth/permission failure validating {self.name}: {redact_credentials_in_text(last_error)}")
             lines = [f"{self.name} ({self.repo}{ref_info}): Could not access repository"]
             lines.extend(f"   • {attempt}" for attempt in attempted)
@@ -817,6 +829,8 @@ class AppConfig(BaseModel):
             else:
                 lines.append("   💡 If private repo: use --github-token or configure SSH keys")
             error_msg = "\n".join(lines)
+        elif "not found" in last_error.lower():
+            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found"
         elif _is_connect_clone_error(last_error) or _is_transient_clone_error(last_error):
             error_msg = (
                 f"{self.name} ({self.repo}{ref_info}): could not reach {display_url}: "

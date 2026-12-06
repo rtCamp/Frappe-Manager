@@ -487,17 +487,21 @@ class TestValidateRepoExistsNetworkFailures:
 
 
 class TestValidateRepoExistsNotFound:
-    def test_repository_not_found_is_reported_as_such_and_ssh_is_never_tried(self, monkeypatch):
-        stderr = "remote: Repository not found.\nfatal: repository 'https://github.com/frappe/ghost.git/' not found"
-        calls = _ls_remote_calls(monkeypatch, {"https://github.com/frappe/ghost.git": [(128, "", stderr)]})
+    def test_a_plain_not_found_from_a_non_github_host_is_reported_as_such(self, monkeypatch):
+        """C7: GitHub answers a missing and a private repo identically, so a GitHub "not found"
+        is ambiguous and belongs in the auth bucket (see TestValidateRepoExistsAuthFailures
+        below). A non-GitHub host's "not found" carries no such ambiguity and is still reported
+        plainly."""
+        stderr = "remote: Repository not found.\nfatal: repository 'https://git.example.com/team/ghost.git/' not found"
+        calls = _ls_remote_calls(monkeypatch, {"https://git.example.com/team/ghost.git": [(128, "", stderr)]})
         _no_sleep(monkeypatch)
-        config = AppConfig.from_string("frappe/ghost")
+        config = AppConfig.from_string("https://git.example.com/team/ghost.git")
 
         result = config.validate_repo_exists()
 
         assert not result.success
-        assert calls == ["https://github.com/frappe/ghost.git"]  # SSH skipped: not an auth failure
-        assert result.error_message == "ghost (frappe/ghost): Repository not found on GitHub"
+        assert calls == ["https://git.example.com/team/ghost.git"]  # no SSH alternative for a Full URL repo
+        assert result.error_message == "ghost (https://git.example.com/team/ghost.git): Repository not found"
 
     def test_a_branch_miss_reports_the_branch_specifically_not_the_generic_not_found_message(self, monkeypatch):
         """Both messages contain the words "not found"; the specific one must win."""
@@ -581,6 +585,40 @@ class TestValidateRepoExistsAuthFailures:
             "check the name, or use --github-token / an SSH key"
         )
         assert "could not access git@github.com" not in result.error_message.lower()
+
+    def test_a_github_not_found_is_as_ambiguous_as_a_401_c7(self, monkeypatch):
+        """C7 (e2e matrix): `fmx apps add e2ec7-missing-org/e2ec7-does-not-exist-xyz` printed the
+        flat "Repository not found" instead of the auth block. Reproducing the exact command
+        (`git ls-remote --heads --tags` with `GIT_TERMINAL_PROMPT=0`/`GIT_ASKPASS=echo`, matching
+        this method) against that literal repo gives GitHub's own text below -- no "401"/"403"
+        substring at all, just "not found" -- which used to short-circuit straight to the flat
+        message before the auth-block branch ever ran."""
+        stderr = (
+            "remote: Repository not found.\n"
+            "fatal: repository 'https://github.com/e2ec7-missing-org/e2ec7-does-not-exist-xyz/' not found"
+        )
+        calls = _ls_remote_calls(
+            monkeypatch,
+            {"https://github.com/e2ec7-missing-org/e2ec7-does-not-exist-xyz.git": [(128, "", stderr)]},
+        )
+        _no_sleep(monkeypatch)
+        config = AppConfig.from_string("e2ec7-missing-org/e2ec7-does-not-exist-xyz")
+
+        result = config.validate_repo_exists()
+
+        assert not result.success
+        # SSH still skipped here: this plain "not found" earns the auth-BLOCK message, not an
+        # SSH attempt -- that SSH-skip decision is unrelated to C7 and stays as B156 left it.
+        assert calls == ["https://github.com/e2ec7-missing-org/e2ec7-does-not-exist-xyz.git"]
+        assert result.error_message == (
+            "e2ec7-does-not-exist-xyz (e2ec7-missing-org/e2ec7-does-not-exist-xyz): "
+            "Could not access repository\n"
+            "   • HTTPS: refused (repository "
+            "'https://github.com/e2ec7-missing-org/e2ec7-does-not-exist-xyz/' not found)\n"
+            "   💡 GitHub answers the same for a missing and a private repository: "
+            "check the name, or use --github-token / an SSH key"
+        )
+        assert "Repository not found" not in result.error_message
 
     def test_a_full_url_repo_never_names_a_method_it_never_tried(self, monkeypatch):
         """A repo given as a bare URL has no Token/SSH alternative at all (`get_auth_methods`
