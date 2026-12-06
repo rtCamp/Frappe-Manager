@@ -47,6 +47,16 @@ concurrency:
 
 env:
   FM_E2E_DESTRUCTIVE: "1"
+  # Single source of truth for the stock-image cache KEY's version segment: bump by hand
+  # whenever the SHAPE of what `prewarm` saves changes (e.g. the `docker save` filter, the
+  # cached `path:`), so every restore across all six call sites moves together -- a bumped
+  # literal copy-pasted into some call sites and not others desyncs writer and readers and
+  # reintroduces 33276e2e's wedge (an entry one site expects that another can never match).
+  E2E_DOCKER_IMAGES_CACHE_VERSION: "v2"
+  # Same reasoning as E2E_DOCKER_IMAGES_CACHE_VERSION, for the migrations-fixture cache's
+  # four restore call sites. Its one save site keys off `cache-primary-key` instead of this
+  # literal, so it always tracks whatever this is bumped to without a second edit.
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v2"
 
 jobs:
   # Computes which of the 20 slices below actually run, from the workflow_dispatch `groups`
@@ -194,7 +204,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # Fatal, no --degrade: this job is the cache's own producer. A hit that fails here is
+      # a bad entry already published under THIS key -- finishing green would leave every
+      # consumer below restoring the same poison forever, which is exactly 33276e2e's wedge.
+      - name: Verify cached Docker images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
 
       - name: Install uv
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -285,11 +302,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
+      # --degrade: this job only CONSUMES prewarm's cache. A bad entry here is prewarm's
+      # fault, not this slice's -- log it and fall through to the build step below instead
+      # of failing a slice over someone else's poisoned cache.
       - name: Load cached Docker images
+        id: load-docker-images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
 
       - name: Install uv
         run: |
@@ -298,6 +319,12 @@ jobs:
 
       - name: Build fmx
         run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name (this commit's Docker/ overrides
+      # the stale nightly pull).
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
 
       - name: Install database clients
         if: matrix.ext_mariadb || matrix.ext_postgres
@@ -586,11 +613,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
       - name: Load cached Docker images
+        id: load-docker-images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
 
       - name: Install uv
         run: |
@@ -607,7 +637,7 @@ jobs:
       # so building under the old release's venv would tag v0.20.0 and silently overwrite the
       # fixture's own pinned image instead of the new fmx's.
       - name: Build fm's own frappe/nginx images from this commit's Docker/
-        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
         run: uv run bash Docker/build.sh
 
       # Same 10.1.0.0/16-vs-10.1.0.0/20 collision as migrations_ms below (see its comment):
@@ -640,7 +670,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
@@ -882,11 +912,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
       - name: Load cached Docker images
+        id: load-docker-images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
 
       - name: Install uv
         run: |
@@ -903,7 +936,7 @@ jobs:
       # so building under the old release's venv would tag v0.20.0 and silently overwrite the
       # fixture's own pinned image instead of the new fmx's.
       - name: Build fm's own frappe/nginx images from this commit's Docker/
-        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
         run: uv run bash Docker/build.sh
 
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
@@ -945,11 +978,13 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
       - name: Load cached migration fixture images
         if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
 
       - name: Run migration case
         run: scripts/e2e/matrix/run.sh ${{ matrix.case }}
@@ -1144,11 +1179,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
       - name: Load cached Docker images
+        id: load-docker-images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
 
       - name: Install uv
         run: |
@@ -1165,7 +1203,7 @@ jobs:
       # so building under the old release's venv would tag v0.20.0 and silently overwrite the
       # fixture's own pinned image instead of the new fmx's.
       - name: Build fm's own frappe/nginx images from this commit's Docker/
-        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
         run: uv run bash Docker/build.sh
 
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
@@ -1201,11 +1239,13 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
 
       - name: Seed the MB fixture cache, then run the case
         run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
@@ -1408,11 +1448,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
       - name: Load cached Docker images
+        id: load-docker-images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
 
       - name: Install uv
         run: |
@@ -1429,7 +1472,7 @@ jobs:
       # so building under the old release's venv would tag v0.20.0 and silently overwrite the
       # fixture's own pinned image instead of the new fmx's.
       - name: Build fm's own frappe/nginx images from this commit's Docker/
-        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
         run: uv run bash Docker/build.sh
 
       # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
@@ -1465,11 +1508,13 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
-        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
 
       # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
       # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
