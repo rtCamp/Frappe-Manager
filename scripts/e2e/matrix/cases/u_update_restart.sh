@@ -12,7 +12,13 @@ _u_proc_count() {
     local bench="$1" service="$2" pattern="$3" quoted script
     quoted=$(printf '%q' "$pattern")
     script='n=0; for p in /proc/[0-9]*/cmdline; do c=$( { tr "\0" " " <"$p"; } 2>/dev/null ); case "$c" in *"/proc/"*|grep\ *) continue;; esac; printf "%s" "$c" | grep -qF -- '"$quoted"' && n=$((n+1)); done; echo $n'
-    fmx shell "$bench" --service "$service" -c "$script"
+    # Redirected: under E2E_CI, fmx() itself echoes $FM_OUT to stdout for live-log visibility
+    # (lib.sh _fmx_capture) -- left unredirected here, that echo lands IN the $(...) that
+    # captures this function's own return value, doubling every digit the script below
+    # produces (seen as a fail message quoting a stray second line: "counted 2" then a bare
+    # "2"). $FM_OUT itself is unaffected: it is a plain variable assignment, set regardless of
+    # where this call's stdout goes.
+    fmx shell "$bench" --service "$service" -c "$script" >/dev/null
     printf '%s' "$FM_OUT" | tr -dc '0-9'
 }
 
@@ -23,7 +29,8 @@ _u_oldest_pid() {
     local bench="$1" service="$2" pattern="$3" quoted script
     quoted=$(printf '%q' "$pattern")
     script='for p in /proc/[0-9]*/cmdline; do pid=${p#/proc/}; pid=${pid%/cmdline}; c=$( { tr "\0" " " <"$p"; } 2>/dev/null ); case "$c" in *"/proc/"*|grep\ *) continue;; esac; printf "%s" "$c" | grep -qF -- '"$quoted"' && echo "$pid"; done | sort -n | head -1'
-    fmx shell "$bench" --service "$service" -c "$script"
+    # Same double-capture risk as _u_proc_count above; see its comment.
+    fmx shell "$bench" --service "$service" -c "$script" >/dev/null
     printf '%s' "$FM_OUT" | tr -d '[:space:]'
 }
 
