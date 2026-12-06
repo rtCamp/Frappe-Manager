@@ -19,6 +19,18 @@
 # PYTHONUNBUFFERED=1: Python fully buffers stdout once it is not a tty, so a marker grep over
 # a redirected log is blind until the OS flushes it -- and on a fast run that flush can arrive
 # bundled with the process's own exit (measured: FAIL at 332s vs PASS at 341s/343s).
+#
+# `set -m` / `set +m` around the fork: without job control, bash sets SIGINT (and SIGQUIT) to
+# SIG_IGN in every `&` child before it execs -- unconditionally, independent of any trap in this
+# script -- and that disposition survives the exec into fmx. CPython's own startup only installs
+# its KeyboardInterrupt-raising handler for SIGINT when it inherits SIG_DFL; inheriting SIG_IGN
+# (exactly this case) makes Python leave it ignored, so a later `kill -INT` was being discarded
+# by the kernel before fmx ever saw it -- not a race, a guaranteed miss (measured: a forward run
+# completed with no "Operation cancelled by user" and no rollback trace of either shape after
+# the signal). Job control changes what the fork sets SIGINT to, so toggling it on just for the
+# fork -- off again right after, so it doesn't change job-table/notification behavior for the
+# rest of this script -- is enough; no change to fmx itself, which must keep honoring an
+# inherited ignore from a real caller (e.g. `nohup fmx ... &`).
 _mr_fmx_bg() {
     local logfile="$1"
     shift
@@ -27,8 +39,10 @@ _mr_fmx_bg() {
     # terminal width even when writing to a file, which otherwise splits a path like
     # "Pre-upgrade datadir backup kept at /long/path" across two lines and breaks any
     # single-line grep for it.
+    set -m
     COLUMNS=500 PYTHONUNBUFFERED=1 "$FM_BIN" --non-interactive "$@" >"$logfile" 2>&1 &
     _MR_PID=$!
+    set +m
 }
 
 # _mr_wait_for <logfile> <pattern> [deadline-seconds] -- blocks until <pattern> appears in
@@ -326,9 +340,17 @@ case_M12() {
     # database engine" instead (migrate_1_0_0.py:4341,4433 -- M19's own proof string). Landing
     # in the other window is this case failing to test its subject, not a product bug -- the
     # ERROR verdict, not a FAIL, exactly what a stale version of this comment once mislabeled
-    # as M12's own cleanly-landed window.
-    if ! grep -q 'was stopped for the upgrade but never started on the new image' "$logfile" 2>/dev/null; then
+    # as M12's own cleanly-landed window. A third shape needs its own message, not this one:
+    # neither proof string present but FM_RC still 130 (or 0) can also mean the interrupt left
+    # no trace at all -- nothing rolled back because nothing in fmx ever caught it, which
+    # points at signal delivery itself (see `_mr_fmx_bg`), not at which window it landed in.
+    if grep -q 'was stopped for the upgrade but never started on the new image' "$logfile" 2>/dev/null; then
+        : # M12's own window; fall through to the recovery below.
+    elif grep -q 'Rolled back the global database engine' "$logfile" 2>/dev/null; then
         setup_error "the interrupt landed after the new engine had already started (M19's window), not before it (M12's own) -- see $logfile"
+        return 1
+    else
+        setup_error "the run completed with no interrupt trace -- no rollback of either shape, exit $FM_RC: the signal never reached fmx, not a landing in the wrong window -- see $logfile"
         return 1
     fi
 
@@ -358,6 +380,15 @@ describe M19 "SIGINT after the new engine has booted exits 130 and the rollback 
 # the start of, the window `_rollback_datadir_bind_mount` needs. Each twin must PROVE it landed
 # in its own window rather than assume it from timing: drifting into the other twin's window
 # is this case failing to test its own subject, and reports the new ERROR verdict, not a FAIL.
+# Before `_mr_fmx_bg` forced job control around the fork (see its own comment), this case's
+# pass was narrower evidence than it looked: fm installs no process-wide SIGINT handler
+# (worker_drain.py's `_signal_scoped` is the only one, and it is SCOPED to one rq-drain call),
+# so a `kill -INT` landing anywhere else was silently discarded by the kernel (bash's own
+# SIG_IGN on the backgrounded child, inherited into fmx). M19 passed because its signal
+# happened to land inside that one scoped window, which sits close to where this case's own
+# marker fires -- not because interrupt handling worked in general. Job control fixed the
+# delivery itself, so this case's pass is now real evidence about the window it names, not
+# about one unrelated handler's scope.
 case_M19() {
     _m_allowed || return 0
     local bench old logfile pid
