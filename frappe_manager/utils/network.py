@@ -2,10 +2,13 @@
 Docker network utility functions for CIDR selection and IP allocation.
 
 Provides helpers to automatically find an available subnet and proxy IP
-for the frontend-network, avoiding conflicts with existing Docker networks.
+for the frontend-network, avoiding conflicts with existing Docker networks
+and with the host's own routed subnets.
 """
 
 import ipaddress
+import json
+import subprocess
 
 from frappe_manager.docker.docker_client import DockerClient
 
@@ -38,24 +41,69 @@ def get_docker_network_subnets(docker: DockerClient | None = None) -> list[ipadd
     return subnets
 
 
+def get_host_routed_subnets() -> list[ipaddress.IPv4Network]:
+    """The host's own directly-connected IPv4 subnets -- its real NIC, not a Docker bridge.
+
+    A cloud-hosted CI runner's private NIC often lives inside 10.0.0.0/8, the same /8
+    PREFERRED_SUBNET and its fallbacks draw from. `docker network inspect` only lists
+    Docker's OWN networks, so a pool choice that collides with the host's real route still
+    gets handed out: the kernel's longest-prefix-match then sends host-originated traffic
+    for a container IP (docker-proxy's own dial to the published port's backend, in
+    particular) out the real NIC instead of the bridge, and every request through that
+    published port resets with no trace in the container's own logs. Returns [] on
+    anything but Linux with `ip` on PATH -- including Docker Desktop's VM-isolated netns,
+    where this collision cannot happen.
+    """
+    try:
+        out = subprocess.run(
+            ["ip", "-j", "route", "show", "scope", "link"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout
+        routes = json.loads(out)
+    except Exception:
+        return []
+
+    subnets: list[ipaddress.IPv4Network] = []
+    for route in routes if isinstance(routes, list) else []:
+        if not isinstance(route, dict):
+            continue
+        dev = route.get("dev", "")
+        if dev == "docker0" or dev.startswith("br-") or dev.startswith("veth"):
+            continue
+        dst = route.get("dst")
+        if not dst or dst == "default":
+            continue
+        try:
+            subnets.append(ipaddress.IPv4Network(dst, strict=False))
+        except ValueError:
+            continue
+
+    return subnets
+
+
 def find_available_subnet(
     used_subnets: list[ipaddress.IPv4Network] | None = None,
     docker: DockerClient | None = None,
 ) -> ipaddress.IPv4Network:
     """
-    Find a free /16 in 10.0.0.0/8 that doesn't overlap with any existing Docker networks.
+    Find a free /16 in 10.0.0.0/8 that doesn't overlap with any existing Docker network OR
+    the host's own routed subnets (get_host_routed_subnets).
 
     Tries 10.1.0.0/16 first (most common), then scans 10.2.0.0/16 through 10.255.0.0/16.
     """
     if used_subnets is None:
         used_subnets = get_docker_network_subnets(docker=docker)
+    all_used = list(used_subnets) + get_host_routed_subnets()
 
-    if not any(PREFERRED_SUBNET.overlaps(u) for u in used_subnets):
+    if not any(PREFERRED_SUBNET.overlaps(u) for u in all_used):
         return PREFERRED_SUBNET
 
     for i in range(2, 256):
         candidate = ipaddress.IPv4Network(f"10.{i}.0.0/16")
-        if not any(candidate.overlaps(u) for u in used_subnets):
+        if not any(candidate.overlaps(u) for u in all_used):
             return candidate
 
     raise RuntimeError("No free /16 subnet found in 10.0.0.0/8")
