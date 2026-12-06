@@ -279,17 +279,39 @@ def get_all_docker_images():
     return images
 
 
-def pull_docker_images() -> bool:
+def stock_image_present(docker, info: dict) -> bool:
+    """True when ``info``'s image already has a local copy, by the daemon's own index.
+
+    A reference that pins a digest also carries, in this repo, the tag it was pinned FROM (see
+    templates/compose.images.yml) -- and `docker load` drops RepoDigests while keeping RepoTags,
+    so the digest half of the reference fails `docker image inspect` even when the exact bytes
+    are present right after a load. The paired tag is the same daemon-local evidence `docker
+    image inspect` would have used on a normally-pulled host, so it is accepted here too, rather
+    than treated as a reason to pull again. A digest reference with no paired tag has no such
+    fallback and is asked for directly -- re-pulling it if that fails is wasteful, never wrong:
+    the digest is immutable, so the bytes it names cannot be replaced by a second pull.
+    """
+    if docker.image_exists(info["image"]):
+        return True
+    tag, digest = info.get("tag"), info.get("digest")
+    return bool(tag and digest) and docker.image_exists(f"{info['name']}:{tag}")
+
+
+def pull_docker_images(images: list[str] | None = None) -> bool:
+    """Pull every reference in ``images``, or the whole stock stack when ``images`` is omitted.
+
+    Unconditional either way -- this is the "replace what's local with the published copy" tool
+    (`fmx self update-images` calls it with no argument on purpose: that command's whole job is
+    to re-point a mutable tag at the registry). A caller that wants ONLY the images genuinely
+    missing filters first and passes the result in (see the first-install prefetch in
+    commands/__init__.py), rather than this function silently deciding for both callers at once.
+    """
     from frappe_manager.docker import DockerClient, DockerException
 
     docker = DockerClient()
-    images = get_all_docker_images()
-    images_list = []
-
-    for _service, image_info in images.items():
-        images_list.append(image_info["image"])
-
-    images_list = list(dict.fromkeys(images_list))
+    if images is None:
+        images = [image_info["image"] for image_info in get_all_docker_images().values()]
+    images_list = list(dict.fromkeys(images))
 
     from frappe_manager.site_manager.modules.transport import pull_failure_cause
 
@@ -320,17 +342,30 @@ def pull_docker_images() -> bool:
     return not failures
 
 
-def stock_images_missing() -> bool:
-    """True when any image the stock stack needs is absent from this daemon.
-
-    One `docker image inspect` per distinct image, all local: no registry contact, so a host that
-    is already warm pays a few milliseconds and pulls nothing. Short-circuits on the first miss.
+def missing_stock_images() -> list[str]:
+    """References in the stock stack with no local copy, by `stock_image_present` -- the ones a
+    pull actually needs to fetch. De-duplicated, no registry contact.
     """
     from frappe_manager.docker import DockerClient
 
     docker = DockerClient()
-    images = {info["image"] for info in get_all_docker_images().values()}
-    return any(not docker.image_exists(image) for image in images)
+    seen: set[str] = set()
+    missing: list[str] = []
+    for info in get_all_docker_images().values():
+        reference = info["image"]
+        if reference in seen:
+            continue
+        seen.add(reference)
+        if not stock_image_present(docker, info):
+            missing.append(reference)
+    return missing
+
+
+def stock_images_missing() -> bool:
+    """True when any image the stock stack needs is absent from this daemon, per
+    `missing_stock_images`.
+    """
+    return bool(missing_stock_images())
 
 
 def check_docker_images() -> dict[str, tuple[str, str]]:

@@ -644,6 +644,7 @@ class DockerComposeWrapper:
     @overload
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
@@ -655,6 +656,7 @@ class DockerComposeWrapper:
     @overload
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
@@ -663,9 +665,10 @@ class DockerComposeWrapper:
         stream: Literal[False] = False,
     ) -> SubprocessOutput: ...
 
-    @docker_command("pull")
+    @docker_command("pull", positional_params=["services"])
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
@@ -673,7 +676,7 @@ class DockerComposeWrapper:
         stream: bool | None = None,
         exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
-        """Pull service images defined in the compose file.
+        """Pull service images defined in the compose file, or only ``services`` when given.
 
         Implementation handled by @docker_command decorator.
         """

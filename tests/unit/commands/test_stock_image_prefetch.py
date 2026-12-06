@@ -55,7 +55,7 @@ class Harness:
         # Whether the stock images are already here is now asked of docker rather than inferred
         # from the config being new, so the seam has to be driven explicitly: a unit test must not
         # answer it from whatever images the developer's own daemon happens to hold.
-        self.images_missing = MagicMock(name="stock_images_missing", return_value=True)
+        self.images_missing = MagicMock(name="missing_stock_images", return_value=["mariadb:11.8"])
 
     def invoke(self, argv):
         self.monkeypatch.setattr(sys, "argv", ["fm", *argv])
@@ -91,7 +91,7 @@ def cli(tmp_path, monkeypatch):
         p(patch("frappe_manager.commands.SinkOutputHandler", logging_handler_cls))
         p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
         p(patch("frappe_manager.commands.pull_docker_images", harness.pull))
-        p(patch("frappe_manager.commands.stock_images_missing", harness.images_missing))
+        p(patch("frappe_manager.commands.missing_stock_images", harness.images_missing))
         # Stop each command before it does real work; the callback has already run by then.
         p(patch("frappe_manager.commands.bake.BakeManager", MagicMock()))
         p(patch("frappe_manager.commands.ServicesManager", MagicMock()))
@@ -238,7 +238,7 @@ class TestAFailedFirstInstallLeavesNothingBehind:
             p(patch("frappe_manager.commands.SinkOutputHandler", make_handler))
             p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
             p(patch("frappe_manager.commands.pull_docker_images", return_value=False))
-            p(patch("frappe_manager.commands.stock_images_missing", return_value=True))
+            p(patch("frappe_manager.commands.missing_stock_images", return_value=["mariadb:11.8"]))
             CliRunner().invoke(app, ["start", "mybench"])
         return cli_dir
 
@@ -303,7 +303,7 @@ class TestAPortTakenFirstInstallNamesTheWayOutAndLeavesNothingBehind:
             p(patch("frappe_manager.commands.SinkOutputHandler", make_handler))
             p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
             p(patch("frappe_manager.commands.pull_docker_images", return_value=True))
-            p(patch("frappe_manager.commands.stock_images_missing", return_value=False))
+            p(patch("frappe_manager.commands.missing_stock_images", return_value=[]))
             p(patch("frappe_manager.commands.ServicesManager", services_manager_cls))
             result = CliRunner().invoke(app, ["list"])
         return cli_dir, result, services_manager_cls, output

@@ -229,11 +229,25 @@ class MigrationBase(ABC):
     def pull_bench_images(self, bench: MigrationBench) -> None:
         """Fetch this migration's image tags for a bench. Call before any `compose up`: both
         migrations start benches with `pull="never"`, so a re-tag without this leaves the
-        bench down on an image that was never fetched."""
-        result = bench.compose.pull(stream=False)
+        bench down on an image that was never fetched.
 
-        if result.exit_code != 0:
-            raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
+        Pulls only the services whose image is not already on this daemon: a blind
+        `compose pull` re-fetches every declared image, including fm's own mutable-tag
+        frappe/nginx pair that THIS retag may have just pointed at a version already present
+        (built here, or restored from an image cache) -- pulling it anyway re-points that tag
+        at whatever the registry serves right now, discarding the bytes the retag meant to keep.
+        """
+        from frappe_manager.utils.site import stock_image_present
+
+        missing = [
+            service
+            for service, info in bench.compose_file_manager.get_all_images().items()
+            if not stock_image_present(bench.docker, info)
+        ]
+        if missing:
+            result = bench.compose.pull(services=missing, stream=False)
+            if result.exit_code != 0:
+                raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
 
         self.output.print(f"Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
 

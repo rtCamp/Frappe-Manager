@@ -71,7 +71,7 @@ from frappe_manager.utils.callbacks import (
     version_callback,
 )
 from frappe_manager.utils.helpers import get_current_fm_version, redact_argv
-from frappe_manager.utils.site import pull_docker_images, stock_images_missing, validate_sitename
+from frappe_manager.utils.site import missing_stock_images, pull_docker_images, validate_sitename
 
 
 def get_bench_arg_from_context(ctx: typer.Context) -> str | None:
@@ -570,19 +570,19 @@ def app_callback(
             # not one image had been pulled, and create died on "Required docker images not
             # available" -- the exact stall the prefetch exists to prevent, reachable by running
             # the most innocuous command first.
-            if needs_stock_images and stock_images_missing():
-                output.debug("Some images this needs are not on the machine yet. Pulling them...️", "🔍")
+            if needs_stock_images:
+                missing_images = missing_stock_images()
+                if missing_images:
+                    output.debug("Some images this needs are not on the machine yet. Pulling them...️", "🔍")
 
-                completed_status = pull_docker_images()
-
-                if not completed_status:
-                    # Only the home THIS run created is cleaned up. Wiping CLI_DIR unconditionally
-                    # deleted an existing install's logs and backups because one image pull failed.
-                    if created_home and CLI_DIR.exists():
-                        shutil.rmtree(CLI_DIR)
-                    output.display_error("Aborting: could not pull every image fmx needs. Fix the cause named above, "
-                        "then run the same command again.")
-                    raise typer.Exit(1)
+                    if not pull_docker_images(images=missing_images):
+                        # Only the home THIS run created is cleaned up. Wiping CLI_DIR unconditionally
+                        # deleted an existing install's logs and backups because one image pull failed.
+                        if created_home and CLI_DIR.exists():
+                            shutil.rmtree(CLI_DIR)
+                        output.display_error("Aborting: could not pull every image fmx needs. Fix the cause named above, "
+                            "then run the same command again.")
+                        raise typer.Exit(1)
 
             # Bring the config file into existence before anything else can, so that the gates
             # below read a stamped ledger rather than an absent one. The version itself is written

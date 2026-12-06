@@ -54,7 +54,7 @@ def _run(tmp_path, monkeypatch, *, no_color: bool):
         p(patch("frappe_manager.commands.SinkOutputHandler", lambda *a, **k: output))
         p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
         p(patch("frappe_manager.commands.pull_docker_images", return_value=True))
-        p(patch("frappe_manager.commands.stock_images_missing", return_value=False))
+        p(patch("frappe_manager.commands.missing_stock_images", return_value=[]))
         p(patch("frappe_manager.commands.ServicesManager", MagicMock()))
         p(patch("frappe_manager.output_manager.theme.apply_output_theme", apply_theme))
         CliRunner().invoke(app, ["--no-color", "list"] if no_color else ["list"])
