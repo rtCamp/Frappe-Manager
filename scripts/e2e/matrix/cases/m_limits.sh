@@ -85,7 +85,7 @@ case_M8() {
     bench="$M_SOURCE_BENCH"
     _m_old_bin || return 1
     old="$M_OLD_BIN"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     fmx services migrate --dry-run
@@ -136,7 +136,7 @@ from it costs: an operator cannot learn either before committing to the run"
     # rollback legitimately could take minutes on a slower disk.
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench (second build)"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench (second build)"; return 1; }
     expect_http_until "$bench" 200
 
     marker="$(mktemp)"
@@ -170,7 +170,7 @@ case_M9() {
     bench="$M_SOURCE_BENCH"
     _m_old_bin || return 1
     old="$M_OLD_BIN"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     # The refuse band is reached by SQUEEZING this already-serving host, not by building one

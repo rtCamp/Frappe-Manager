@@ -70,19 +70,23 @@ _m_migrations_dir() {
     _m_py -c 'import frappe_manager.migration_manager.migrations as m; print(m.__path__[0])' 2>/dev/null
 }
 
-# Sets $M_UV. Call plainly: a `$( )` would run the `fail` inside a subshell, where CASE_FAILURES
-# dies with it and the case reports no failure at all.
+# Sets $M_UV. Call plainly: a `$( )` would run the `setup_error` inside a subshell, where
+# CASE_SETUP_ERROR dies with it and the case reports no verdict at all. ERROR, not FAIL: a
+# missing `uv` says nothing about fmx, only about this host's ability to build the OLD release
+# the case needs as a fixture.
 _m_uv() {
     local uv
     uv="$(command -v uv || true)"
     [[ -n "$uv" ]] || uv="$HOME/.local/bin/uv"
-    [[ -x "$uv" ]] || { fail "no uv on this host, so the old fmx cannot be built"; return 1; }
+    [[ -x "$uv" ]] || { setup_error "no uv on this host, so the old fmx cannot be built"; return 1; }
     M_UV="$uv"
 }
 
 # The binary to migrate FROM, built into a venv of its own, in $M_OLD_BIN. Releases before 1.0.0
 # ship only the `fm` entry point, later ones only `fmx`, so the name is discovered rather than
-# assumed. Call plainly, never in a `$( )`: every `fail` below would be lost in the subshell.
+# assumed. Call plainly, never in a `$( )`: every `setup_error` below would be lost in the
+# subshell. ERROR, not FAIL, throughout: building the OLD release is fixture setup, never the
+# case's own subject.
 _m_old_bin() {
     local dir key bin
     _m_uv || return 1
@@ -98,12 +102,12 @@ _m_old_bin() {
     mkdir -p "$M_STATE"
     rm -rf "$dir"
     if ! "$M_UV" venv --python "$M_OLD_PYTHON" "$dir" >>"$CURRENT_LOG" 2>&1; then
-        fail "uv venv --python $M_OLD_PYTHON failed"
+        setup_error "uv venv --python $M_OLD_PYTHON failed"
         return 1
     fi
     if ! "$M_UV" pip install --python "$dir/bin/python" --exclude-newer "$M_OLD_AS_OF" \
         "$M_OLD_SPEC" >>"$CURRENT_LOG" 2>&1; then
-        fail "installing $M_OLD_SPEC as of $M_OLD_AS_OF failed"
+        setup_error "installing $M_OLD_SPEC as of $M_OLD_AS_OF failed"
         return 1
     fi
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
@@ -112,7 +116,7 @@ _m_old_bin() {
             return 0
         fi
     done
-    fail "$M_OLD_SPEC installed neither an fm nor an fmx entry point"
+    setup_error "$M_OLD_SPEC installed neither an fm nor an fmx entry point"
     return 1
 }
 
@@ -122,6 +126,42 @@ _m_old_run() {
     "$old" --help 2>&1 | grep -q -- '--non-interactive' && flags+=(--non-interactive)
     log "  $(c_dim "\$ $(basename "$old") $*")"
     "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
+}
+
+# The old fmx's own `fm start` can lose a race baked into 0.20.0's compose: bench nginx
+# declares no `depends_on` and no restart policy, so a recreate that starts it before frappe
+# has joined the network kills it for good --
+#
+#   nginx: [emerg] host not found in upstream "frappe:80"
+#
+# -- and the OLD admin-tools health probe then runs `compose exec nginx wait-for-it <tool>`
+# straight THROUGH that dead nginx, swallowing every exec error with a bare `continue` across
+# all 30 attempts before raising AdminToolsFailedToStart, one step before the old
+# orchestrator's own (too-late) nginx heal. 1.0.0 fixes both halves (migration step 16 adds
+# the missing `depends_on`; the new probe checks nginx first) -- see migrate_0_20_0.py's own
+# `_ensure_nginx_running` for the same race on the migration side. Retried ONCE, and only when
+# the dead-nginx evidence actually confirms it: an unmatched failure (a missing image, the
+# tools genuinely broken) is left alone, because this fixture race is the only thing a retry
+# here is allowed to paper over -- the exit status alone decides nothing.
+_m_old_start_bench() {
+    local old="$1" bench="$2" prefix container state logtail
+    _m_old_run "$old" start "$bench" && return 0
+    prefix="fm__${bench//./_}"
+    container="${prefix}__nginx"
+    # Evidence captured unconditionally, not just on the nginx match: a failure caused by a
+    # missing image (the OTHER known fixture flake, _m_pull_restored_images) looks identical
+    # from the exit code alone, and without this the real cause scrolls past in the log while
+    # the retry gate below silently declines to fire.
+    log "  $(c_dim "old fm start failed; capturing $prefix* container state before deciding whether to retry")"
+    docker ps -a --filter "name=^${prefix}" >>"$CURRENT_LOG" 2>&1
+    logtail="$(docker logs --tail 30 "$container" 2>&1)"
+    printf '%s\n' "--- $container, last 30 lines ---" "$logtail" >>"$CURRENT_LOG"
+    state="$(docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null)"
+    if [[ "$state" != "exited" && "$state" != "dead" ]] || ! grep -q 'host not found in upstream' <<<"$logtail"; then
+        return 1
+    fi
+    log "  $(c_dim "$container is $state on \"host not found in upstream\" -- the known 0.20.0 nginx/frappe startup race; retrying old fm start once")"
+    _m_old_run "$old" start "$bench"
 }
 
 # `services_fm-global-db-data` (and any future services_* volume) is fm's own too: docker
@@ -168,21 +208,27 @@ _m_snapshot() {
     _m_containers_gone
     rm -rf "$dir"
     mkdir -p "$dir"
+    # ERROR, not FAIL: this tars a bench the old fmx already built, with nothing left to fall
+    # back to -- a failure here is the host's tar/docker, never fmx's subject.
     if ! docker run --rm -v "$HOME/frappe:/d:ro" -v "$dir:/snap" busybox:latest \
         tar -czf /snap/home.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
-        fail "could not snapshot ~/frappe"
+        setup_error "could not snapshot ~/frappe"
         return 1
     fi
     while read -r v; do
         [[ -n "$v" ]] || continue
         if ! docker run --rm -v "$v:/d:ro" -v "$dir:/snap" busybox:latest \
             tar -czf "/snap/vol-$v.tgz" -C /d . >>"$CURRENT_LOG" 2>&1; then
-            fail "could not snapshot volume $v"
+            setup_error "could not snapshot volume $v"
             return 1
         fi
     done < <(_m_volumes)
 }
 
+# A restore failure raises NO verdict of its own: the same corrupt-cache shape
+# `_m_snapshot_sound` already heals below, so `_m_source` treats a failed restore exactly like
+# an unsound one -- delete the cache and rebuild from the old fmx -- and only THAT rebuild path
+# (which does raise setup_error) speaks if nothing works at all.
 _m_restore() {
     local dir="$1" tarball v
     _m_wipe_docker
@@ -190,7 +236,7 @@ _m_restore() {
     mkdir -p "$HOME/frappe"
     if ! docker run --rm -v "$HOME/frappe:/d" -v "$dir:/snap:ro" busybox:latest \
         tar -xzf /snap/home.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
-        fail "could not restore ~/frappe from $dir"
+        log "  $(c_dim "could not restore ~/frappe from $dir")"
         return 1
     fi
     for tarball in "$dir"/vol-*.tgz; do
@@ -207,7 +253,7 @@ _m_restore() {
         docker volume create "$v" >/dev/null
         if ! docker run --rm -v "$v:/d" -v "$dir:/snap:ro" busybox:latest \
             tar -xzf "/snap/$(basename "$tarball")" -C /d >>"$CURRENT_LOG" 2>&1; then
-            fail "could not restore volume $v"
+            log "  $(c_dim "could not restore volume $v")"
             return 1
         fi
     done
@@ -272,8 +318,9 @@ _m_seed_bench_cache() {
 # Sets $M_SOURCE_BENCH to the bench name of an install sitting at $M_OLD_SPEC, restored from
 # the snapshot when there is one ($M_FRESH=1 rebuilds it from the old fmx instead). MUST be
 # called as a plain statement, never `bench="$(_m_source env)"`: a command substitution runs
-# the whole function in a SUBSHELL, so every skip_case/fail it raises is discarded silently --
-# measured live as M6 logging a skip and the report recording a bare FAIL with no failure text.
+# the whole function in a SUBSHELL, so every skip_case/fail/setup_error it raises is discarded
+# silently -- measured live as M6 logging a skip and the report recording a bare FAIL with no
+# failure text.
 _m_source() {
     local env_name="$1" bench key snap old
     bench="${LANE_PREFIX:-}mig${env_name}.localhost"
@@ -281,14 +328,16 @@ _m_source() {
     snap="$M_STATE/snap-$key"
     cleanup_bench "$bench"
 
+    # A failed restore is handled exactly like an unsound one (_m_snapshot_sound below): no
+    # verdict of its own, just a cleared cache and a fall-through to rebuilding from the old
+    # fmx. Only that rebuild path raises setup_error if nothing works.
     if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
-        _m_restore "$snap" || return 1
-        if [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
+        if _m_restore "$snap" && [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
             _m_seed_bench_cache "$env_name" "$bench"
             M_SOURCE_BENCH="$bench"
             return 0
         fi
-        log "  $(c_dim "the snapshot holds no usable $bench; rebuilding it")"
+        log "  $(c_dim "the cached fixture for $bench could not be used; rebuilding it")"
         rm -rf "$snap"
     fi
 
@@ -301,7 +350,7 @@ _m_source() {
     else
         _m_old_run "$old" create "$bench"
     fi || {
-        fail "the old fmx could not create $bench"
+        setup_error "the old fmx could not create $bench"
         return 1
     }
     # Seed the per-bench cache HERE, while the old fmx's own global-db from the create above is
@@ -757,7 +806,7 @@ case_M3() {
     _m_old_bin || return 1
     old="$M_OLD_BIN"
 
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     _m_inject_failure || return 1
@@ -861,7 +910,7 @@ case_M7() {
     _m_old_bin || return 1
     old="$M_OLD_BIN"
 
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     _m_inject_failure 0.20.1 || return 1

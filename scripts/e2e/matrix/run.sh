@@ -127,10 +127,12 @@ total=$(($(date +%s) - started))
 # "nothing passed". report.tsv is an artifact this run WRITES, never a source it reads back.
 passed=$E2E_PASSED
 failed=$E2E_FAILED
+errored=$E2E_ERRORED
 skipped=$E2E_SKIPPED
 
 printf '\n%s\n' "────────────────────────────────────────────" >&2
-printf '%s passed, %s failed, %s skipped, %ss total\n' "$(c_green "$passed")" "$(c_red "$failed")" "$skipped" "$total" >&2
+printf '%s passed, %s failed, %s errored, %s skipped, %ss total\n' \
+    "$(c_green "$passed")" "$(c_red "$failed")" "$(c_yellow "$errored")" "$skipped" "$total" >&2
 if [[ $failed -gt 0 ]]; then
     printf '\nfailed:\n' >&2
     for row in "${E2E_FAILED_LIST[@]}"; do
@@ -138,15 +140,27 @@ if [[ $failed -gt 0 ]]; then
         printf '  %-5s %s\n' "$fid" "$fdesc" >&2
     done
     printf '\nlogs: %s\n' "$E2E_RUN_DIR/logs" >&2
-elif [[ $passed -eq 0 ]]; then
-    # A run that skipped (or failed) everything it was asked to do has not passed -- this is
+fi
+# Distinct from `failed:` on purpose -- these never reached their own subject (the old
+# release's own fixture scaffolding broke first), so they are not a verdict on fmx and must
+# not be read as one.
+if [[ $errored -gt 0 ]]; then
+    printf '\nerrored (fixture setup only, not a verdict on fmx):\n' >&2
+    for row in "${E2E_ERRORED_LIST[@]}"; do
+        IFS=$'\t' read -r eid edesc <<<"$row"
+        printf '  %-5s %s\n' "$eid" "$edesc" >&2
+    done
+    printf '\nlogs: %s\n' "$E2E_RUN_DIR/logs" >&2
+fi
+if [[ $failed -eq 0 && $errored -eq 0 && $passed -eq 0 ]]; then
+    # A run that skipped everything it was asked to do has not passed -- this is
     # the exact false green `run.sh M` produced with no lane held: 0 passed, 0 failed, 19
     # skipped, exit 0. Policy: success requires at least one PASS, full stop. A lone
     # explicitly-named optional case that skips for a declared reason (no LE domain, no
     # Cloudflare token) now reports non-zero too if run by itself -- an acceptable cost, since
     # that invocation is a deliberate manual check, not a CI gate, and the reason is printed
     # either way.
-    printf '\nnothing passed: every selected case failed or skipped.\n' >&2
+    printf '\nnothing passed: every selected case failed, errored, or skipped.\n' >&2
 fi
 printf 'report: %s\n' "$E2E_REPORT" >&2
 [[ $failed -eq 0 && $passed -gt 0 ]]

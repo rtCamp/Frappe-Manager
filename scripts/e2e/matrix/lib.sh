@@ -28,8 +28,10 @@ E2E_HIST_START=0
 # disk, a counter assignment cannot.
 E2E_PASSED=0
 E2E_FAILED=0
+E2E_ERRORED=0
 E2E_SKIPPED=0
 declare -a E2E_FAILED_LIST=()  # "id<TAB>description", for run.sh's failed: listing
+declare -a E2E_ERRORED_LIST=()  # same shape, for run.sh's errored: listing
 CURRENT_LOG=""
 CASE_FAILURES=0
 
@@ -335,6 +337,16 @@ skip_case() {
     log "skipping: $1"
 }
 
+# setup_error <reason> -- marks the row ERROR instead of FAIL: fixture scaffolding (an OLD
+# release this harness only runs to get a pre-upgrade bench on disk, never the subject of any
+# case) broke before the case reached what it actually tests. Call sites MUST `return 1`
+# themselves right after, same as `fail`/`skip_case` -- this only sets the verdict, it does not
+# stop the case, and a later real assertion firing would wrongly promote the row back to FAIL.
+setup_error() {
+    CASE_SETUP_ERROR="$1"
+    log "  $(c_red ERROR) $1"
+}
+
 # report.tsv is a VIEW over history, not a second write. Rebuilding it from the slice this run
 # appended (E2E_HIST_START marks where that begins) means a case's result can never show up in
 # one file and not the other -- there is only one write to go wrong. The summary and exit code
@@ -383,6 +395,7 @@ run_case() {
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0
     CASE_SKIP=""
+    CASE_SETUP_ERROR=""
     CASE_CLEANUP=()
     mkdir -p "$(dirname "$CURRENT_LOG")"
     : >"$CURRENT_LOG"
@@ -397,8 +410,9 @@ run_case() {
     # Counting unconditionally double-counted every case whose own last assertion was the
     # failure: one `fail` call plus this, for a single logged FAIL line. A case that called
     # skip_case and returned 1 to stop is not that bug -- CASE_SKIP being set means the non-zero
-    # return was the deliberate way to abort a skip, not a silently swallowed failure.
-    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" ]]; then
+    # return was the deliberate way to abort a skip, not a silently swallowed failure. Same for
+    # setup_error: a fixture-setup `return 1` is the deliberate way THAT verdict stops the case.
+    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" && -z "$CASE_SETUP_ERROR" ]]; then
         CASE_FAILURES=1
         log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
     fi
@@ -407,14 +421,20 @@ run_case() {
 
     # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
     # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
-    # exists to prevent. Checked before SKIP: a case that recorded a real failure and only
-    # later skipped must not have the skip erase it from the count.
+    # exists to prevent. Checked before ERROR and SKIP: a case that recorded a real failure and
+    # only later errored/skipped must not have that erase it from the count. ERROR outranks
+    # SKIP for the same reason FAIL outranks both -- it is evidence the case actually tried.
     if [[ $CASE_FAILURES -gt 0 ]]; then
         status=FAIL
         E2E_FAILED=$((E2E_FAILED + 1))
         E2E_FAILED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
+    elif [[ -n "$CASE_SETUP_ERROR" ]]; then
+        status=ERROR
+        E2E_ERRORED=$((E2E_ERRORED + 1))
+        E2E_ERRORED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
+        printf '%s %s -- %s\n' "$(c_red '  ERROR')" "$id" "$CASE_SETUP_ERROR" >&2
     elif [[ -n "$CASE_SKIP" ]]; then
         status=SKIP
         E2E_SKIPPED=$((E2E_SKIPPED + 1))

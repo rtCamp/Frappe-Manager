@@ -93,8 +93,8 @@ case_M13() {
     old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
-    _m_old_run "$old" create "$good" || { fail "the old fmx could not create $good"; return 1; }
-    _m_old_run "$old" create "$bad" || { fail "the old fmx could not create $bad"; return 1; }
+    _m_old_run "$old" create "$good" || { setup_error "the old fmx could not create $good"; return 1; }
+    _m_old_run "$old" create "$bad" || { setup_error "the old fmx could not create $bad"; return 1; }
     _m_containers_gone
     _m_snapshot "$snap" || return 1
 
@@ -184,7 +184,7 @@ _ms_wait_bench_quiet() {
 
 _ms_build_voldb_fixture() {
     local old="$1" compose old_source datadir
-    _m_old_run "$old" create "$MS_VOLDB_BENCH" || { fail "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
+    _m_old_run "$old" create "$MS_VOLDB_BENCH" || { setup_error "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
 
     # The bench's own workers (scheduler, short/long-worker) keep running after `create`
     # returns -- queued jobs from site install finish asynchronously, not inside that command.
@@ -259,7 +259,7 @@ case_M14() {
     _ms_build_voldb_fixture "$old" || return 1
     docker volume inspect services_fm-global-db-data >/dev/null 2>&1 ||
         { fail "the fixture does not carry a services_fm-global-db-data volume"; return 1; }
-    _m_old_run "$old" start "$MS_VOLDB_BENCH" || fail "the old fmx could not start $MS_VOLDB_BENCH on the converted database"
+    _m_old_start_bench "$old" "$MS_VOLDB_BENCH" || { setup_error "the old fmx could not start $MS_VOLDB_BENCH on the converted database"; return 1; }
     expect_http_until "$MS_VOLDB_BENCH" 200
     # `_m_containers_gone` force-kills (no graceful stop) and `_m_snapshot` then tars the
     # live volume as-is: measured live, that raced a still-writing InnoDB and produced a
@@ -338,7 +338,7 @@ case_M15() {
     old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
-    _m_old_run "$old" create "$bench" || { fail "the old fmx could not create $bench"; return 1; }
+    _m_old_run "$old" create "$bench" || { setup_error "the old fmx could not create $bench"; return 1; }
 
     # The old fmx has no multi-site create (`fm create BENCH/SITE` is new); the underlying
     # `bench` tool has always supported several sites per bench, so the second one is added

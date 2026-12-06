@@ -97,7 +97,7 @@ case_M10() {
     bench="$M_SOURCE_BENCH"
     _m_old_bin || return 1
     old="$M_OLD_BIN"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     # At the current version: every real migration (including the engine upgrade) has already
@@ -250,7 +250,7 @@ case_M12() {
     bench="$M_SOURCE_BENCH"
     _m_old_bin || return 1
     old="$M_OLD_BIN"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     logfile="$E2E_RUN_DIR/logs/M12-services-migrate.log"
@@ -336,7 +336,7 @@ case_M19() {
     bench="$M_SOURCE_BENCH"
     _m_old_bin || return 1
     old="$M_OLD_BIN"
-    _m_old_run "$old" start "$bench" || fail "the old fmx could not start $bench"
+    _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
     logfile="$E2E_RUN_DIR/logs/M19-services-migrate.log"
