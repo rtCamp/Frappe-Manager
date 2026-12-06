@@ -73,6 +73,7 @@ def test_start_skips_the_final_site_check_on_a_parked_bench(cli, monkeypatch):
 
     assert result.exit_code == 0
     bench.orchestrator.verify_site_serving.assert_not_called()
+    bench.orchestrator.confirm_proxy_serving.assert_not_called()
 
 
 def test_start_still_runs_the_final_site_check_on_a_clean_bench(cli, monkeypatch):

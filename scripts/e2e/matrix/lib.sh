@@ -401,22 +401,66 @@ _ef_ensure_baked_image() {
     return 0
 }
 
-# snapshot_bench <mount-dev|mount-prod|image> -- sets SNAPSHOT_BENCH to a live bench of that
-# kind and registers it for cleanup at case end, same as a case's own cleanup_bench would.
-# Restores the kind's snapshot if the lane already holds one; otherwise creates one and saves
-# it, so only the FIRST case needing a given kind in a run pays fmx create's (or bake's) cost.
+# snapshot_bench <kind> -- sets SNAPSHOT_BENCH (and, for image-two-site, SNAPSHOT_SITE2) to a
+# live bench of that kind and registers it for cleanup at case end, same as a case's own
+# cleanup_bench would. Restores the kind's snapshot if the lane already holds one; otherwise
+# creates one and saves it, so only the FIRST case needing a given kind in a run pays fmx
+# create's (or bake's) cost. Kinds:
+#   mount-dev / mount-prod / image   -- the original three (fmx's own mariadb, one site)
+#   mount-postgres                   -- mount runtime, fmx's own postgres
+#   image-prod                       -- image runtime, prod environment
+#   image-two-site                   -- image runtime, dev, a second site added before saving
+#   image-ext-mariadb / mount-ext-postgres -- the external-DB fixtures (fm-e2e-ext/README)
+# Returns 0 with SNAPSHOT_BENCH set, 1 on a real failure (already `fail`ed), or 2 when an
+# external-DB kind's FM_E2E_EXT_* creds are not set -- that is a clean skip, not a failure;
+# the caller must log it and `return 0` itself, same shape as b_create.sh's own skip cases:
+#   snapshot_bench image-ext-mariadb; local rc=$?
+#   (( rc == 2 )) && { _skip "..."; return 0; }
+#   (( rc == 0 )) || return
 SNAPSHOT_BENCH=""
+SNAPSHOT_SITE2=""
 snapshot_bench() {
     local kind="$1" name
     name="${LANE_PREFIX}snap-${kind}"
     SNAPSHOT_BENCH="$name"
+    SNAPSHOT_SITE2=""
     local -a create_args
     case "$kind" in
         mount-dev) create_args=(--environment dev) ;;
         mount-prod) create_args=(--environment prod) ;;
+        mount-postgres) create_args=(--db-type postgres) ;;
         image)
             _ef_ensure_baked_image || return 1
             create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment dev)
+            ;;
+        image-prod)
+            _ef_ensure_baked_image || return 1
+            create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment prod)
+            ;;
+        image-two-site)
+            _ef_ensure_baked_image || return 1
+            create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment dev)
+            ;;
+        image-ext-mariadb)
+            if ! _snap_ext_mariadb_ready; then
+                log "  $(c_yellow skip:) FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+                return 2
+            fi
+            _ef_ensure_baked_image || return 1
+            create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment dev
+                --db-host "$FM_E2E_EXT_MARIADB_HOST" --db-port "${FM_E2E_EXT_MARIADB_PORT:-3306}" --db-name "$name"
+                --db-admin-user "$FM_E2E_EXT_MARIADB_ADMIN_USER" --db-admin-password "$FM_E2E_EXT_MARIADB_ADMIN_PASSWORD")
+            [[ -n "${FM_E2E_EXT_MARIADB_CA:-}" ]] &&
+                create_args+=(--db-ca "$FM_E2E_EXT_MARIADB_CA" --db-no-verify-hostname)
+            ;;
+        mount-ext-postgres)
+            if ! _snap_ext_postgres_ready; then
+                log "  $(c_yellow skip:) FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+                return 2
+            fi
+            create_args=(--db-type postgres
+                --db-host "$FM_E2E_EXT_POSTGRES_HOST" --db-port "${FM_E2E_EXT_POSTGRES_PORT:-5432}" --db-name "$name"
+                --db-admin-user "$FM_E2E_EXT_POSTGRES_ADMIN_USER" --db-admin-password "$FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD")
             ;;
         *) fail "snapshot_bench: unknown kind '$kind'"; return 1 ;;
     esac
@@ -425,6 +469,7 @@ snapshot_bench() {
         fmx create "$name" "${create_args[@]}"
         expect_rc 0 "create $kind bench (E2E_FRESH)" || return 1
         cleanup_bench "$name"
+        [[ "$kind" == image-two-site ]] && { _snapshot_add_second_site "$name" || return 1; }
         return 0
     fi
 
@@ -433,6 +478,7 @@ snapshot_bench() {
     local rc=$?
     if [[ $rc -eq 0 ]]; then
         log "  $(c_dim "restored $kind from its snapshot onto $name")"
+        [[ "$kind" == image-two-site ]] && SNAPSHOT_SITE2="second.${name}.e2e"
         return 0
     elif [[ $rc -ne 2 ]]; then
         fail "restoring the $kind snapshot onto $name failed (exit $rc) -- see $CURRENT_LOG"
@@ -442,10 +488,22 @@ snapshot_bench() {
     log "  $(c_dim "no $kind snapshot yet -- creating $name")"
     fmx create "$name" "${create_args[@]}"
     expect_rc 0 "create $kind bench (first use, to snapshot)" || return 1
+    if [[ "$kind" == image-two-site ]]; then
+        _snapshot_add_second_site "$name" || return 1
+    fi
     if ! "$HERE/../lane.sh" snapshot save "$kind" "$name" >>"$CURRENT_LOG" 2>&1; then
         fail "could not save the $kind snapshot after creating $name -- see $CURRENT_LOG"
         return 1
     fi
+}
+
+# image-two-site's second site, added once before the FIRST save so every later restore
+# already carries it -- same BENCH/SITE address a_install.sh's own two-site cases use.
+_snapshot_add_second_site() {
+    local bench="$1"
+    SNAPSHOT_SITE2="second.${bench}.e2e"
+    fmx create "$bench/$SNAPSHOT_SITE2"
+    expect_rc 0 "add a second site to the image-two-site bench $bench"
 }
 
 _run_cleanup() {

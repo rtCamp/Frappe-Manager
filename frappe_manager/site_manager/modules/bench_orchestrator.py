@@ -40,6 +40,7 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_probe_postgres, db_tls
+from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
 from frappe_manager.site_manager.provisioner import provision
 from frappe_manager.utils.site import host_bench_dir
 
@@ -78,6 +79,13 @@ def _strip_compose_noise(lines: list[str]) -> str:
 # (websockets). schedule and the workers compose are not part of this -- a worker outage degrades
 # background jobs, not the site itself.
 WEB_CONTAINER_SERVICES: tuple[str, ...] = ("frappe", "nginx", "socketio")
+
+# `create`/`start` wait this long for the SHARED front proxy to list the bench's own nginx
+# container before warning instead of failing: unlike a rolling swap's ADD side
+# (`PROXY_CONFIRM_DEADLINE` in deploy_orchestrator, 15s), there is no live OLD replica here to
+# fall back on, so aborting on a slow render would fail a bench that IS up; matches the 60s a
+# loaded host was measured needing for docker-gen's debounce to catch up (`PROXY_DROP_DEADLINE`).
+PROXY_SERVE_CONFIRM_DEADLINE = 60.0
 
 
 def missing_web_containers(bench) -> list[str]:
@@ -719,6 +727,22 @@ class BenchOrchestrator:
         if check_bench_server:
             self.verify_bench_server_responding()
         self.verify_site_reachable_through_nginx()
+
+    def confirm_proxy_serving(self) -> None:
+        """Warn (never raise) unless the SHARED front proxy (`fm_nginx-proxy`) already lists the
+        bench's own nginx container -- `verify_site_serving`/`is_bench_created` above only ever
+        curl INSIDE the bench's own containers, so a docker-gen render still catching up on the
+        bench's own nginx IP (the same debounce `deploy_orchestrator._wait_for_proxy_ip` polls
+        for during a rolling swap) was invisible: the bench reported served while nothing from
+        outside reached it yet. The bench IS up either way, so a slow render warns, not fails."""
+        bench = self.bench
+        nginx_container = bench.compose_file_manager.get_container_names().get("nginx")
+        ip = container_network_ip(bench.docker_client, nginx_container) if nginx_container else None
+        if not ip or not wait_for_proxy_ip(ip, present=True, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self.output.warning(
+                f"{bench.name} is running, but the proxy is not serving it yet: "
+                f"run `fmx info {bench.name}` to check"
+            )
 
     def _phase4_create_site(self) -> None:
         """Phase 4: Create empty site (no apps installed yet)
@@ -1390,6 +1414,13 @@ class BenchOrchestrator:
         # has.
         if not bench_only and not bench.is_bench_created():
             raise Exception("Bench site is inactive or unresponsive.")
+
+        # `is_bench_created`/phase 3's probe only ever curl INSIDE the bench's own containers, so
+        # neither sees a SHARED front proxy (`fm_nginx-proxy`) that has not re-rendered its vhost
+        # config onto the bench's own nginx IP yet -- `create` used to report success while the
+        # site was unreachable from outside until that render caught up.
+        if not bench_only:
+            self.confirm_proxy_serving()
 
         self.logger.info(f"{bench.name}: bench infrastructure verified and ready")
 

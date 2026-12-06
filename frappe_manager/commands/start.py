@@ -62,3 +62,4 @@ def start(
             except Exception as e:
                 output.display_error(f"Start completed but the site is not being served: {e}")
                 raise typer.Exit(1) from e
+            bench.orchestrator.confirm_proxy_serving()
