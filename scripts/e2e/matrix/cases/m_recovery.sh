@@ -15,6 +15,14 @@
 # function entirely. A later `wait "$pid"` from the case function then finds no such child and
 # returns 127, which is exactly the exit code the very first live run of this file reported,
 # for a migration that was still running, correctly, with nobody waiting for it any more.
+#
+# PYTHONUNBUFFERED=1 is load-bearing: measured on the test host, Python fully buffers stdout
+# once it is not a tty, leaving a redirected logfile EMPTY for 2.5+ seconds of real output and
+# flushing everything at once on exit. Buffered, `_mr_wait_for`'s polling grep can only ever
+# see a marker line once the run has ALSO already written every line after it -- the exact
+# shape of M19's flake (FAIL at 332s vs PASS at 341s/343s): the fast run's whole remaining ~60s
+# of work shared one flush with its own boot marker, so by the time the marker was visible the
+# run had already finished. Unbuffered, each line lands the instant it is printed.
 _mr_fmx_bg() {
     local logfile="$1"
     shift
@@ -23,7 +31,7 @@ _mr_fmx_bg() {
     # terminal width even when writing to a file, which otherwise splits a path like
     # "Pre-upgrade datadir backup kept at /long/path" across two lines and breaks any
     # single-line grep for it.
-    COLUMNS=500 "$FM_BIN" --non-interactive "$@" >"$logfile" 2>&1 &
+    COLUMNS=500 PYTHONUNBUFFERED=1 "$FM_BIN" --non-interactive "$@" >"$logfile" 2>&1 &
     _MR_PID=$!
 }
 
@@ -38,6 +46,16 @@ _mr_wait_for() {
         waited=$((waited + 1))
     done
     return 1
+}
+
+# _mr_pid_alive <pid> -- true only while <pid> is still doing real work. A backgrounded job
+# stays visible to `kill -0` as a zombie from the moment it exits until this shell's `wait`
+# reaps it, so `kill -0` alone can't tell "still running" from "already finished, a signal now
+# is a no-op" -- ps's own state field can (Z = zombie).
+_mr_pid_alive() {
+    local state
+    state="$(ps -o state= -p "$1" 2>/dev/null)"
+    [[ -n "$state" && "$state" != *Z* ]]
 }
 
 # _mr_fmx_collect <pid> <logfile> [deadline-seconds] -- waits up to <deadline> (default 480s)
@@ -241,7 +259,10 @@ case_M11() {
 describe M12 "SIGINT right as the engine upgrade begins (before the datadir is touched) exits 130 and rolls back cleanly"
 # M19's twin: nothing is mutated yet at this signal point (`_engine_rollback_state.new_image_started`
 # is still false), so a red M12 means plain interrupt handling itself is broken, while M19 alone
-# covers the window where a rollback must actually restore a datadir.
+# covers the window where a rollback must actually restore a datadir. Each twin must PROVE it
+# landed in its own window rather than assume it from timing: a run that drifts into the other
+# twin's window is this case failing to test its own subject, not a product bug, and reports
+# the new ERROR verdict instead of a false PASS.
 case_M12() {
     _m_allowed || return 0
     local bench old logfile pid
@@ -269,6 +290,16 @@ case_M12() {
         log "$(cat "$logfile" 2>/dev/null)"
         return 1
     fi
+    # A fast run can finish the WHOLE remaining migration before this shell ever gets to
+    # deliver the signal -- measured live on M19 (FAIL at 332s vs PASS at 341s/343s): the
+    # backgrounded fmx had already exited by the time SIGINT was sent, so `kill -INT` landed
+    # on nothing. Checking aliveness first turns that silent loss into the ERROR verdict
+    # instead of a FAIL that blames fmx for a race the harness itself lost.
+    if ! _mr_pid_alive "$pid"; then
+        wait "$pid" 2>/dev/null
+        setup_error "fmx finished the whole migration before the interrupt could be delivered -- the race this case depends on was lost, not anything about fmx (see $logfile)"
+        return 1
+    fi
     kill -INT "$pid" 2>/dev/null
 
     _mr_fmx_collect "$pid" "$logfile"
@@ -293,20 +324,20 @@ case_M12() {
 
     expect_rc 130 "fmx services migrate interrupted mid-engine-upgrade"
 
-    # Measured live (3 December, alok): the interrupted run's OWN rollback restores and
-    # VERIFIES the datadir cleanly here (nothing corrupted this time), clears the parked
-    # marker itself, and prints "Rollback complete" honestly. The one side effect is the
-    # bench's own frappe container ending up stopped -- reported as a warning
-    # ("Could not resume RQ workers (continuing): ... service 'frappe' is not running"),
-    # never silently. So the host describes itself through the ORDINARY services-behind
-    # gate (the same one M1 exercises), not a parked-datadir refusal -- there is nothing
-    # parked to refuse on. Both are legitimate "describes itself" outcomes; a bare
-    # traceback is the only shape that would actually fail this.
-    fmx start "$bench"
-    if [[ $FM_RC -ne 0 ]]; then
-        expect_not_out "Traceback \(most recent call last\)"
-        expect_out "parked mid-rollback|datadir is parked|services & configuration need migration|needs migration"
+    # Proof, not assumption, that this landed in M12's OWN window: `_rollback_engine_datadir`
+    # (migrate_1_0_0.py) prints this exact sentence only when `new_image_started` was still
+    # false at signal time; the post-boot window prints "Rolled back the global database
+    # engine" instead (M19's own proof string). Landing in the other window is this case
+    # failing to test its subject, not a product bug -- the ERROR verdict, not a FAIL, exactly
+    # what a stale version of this comment once mislabeled as M12's own cleanly-landed window.
+    if ! grep -q 'was stopped for the upgrade but never started on the new image' "$logfile" 2>/dev/null; then
+        setup_error "the interrupt landed after the new engine had already started (M19's window), not before it (M12's own) -- see $logfile"
+        return 1
     fi
+
+    fmx start "$bench"
+    expect_not_out "Traceback \(most recent call last\)"
+    expect_out "parked mid-rollback|datadir is parked|services & configuration need migration|needs migration"
 
     # The retry: both tiers, same order a full upgrade always uses (_m_migrate_tiers), then
     # start. Measured live: `fmx services migrate` alone completes, but the bench tier still
@@ -324,10 +355,12 @@ case_M12() {
 
 describe M19 "SIGINT after the new engine has booted exits 130 and the rollback actually restores the pre-upgrade datadir"
 # M12's twin: `_mr_wait_for` here holds off for `self.output.effect(f"Global database engine
-# is now {target_image}")` (migrate_1_0_0.py, printed right after `wait_till_db_start()`
-# confirms the new image is answering) -- the one moment `_engine_rollback_state.new_image_started`
-# is true and `_rollback_datadir_bind_mount` has an actual datadir to undo, rather than one the
-# forward run never touched (M12's own window).
+# is now {target_image}")` (migrate_1_0_0.py), printed once the new image actually answers --
+# but `_engine_rollback_state.new_image_started` already flipped true a step earlier, the
+# moment the compose file was rewritten onto it, so this marker sits strictly INSIDE, not at
+# the start of, the window `_rollback_datadir_bind_mount` needs. Each twin must PROVE it landed
+# in its own window rather than assume it from timing: drifting into the other twin's window
+# is this case failing to test its own subject, and reports the new ERROR verdict, not a FAIL.
 case_M19() {
     _m_allowed || return 0
     local bench old logfile pid
@@ -351,6 +384,14 @@ case_M19() {
         log "$(cat "$logfile" 2>/dev/null)"
         return 1
     fi
+    # Same lost-race check as M12's: a fast run can finish before this shell delivers the
+    # signal, and by now the remaining work is everything the forward run still has to do
+    # after the engine answers -- proxy, benches, retagging, the datadir backup compress.
+    if ! _mr_pid_alive "$pid"; then
+        wait "$pid" 2>/dev/null
+        setup_error "fmx finished the whole migration before the interrupt could be delivered -- the race this case depends on was lost, not anything about fmx (see $logfile)"
+        return 1
+    fi
     kill -INT "$pid" 2>/dev/null
 
     _mr_fmx_collect "$pid" "$logfile"
@@ -367,9 +408,15 @@ case_M19() {
     expect_rc 130 "fmx services migrate interrupted after the new engine booted"
     expect_not_out "Traceback \(most recent call last\)"
 
-    # Unconditional, unlike M12's: this window has something real to undo, so the host MUST
-    # come back on exactly the pre-upgrade services version -- not one of two legitimate
-    # shapes, the only one a correct restore can leave behind.
+    # Proof, not assumption, this landed in M19's OWN window: `_rollback_datadir_bind_mount`
+    # (migrate_1_0_0.py) prints this exact phrase on both its outcomes (verified restore, or
+    # the dump-rung fallback) -- M12's pre-boot branch never does, so finding it here is what
+    # tells the two twins apart, not exit 130 alone, which both share.
+    expect_out "Rolled back the global database engine"
+
+    # Unconditional, like M12's own post-interrupt check: this window has something real to
+    # undo, so the host MUST come back on exactly the pre-upgrade services version -- not one
+    # of two legitimate shapes, the only one a correct restore can leave behind.
     fmx start "$bench"
     expect_rc 1 "fmx start on a host whose rollback restored the pre-upgrade engine after the interrupt"
     expect_out "services & configuration need migration"
