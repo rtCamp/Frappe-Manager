@@ -31,6 +31,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from frappe_manager import CONTAINER_BENCH_DIR
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.exceptions import NonInteractiveError
@@ -3492,15 +3493,19 @@ class TestMigrateStep:
 
     def test_migrate_runs_a_one_shot_removed_container_with_the_default_command(self, tmp_path):
         """The default 300s ``migrate_timeout`` wraps the command in the container's own
-        ``timeout``, so the argv is ``timeout <budget> <bench> <command>``; before the budget
-        was wired the entrypoint was bench itself."""
+        ``timeout``, so the full invocation is ``timeout <budget> <bench> <command>``, run
+        through the image's own ``/exec-entrypoint.sh`` so its uid/gid remap still happens --
+        a raw ``--entrypoint`` override used to skip that remap and force a name-based
+        ``--user frappe``, which resolves to the image's baked uid 1000 regardless of the
+        host's own USERID/USERGROUP."""
         orch = self._migrator(tmp_path)
         assert orch._migrate(NEW_TAG) is True
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == "timeout"
-        assert kwargs["command"] == f"300 {BENCH_BIN} --site {SITE} migrate"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"timeout 300 {BENCH_BIN} --site {SITE} migrate"
+        assert kwargs["workdir"] == CONTAINER_BENCH_DIR
         assert kwargs["rm"] is True
-        assert kwargs["user"] == "frappe"
+        assert "user" not in kwargs
 
     def test_a_configured_migrate_command_replaces_the_default(self, tmp_path):
         orch = self._migrator(
@@ -3509,8 +3514,8 @@ class TestMigrateStep:
         )
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == BENCH_BIN
-        assert kwargs["command"] == "--site x migrate --skip-failing"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"{BENCH_BIN} --site x migrate --skip-failing"
 
     def test_the_configured_timeout_is_the_budget_handed_to_the_container(self, tmp_path):
         """``[switch].migrate_timeout`` was advertised (and documented) but never read: a
@@ -3518,15 +3523,15 @@ class TestMigrateStep:
         orch = self._migrator(tmp_path, switch=SwitchConfig(migrate_timeout=42))
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == "timeout"
-        assert shlex.split(kwargs["command"])[:2] == ["42", BENCH_BIN]
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert shlex.split(kwargs["command"])[:3] == ["timeout", "42", BENCH_BIN]
 
     def test_timeout_zero_disables_the_budget_and_runs_bench_directly(self, tmp_path):
         orch = self._migrator(tmp_path, switch=SwitchConfig(migrate_timeout=0))
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == BENCH_BIN
-        assert kwargs["command"] == f"--site {SITE} migrate"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"{BENCH_BIN} --site {SITE} migrate"
 
     def test_a_killed_migrate_names_the_budget_that_killed_it(self, tmp_path):
         """``timeout`` reports the kill as exit 124; anything else stays a DockerException so
@@ -3607,8 +3612,8 @@ class TestMigrateStep:
         orch = self._migrator(tmp_path, site_names=[SITE, SITE2])
         assert orch._migrate(NEW_TAG) is True
         assert [c.kwargs["command"] for c in orch.docker.compose.run.call_args_list] == [
-            f"300 {BENCH_BIN} --site {SITE} migrate",
-            f"300 {BENCH_BIN} --site {SITE2} migrate",
+            f"timeout 300 {BENCH_BIN} --site {SITE} migrate",
+            f"timeout 300 {BENCH_BIN} --site {SITE2} migrate",
         ]
 
     def test_the_migrate_loop_stops_at_the_first_failing_site(self, tmp_path):
@@ -3620,7 +3625,7 @@ class TestMigrateStep:
         with pytest.raises(DockerException):
             orch._migrate(NEW_TAG)
         commands = [c.kwargs["command"] for c in orch.docker.compose.run.call_args_list]
-        assert commands == [f"300 {BENCH_BIN} --site {SITE} migrate"]
+        assert commands == [f"timeout 300 {BENCH_BIN} --site {SITE} migrate"]
         assert SITE2 not in orch._migrate_log_host.read_text()
 
     def test_a_custom_migrate_command_runs_once_not_once_per_site(self, tmp_path):
@@ -3633,7 +3638,7 @@ class TestMigrateStep:
         )
         orch._migrate(NEW_TAG)
         orch.docker.compose.run.assert_called_once()
-        assert orch.docker.compose.run.call_args.kwargs["command"] == "--site x migrate --skip-failing"
+        assert orch.docker.compose.run.call_args.kwargs["command"] == f"{BENCH_BIN} --site x migrate --skip-failing"
 
     def test_one_log_carries_every_site_behind_its_own_separator(self, tmp_path):
         """The hook contract is a single MIGRATE_LOG_FILE, so the sites share one file and the

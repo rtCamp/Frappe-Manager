@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from frappe_manager.ssl_manager.dev_certificate_service import dev_ca_paths
-from frappe_manager.ssl_manager.trust_store_manager import MACOS_STORE, TrustStoreEntry, TrustStoreManager
+from frappe_manager.ssl_manager.trust_store_manager import ARCH_STORE, MACOS_STORE, TrustStoreEntry, TrustStoreManager
 
 
 def make_manager() -> TrustStoreManager:
@@ -219,6 +219,79 @@ class TestTrustStoreManagerFindLinux:
 
 
 @pytest.mark.unit
+class TestTrustStoreManagerFindArch:
+    """A `trust` binary on PATH is not proof the anchor is an Arch one: Ubuntu ships the same
+    binary transitively (p11-kit-modules, pulled in by e.g. gnupg2), and it reads the very
+    anchor file update-ca-certificates already installed, without ever writing into Arch's own
+    trust-source directory. Verified against a real Arch host: `trust anchor --store` names its
+    output after the CERTIFICATE'S LABEL ("Frappe Manager Dev CA" became
+    "Frappe_Manager_Dev_CA.p11-kit"), never the input file, so find() must locate it by content
+    (a `label: "..."` line in p11-kit's plain-text persist format), not by a guessed filename."""
+
+    ANCHOR_BODY = (
+        '[p11-kit-object-v1]\ntrusted: true\nlabel: "Frappe Manager Dev CA"\ncertificate-category: authority\n'
+    )
+
+    def test_no_trust_source_directory_is_not_reported_as_arch(self, tmp_path):
+        """Simulates Ubuntu + p11-kit-modules: `trust` exists and would match the CA by name
+        reading the Debian file store below, but Arch's own trust-source directory never
+        existed on this host because `trust anchor --store` was never the branch that ran."""
+        debian_dest = tmp_path / "debian" / "fm-dev-ca.crt"
+        debian_dest.parent.mkdir(parents=True)
+        debian_dest.write_text("CA")
+        fake_stores = ((debian_dest, "Debian/Ubuntu CA store", ["update-ca-certificates"]),)
+        missing_trust_source = tmp_path / "trust-source"
+        mgr = make_manager()
+        with (
+            patch("frappe_manager.ssl_manager.trust_store_manager.sys.platform", "linux"),
+            patch("frappe_manager.ssl_manager.trust_store_manager.LINUX_CA_STORES", fake_stores),
+            patch("frappe_manager.ssl_manager.trust_store_manager.ARCH_TRUST_SOURCE_DIR", missing_trust_source),
+            patch("frappe_manager.ssl_manager.trust_store_manager.shutil.which", return_value=None),
+            patch("pathlib.Path.home", return_value=tmp_path / "home"),
+        ):
+            entries = mgr.find()
+
+        assert {e.store for e in entries} == {"Debian/Ubuntu CA store"}
+
+    def test_a_stored_anchor_for_a_different_label_is_not_matched(self, tmp_path):
+        """Proves the match is by CONTENT, not by the directory merely existing or holding any
+        `.p11-kit` file: a real Arch host can carry other anchors fm never installed."""
+        trust_source = tmp_path / "trust-source"
+        trust_source.mkdir(parents=True)
+        (trust_source / "Some_Other_CA.p11-kit").write_text('[p11-kit-object-v1]\nlabel: "Some Other CA"\n')
+        mgr = make_manager()
+        with (
+            patch("frappe_manager.ssl_manager.trust_store_manager.sys.platform", "linux"),
+            patch("frappe_manager.ssl_manager.trust_store_manager.LINUX_CA_STORES", ()),
+            patch("frappe_manager.ssl_manager.trust_store_manager.ARCH_TRUST_SOURCE_DIR", trust_source),
+            patch("frappe_manager.ssl_manager.trust_store_manager.shutil.which", return_value=None),
+            patch("pathlib.Path.home", return_value=tmp_path / "home"),
+        ):
+            entries = mgr.find()
+
+        assert entries == []
+
+    def test_arch_anchor_file_present_is_reported_with_its_own_real_filename(self, tmp_path):
+        """The file name observed on a real Arch host -- derived from the label, not the input
+        certificate's own file name -- must still be found and reported at its own path."""
+        trust_source = tmp_path / "trust-source"
+        trust_source.mkdir(parents=True)
+        anchor_file = trust_source / "Frappe_Manager_Dev_CA.p11-kit"
+        anchor_file.write_text(self.ANCHOR_BODY)
+        mgr = make_manager()
+        with (
+            patch("frappe_manager.ssl_manager.trust_store_manager.sys.platform", "linux"),
+            patch("frappe_manager.ssl_manager.trust_store_manager.LINUX_CA_STORES", ()),
+            patch("frappe_manager.ssl_manager.trust_store_manager.ARCH_TRUST_SOURCE_DIR", trust_source),
+            patch("frappe_manager.ssl_manager.trust_store_manager.shutil.which", return_value=None),
+            patch("pathlib.Path.home", return_value=tmp_path / "home"),
+        ):
+            entries = mgr.find()
+
+        assert [(e.store, e.key) for e in entries] == [(ARCH_STORE, str(anchor_file))]
+
+
+@pytest.mark.unit
 class TestTrustStoreManagerFindIgnoresSentinel:
     """find() asks the store itself, never the install sentinel, so a CA left trusted by an older
     or since-wiped fm install is still reported and can be removed."""
@@ -327,6 +400,42 @@ class TestTrustStoreManagerRemoveMacOS:
         args = mock_run.call_args[0][0]
         assert "-Z" in args and args[args.index("-Z") + 1] == "DEADBEEF"
         assert "-c" not in args
+
+
+@pytest.mark.unit
+class TestTrustStoreManagerRemoveArch:
+    """`trust anchor --remove` accepts a certificate file or a `pkcs11:` URI, never a common
+    name: p11-kit tries to open() the argument as a file, and a bare name like the CA's crashes
+    it past an internal assertion instead of returning a clean error."""
+
+    def test_removes_by_the_anchor_path_not_the_ca_name(self, tmp_path):
+        anchor_path = tmp_path / "trust-source" / "fm-dev-ca.p11-kit"
+        mgr = make_manager()
+        with patch("frappe_manager.ssl_manager.trust_store_manager.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stderr="")
+            mgr._remove_arch(anchor_path)
+
+        args = mock_run.call_args[0][0]
+        assert args == ["sudo", "trust", "anchor", "--remove", str(anchor_path)]
+        assert mgr.CA_NAME not in args
+
+    def test_raises_on_failure(self, tmp_path):
+        anchor_path = tmp_path / "fm-dev-ca.p11-kit"
+        mgr = make_manager()
+        with patch("frappe_manager.ssl_manager.trust_store_manager.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=1, stderr="no such pkcs11 object")
+            with pytest.raises(RuntimeError, match="no such pkcs11 object"):
+                mgr._remove_arch(anchor_path)
+
+    def test_remove_entry_dispatches_arch_store_with_the_entrys_own_path(self):
+        """The path removal needs comes from `find()` through the entry's key, never
+        recomputed from the CA's name -- the exact bug this whole class guards against."""
+        mgr = make_manager()
+        entry = TrustStoreEntry(store=ARCH_STORE, location="irrelevant", key="/etc/ca-certificates/trust-source/fm-dev-ca.p11-kit")
+        with patch.object(mgr, "_remove_arch") as mock_remove:
+            mgr._remove_entry(entry)
+
+        mock_remove.assert_called_once_with(Path(entry.key))
 
 
 @pytest.mark.unit

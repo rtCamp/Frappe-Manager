@@ -303,12 +303,6 @@ class MariaDBManager(DatabaseServiceManager):
         # there is no TLS to carry, so no env is emitted at all.
         self._env: list[str] | None = [f"MYSQL_HOME={mysql_home}"] if mysql_home else None
 
-        # `compose run` needs a user that exists in the TARGET image. The bench image
-        # has frappe; the engine image does not (`unable to find user frappe`), which
-        # broke every fallback call against a stopped mariadb. `compose exec` ignores
-        # this, so only the run path was affected.
-        self._run_user: str | None = "frappe" if self.run_on_compose_service == "frappe" else None
-
     def _is_service_running(self, service: str) -> bool:
         """Check if a service is running."""
         all_statuses = self.docker_client.compose.get_all_services_status()
@@ -342,6 +336,23 @@ class MariaDBManager(DatabaseServiceManager):
                 env=self._env,
                 expected_failure=expected_failure,
                 exec_timeout=exec_timeout,
+            )
+        if self.run_on_compose_service == "frappe":
+            # The external-DB case runs the client from the bench's own frappe container
+            # (there is no mariadb container to exec into). A raw `--entrypoint <command>`
+            # skips /entrypoint.sh's gosu/setpriv uid remap outright, so `--user frappe`
+            # resolved by NAME to the image's baked uid 1000, not the host's. Routing through
+            # the image's lightweight /exec-entrypoint.sh instead keeps the remap and drops
+            # the name-based user override, same as every other one-shot run against this
+            # service (bench_app.py, bench_orchestrator.py, bench_docker.py).
+            return self.docker_client.compose.run(
+                self.run_on_compose_service,
+                stream=stream,
+                rm=rm,
+                entrypoint="/exec-entrypoint.sh",
+                command=command,
+                env=self._env,
+                expected_failure=expected_failure,
             )
         # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
         # leaves the container it started running and un-removed (compose's own --rm is
@@ -380,7 +391,6 @@ class MariaDBManager(DatabaseServiceManager):
                 lambda: self._compose_exec_or_run(
                     db_query,
                     stream=not capture_output,
-                    user=self._run_user,
                     rm=True,
                     exec_timeout=exec_timeout,
                 ),
@@ -436,7 +446,6 @@ class MariaDBManager(DatabaseServiceManager):
             output = self._compose_exec_or_run(
                 db_started_command,
                 stream=False,
-                user=self._run_user,
                 rm=True,
                 entrypoint=None,
                 expected_failure=True,
@@ -609,7 +618,6 @@ class MariaDBManager(DatabaseServiceManager):
                 lambda: self._compose_exec_or_run(
                     db_export_command,
                     stream=False,
-                    user=self._run_user,
                     rm=True,
                     entrypoint=db_export_command,
                 ),
@@ -665,7 +673,6 @@ class MariaDBManager(DatabaseServiceManager):
                 lambda: self._compose_exec_or_run(
                     db_export_command,
                     stream=False,
-                    user=self._run_user,
                     rm=True,
                     entrypoint=db_export_command,
                 ),
@@ -714,7 +721,6 @@ class MariaDBManager(DatabaseServiceManager):
                 lambda: self._compose_exec_or_run(
                     db_import_command,
                     stream=False,
-                    user=self._run_user,
                     rm=True,
                     entrypoint=None,
                 ),

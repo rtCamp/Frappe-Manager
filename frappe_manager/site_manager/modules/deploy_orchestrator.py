@@ -2088,18 +2088,28 @@ class DeployOrchestrator:
         for site, command in runs:
             where = f" for {site}" if site else ""
             self.output.change_head(f"Running migrations{where} (one-shot new-image container)")
-            entrypoint, argv = (BENCH_BIN, command)
+            argv = f"{BENCH_BIN} {command}"
             if budget > 0:
-                entrypoint, argv = ("timeout", f"{budget} {BENCH_BIN} {command}")
+                argv = f"timeout {budget} {argv}"
             if site:
                 collected.append(f"===== {site} =====")
             self._mark_site(site or "*", "started", deploy_image)
             try:
+                # `--entrypoint {BENCH_BIN or timeout}` used to replace /entrypoint.sh outright,
+                # so the gosu/setpriv uid remap (update_uid_gid) never ran and `--user frappe`
+                # resolved by NAME to the image's baked uid 1000, not the host's USERID/USERGROUP
+                # -- a host whose user isn't uid 1000 got a bare PermissionError on the
+                # bind-mounted logs/ the instant this container wrote to it. Routing through the
+                # image's own lightweight /exec-entrypoint.sh (same as every other one-shot
+                # `compose run` -- bench_app.py, bench_orchestrator.py, bench_docker.py) keeps
+                # that remap and drops the name-based user override entirely. exec-entrypoint.sh
+                # never cds, and the image's own WORKDIR is /workspace (one level above the
+                # bench), so bench needs the same --workdir those call sites pass.
                 result = self.docker.compose.run(
                     service=FRAPPE_SERVICE,
-                    entrypoint=entrypoint,
+                    entrypoint="/exec-entrypoint.sh",
                     command=argv,
-                    user="frappe",
+                    workdir=CONTAINER_BENCH_DIR,
                     rm=True,
                     stream=False,
                 )

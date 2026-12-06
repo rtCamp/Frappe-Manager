@@ -306,6 +306,14 @@ case_X5() {
         fail "switch lifted an operator-set jobs pause (rq:suspended cleared)"
     expect_http "${bench}.localhost" 200
 
+    # --rolling defaults to automatic here (no --rolling/--no-rolling given, --no-migrate makes
+    # it eligible): a rolling swap's survivor keeps the ROLLING render's config-hash label, and
+    # the false "do not match their compose file" warning this guards against only ever showed up
+    # on an image bench's relative bind mounts (B109's follow-on fix) -- assert the guard still
+    # holds, not just that the swap succeeded.
+    fmx info "$bench" --json
+    expect_res 'leftovers.mismatched_containers' '[]'
+
     fmx jobs resume "$bench"
     expect_rc 0 "jobs resume" || return
     [[ "$(_s_rq_suspended "$bench")" != "1" ]] || fail "rq:suspended still set after jobs resume"
@@ -329,6 +337,12 @@ case_X6() {
         fail "the frappe container was recreated by restart --rolling on a mount bench, wanted it left untouched"
     expect_container_running "fm__${bench}__frappe"
     expect_http "${bench}.localhost" 200
+
+    # The refusal must leave no drift behind either: nothing rendered the compose file, so the
+    # guard (_rolling_config_hash) never even runs, but a mount bench carries the same
+    # mismatched_containers field and it must read clean.
+    fmx info "$bench" --json
+    expect_res 'leftovers.mismatched_containers' '[]'
 }
 
 describe X7 "switch on an external-postgres image bench leaves the external server's data exactly as its dump captured it"

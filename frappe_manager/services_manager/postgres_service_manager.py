@@ -96,10 +96,6 @@ class PostgresManager(DatabaseServiceManager):
             self._env.append(f"PGSSLROOTCERT={sslrootcert}")
             self._env.append("PGSSLMODE=verify-full")
 
-        # `compose run` needs a user that exists in the TARGET image; the bench image has frappe
-        # and the engine image does not. Same trap MariaDBManager documents.
-        self._run_user: str | None = "frappe" if self.run_on_compose_service == "frappe" else None
-
     def _is_service_running(self, service: str) -> bool:
         all_statuses = self.docker_client.compose.get_all_services_status()
         service_container = self.compose_file_manager.get_container_names().get(service)
@@ -125,6 +121,20 @@ class PostgresManager(DatabaseServiceManager):
                 expected_failure=expected_failure,
                 exec_timeout=exec_timeout,
             )
+        if self.run_on_compose_service == "frappe":
+            # Same trap MariaDBManager documents: a raw `--entrypoint <command>` skips
+            # /entrypoint.sh's gosu/setpriv uid remap, so a name-based `--user frappe` would
+            # resolve to the image's baked uid 1000, not the host's. /exec-entrypoint.sh keeps
+            # the remap and needs no user override at all.
+            return self.docker_client.compose.run(
+                self.run_on_compose_service,
+                stream=stream,
+                rm=True,
+                entrypoint="/exec-entrypoint.sh",
+                command=entrypoint or command,
+                env=self._env,
+                expected_failure=expected_failure,
+            )
         # `compose.run` with an `exec_timeout` needs a name: SIGKILLing the CLI on timeout
         # leaves the container it started running and un-removed (compose's own --rm is
         # client-side cleanup, which a killed CLI never gets to perform), so the ONLY way back
@@ -133,7 +143,6 @@ class PostgresManager(DatabaseServiceManager):
         return self.docker_client.compose.run(
             self.run_on_compose_service,
             stream=stream,
-            user=self._run_user,
             rm=True,
             name=run_name,
             entrypoint=entrypoint or command,

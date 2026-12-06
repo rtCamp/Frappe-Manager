@@ -125,26 +125,20 @@ def test_an_endpoint_is_fm_owned_unless_it_is_explicitly_declared_external():
 def test_a_fm_owned_endpoint_runs_the_client_inside_the_database_container_itself():
     manager = make_manager(make_info(host="mariadb"))
     assert manager.run_on_compose_service == "mariadb"
-    # the engine image has no `frappe` user; passing one breaks the `compose run` fallback
-    assert manager._run_user is None
 
 
 def test_an_external_endpoint_runs_the_client_from_the_bench_frappe_container():
     """An external host is a DNS name, not a compose service: there is no container to exec into."""
     manager = make_manager(make_info(host="db.example.com", external=True))
     assert manager.run_on_compose_service == "frappe"
-    # the bench image does have a frappe user, and `compose run` needs one that exists
-    assert manager._run_user == "frappe"
 
 
 def test_an_explicit_run_on_compose_service_overrides_both_defaults():
     internal = make_manager(make_info(host="mariadb"), run_on_compose_service="frappe")
     assert internal.run_on_compose_service == "frappe"
-    assert internal._run_user == "frappe"
 
     external = make_manager(make_info(host="db.example.com", external=True), run_on_compose_service="mariadb")
     assert external.run_on_compose_service == "mariadb"
-    assert external._run_user is None
 
 
 def _compose_file_with(envs: dict, secret_text: str | None = None, tmp_path: Path | None = None):
@@ -456,6 +450,30 @@ def test_the_ping_fallback_run_also_carries_a_name():
     run_name = manager.docker_client.compose.run.call_args.kwargs["name"]
     assert run_name is not None
     assert run_name.startswith("fm-db-probe-")
+
+def test_a_stopped_frappe_service_run_fallback_goes_through_exec_entrypoint_with_no_user():
+    """The external-DB case runs its client from the bench's own (stopped) frappe container.
+
+    A raw `--entrypoint <command>` skips /entrypoint.sh's gosu/setpriv uid remap outright, so a
+    name-based `--user frappe` resolves to the image's baked uid 1000, not the host's
+    USERID/USERGROUP -- a PermissionError on the bind-mounted transit/backup path on any host
+    whose user isn't uid 1000. Routing through /exec-entrypoint.sh instead keeps the remap and
+    drops the user override entirely."""
+    manager = make_manager(make_info(host="db.example.com", external=True), running=False)
+    assert manager.run_on_compose_service == "frappe"
+
+    manager._compose_exec_or_run("SOME COMMAND", stream=False, user="frappe", rm=True)
+
+    manager.docker_client.compose.run.assert_called_once_with(
+        "frappe",
+        stream=False,
+        rm=True,
+        entrypoint="/exec-entrypoint.sh",
+        command="SOME COMMAND",
+        env=None,
+        expected_failure=False,
+    )
+    manager.docker_client.compose.exec.assert_not_called()
 
 
 def test_a_captured_query_asks_for_machine_readable_output_and_returns_it_verbatim():

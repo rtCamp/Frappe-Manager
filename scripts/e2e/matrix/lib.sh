@@ -464,6 +464,7 @@ _ef_ensure_baked_image() {
         EF_NGINX_IMAGE="$nginx_tag"
         return 0
     fi
+    _case_extend_hang 30
     fmx create "$EF_BAKE_BENCH" --environment dev
     cleanup_bench "$EF_BAKE_BENCH"
     expect_rc 0 "create the bench the shared bake sources from" || return 1
@@ -559,6 +560,7 @@ snapshot_bench() {
     fi
 
     log "  $(c_dim "no $kind snapshot yet -- creating $name")"
+    _case_extend_hang 20
     fmx create "$name" "${create_args[@]}"
     expect_rc 0 "create $kind bench (first use, to snapshot)" || return 1
     if [[ "$kind" == image-two-site ]]; then
@@ -696,16 +698,40 @@ _CASE_HANG_ID=""
 _CASE_HANG_START=0
 _on_case_hang() {
     _hang_diag "case $_CASE_HANG_ID"
-    log "  $(c_red FAIL) $_CASE_HANG_ID hung past ${CASE_HANG_MIN:-20}m -- killed"
+    log "  $(c_red FAIL) $_CASE_HANG_ID hung past its own deadline -- killed"
     _run_cleanup
     local secs=$(($(date +%s) - _CASE_HANG_START))
     printf '::endgroup::\n'
-    printf '::error title=%s::hung past %sm, killed\n' "$_CASE_HANG_ID" "${CASE_HANG_MIN:-20}"
+    printf '::error title=%s::hung, killed after %ss\n' "$_CASE_HANG_ID" "$secs"
     printf 'FAIL %s %ss (hung)\n' "$_CASE_HANG_ID" "$secs"
     CASE_REPORT_NOTE[$_CASE_HANG_ID]="${CASE_DESC[$_CASE_HANG_ID]} (hung, killed)"
     append_history "$_CASE_HANG_ID" FAIL "$secs"
     rebuild_report
     exit 1
+}
+
+# A one-shot `sleep Nm` cannot tell a hang from a case legitimately paying a one-time cost
+# (measured: S6 building the shared ebake fixture from scratch -- Python/Node deps, an asset
+# build, a bake -- killed mid-progress at 1414s against a flat 20m). The deadline is a
+# timestamp instead, so the known-slow one-time builders below can push it out before they
+# start; a watcher polls it rather than sleeping once, so extending it after the watcher is
+# already running takes effect immediately.
+_CASE_HANG_DEADLINE=0
+_case_arm_hang() {
+    _CASE_HANG_DEADLINE=$(( $(date +%s) + ${CASE_HANG_MIN:-20} * 60 ))
+}
+# Pushes the deadline at least <min> minutes past NOW -- never backwards, so a slow builder
+# started with plenty of the normal budget left does not shorten what remains.
+_case_extend_hang() {
+    [[ -n "${E2E_CI:-}" ]] || return 0
+    local want=$(( $(date +%s) + "${1:-30}" * 60 ))
+    (( want > _CASE_HANG_DEADLINE )) && _CASE_HANG_DEADLINE=$want
+}
+_case_hang_watcher() {
+    while :; do
+        sleep 10
+        (( $(date +%s) >= _CASE_HANG_DEADLINE )) && { kill -ALRM "$1" 2>/dev/null; return; }
+    done
 }
 
 run_case() {
@@ -751,7 +777,8 @@ run_case() {
     if [[ -n "${E2E_CI:-}" ]]; then
         _CASE_HANG_ID="$id"
         _CASE_HANG_START="$start"
-        ( sleep "${CASE_HANG_MIN:-20}m"; kill -ALRM $$ 2>/dev/null ) &
+        _case_arm_hang
+        _case_hang_watcher $$ &
         local alarm_pid=$!
         trap _on_case_hang ALRM
         "case_$id"

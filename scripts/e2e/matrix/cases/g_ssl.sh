@@ -23,6 +23,22 @@ _https_probe() {
     [[ "$code" == "$want" ]] || fail "https://$domain returned $code${note:+ $note}, wanted $want"
 }
 
+# After `ssl ca remove`, no store may still claim the CA -- checked on a host where install()
+# above actually touched the OS trust store (install_rc 0). A host where install was
+# best-effort-skipped (no sudo, a locked keychain) never had anything trusted to begin with,
+# so there is nothing left for this check to catch there. This is also the path that used to
+# crash on a real p11-kit/Arch host: `trust anchor --remove` took the CA's own name instead of
+# its anchor file, p11-kit could not open() it, and hit an internal assertion instead of
+# actually removing anything.
+_assert_ca_untrusted() {
+    local install_rc="$1" stores
+    [[ "$install_rc" -eq 0 ]] || return 0
+    fmx_t 15 ssl ca status --json
+    expect_rc 0 "ssl ca status (after remove)"
+    stores="$(json_get 'result.trusted_stores' <<<"$FM_STDOUT")"
+    [[ "$stores" == "[]" ]] || fail "ssl ca remove left a trust store still listing the CA: $stores"
+}
+
 describe G1 "ssl ca install/status/remove touch the host trust store once, guarded by a sentinel, and never crash"
 case_G1() {
     fmx_t 15 ssl ca status --json
@@ -73,11 +89,13 @@ case_G1() {
         [[ $FM_RC -eq 0 || $FM_RC -eq 1 ]] || fail "ssl ca remove --delete-ca: exit $FM_RC"
         expect_absent "$G_CA_DIR/.installed"
         expect_absent "$G_CA_DIR/rootCA.pem"
+        _assert_ca_untrusted "$install_rc"
     elif [[ "$pre_stores" == "[]" ]]; then
         # Existed but was not trusted before this case touched it: put that back, keep the CA
         # itself since other benches may already hold certificates signed by it.
         fmx_t 30 ssl ca remove --yes
         [[ $FM_RC -eq 0 || $FM_RC -eq 1 ]] || fail "ssl ca remove: exit $FM_RC"
+        _assert_ca_untrusted "$install_rc"
     fi
 }
 
