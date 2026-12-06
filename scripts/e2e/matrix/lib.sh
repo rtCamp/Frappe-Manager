@@ -67,8 +67,10 @@ describe() {
 
 log() { printf '%(%H:%M:%S)T %s\n' -1 "$*" | tee -a "$CURRENT_LOG" >&2; }
 
+_CASE_FIRST_FAIL=""
 fail() {
     CASE_FAILURES=$((CASE_FAILURES + 1))
+    [[ -n "$_CASE_FIRST_FAIL" ]] || _CASE_FIRST_FAIL="$*"
     log "  $(c_red FAIL) $*"
     return 1
 }
@@ -132,6 +134,11 @@ _fmx_capture() {
     [[ -n "$FM_STDERR" ]] && FM_OUT="${FM_OUT:+$FM_OUT$'\n'}$FM_STDERR"
     rm -f "$out" "$err"
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
+    # The operator wants to watch the GitHub job itself, not only the uploaded artifact --
+    # chunked per command rather than byte-by-byte (a `tee` on a live process substitution
+    # races its own read-back here), but every fmx call's own output reaches the console the
+    # moment that call finishes, inside the case's own collapsible group.
+    [[ -n "${E2E_CI:-}" && -n "$FM_OUT" ]] && printf '%s\n' "$FM_OUT"
 }
 
 # Mirrors lane.sh's own build_heavy, but narrower: an `update`/`restart` only rebuilds when
@@ -691,8 +698,12 @@ _on_case_hang() {
     _hang_diag "case $_CASE_HANG_ID"
     log "  $(c_red FAIL) $_CASE_HANG_ID hung past ${CASE_HANG_MIN:-20}m -- killed"
     _run_cleanup
+    local secs=$(($(date +%s) - _CASE_HANG_START))
+    printf '::endgroup::\n'
+    printf '::error title=%s::hung past %sm, killed\n' "$_CASE_HANG_ID" "${CASE_HANG_MIN:-20}"
+    printf 'FAIL %s %ss (hung)\n' "$_CASE_HANG_ID" "$secs"
     CASE_REPORT_NOTE[$_CASE_HANG_ID]="${CASE_DESC[$_CASE_HANG_ID]} (hung, killed)"
-    append_history "$_CASE_HANG_ID" FAIL "$(($(date +%s) - _CASE_HANG_START))"
+    append_history "$_CASE_HANG_ID" FAIL "$secs"
     rebuild_report
     exit 1
 }
@@ -717,6 +728,7 @@ run_case() {
         read -r other_lane other_bench <<<"$collision"
         printf '%s %s -- lane %s already has %s. Skipping to avoid a same-name collision.\n' \
             "$(c_yellow "  SKIP $id")" "${CASE_DESC[$id]}" "$other_lane" "$other_bench" >&2
+        [[ -n "${E2E_CI:-}" ]] && printf 'SKIP %s 0s -- collides with lane %s\n' "$id" "$other_lane"
         printf '%s\tSKIP\t0\town bench %s collides with lane %s\n' "$id" "$other_bench" "$other_lane" >>"$E2E_REPORT"
         return
     fi
@@ -725,10 +737,16 @@ run_case() {
     CASE_SKIP=""
     CASE_SETUP_ERROR=""
     CASE_CLEANUP=()
+    _CASE_FIRST_FAIL=""
     mkdir -p "$(dirname "$CURRENT_LOG")"
     : >"$CURRENT_LOG"
 
     printf '%s %s %s\n' "$(c_yellow "▶ $id")" "${CASE_DESC[$id]}" "" >&2
+    # The operator watches the job itself, not only the uploaded artifact: a collapsible
+    # group per case (raw docker/build output inside is fine -- no host names exist on a
+    # throwaway runner), one summary line after every group whether it collapses or not, and
+    # an annotation on FAIL so it shows on the run's own page, not just inside a log.
+    [[ -n "${E2E_CI:-}" ]] && printf '::group::%s %s\n' "$id" "${CASE_DESC[$id]}"
     start=$(date +%s)
     if [[ -n "${E2E_CI:-}" ]]; then
         _CASE_HANG_ID="$id"
@@ -759,6 +777,7 @@ run_case() {
     fi
     end=$(date +%s)
     secs=$((end - start))
+    [[ -n "${E2E_CI:-}" ]] && printf '::endgroup::\n'
 
     # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
     # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
@@ -771,6 +790,16 @@ run_case() {
         E2E_FAILED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
+        if [[ -n "${E2E_CI:-}" ]]; then
+            printf 'FAIL %s %ss (%s failed assertions)\n' "$id" "$secs" "$CASE_FAILURES"
+            # title/message both go through GitHub's %25/%0D/%0A escaping; a fail() message
+            # is normally one line, but nothing stops a future one from embedding a real
+            # newline and silently truncating the annotation at the first one instead.
+            local ann="${_CASE_FIRST_FAIL//%/%25}"
+            ann="${ann//$'\r'/%0D}"
+            ann="${ann//$'\n'/%0A}"
+            printf '::error title=%s::%s\n' "$id" "$ann"
+        fi
     elif [[ -n "$CASE_SETUP_ERROR" ]]; then
         status=ERROR
         E2E_ERRORED=$((E2E_ERRORED + 1))
@@ -784,6 +813,7 @@ run_case() {
         status=PASS
         E2E_PASSED=$((E2E_PASSED + 1))
         printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
+        [[ -n "${E2E_CI:-}" ]] && printf 'PASS %s %ss\n' "$id" "$secs"
     fi
     append_history "$id" "$status" "$secs"
     # The report is truncated at the start of every run, so without this nothing on the host
