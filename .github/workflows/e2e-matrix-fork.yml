@@ -549,13 +549,16 @@ jobs:
   # harness's own snapshot dir (_m_source/_m_seed_bench_cache/_mb_snapshot read and write it).
   migrations_fixture_prewarm:
     name: e2e migrations fixture prewarm
-    needs: prewarm
-    # Same routing as migrations_ms below.
+    needs: [prepare, prewarm]
+    # Same routing as migrations_ms below, plus prepare's own run_m: `cases`/`suite` can
+    # narrow the M side to nothing even on a matching branch or dispatch. This job's own
+    # `run.sh M1 M20` below is never itself filtered by `cases` -- every M job restores it.
     if: >-
       github.repository_owner == 'Xieyt' &&
       (github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations')
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -837,18 +840,19 @@ jobs:
     # bump) starts this job and all ~20 M jobs in parallel against a cold fixture cache, so
     # every one of them pays the full rebuild instead of one job paying it once; the A-Y
     # `matrix` job keeps its own `needs: [prepare, prewarm]` and is unaffected.
-    needs: [prewarm, migrations_fixture_prewarm]
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
     if: >-
       github.repository_owner == 'Xieyt' &&
       (github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations')
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_ms).case[0] != null
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        case: [M20, M1, M3, M5, M7, M10, M11, M12, M13, M14, M15, M18, M19]
+      matrix: ${{ fromJson(needs.prepare.outputs.m_ms) }}
     env:
       FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
       E2E_CI: "1"
@@ -1099,19 +1103,20 @@ jobs:
   migrations_mb:
     name: e2e migrations MB (${{ matrix.case }})
     # Same edge and reason as migrations_ms above.
-    needs: [prewarm, migrations_fixture_prewarm]
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
     # Same routing as migrations_ms above.
     if: >-
       github.repository_owner == 'Xieyt' &&
       (github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations')
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_mb).case[0] != null
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        case: [M2, M4, M6, M16, M17]
+      matrix: ${{ fromJson(needs.prepare.outputs.m_mb) }}
     env:
       FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
       E2E_CI: "1"
@@ -1364,19 +1369,20 @@ jobs:
   migrations_disk:
     name: e2e migrations disk-tier (${{ matrix.case }})
     # Same edge and reason as migrations_ms above.
-    needs: [prewarm, migrations_fixture_prewarm]
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
     # Same routing as migrations_ms above.
     if: >-
       github.repository_owner == 'Xieyt' &&
       (github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations')
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_disk).case[0] != null
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        case: [M8, M9]
+      matrix: ${{ fromJson(needs.prepare.outputs.m_disk) }}
     env:
       FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
       E2E_CI: "1"
