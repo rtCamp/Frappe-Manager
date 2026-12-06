@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -e
 
+# CONTEXT_DIR below (per image) is relative to THIS script's directory, not the caller's
+# cwd -- `uv run bash Docker/build.sh` from the repo root would otherwise resolve "frappe"
+# against the root (no such dir there) instead of Docker/frappe.
+cd "$(dirname "$0")"
+
 ARCH=$(uname -m)
 IMAGE_NAME_PREFIX="ghcr.io/rtcamp/frappe-manager"
 PUSH=${PUSH:-false}
