@@ -96,6 +96,7 @@ _m_old_bin() {
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
             M_OLD_BIN="$bin"
+            _m_patch_old_fm_subnets "$dir"
             return 0
         fi
     done
@@ -114,6 +115,7 @@ _m_old_bin() {
     for bin in "$dir/bin/fm" "$dir/bin/fmx"; do
         if [[ -x "$bin" ]]; then
             M_OLD_BIN="$bin"
+            _m_patch_old_fm_subnets "$dir"
             return 0
         fi
     done
@@ -181,9 +183,102 @@ _m_containers_gone() {
     return 0
 }
 
+# 0.19.0 and 0.20.0 both hardcode fm-global-frontend-network at 10.1.0.0/16 and
+# fm-global-backend-network at 10.2.0.0/16 into their OWN services template (confirmed by
+# pulling both wheels off PyPI: templates/docker-compose.services*.tmpl) -- no `external:`,
+# so a GitHub runner whose own NIC route shadows one of those /16s (measured: `10.1.0.0/20 dev
+# eth0`) sends every host-originated packet for a container there out the NIC instead of the
+# docker bridge, and it vanishes -- containers stay healthy, every host-side wait just hangs.
+#
+# The obvious fix -- recreate the network at a safe subnet before `fm create`/`docker compose
+# up` runs -- is NOT one: that network is not `external:`, so Compose refuses to adopt a
+# same-named network it did not label itself ("network X was found but has incorrect label
+# com.docker.compose.network set to \"\" (expected: Y)"), exactly what this project's own
+# migrate_1_0_0 rename tests already found ("creating them by hand first would leave unlabeled
+# networks compose then refuses to adopt"). So the subnet is rewritten in the SOURCE instead,
+# before compose ever creates anything: the installed template, patched once the old fmx's own
+# venv exists (_m_patch_old_fm_subnets, called from _m_old_bin on every resolution, cached venv
+# included -- a cache hit must not skip it); and the restored compose file, patched the moment
+# it lands on disk and before anything -- _m_snapshot_sound's own dump check included -- brings
+# it up (below, in _m_restore). Either way compose only ever creates and labels one network.
+M_OLD_FRONTEND_SUBNET="10.1.0.0/16"
+M_SAFE_FRONTEND_SUBNET="172.30.0.0/16"
+M_OLD_BACKEND_SUBNET="10.2.0.0/16"
+M_SAFE_BACKEND_SUBNET="172.31.0.0/16"
+
+# True if $1 is shadowed by a MORE SPECIFIC route already on this host's own NIC -- mirrors
+# frappe_manager/utils/network.py's get_host_routed_subnets. Scoped to one subnet at a time: a
+# runner whose NIC instead sits in 10.2.x must still get ITS OWN collision fixed, not whichever
+# one a different host happened to hit first.
+_m_subnet_collides() {
+    python3 - "$1" <<'PY'
+import ipaddress
+import subprocess
+import sys
+
+target = ipaddress.ip_network(sys.argv[1])
+out = subprocess.run(["ip", "-4", "-o", "route", "show", "scope", "link"], capture_output=True, text=True).stdout
+for line in out.splitlines():
+    fields = line.split()
+    dest = fields[0]
+    dev = fields[fields.index("dev") + 1] if "dev" in fields else ""
+    if dest == "default" or dev.startswith(("docker", "br-", "veth")):
+        continue
+    try:
+        net = ipaddress.ip_network(dest, strict=False)
+    except ValueError:
+        continue
+    if net.prefixlen > target.prefixlen and net.subnet_of(target):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# Memoized: the same answer for every case in this run, and re-running ip route/python per
+# file patched below would be pure waste.
+declare -A _M_SUBNET_COLLIDES_CACHE=()
+_m_subnet_collides_cached() {
+    local subnet="$1"
+    if [[ -z "${_M_SUBNET_COLLIDES_CACHE[$subnet]:-}" ]]; then
+        _M_SUBNET_COLLIDES_CACHE["$subnet"]=0
+        _m_subnet_collides "$subnet" && _M_SUBNET_COLLIDES_CACHE["$subnet"]=1
+    fi
+    [[ "${_M_SUBNET_COLLIDES_CACHE[$subnet]}" == 1 ]]
+}
+
+# A no-op unless $2 actually collides on THIS host, and a no-op on a file holding neither
+# literal. "#" as the sed delimiter: the subnets themselves contain "/". Checks the
+# REPLACEMENT against the same route table too -- a host whose NIC shadows the safe subnet as
+# well must not get swapped from one silent hang onto another.
+_m_rewrite_subnet_if_colliding() {
+    local file="$1" old="$2" new="$3"
+    [[ -f "$file" ]] || return 0
+    _m_subnet_collides_cached "$old" || return 0
+    if _m_subnet_collides_cached "$new"; then
+        log "  $(c_dim "both $old and its replacement $new collide with a host route; leaving $file untouched")"
+        return 1
+    fi
+    sed -i "s#$old#$new#g" "$file"
+}
+
+# Patches the OLD release's OWN installed template(s), before its `fm create` ever renders one
+# into a real compose file. Called from _m_old_bin on EVERY resolution (fresh build or a cache
+# hit on $M_STATE's own persisted venv) -- idempotent, so a venv patched by a prior run on a
+# colliding host costs nothing on one that is not.
+_m_patch_old_fm_subnets() {
+    local dir="$1" tmpl
+    while IFS= read -r -d '' tmpl; do
+        _m_rewrite_subnet_if_colliding "$tmpl" "$M_OLD_FRONTEND_SUBNET" "$M_SAFE_FRONTEND_SUBNET"
+        _m_rewrite_subnet_if_colliding "$tmpl" "$M_OLD_BACKEND_SUBNET" "$M_SAFE_BACKEND_SUBNET"
+    done < <(find "$dir" -name 'docker-compose.services*.tmpl' -print0 2>/dev/null)
+}
+
 # Networks as well as volumes: an 0.18 install asks the daemon for its own subnet, and a
 # network a later fmx left behind holds that pool, so `fm create` dies on "Pool overlaps with
-# other one on this address space" before it reaches anything this group is measuring.
+# other one on this address space" before it reaches anything this group is measuring. It
+# never touches the SUBNET a recreated network lands on -- that collision is fixed upstream,
+# by _m_patch_old_fm_subnets above and _m_restore's own rewrite below, never by recreating a
+# network here (see the block above for why a bare recreate is not a fix at all).
 _m_wipe_docker() {
     _m_containers_gone
     docker network ls -q --filter 'name=^fm' | xargs -r docker network rm >/dev/null 2>&1
@@ -240,6 +335,14 @@ _m_restore() {
         log "  $(c_dim "could not restore ~/frappe from $dir")"
         return 1
     fi
+    # The RESTORE path never re-renders a template -- this subnet is whatever the ORIGINAL
+    # capture baked in. Same risk, same fix as _m_patch_old_fm_subnets, applied to the file
+    # on disk before anything (_m_snapshot_sound's own dump check included) brings it up.
+    _m_rewrite_subnet_if_colliding "$HOME/frappe/services/docker-compose.yml" \
+        "$M_OLD_FRONTEND_SUBNET" "$M_SAFE_FRONTEND_SUBNET"
+    _m_rewrite_subnet_if_colliding "$HOME/frappe/services/docker-compose.yml" \
+        "$M_OLD_BACKEND_SUBNET" "$M_SAFE_BACKEND_SUBNET"
+
     for tarball in "$dir"/vol-*.tgz; do
         [[ -e "$tarball" ]] || continue
         v="$(basename "$tarball" .tgz)"
