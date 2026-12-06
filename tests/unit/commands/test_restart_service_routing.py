@@ -3,9 +3,11 @@
 frappe/socketio/schedule have supervisor programs and bounce through them; a name that is one
 of the bench's own worker-compose services goes through that compose's docker client instead
 (a separate compose file, separate container); everything else (nginx, redis-cache, ...) has no
-supervisor program at all and gets a plain container restart. `--recreate` forces frappe/socketio/
-schedule and worker services onto a container-level restart too, since there is no "recreate a
-supervisor program" operation.
+supervisor program at all and gets a plain container restart. `--recreate`'s contract is
+replacing the container, and that applies to every named service alike: it force-recreates that
+one container (`compose up --force-recreate`, scoped to just that service) instead of bouncing a
+supervisor process in place (frappe/socketio/schedule, which have no "recreate a supervisor
+program" operation) or doing a plain `compose restart` (worker services, infra services).
 """
 
 from contextlib import contextmanager
@@ -101,33 +103,61 @@ def test_an_unsupervised_infra_service_gets_a_plain_container_restart(cli, svc):
 
 
 @pytest.mark.timeout(15)
-@pytest.mark.parametrize("svc", ["frappe", "socketio", "schedule"])
-def test_recreate_routes_a_supervised_service_through_a_plain_container_restart_instead(cli, svc):
-    """There is no "recreate a supervisor program" operation: `--recreate` on a code service
-    falls through to the same container-restart branch infra services use."""
+@pytest.mark.parametrize("svc", ["nginx", "redis-cache", "redis-queue"])
+def test_recreate_routes_an_unsupervised_infra_service_through_a_force_recreate_too(cli, svc):
+    """`--recreate`'s contract is replacing the container, and that matters for infra services
+    the same as code ones: a changed compose definition, image, or env only lands on a new
+    container, whether or not that service happens to have a supervisor program."""
     with wired() as bench:
         result = runner.invoke(cli, ["restart", "x.localhost", "--service", svc, "--recreate"])
 
     assert result.exit_code == 0, result.output
-    bench.docker_ops.restart_services.assert_called_once_with([svc], force=False)
-    bench.restart_supervisor_service.assert_not_called()
+    bench.docker_client.compose.up.assert_called_once_with(
+        services=[svc], detach=True, pull="never", force_recreate=True
+    )
+    bench.docker_ops.restart_services.assert_not_called()
 
 
 @pytest.mark.timeout(15)
-def test_recreate_routes_a_worker_service_through_its_own_docker_client_compose_restart(cli):
+@pytest.mark.parametrize("svc", ["frappe", "socketio", "schedule"])
+def test_recreate_routes_a_supervised_service_through_a_force_recreate_instead(cli, svc):
+    """There is no "recreate a supervisor program" operation: `--recreate` on a code service
+    force-recreates just that one container via the bench's own compose, instead of either
+    bouncing the supervisor process or falling back to a plain `compose restart`."""
     with wired() as bench:
-        result = runner.invoke(cli, ["restart", "x.localhost", "--service", "worker-short", "--recreate"])
+        result = runner.invoke(cli, ["restart", "x.localhost", "--service", svc, "--recreate"])
 
     assert result.exit_code == 0, result.output
-    bench.workers.docker_client.compose.restart.assert_called_once_with(services=["worker-short"], timeout=100)
+    bench.docker_client.compose.up.assert_called_once_with(
+        services=[svc], detach=True, pull="never", force_recreate=True
+    )
     bench.restart_supervisor_service.assert_not_called()
     bench.docker_ops.restart_services.assert_not_called()
 
 
 @pytest.mark.timeout(15)
-def test_recreate_with_force_asks_the_workers_docker_client_for_an_immediate_kill(cli):
+def test_recreate_routes_a_worker_service_through_its_own_docker_client_force_recreate(cli):
+    with wired() as bench:
+        result = runner.invoke(cli, ["restart", "x.localhost", "--service", "worker-short", "--recreate"])
+
+    assert result.exit_code == 0, result.output
+    bench.workers.docker_client.compose.up.assert_called_once_with(
+        services=["worker-short"], detach=True, pull="never", force_recreate=True
+    )
+    bench.workers.docker_client.compose.restart.assert_not_called()
+    bench.restart_supervisor_service.assert_not_called()
+    bench.docker_ops.restart_services.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_recreate_ignores_force_for_a_worker_service(cli):
+    """`--force` only shortens a graceful-stop timeout; a recreate never does an in-place stop,
+    so there is no timeout for it to shorten -- the compose up call is the same either way."""
     with wired() as bench:
         result = runner.invoke(cli, ["restart", "x.localhost", "--service", "worker-short", "--recreate", "--force"])
 
     assert result.exit_code == 0, result.output
-    bench.workers.docker_client.compose.restart.assert_called_once_with(services=["worker-short"], timeout=0)
+    bench.workers.docker_client.compose.up.assert_called_once_with(
+        services=["worker-short"], detach=True, pull="never", force_recreate=True
+    )
+    bench.workers.docker_client.compose.restart.assert_not_called()

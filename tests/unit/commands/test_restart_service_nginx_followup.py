@@ -108,8 +108,9 @@ def test_naming_nginx_itself_alongside_the_recreate_skips_the_separate_followup(
 
     assert result.exit_code == 0, result.output
     bench.restart_nginx_service.assert_not_called()
-    # nginx still got its one restart, via the plain per-service path.
-    bench.docker_ops.restart_services.assert_any_call(["nginx"], force=False)
+    # nginx still got its one recreate, via the plain per-service path -- --recreate applies to
+    # every named service, nginx included.
+    bench.docker_client.compose.up.assert_any_call(services=["nginx"], detach=True, pull="never", force_recreate=True)
 
 
 @pytest.mark.timeout(15)

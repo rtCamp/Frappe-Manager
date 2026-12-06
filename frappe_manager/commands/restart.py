@@ -328,20 +328,30 @@ def restart(
             )
             raise typer.Exit(code=1)
 
-        # Code services restart via supervisor (matching the group behavior);
-        # infra services (nginx, redis, ...) have no supervisor programs.
+        # Code services restart via supervisor (matching the group behavior); infra services
+        # (nginx, redis, ...) have no supervisor programs. --recreate's contract is replacing the
+        # container -- a changed compose definition, image, or env only lands on a new one -- and
+        # that applies to every named service alike, not just the code ones: it goes around the
+        # supervisor entirely and force-recreates that one container via compose up, the same call
+        # shape the grouped paths use (`Bench.restart_web_containers_services`,
+        # `BenchWorkers.restart_workers_containers_services`), just scoped to the single named
+        # service instead of the whole web/worker tier.
         supervised = {"frappe", "socketio", "schedule"}
         with spinner(output, f"Restarting {len(service)} service(s)"):
             for svc in service:
                 output.change_head(f"Restarting service - {svc}")
                 if svc in worker_services:
                     if recreate:
-                        bench.workers.docker_client.compose.restart(services=[svc], timeout=0 if force else 100)
+                        bench.workers.docker_client.compose.up(
+                            services=[svc], detach=True, pull="never", force_recreate=True
+                        )
                     else:
                         bench.restart_supervisor_service(
                             svc, docker_client_obj=bench.workers.docker_client, force=force
                         )
-                elif svc in supervised and not recreate:
+                elif recreate:
+                    bench.docker_client.compose.up(services=[svc], detach=True, pull="never", force_recreate=True)
+                elif svc in supervised:
                     bench.restart_supervisor_service(svc, force=force)
                 else:
                     bench.docker_ops.restart_services([svc], force=force)
