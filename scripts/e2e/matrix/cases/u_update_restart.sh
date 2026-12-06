@@ -635,6 +635,11 @@ case_U13() {
 
 describe U14 "services start run twice: an already-running shared service is left exactly as it is"
 case_U14() {
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+    expect_http_until "${bench}.localhost" 200
+
     fmx services start all
     local mariadb_before proxy_before
     mariadb_before="$(_u_started_at fm_mariadb)"

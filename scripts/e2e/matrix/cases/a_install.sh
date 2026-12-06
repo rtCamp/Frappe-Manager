@@ -68,12 +68,21 @@ case_A1() {
     dry_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
     # Empty-equals-empty would pass on a renamed header; make the comparison below actually test something.
     [[ -n "$dry_summary" ]] || fail "--dry-run printed no recognizable summary line (Benches/Container/.../Trust) -- the equality check below would be vacuous"
+    # Files' own line names freed bytes, which keep growing between this dry-run and the real run
+    # below (fmx's and docker's own logs under ~/.cache/fm are still being appended to while this
+    # case runs), so that one line's SIZE cannot be diffed byte for byte. Swap it for how many
+    # "delete" entries the line represents -- a count neither command's own logging can drift.
+    local dry_files_count
+    dry_files_count="$(grep -c '^[[:space:]]*delete ' <<<"$dry_out")"
+    dry_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]*:).*/\\1 ${dry_files_count} file(s)/" <<<"$dry_summary")"
 
     fmx self uninstall --yes
     expect_rc 0 "self uninstall --yes"
-    local real_summary
+    local real_summary real_files_count
     real_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$FM_OUT")"
     [[ -n "$real_summary" ]] || fail "the real run printed no recognizable summary line -- same vacuous-comparison risk as the dry-run extract"
+    real_files_count="$(grep -c '^[[:space:]]*delete ' <<<"$FM_OUT")"
+    real_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]*:).*/\\1 ${real_files_count} file(s)/" <<<"$real_summary")"
     [[ "$dry_summary" == "$real_summary" ]] ||
         fail "--dry-run plan differs from what the real run removed:
 dry : $dry_summary
