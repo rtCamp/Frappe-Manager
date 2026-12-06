@@ -125,7 +125,11 @@ case_C4() {
     # passes, so this fails later than the first case, with a different cause.
     fmx create "$bench_notapp" --apps octocat/Hello-World --remove-on-failure
     expect_rc 1 "repo that is not a Frappe app"
-    expect_not_out 'Could not access repository'
+    expect_not_out 'not found'
+    # Names the actual, distinct cause (no pyproject.toml/setup.py in the cloned repo, so uv's
+    # editable install refuses it): an unrelated rc-1 (docker down, network, git rate-limit)
+    # never gets this far and never prints this, so it can no longer pass as this case.
+    expect_out 'does not appear to be a Python project'
     expect_absent "$HOME/frappe/sites/$bench_notapp"
     cleanup_bench "$bench_notapp"
 }
@@ -270,7 +274,11 @@ case_D3() {
     wait "$pid"
     local rolling_rc=$?
     [[ $rolling_rc -eq 0 ]] || fail "restart --rolling exited $rolling_rc"
-    local bad
+    local bad total
+    total="$(wc -l <"$pollfile" | tr -d ' ')"
+    # bad=0 on an empty file is not "nothing dropped", it is "nothing probed" -- the window
+    # closed before the loop above ever ran.
+    [[ "${total:-0}" -gt 0 ]] || fail "rolling restart's probe loop produced no samples -- the drop count below would pass on nothing"
     bad="$(grep -vc '^200$' "$pollfile" 2>/dev/null)"
     # --no-workers scopes this to the web-tier swap the --rolling flag actually claims (it is
     # documented web-only): restarting the worker containers afterward -- which a bare

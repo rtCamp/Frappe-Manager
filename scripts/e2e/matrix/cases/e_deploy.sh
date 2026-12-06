@@ -269,7 +269,11 @@ case_E7() {
     kill "$probe_pid" 2>/dev/null
     wait "$probe_pid" 2>/dev/null
 
-    local bad
+    local bad total
+    total="$(wc -l <"$probe_log" | tr -d ' ')"
+    # bad=0 on an empty file is not "nothing dropped", it is "nothing probed" -- the switch
+    # finished before the background loop above ever ran.
+    [[ "${total:-0}" -gt 0 ]] || fail "rolling switch's probe loop produced no samples -- the drop count below would pass on nothing"
     bad="$(grep -vc '^200$' "$probe_log" 2>/dev/null)"
     # A rolling swap minimises the request-drop window, it does not close it: the shared
     # proxy is a stock image whose workers re-read routing asynchronously. A manual

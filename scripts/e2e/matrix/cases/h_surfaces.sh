@@ -347,9 +347,20 @@ case_H11() {
     fmx logs "$bench" --service nginx
     expect_rc 0 "logs --service nginx"
 
+    local follow_start follow_rc follow_elapsed
+    follow_start=$(date +%s)
     timeout 5 "$FM_BIN" --non-interactive logs "$bench" --service nginx -f >/dev/null 2>&1
-    local follow_rc=$?
-    [[ "$follow_rc" == "124" || "$follow_rc" == "0" ]] || fail "logs -f exited $follow_rc instead of streaming or finishing"
+    follow_rc=$?
+    follow_elapsed=$(($(date +%s) - follow_start))
+    # rc alone cannot tell "streamed for the whole window" from "dropped -f and returned at
+    # once" -- both land on the same accepted rc. Elapsed time is what tells them apart: a real
+    # follow either survives to the external timeout (124) or runs out the window before the
+    # stream closes (0); a regression that ignores -f returns almost instantly instead.
+    case "$follow_rc" in
+        124) [[ $follow_elapsed -ge 4 ]] || fail "logs -f was killed by the 5s timeout after only ${follow_elapsed}s -- it did not run out the window" ;;
+        0) [[ $follow_elapsed -ge 4 ]] || fail "logs -f returned instantly (rc 0 after ${follow_elapsed}s) instead of streaming -- -f looks ignored" ;;
+        *) fail "logs -f exited $follow_rc instead of streaming or finishing" ;;
+    esac
 
     fmx code "$bench" --no-attach --extension ms-python.python --debugger
     expect_rc 0 "code --no-attach --extension --debugger"
