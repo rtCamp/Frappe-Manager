@@ -110,7 +110,7 @@ For a stable custom domain instead of a temporary URL, see [Domains](guides/doma
 
 ### How do I safely restart during a deployment without losing jobs?
 
-`fmx restart mybench` already does this. Workers drain by default: fmx waits for in-flight RQ jobs, and if one outlasts `[workers].drain_timeout` it **aborts the restart** rather than kill the job. `--no-drain` skips the wait and interrupts running jobs (they land in the failed-jobs registry); `--force` kills everything fast. Note that `--service` skips the drain. See [fmx restart](commands/restart.md) and the [fmx guide](guides/fmx.md) for drain plus migrate and maintenance mode.
+`fmx restart mybench` already does this. Workers drain by default: fmx waits for in-flight RQ jobs, and if one outlasts `[workers].drain_timeout` it **aborts the restart** rather than kill the job. `--no-drain` skips the wait and interrupts running jobs (RQ marks them failed, or retries them, within about 10 minutes); `--force` kills everything fast. Note that `--service` skips the drain. See [fmx restart](commands/restart.md) and the [fmx guide](guides/fmx.md) for drain plus migrate and maintenance mode.
 
 ---
 

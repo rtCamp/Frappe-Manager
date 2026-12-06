@@ -46,7 +46,7 @@ fmx restart mybench --workers --no-web
 
 ### Restart without waiting for in-flight jobs
 
-Interrupted jobs land in the failed-jobs registry.
+Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.
 
 ```bash
 fmx restart mybench --no-drain

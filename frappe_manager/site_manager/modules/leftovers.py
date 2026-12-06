@@ -57,6 +57,23 @@ _RQ_SUSPENDED_SCRIPT = (
     "    sys.exit(1)\n"
 )
 
+# RQ's own `StartedJobRegistry` -- one `rq:wip:<queue>` sorted set per queue, member score the
+# UTC deadline a job's heartbeat must renew past before RQ's OWN `clean_registries` (a live
+# worker's first loop iteration, then every ~10 min) decides it was abandoned and fails or
+# retries it. `-inf` to `now()` is exactly the slice `clean_registries` is about to act on next;
+# fmx only counts it, it never calls RQ's job-fail API itself.
+_RQ_STALE_STARTED_SCRIPT = (
+    "import json,time,sys\n"
+    "try:\n"
+    "    import redis\n"
+    f"    cfg = json.load(open('{CONTAINER_SITES_DIR}/{COMMON_SITE_CONFIG_FILE}'))\n"
+    "    url = cfg.get('redis_queue')\n"
+    "    r = redis.from_url(url)\n"
+    "    print(sum(r.zcount(k, '-inf', time.time()) for k in r.scan_iter('rq:wip:*')) if url else 0)\n"
+    "except Exception:\n"
+    "    print(0)\n"
+)
+
 
 @dataclass
 class BenchLeftovers:
@@ -85,6 +102,12 @@ class BenchLeftovers:
     # are actually on DIFFERENT Pythons -- the split `fmx update --python` killed between its
     # web restart and its worker restart leaves, see `_python_runtime_split`.
     python_split: tuple[str, str] | None = None
+    # RQ's StartedJobRegistry entries already past their own heartbeat deadline -- what a
+    # kill -9 mid job leaves until RQ's own `clean_registries` fails or retries them, not
+    # something fmx does on its behalf. Only checked while the bench is running and
+    # lock-free, since the redis-queue container is itself down while stopped, even though
+    # the leftover it reports happened during that downtime.
+    stale_started_jobs: int = 0
 
     @property
     def mismatched_services(self) -> list[str]:
@@ -99,6 +122,7 @@ class BenchLeftovers:
             or self.scheduler_paused
             or bool(self.mismatched)
             or bool(self.python_split)
+            or bool(self.stale_started_jobs)
         )
 
 
@@ -177,6 +201,27 @@ def _jobs_suspended(bench) -> bool:
         return False
     else:
         return True
+
+
+def _stale_started_job_count(bench) -> int:
+    """Count only -- fmx never calls RQ's own job-fail API; `clean_registries` already runs
+    this cleanup from inside the worker's own loop. Any failure or non-match reads as 0, the
+    same "nothing found" convention as `_running_python_version`.
+    """
+    docker_client = getattr(bench, "docker_client", None)
+    compose = getattr(docker_client, "compose", None) if docker_client is not None else None
+    if compose is None:
+        return 0
+    inner = f"{BENCH_PYTHON} -c {shlex.quote(_RQ_STALE_STARTED_SCRIPT)}"
+    command = f"sh -c {shlex.quote(inner)}"
+    try:
+        result = compose.exec(service=_FRAPPE_SERVICE, command=command, user="frappe", workdir=CONTAINER_BENCH_DIR, stream=False)
+    except Exception:
+        return 0
+    if not result or getattr(result, "exit_code", 1) != 0:
+        return 0
+    match = re.search(r"(\d+)", " ".join(result.combined))
+    return int(match.group(1)) if match else 0
 
 
 def _common_site_config(bench) -> dict:
@@ -514,6 +559,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
     maintenance_on = False
     maintenance_abandoned = False
     scheduler_paused = False
+    stale_started_jobs = 0
     python_split = None
     recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
@@ -521,6 +567,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
                 if not recorded_pause:
                     jobs_paused_untracked = _jobs_suspended(bench)
+                stale_started_jobs = _stale_started_job_count(bench)
                 common_config = _common_site_config(bench)
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
@@ -541,6 +588,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         scheduler_paused=scheduler_paused,
         mismatched=mismatched,
         python_split=python_split,
+        stale_started_jobs=stale_started_jobs,
     )
 
 
@@ -609,6 +657,12 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"{bench_name}'s processes run different Python versions (web {web_version}, workers {workers_version}).\n"
             f"  Apply one: fmx restart {bench_name}"
         )
+    if leftovers.stale_started_jobs:
+        n = leftovers.stale_started_jobs
+        noun = "job" if n == 1 else "jobs"
+        verb = "shows" if n == 1 else "show"
+        pronoun = "it" if n == 1 else "them"
+        output.warning(f"{n} interrupted {noun} on {bench_name} still {verb} as running; RQ marks {pronoun} failed within ~10 min.")
 
 
 def check_and_warn(bench, output, *, lock_held_by_caller: bool = False) -> BenchLeftovers:

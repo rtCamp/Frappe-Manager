@@ -417,11 +417,12 @@ def _handle_migrate_failure(
     "--worker-kill-timeout 30 --worker-kill-poll 2",
     detail=(
         "After SIGINT (RQ's warm shutdown) fmx polls every --worker-kill-poll seconds; if the "
-        "worker is still busy after --worker-kill-timeout seconds, fmx fails its running job "
-        "through RQ and sends a second SIGINT (RQ's cold shutdown) to end the process, falling "
-        "back to supervisord stopProcess only if that doesn't finish it off. Increase the "
-        "timeout when workers need extra time to finish their current loop before they can "
-        "honour the shutdown signal. Only applies to the non-drain path."
+        "worker is still busy after --worker-kill-timeout seconds, fmx sends a second SIGINT "
+        "(RQ's cold shutdown) to end the process, falling back to supervisord stopProcess only "
+        "if that doesn't finish it off. RQ marks the interrupted job failed (or retries it) the "
+        "next time a worker cleans up, within about 10 minutes. Increase the timeout when "
+        "workers need extra time to finish their current loop before they can honour the "
+        "shutdown signal. Only applies to the non-drain path."
     ),
 )
 def command(

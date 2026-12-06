@@ -92,7 +92,7 @@ def _restart_targets(
 @example(
     "Restart without waiting for in-flight jobs",
     "{benchname} --no-drain",
-    detail="Interrupted jobs land in the failed-jobs registry.",
+    detail="Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.",
     benchname="mybench",
 )
 @example(
