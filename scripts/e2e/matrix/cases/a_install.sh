@@ -62,16 +62,17 @@ case_A1() {
     expect_rc 0 "self uninstall --dry-run"
     expect_out 'Nothing was changed'
     local dry_out="$FM_OUT" dry_summary
-    [[ "$dry_out" != *"frappe-manager"* ]] ||
+    [[ "$dry_out" != *"To remove fmx itself"* ]] ||
         fail "--dry-run already printed the package-removal hint, which only a real run should"
-    dry_summary="$(grep -E '^(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
+    # Every plan line starts with one space (output.print with an empty emoji), so the anchor allows it.
+    dry_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
     # Empty-equals-empty would pass on a renamed header; make the comparison below actually test something.
     [[ -n "$dry_summary" ]] || fail "--dry-run printed no recognizable summary line (Benches/Container/.../Trust) -- the equality check below would be vacuous"
 
     fmx self uninstall --yes
     expect_rc 0 "self uninstall --yes"
     local real_summary
-    real_summary="$(grep -E '^(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$FM_OUT")"
+    real_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$FM_OUT")"
     [[ -n "$real_summary" ]] || fail "the real run printed no recognizable summary line -- same vacuous-comparison risk as the dry-run extract"
     [[ "$dry_summary" == "$real_summary" ]] ||
         fail "--dry-run plan differs from what the real run removed:
