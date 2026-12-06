@@ -900,6 +900,10 @@ def _setup_runtime(bench: Bench, plan: UpdatePlan, output) -> None:
                 output.effect("All apps reinstalled")
             else:
                 output.warning("No apps.txt found, skipping app reinstallation")
+            # The transaction `recreate_venv` opened closes here: the new env is proven (built,
+            # apps reinstalled into it), so the pre-repair venv it stashed as `env.bak` is no
+            # longer needed. Left uncalled, every successful rebuild leaked a full `env.bak`.
+            bench.app_manager.commit_venv_backup(use_run=True)
         except BaseException:
             # `BaseException`, not `Exception`: Ctrl-C (`KeyboardInterrupt`) and a scoped SIGTERM/
             # SIGHUP handler's converted signal (see `rq_suspended`/`frappe_maintenance_mode`,

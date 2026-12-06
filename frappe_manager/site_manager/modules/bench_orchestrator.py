@@ -573,6 +573,10 @@ class BenchOrchestrator:
                     skip_clone=True,
                     use_run=True,
                 )
+                # Same obligation `fm update` meets after a rebuild: the seeded image's own
+                # venv is only stashed as `env.bak` to survive `install_apps` failing, not to
+                # leak forever once apps are proven in the new one.
+                bench.app_manager.commit_venv_backup(use_run=True)
 
         self.output.change_head("Configuring common_site_config.json")
         common_site_config_data = bench.bench_config.get_commmon_site_config_data()

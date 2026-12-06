@@ -417,14 +417,19 @@ case_F2() {
 
     local venv_dir="${EF_FRAPPE_HOME}/sites/${bench}/workspace/frappe-bench/env"
     expect_dir "$venv_dir"
-    local marker
-    marker="$(mktemp)"
-    sleep 1 # guarantee a visible mtime gap before proving the rebuild actually wrote into env/
+    # `recreate_venv` always builds a BRAND NEW `env/` (the old one is `mv`'d aside first), so a
+    # real rebuild never keeps the old directory's inode -- unlike `find -newer` against a marker
+    # file's mtime, this is immune to an NTP step correction landing mid-rebuild on a
+    # freshly-booted runner (measured: a `find -newer` version of this check produced one
+    # unreproducible FAIL in four otherwise-identical manual reruns of this exact command
+    # sequence on a stable, non-rebooting host).
+    local venv_inode_before
+    venv_inode_before="$(stat -c %i "$venv_dir")"
 
     fmx update "$bench" --recreate-python-env --yes
     expect_rc 0 "rebuild the venv in place at the recorded versions, reinstalling every app"
-    find "$venv_dir" -newer "$marker" 2>/dev/null | grep -q . || fail "--recreate-python-env left env/ untouched"
-    rm -f "$marker"
+    [[ "$(stat -c %i "$venv_dir" 2>/dev/null)" != "$venv_inode_before" ]] ||
+        fail "--recreate-python-env left env/ untouched"
 
     fmx shell "$bench" -c 'python3 --version'
     expect_rc 0 "read the venv's python version after the rebuild"

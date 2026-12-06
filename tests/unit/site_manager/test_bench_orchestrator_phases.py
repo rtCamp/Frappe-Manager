@@ -1983,6 +1983,9 @@ def test_a_requested_python_version_reinstalls_every_app_into_the_recreated_venv
         "recreate_python_env": True,
     }
     assert harness.events.only("install_apps") == ["install_apps(skip_clone=True,use_run=True)"]
+    # `recreate_venv` only stashed the seeded image's own venv as `env.bak` to survive a
+    # failed reinstall -- once apps are proven in the new one, the stash must be dropped.
+    harness.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
 
 
 def test_a_venv_that_already_satisfies_the_request_is_left_alone(tmp_path, monkeypatch):

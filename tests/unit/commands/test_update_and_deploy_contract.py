@@ -897,6 +897,16 @@ class TestPythonAndNodeVersions:
         assert kwargs["skip_clone"] is True
         assert kwargs["use_run"] is True
 
+    def test_a_successful_reinstall_commits_the_venv_backup(self, world):
+        """`recreate_venv` only stashes `env.bak` to survive a failed reinstall -- once apps are
+        proven in the new venv the stash must be dropped, or every successful rebuild leaks one."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+
+        world.run(python_version="3.12")
+
+        world.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
+
     def test_a_recreated_venv_without_apps_txt_warns_and_reinstalls_nothing(self, world):
         world.bench.app_manager.setup_python_and_node_environments.return_value = True
 
@@ -904,6 +914,9 @@ class TestPythonAndNodeVersions:
 
         assert world.warnings == ["No apps.txt found, skipping app reinstallation"]
         world.bench.app_manager.install_apps.assert_not_called()
+        # Nothing to reinstall still means the rebuild itself succeeded -- the old venv is
+        # exactly as stale as if apps.txt had been found, so it is dropped the same way.
+        world.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
 
     def test_apps_are_not_reinstalled_when_the_venv_was_kept(self, world):
         world.write_apps_txt(["frappe"])
