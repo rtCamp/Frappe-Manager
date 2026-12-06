@@ -1350,7 +1350,7 @@ class TestMigrateInterrupt:
         assert "parked: maintenance page on, workers stopped, jobs wait in redis" in errors
         assert "Interrupted while migrating" not in errors
         r.orch._restore_compose.assert_called_once()
-        r.orch.set_maintenance_mode.assert_called_once_with(1)
+        r.orch.set_maintenance_mode.assert_called_once_with(1, enable_confirm_required=True)
         r.orch.resume_workers.assert_not_called()
         suggestions = " ".join(str(c.args) for c in r.orch.output.print.call_args_list)
         assert f"fmx switch mybench {NEW_TAG}" in suggestions
@@ -1914,7 +1914,7 @@ class TestHealthGate:
         with pytest.raises(DeployError, match="halted in maintenance mode"):
             r.orch.deploy(NEW_TAG)
         r.orch.rollback.assert_not_called()
-        r.orch.set_maintenance_mode.assert_called_once_with(1)
+        r.orch.set_maintenance_mode.assert_called_once_with(1, enable_confirm_required=True)
 
     def test_rollback_image_disabled_halts_rather_than_reverting(self, rig):
         r = rig(
@@ -2335,6 +2335,65 @@ class TestParkCarryOver:
         r.orch.deploy(NEW_TAG, migrate_override=False)
 
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [0]
+
+
+class TestHealthGateParkRecovery:
+    """A park recorded at `phase="health"` means the live containers right now are the ones
+    THIS SAME park's own health gate already found unresponsive: `set_maintenance_mode`'s HTTP
+    confirm can never pass against them, and the documented way out
+    (`fmx switch --previous --restore-db --yes`, or a plain finish) must not be blocked by a
+    confirm checking a container already known dead. Every other park shape -- stopped before
+    its own health gate ever ran, or no park at all -- still requires the confirm exactly as
+    before."""
+
+    def _dead_health_gate_park(self, target):
+        return Deployments(
+            in_progress=InProgressDeploy(
+                app_image=target,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="health",
+                sites={SITE: SiteMigration(status="done", image=target)},
+            )
+        )
+
+    def test_going_back_from_a_dead_health_gate_park_skips_the_confirm(self, rig):
+        r = rig(deployments=self._dead_health_gate_park(NEW_TAG))
+        r.orch.deploy(OLD_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1]["enable_confirm_required"] is False
+
+    def test_finishing_a_dead_health_gate_park_also_skips_the_confirm(self, rig):
+        r = rig(deployments=self._dead_health_gate_park(NEW_TAG))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1]["enable_confirm_required"] is False
+
+    def test_a_park_stopped_before_its_own_health_gate_still_requires_the_confirm(self, rig):
+        """`phase="migrate"` means the switch parked before it ever reached its health gate --
+        the live containers are still the OLD ones, which this park never found broken -- so a
+        retry must not relax a confirm it never actually failed."""
+        carried = InProgressDeploy(
+            app_image=NEW_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="migrate",
+            sites={SITE: SiteMigration(status="done", image=NEW_TAG)},
+        )
+        r = rig(deployments=Deployments(in_progress=carried))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1].get("enable_confirm_required", True) is True
+
+    def test_a_normal_switch_with_no_park_still_requires_the_confirm(self, rig):
+        r = rig(deployments=_current_state(OLD_TAG))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1].get("enable_confirm_required", True) is True
 
 
 class TestWorkerPinOrdering:

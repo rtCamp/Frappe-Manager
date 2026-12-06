@@ -204,8 +204,17 @@ case_A6() {
         queue=("${queue[@]:1}")
         visited+=("$path")
 
+        # GITHUB_ACTIONS being set makes typer's rich_utils force terminal styling even though
+        # stdout here is a plain file (rich_utils.py: FORCE_TERMINAL checks GITHUB_ACTIONS), so
+        # every "╭"/"│" the walk greps for arrives wrapped in its own `\x1b[2m...\x1b[0m` dim
+        # SGR codes -- that is what actually happens on the CI runner, confirmed by replaying a
+        # captured fmx --help under TERM=xterm GITHUB_ACTIONS=true locally. NO_COLOR alone does
+        # NOT help: rich's `no_color` only strips the color component of a style, leaving "dim"
+        # attribute codes around every box character. _TYPER_FORCE_DISABLE_TERMINAL pins
+        # rich_utils' FORCE_TERMINAL to False instead, so --help renders as plain text exactly
+        # like a human's non-CI run, which is what _a6_children's parser is written against.
         # shellcheck disable=SC2086
-        fmx $path --help
+        _TYPER_FORCE_DISABLE_TERMINAL=1 fmx $path --help
         total=$((total + 1))
         expect_rc 0 "fmx $path --help"
         expect_not_out 'Traceback'

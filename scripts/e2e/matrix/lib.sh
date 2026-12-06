@@ -238,6 +238,13 @@ RETRY, DEADLINE = 1.5, 120.0
 reply = sys.argv[1].encode() + b"\r"
 pid, fd = pty.fork()
 if pid == 0:
+    # running_in_ci() (frappe_manager/output_manager/base.py) treats ANY of these as "a CI
+    # runner, never prompt" regardless of isatty() -- exactly the real pty this helper hands
+    # it, which is why every fmx_answer call landed on the non-interactive refusal path
+    # instead of the prompt it meant to answer. Safe to drop only here, in the forked child
+    # about to exec fmx: the parent (this harness) keeps them for its own CI-mode logging.
+    for v in ("CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TEAMCITY_VERSION", "JENKINS_URL"):
+        os.environ.pop(v, None)
     os.execvp(sys.argv[2], sys.argv[2:])
 
 seen, last, start = False, 0.0, time.monotonic()
@@ -451,27 +458,70 @@ cleanup_bench() {
 # b_create.sh and snapshot_bench all reach for the same tag -- every case file is sourced
 # into one process, so the names were already shared; only the definition's home moves.
 # Kept on the daemon on purpose: a bake costs 5-10 minutes, so a later case or run is free.
-EF_BAKE_BENCH="e2eebake"
+# ${LANE_PREFIX:-}: two lanes racing _ef_ensure_baked_image's cache miss both `fmx create`d
+# the SAME "e2eebake" name -- the first lane's case-end cleanup then `fmx delete`d it out from
+# under the second lane's still-running `fmx bake`. Lane-prefixed like every other case-owned
+# bench, so two lanes building at once collide on neither the bench name nor (via the flock
+# below) the build itself.
+EF_BAKE_BENCH="${LANE_PREFIX:-}e2eebake"
 EF_APP_IMAGE=""
 EF_NGINX_IMAGE=""
 _ef_ensure_baked_image() {
     [[ -n "$EF_APP_IMAGE" ]] && return 0
     local app_tag="localhost/fm-e2e-matrix/ebake:shared"
     local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
+    local app_keeper="${app_tag%:*}:keeper"
+    local nginx_keeper="${nginx_tag%:*}:keeper"
+
     if docker image inspect "$app_tag" >/dev/null 2>&1 && docker image inspect "$nginx_tag" >/dev/null 2>&1; then
         log "  $(c_dim "reusing cached fixture image $app_tag")"
         EF_APP_IMAGE="$app_tag"
         EF_NGINX_IMAGE="$nginx_tag"
         return 0
     fi
+
+    # fmx's own release pruning (prune_releases, `switch --keep`, `prune --only releases`)
+    # rmi's a release image once nothing else names it -- every image bench's release #1 IS
+    # this tag, and a snap bench that dies at case end can be the only thing that was naming
+    # it, so the tag can vanish mid-run on a busy host. `docker rmi` on a multi-tagged image
+    # only drops the reference being removed, never the data, and a tagged image is immune to
+    # `docker image prune` -- so a SECOND tag on the same image data survives every one of
+    # those, and retagging it back once :shared is gone is seconds, not the 10-minute rebuild
+    # the vanishing tag used to cost. Held under the same lock as the build below: a bare
+    # `docker image inspect` miss and a `docker tag` are each atomic, but the pair is not, and
+    # two lanes racing the retag is exactly as harmless as two lanes racing the build.
+    mkdir -p "${LANE_ROOT:-$HOME/fm-lanes}"
+    exec 9>"${LANE_ROOT:-$HOME/fm-lanes}/ebake.lock"
+    flock 9
+
+    if docker image inspect "$app_tag" >/dev/null 2>&1 && docker image inspect "$nginx_tag" >/dev/null 2>&1; then
+        log "  $(c_dim "another lane built $app_tag while this one waited for the lock")"
+        EF_APP_IMAGE="$app_tag"
+        EF_NGINX_IMAGE="$nginx_tag"
+        exec 9>&-
+        return 0
+    fi
+    if docker image inspect "$app_keeper" >/dev/null 2>&1 && docker image inspect "$nginx_keeper" >/dev/null 2>&1; then
+        log "  $(c_dim "$app_tag was pruned out from under us -- retagging from :keeper instead of rebaking")"
+        docker tag "$app_keeper" "$app_tag"
+        docker tag "$nginx_keeper" "$nginx_tag"
+        EF_APP_IMAGE="$app_tag"
+        EF_NGINX_IMAGE="$nginx_tag"
+        exec 9>&-
+        return 0
+    fi
+
     _case_extend_hang 30
     fmx create "$EF_BAKE_BENCH" --environment dev
     cleanup_bench "$EF_BAKE_BENCH"
-    expect_rc 0 "create the bench the shared bake sources from" || return 1
+    expect_rc 0 "create the bench the shared bake sources from" || { exec 9>&-; return 1; }
     fmx bake "$EF_BAKE_BENCH" --app-image "$app_tag" --source workspace
-    expect_rc 0 "bake the shared e2e image" || return 1
+    expect_rc 0 "bake the shared e2e image" || { exec 9>&-; return 1; }
+    docker tag "$app_tag" "$app_keeper"
+    docker tag "$nginx_tag" "$nginx_keeper"
     EF_APP_IMAGE="$app_tag"
     EF_NGINX_IMAGE="$nginx_tag"
+    exec 9>&-
     return 0
 }
 

@@ -111,7 +111,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Install uv
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -124,6 +124,20 @@ jobs:
         run: |
           uv sync --frozen
           ./.venv/bin/fmx --non-interactive self update-images
+
+      # The published ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0.dev0 (and the nginx twin)
+      # that `self update-images` just pulled is rebuilt only nightly/on a version tag
+      # (bake-images.yml) -- a change under Docker/frappe or Docker/nginx (e.g. 400ba160's
+      # group-share/setpriv entrypoint rework) stays invisible to every CI run until that next
+      # rebuild. Build from THIS commit's Docker/ instead, so it overrides the stale pull
+      # above rather than the other way around. Tagged at this checkout's own version
+      # (Docker/build.sh reads it the same way `fm_image()` does), so the result lands under
+      # the exact reference fmx asks for -- `docker image inspect` is the only thing anything
+      # here checks before using an image, and a local build under that reference is
+      # indistinguishable from a pull that never happened.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
 
       - name: Save Docker images
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
@@ -181,7 +195,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -226,13 +240,29 @@ jobs:
             openssl x509 -req -days 1 -in "$RUNNER_TEMP/ext-tls/server.csr" \
               -CA "$RUNNER_TEMP/ext-tls/ca.pem" -CAkey "$RUNNER_TEMP/ext-tls/ca-key.pem" -CAcreateserial \
               -out "$RUNNER_TEMP/ext-tls/server-cert.pem" -extfile <(printf 'subjectAltName=IP:%s' "$GATEWAY")
+            # openssl's own `-keyout` default is 600, owned by this step's user -- read-only
+            # bind-mounted as-is, that is unreadable by the container's own internal `mysql`
+            # user (a different uid), so mariadbd cannot open its own TLS key and never
+            # answers the healthcheck below at all (matches: Postgres, same job, same
+            # --network host, no TLS cert involved, comes up clean). Throwaway, 1-day,
+            # CI-only cert -- nothing is protected by keeping it unreadable by others.
+            chmod 644 "$RUNNER_TEMP/ext-tls"/*.pem
             MARIADB_PASS="$(openssl rand -hex 16)"
             docker run -d --name ext-mariadb --network host \
               -e MARIADB_ROOT_PASSWORD="$MARIADB_PASS" \
               -v "$RUNNER_TEMP/ext-tls:/certs:ro" \
               mariadb:11.8 --port=3306 \
               --ssl-ca=/certs/ca.pem --ssl-cert=/certs/server-cert.pem --ssl-key=/certs/server-key.pem
-            for _ in $(seq 1 60); do docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && break; sleep 2; done
+            mariadb_ready=0
+            for _ in $(seq 1 60); do
+              docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && { mariadb_ready=1; break; }
+              sleep 2
+            done
+            if [[ "$mariadb_ready" -ne 1 ]]; then
+              echo "ext-mariadb never passed its healthcheck within 120s -- its own logs:" >&2
+              docker logs ext-mariadb >&2
+              exit 1
+            fi
             {
               echo "FM_E2E_EXT_MARIADB_HOST=$GATEWAY"
               echo "FM_E2E_EXT_MARIADB_PORT=3306"
@@ -729,7 +759,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -981,7 +1011,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
@@ -1235,7 +1265,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: e2e-fork-docker-images-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
 
       - name: Load cached Docker images
         if: steps.cache-docker-images.outputs.cache-hit == 'true'
