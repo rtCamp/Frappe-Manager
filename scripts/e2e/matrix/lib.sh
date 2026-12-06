@@ -238,6 +238,13 @@ RETRY, DEADLINE = 1.5, 120.0
 reply = sys.argv[1].encode() + b"\r"
 pid, fd = pty.fork()
 if pid == 0:
+    # running_in_ci() (frappe_manager/output_manager/base.py) treats ANY of these as "a CI
+    # runner, never prompt" regardless of isatty() -- exactly the real pty this helper hands
+    # it, which is why every fmx_answer call landed on the non-interactive refusal path
+    # instead of the prompt it meant to answer. Safe to drop only here, in the forked child
+    # about to exec fmx: the parent (this harness) keeps them for its own CI-mode logging.
+    for v in ("CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TEAMCITY_VERSION", "JENKINS_URL"):
+        os.environ.pop(v, None)
     os.execvp(sys.argv[2], sys.argv[2:])
 
 seen, last, start = False, 0.0, time.monotonic()
