@@ -154,6 +154,23 @@ class SSLCertificateManager:
         """
         return self.certificates[0] if self.certificates else None
 
+    def adopt_existing(self, certificate: SSLCertificate) -> None:
+        """Register an already-ISSUED certificate this instance was not built with, so
+        `remove_certificate`/`remove_all_certificates` can find and drop it.
+
+        For a certificate recovered from a shape this manager's constructor never reads -- a
+        pre-1.0.0 `bench_config.toml`'s top-level `ssl_certificates`, read straight off disk by
+        the caller because `BenchConfig` deliberately does not. The files and the ACME
+        registration already exist on disk; only the in-memory service bookkeeping `__init__`
+        would normally have built for it does not, and removal needs that to find the right
+        files. A no-op when a certificate for the domain is already tracked, so a caller cannot
+        shadow the real (migrated) record with a stale recovered one.
+        """
+        if any(cert.domain == certificate.domain for cert in self.certificates):
+            return
+        self.certificates.append(certificate)
+        self.services[certificate.domain] = self.service_factory(certificate, self.storage_config, self.output_handler)
+
     def add_certificate(self, certificate: SSLCertificate, test_ca: bool = False):
         self.logger.info("Adding certificate", extra_fields={"domain": certificate.domain, "test_ca": test_ca})
 

@@ -78,7 +78,7 @@ class MigrationErrorHandler:
           unclassified exception): ask, defaulting to rollback; non-interactive runs
           roll back.
         """
-        self.executor.output.display_error(f"[fm.error]Migration failed[/fm.error] : {exception}", emoji_code="")
+        self.executor.output.display_error(f"[fm.error]Migration failed[/fm.error]: {exception}", emoji_code="")
 
         action = self.executor.on_failure
         if action == "prompt":
@@ -146,11 +146,14 @@ class MigrationErrorHandler:
                     f"[fm.error]Failed Migration Version[/fm.error]: {bench_status['last_migration_version']}",
                     emoji_code="",
                 )
+                # The MESSAGE, not `type(exception).__name__`: every raiser here (
+                # `MigrationExceptionInBench`, `DatabaseServiceDBExportFailed`, ...) already
+                # carries an operator-readable sentence -- printing the Python class name
+                # instead ("Exception: MigrationExceptionInBench") told the operator nothing.
                 self.executor.output.display_error(
-                    f"[fm.error]Exception[/fm.error]: {type(bench_status['exception']).__name__}",
+                    f"[fm.error]Exception[/fm.error]: {bench_status['exception']}",
                     emoji_code="",
                 )
-                self.executor.output.print(f"   {bench_status['exception']}", emoji_code="")
 
         self.executor.output.print(f"For error specifics, refer to {CLI_DIR}/logs/fm.log", emoji_code="")
 
@@ -211,7 +214,7 @@ class MigrationErrorHandler:
 
         archive_msg = [
             "Available options after migrations failure :",
-            rf"[fm.info][yes][/fm.info] Archive failed benches : Benches that have failed will be rolled back to there last successfully completed migration version and stored in '{CLI_SITES_ARCHIVE}'.",
+            rf"[fm.info][yes][/fm.info] Archive failed benches : Benches that have failed will be rolled back to its last successfully completed migration version and stored in '{CLI_SITES_ARCHIVE}'.",
             r"[fm.info][no][/fm.info] Revert migration : Restore the FMX CLI and FMX environment to the last successfully completed migration version for all benches.",
             "\nDo you wish to archive all benches that failed during migration ?",
         ]

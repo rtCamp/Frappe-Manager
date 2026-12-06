@@ -23,6 +23,7 @@ from ruamel.yaml import YAML
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
@@ -389,6 +390,45 @@ class TestDbHostRewrite:
         assert m.output.warning.called
 
 
+class TestStaleBenchFixedBeforeTheFirstDatabaseQuery:
+    """A bench whose services tier was already renamed before IT arrived -- restored from
+    backup, added from another host, or migrated later via the bench gate -- still records
+    `global-db` and the pre-rename compose networks. `bench_basic_backup` is the FIRST thing
+    that reads either, to build the per-site database connection and, on a stopped bench, to
+    start a throwaway container for it; `_service_rename_bench` only corrects them later, in
+    `migrate_bench`. Measured live as case M2: "Service global-db db server : Failed to get
+    list of all databases."
+    """
+
+    def test_db_host_and_compose_networks_are_already_renamed_when_the_base_backup_runs(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.bench_docker.get_proxy_ip_on_frontend", lambda: None
+        )
+        m = MigrationV100.__new__(MigrationV100)
+        m.output = MagicMock()
+        m.backup_manager = BackupManager(name="1.0.0", backup_dir=tmp_path / "backups")
+        m._get_image_tag_for_migration = MagicMock(return_value="v1.0.0")
+
+        bench = _bench(tmp_path, name="migdev.localhost")
+        config_path = _write_site_config(bench, "migdev.localhost", {"db_host": "global-db", "db_name": "x"})
+        (bench.path / "docker-compose.yml").write_text(BENCH_COMPOSE)
+
+        seen: dict = {}
+
+        def _capture_base_backup(self_, bench_arg):
+            seen["db_host"] = json.loads(config_path.read_text())["db_host"]
+            compose = _load((bench.path / "docker-compose.yml").read_text())
+            seen["frappe_networks"] = list(compose["services"]["frappe"]["networks"])
+
+        with patch.object(migrate_mod.MigrationBase, "bench_basic_backup", _capture_base_backup):
+            m.bench_basic_backup(bench)
+
+        assert seen["db_host"] == "mariadb"
+        assert seen["frappe_networks"] == ["site-network", "backend-network", "frontend-network"]
+
+
 def _docker_exception() -> DockerException:
     """A real DockerException, as raised by the docker compose wrapper when the daemon fails."""
     return DockerException(
@@ -625,6 +665,7 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
         admin_tools_client = MagicMock()
         admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
         m = MigrationV100(output_handler=MagicMock())
         monkeypatch.setattr(
             migrate_mod,
@@ -648,6 +689,7 @@ class TestBenchRestartReloadsTheProxyBeforeWaiting:
         (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
         admin_tools_client = MagicMock()
         admin_tools_client.compose.get_all_services_status.return_value = []
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
         m = MigrationV100(output_handler=MagicMock())
         monkeypatch.setattr(
             migrate_mod,
@@ -708,6 +750,35 @@ class TestBenchUpButSlowIsNotReportedAsUnrestorable:
 
         assert result is False
         assert "migprod.localhost (did not come back up)" in m.rollback_incomplete
+
+    def test_an_admin_tools_up_failure_does_not_fail_the_whole_bench(self, tmp_path, monkeypatch):
+        """The exact false failure the e2e rollback drill reported (M3): migprod's main and
+        worker containers had already come up when only admin-tools' `up` failed, but one
+        `except DockerException` wrapped around EVERY file's `up` turned that into
+        "migprod.localhost (did not come back up)" for the whole bench."""
+        (tmp_path / "docker-compose.admin-tools.yml").write_text("services: {}\n")
+        admin_tools_client = MagicMock()
+        admin_tools_client.compose.get_all_services_status.return_value = [{"Service": "adminer", "State": "running"}]
+        admin_tools_client.compose.declared_services.return_value = ["adminer"]
+        admin_tools_client.compose.up.side_effect = _docker_exception()
+        main_client = MagicMock()
+        m = MigrationV100(output_handler=MagicMock())
+        monkeypatch.setattr(
+            migrate_mod,
+            "DockerClient",
+            lambda compose_file_path, output=None: (
+                admin_tools_client if compose_file_path.name == "docker-compose.admin-tools.yml" else main_client
+            ),
+        )
+        m._reload_proxy = MagicMock()
+        m._wait_bench_answers = MagicMock(return_value=True)
+
+        result = m._start_bench(self._bench(tmp_path))
+
+        assert result is True
+        main_client.compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
+        assert not any("did not come back up" in e and "admin tools" not in e for e in m.rollback_incomplete)
+        assert any("admin tools" in e for e in m.rollback_incomplete)
 
     def test_the_wait_warning_does_not_repeat_the_bench_name(self, tmp_path, monkeypatch):
         """`domain` is the bench's own name for the common single-site case; the old wording

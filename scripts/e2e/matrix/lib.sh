@@ -10,6 +10,11 @@
 FM_BIN="${FM_BIN:-$(cd "${BASH_SOURCE[0]%/*}/../../.." && pwd)/.venv/bin/fmx}"
 E2E_RUN_DIR="${E2E_RUN_DIR:-$HOME/fm-e2e}"
 E2E_REPORT="${E2E_REPORT:-$E2E_RUN_DIR/report.tsv}"
+# The durable record: never truncated, grows across every run forever. report.tsv is REBUILT
+# from this file's own tail after each case (see rebuild_report), never appended to separately --
+# two independent appends is how a disk that goes full mid-case used to leave a PASS in one file
+# and nothing in the other, with the summary counting the file that lost the race.
+E2E_HISTORY="${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
 
 # A case's own bench(es) are fixed names (e2eb1, e2ec4missing, ...), not lane-prefixed, so
 # two lanes running the SAME case at once collide on the host -- not in either lane's own
@@ -33,6 +38,19 @@ E2E_FRESH="${E2E_FRESH:-}"
 declare -a CASE_IDS=()
 declare -A CASE_DESC=()
 declare -a CASE_CLEANUP=()
+# Per-id override for report.tsv's free-text column, used only by the disk-floor abort below --
+# every ordinary case's row uses CASE_DESC instead.
+declare -A CASE_REPORT_NOTE=()
+# Where in E2E_HISTORY this run's own rows start; set by run.sh before the first case runs.
+E2E_HIST_START=0
+# run.sh's summary and exit code read these, never report.tsv: a file write can fail on a full
+# disk, a counter assignment cannot.
+E2E_PASSED=0
+E2E_FAILED=0
+E2E_ERRORED=0
+E2E_SKIPPED=0
+declare -a E2E_FAILED_LIST=()  # "id<TAB>description", for run.sh's failed: listing
+declare -a E2E_ERRORED_LIST=()  # same shape, for run.sh's errored: listing
 CURRENT_LOG=""
 CASE_FAILURES=0
 
@@ -585,6 +603,45 @@ skip_case() {
     log "skipping: $1"
 }
 
+# setup_error <reason> -- marks the row ERROR instead of FAIL: fixture scaffolding (an OLD
+# release this harness only runs to get a pre-upgrade bench on disk, never the subject of any
+# case) broke before the case reached what it actually tests. Call sites MUST `return 1`
+# themselves right after, same as `fail`/`skip_case` -- this only sets the verdict, it does not
+# stop the case, and a later real assertion firing would wrongly promote the row back to FAIL.
+setup_error() {
+    CASE_SETUP_ERROR="$1"
+    log "  $(c_red ERROR) $1"
+}
+
+# report.tsv is a VIEW over history, not a second write. Rebuilding it from the slice this run
+# appended (E2E_HIST_START marks where that begins) means a case's result can never show up in
+# one file and not the other -- there is only one write to go wrong. The summary and exit code
+# never read this file back (see run.sh); it exists for a human or CI artifact step to read.
+rebuild_report() {
+    tail -n "+$((E2E_HIST_START + 1))" "$E2E_HISTORY" 2>/dev/null |
+        while IFS=$'\t' read -r _ rid status secs _; do
+            printf '%s\t%s\t%s\t%s\n' "$rid" "$status" "$secs" "${CASE_REPORT_NOTE[$rid]:-${CASE_DESC[$rid]}}"
+        done >"$E2E_REPORT" ||
+        echo "WARNING: could not write $E2E_REPORT -- the run's own counts are unaffected (held in memory), but the artifact is stale or missing" >&2
+}
+
+# `just sync`'s rsync excludes .git (see justfile), so a synced checkout can never answer
+# `git rev-parse` itself -- FM_GIT_REV lets the sync side (or an operator's .env, see
+# .env.example) name the commit it pushed, falling back to git only where a real .git exists.
+commit_rev() {
+    printf '%s' "${FM_GIT_REV:-$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)}"
+}
+
+# The only write a case's result makes. A write failure here (full disk, read-only history)
+# must stop the run rather than leave a result nowhere durable at all -- continuing past a
+# failed append is exactly how a PASS reached history and never reached report.tsv before this
+# function existed to make that the ONLY place a result is recorded.
+append_history() {
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "$(commit_rev)" \
+        >>"$E2E_HISTORY" ||
+        { echo "FATAL: could not record $1's result in $E2E_HISTORY -- stopping rather than report a result the history can't confirm" >&2; exit 4; }
+}
+
 run_case() {
     local id="$1" start end secs status avail collision other_lane other_bench rc
     avail="$(free_gb)"
@@ -594,12 +651,11 @@ run_case() {
         printf 'Reclaim with: ./scripts/e2e/matrix/run.sh --clean-images && docker image prune -af\n' >&2
         # Marked IN the artifact, not just the exit code: without this row report.tsv ends on
         # an unbroken run of green cases and a later reader cannot tell a cutoff from a clean
-        # short run.
-        printf '%s\tABORT\t0\tdisk floor hit (%sG free, %sG floor) before this case ran\n' \
-            "$id" "$avail" "$E2E_MIN_FREE_GB" >>"$E2E_REPORT"
-        printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" ABORT 0 \
-            "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
-            >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
+        # short run. The note lives in CASE_REPORT_NOTE and rides along when rebuild_report
+        # turns history into report.tsv below.
+        CASE_REPORT_NOTE[$id]="disk floor hit (${avail}G free, ${E2E_MIN_FREE_GB}G floor) before this case ran"
+        append_history "$id" ABORT 0
+        rebuild_report
         exit 3
     fi
     if collision="$(_case_bench_collision "$id")"; then
@@ -612,6 +668,7 @@ run_case() {
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0
     CASE_SKIP=""
+    CASE_SETUP_ERROR=""
     CASE_CLEANUP=()
     mkdir -p "$(dirname "$CURRENT_LOG")"
     : >"$CURRENT_LOG"
@@ -626,8 +683,9 @@ run_case() {
     # Counting unconditionally double-counted every case whose own last assertion was the
     # failure: one `fail` call plus this, for a single logged FAIL line. A case that called
     # skip_case and returned 1 to stop is not that bug -- CASE_SKIP being set means the non-zero
-    # return was the deliberate way to abort a skip, not a silently swallowed failure.
-    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" ]]; then
+    # return was the deliberate way to abort a skip, not a silently swallowed failure. Same for
+    # setup_error: a fixture-setup `return 1` is the deliberate way THAT verdict stops the case.
+    if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" && -z "$CASE_SETUP_ERROR" ]]; then
         CASE_FAILURES=1
         log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
     fi
@@ -636,24 +694,32 @@ run_case() {
 
     # A case that never ran is NOT a pass. Reporting one as PASS once told a whole M group
     # "18 passed, 0 failed" having tested nothing, which is the exact false green this harness
-    # exists to prevent. Checked before SKIP: a case that recorded a real failure and only
-    # later skipped must not have the skip erase it from the count.
+    # exists to prevent. Checked before ERROR and SKIP: a case that recorded a real failure and
+    # only later errored/skipped must not have that erase it from the count. ERROR outranks
+    # SKIP for the same reason FAIL outranks both -- it is evidence the case actually tried.
     if [[ $CASE_FAILURES -gt 0 ]]; then
         status=FAIL
+        E2E_FAILED=$((E2E_FAILED + 1))
+        E2E_FAILED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
+    elif [[ -n "$CASE_SETUP_ERROR" ]]; then
+        status=ERROR
+        E2E_ERRORED=$((E2E_ERRORED + 1))
+        E2E_ERRORED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
+        printf '%s %s -- %s\n' "$(c_red '  ERROR')" "$id" "$CASE_SETUP_ERROR" >&2
     elif [[ -n "$CASE_SKIP" ]]; then
         status=SKIP
+        E2E_SKIPPED=$((E2E_SKIPPED + 1))
         printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
     else
         status=PASS
+        E2E_PASSED=$((E2E_PASSED + 1))
         printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
     fi
-    printf '%s\t%s\t%s\t%s\n' "$id" "$status" "$secs" "${CASE_DESC[$id]}" >>"$E2E_REPORT"
+    append_history "$id" "$status" "$secs"
     # The report is truncated at the start of every run, so without this nothing on the host
     # remembers what a case cost last week -- and a case that doubles in time is the cheapest
     # early sign that something now retries, waits, or rebuilds when it used to not.
-    printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" "$status" "$secs" \
-        "$(cd "$HERE/../../.." 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)" \
-        >>"${E2E_HISTORY:-$HOME/fm-e2e-history.tsv}"
+    rebuild_report
 }

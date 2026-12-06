@@ -610,6 +610,22 @@ class DockerComposeWrapper:
                 hashes[name] = value
         return hashes
 
+    def declared_services(self) -> list[str]:
+        """Service names THIS file declares, via `config --services` -- scoped to the `-f <file>`
+        this wrapper was built with. `get_all_services_status` (`ps`) is scoped by PROJECT (the
+        bench directory) instead, so every compose file sharing a project sees the SAME answer:
+        the union of services across all of them. Intersecting that union with this method's
+        result is what keeps a per-file `up` from being handed a service the file never declared
+        (`no such service: <name>`). Empty on any failure, never raises, matching `config_hash`.
+        """
+        try:
+            result = run([*self.docker_compose_cmd, "config", "--services"], capture_output=True, check=False)  # noqa: S603
+        except Exception:
+            return []
+        if result.returncode != 0:
+            return []
+        return [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
+
     @overload
     def pull(
         self,
