@@ -23,6 +23,7 @@ from ruamel.yaml import YAML
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
@@ -387,6 +388,45 @@ class TestDbHostRewrite:
 
         assert config_path.read_text() == "{not json"
         assert m.output.warning.called
+
+
+class TestStaleBenchFixedBeforeTheFirstDatabaseQuery:
+    """A bench whose services tier was already renamed before IT arrived -- restored from
+    backup, added from another host, or migrated later via the bench gate -- still records
+    `global-db` and the pre-rename compose networks. `bench_basic_backup` is the FIRST thing
+    that reads either, to build the per-site database connection and, on a stopped bench, to
+    start a throwaway container for it; `_service_rename_bench` only corrects them later, in
+    `migrate_bench`. Measured live as case M2: "Service global-db db server : Failed to get
+    list of all databases."
+    """
+
+    def test_db_host_and_compose_networks_are_already_renamed_when_the_base_backup_runs(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.bench_docker.get_proxy_ip_on_frontend", lambda: None
+        )
+        m = MigrationV100.__new__(MigrationV100)
+        m.output = MagicMock()
+        m.backup_manager = BackupManager(name="1.0.0", backup_dir=tmp_path / "backups")
+        m._get_image_tag_for_migration = MagicMock(return_value="v1.0.0")
+
+        bench = _bench(tmp_path, name="migdev.localhost")
+        config_path = _write_site_config(bench, "migdev.localhost", {"db_host": "global-db", "db_name": "x"})
+        (bench.path / "docker-compose.yml").write_text(BENCH_COMPOSE)
+
+        seen: dict = {}
+
+        def _capture_base_backup(self_, bench_arg):
+            seen["db_host"] = json.loads(config_path.read_text())["db_host"]
+            compose = _load((bench.path / "docker-compose.yml").read_text())
+            seen["frappe_networks"] = list(compose["services"]["frappe"]["networks"])
+
+        with patch.object(migrate_mod.MigrationBase, "bench_basic_backup", _capture_base_backup):
+            m.bench_basic_backup(bench)
+
+        assert seen["db_host"] == "mariadb"
+        assert seen["frappe_networks"] == ["site-network", "backend-network", "frontend-network"]
 
 
 def _docker_exception() -> DockerException:

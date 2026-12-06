@@ -639,6 +639,22 @@ class MigrationV100(MigrationBase):
         # nginx has never heard of. Keyed by bench name; `migrate_bench` republishes for these.
         self._newly_recorded_sites: dict[str, set[str]] = {}
 
+    def bench_basic_backup(self, bench: MigrationBench):
+        # `_service_rename_bench` reapplies this same rewrite later in `migrate_bench`, but
+        # that is too late for a bench whose services tier was ALREADY renamed before this
+        # bench arrived (restored from backup, added from another host, or migrated on its
+        # own via the bench gate): the base backup below is the first thing to query the
+        # database AND the first thing that may need to start a throwaway container for it,
+        # and both still point at the pre-rename shape -- `db_host: global-db` resolves
+        # nothing once the shared service is actually named `mariadb`, and the bench's own
+        # compose still declares the OLD external network/volume names, which a `compose run`
+        # (used when the bench is stopped) cannot attach to once the rename deleted them.
+        # `_rewrite_bench_files` covers both in one call, writes only (never touches running
+        # containers -- that is `_service_rename_bench`'s own job, gated on `bench.running`),
+        # and is idempotent, so running it again from `_service_rename_bench` is a no-op.
+        self._rewrite_bench_files(bench)
+        super().bench_basic_backup(bench)
+
     def migrate_bench(self, bench: MigrationBench):
         self._admin_tools_and_config_bench(bench)
         self._service_rename_bench(bench)
