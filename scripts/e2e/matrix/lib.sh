@@ -805,10 +805,21 @@ run_case() {
         E2E_ERRORED=$((E2E_ERRORED + 1))
         E2E_ERRORED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
         printf '%s %s -- %s\n' "$(c_red '  ERROR')" "$id" "$CASE_SETUP_ERROR" >&2
+        if [[ -n "${E2E_CI:-}" ]]; then
+            printf 'ERROR %s %ss\n' "$id" "$secs"
+            # Same %25/%0D/%0A escaping as the FAIL annotation above: a setup_error message
+            # is normally one line, but nothing stops a future one from embedding a real
+            # newline and silently truncating the annotation at the first one instead.
+            local ann="${CASE_SETUP_ERROR//%/%25}"
+            ann="${ann//$'\r'/%0D}"
+            ann="${ann//$'\n'/%0A}"
+            printf '::warning title=%s::%s\n' "$id" "$ann"
+        fi
     elif [[ -n "$CASE_SKIP" ]]; then
         status=SKIP
         E2E_SKIPPED=$((E2E_SKIPPED + 1))
         printf '%s %s -- %s\n' "$(c_dim '  SKIP')" "$id" "$CASE_SKIP" >&2
+        [[ -n "${E2E_CI:-}" ]] && printf 'SKIP %s %ss: %s\n' "$id" "$secs" "$CASE_SKIP"
     else
         status=PASS
         E2E_PASSED=$((E2E_PASSED + 1))
