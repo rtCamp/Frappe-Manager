@@ -87,7 +87,7 @@ case_E1() {
     [[ "$apps" == *frappe* ]] || fail "fm.apps label does not record frappe: $apps"
 }
 
-describe E2 "a standalone bake needs no bench: --apps and --config both drive it, --python/--node/--base-image honoured"
+describe E2 "a standalone bake needs no bench: --apps and --config both drive it, --python/--node honoured"
 case_E2() {
     local tag1 node_label
     tag1="localhost/fm-e2e-matrix/e2-apps:$(date +%s)"

@@ -3,12 +3,18 @@ every bench-mutating command's lock, and read again by `fm info`/`fm list`.
 """
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+import yaml
+
 from frappe_manager.site_manager.modules.leftovers import (
     BenchLeftovers,
+    _rolling_config_hash,
     check_and_warn,
     check_leftovers,
     mismatch_label,
@@ -210,6 +216,60 @@ def test_mismatched_containers_ignores_a_rolling_swap_survivor(tmp_path):
         return_value=SimpleNamespace(stdout=b"frappe rolling-hash\n", returncode=0),
     ):
         assert mismatched_containers(bench) == []
+
+
+def _docker_compose_or_skip() -> None:
+    if shutil.which("docker") is None:
+        pytest.skip("docker is not installed")
+    if subprocess.run(["docker", "compose", "version"], capture_output=True, check=False).returncode != 0:  # noqa: S607
+        pytest.skip("docker compose is not available")
+
+
+def test_rolling_config_hash_resolves_a_relative_bind_against_the_real_compose_directory(tmp_path):
+    """Image-runtime benches bind-mount relatively (`./workspace/frappe-bench/sites:...`), resolved
+    by compose against the COMPOSE FILE'S directory. The scratch render used to land in a bare
+    tempdir with no `--project-directory`, so that bind resolved under the tempdir instead of the
+    bench directory and the hash came out different from the real, in-place render forever --
+    this is the actual mechanism behind the false "do not match their compose file" warning on
+    every image-runtime rolling swap. Runs real `docker compose`, not a mock, because the bug is
+    in what directory compose resolves paths against, not in anything `_rolling_config_hash`
+    decides on its own."""
+    _docker_compose_or_skip()
+    bench_dir = tmp_path / "mybench"
+    (bench_dir / "workspace" / "frappe-bench" / "sites").mkdir(parents=True)
+    compose_path = bench_dir / "docker-compose.yml"
+    yml = {
+        "services": {
+            "frappe": {
+                "image": "busybox:fmx-rolling-hash-test",
+                "container_name": "mybench-frappe",
+                "volumes": ["./workspace/frappe-bench/sites:/workspace/frappe-bench/sites"],
+            }
+        }
+    }
+    compose_path.write_text(yaml.safe_dump(yml))
+    cfm = MagicMock()
+    cfm.compose_path = compose_path
+    cfm.yml = yaml.safe_load(compose_path.read_text())
+    docker_client = MagicMock()
+    docker_client.docker_compose_cmd = ["docker", "compose", "-f", compose_path.as_posix()]
+
+    rolling = _rolling_config_hash(cfm, docker_client)
+
+    # Ground truth: the real post-swap survivor is stamped by compose rendering this SAME
+    # stripped shape IN PLACE, beside the real file -- not in a tempdir.
+    stripped = yaml.safe_load(compose_path.read_text())
+    del stripped["services"]["frappe"]["container_name"]
+    compose_path.write_text(yaml.safe_dump(stripped))
+    real = subprocess.run(  # noqa: S603
+        ["docker", "compose", "-f", compose_path.as_posix(), "config", "--hash", "*"],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    assert real.returncode == 0
+    real_hash = dict(line.split(" ", 1) for line in real.stdout.decode().splitlines())
+
+    assert rolling == real_hash
 
 
 def test_mismatched_containers_still_reports_a_real_image_change_despite_the_rolling_fallback(tmp_path):

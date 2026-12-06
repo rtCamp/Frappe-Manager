@@ -265,6 +265,11 @@ def _rolling_config_hash(cfm, docker_client) -> dict[str, str]:
     """``{service: hash}`` docker compose would assign if every service's ``container_name``
     were stripped first. Empty on any failure or when nothing had a ``container_name`` to
     strip -- same never-raises contract as ``config_hash``.
+
+    The scratch file lives in a tempdir, not next to the real compose file, so image-runtime
+    benches' relative bind mounts (``./workspace/...``) would otherwise resolve against the
+    tempdir instead of the bench directory and never hash the same as the real container again --
+    ``--project-directory`` pins compose back to the real directory for this render too.
     """
     try:
         scratch = copy.deepcopy(cfm.yml)
@@ -281,7 +286,10 @@ def _rolling_config_hash(cfm, docker_client) -> dict[str, str]:
                 _compose_yaml.dump(scratch, f, transform=represent_null_empty)
             real_path = cfm.compose_path.as_posix()
             cmd = [scratch_path.as_posix() if part == real_path else part for part in docker_client.docker_compose_cmd]
-            result = run([*cmd, "config", "--hash", "*"], capture_output=True, check=False)  # noqa: S603
+            project_dir = cfm.compose_path.parent.as_posix()
+            result = run(  # noqa: S603
+                [*cmd, "--project-directory", project_dir, "config", "--hash", "*"], capture_output=True, check=False
+            )
     except Exception:
         return {}
     if result.returncode != 0:
