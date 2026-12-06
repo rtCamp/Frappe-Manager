@@ -158,6 +158,11 @@ printf 'fmx home is a %s filesystem carrying the fixture, %s bytes free, running
 # The hold is taken HERE rather than left to the caller: this script has already replaced the
 # operator's fmx home with a loopback filesystem, so anything else running on the box is
 # already working against a host that is not the one it started on.
-sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 ${M_STATE_DIR:+M_STATE="$M_STATE_DIR"} \
+#
+# The disk floor MUST come down with it. This script's whole point is a home with a few GB free,
+# and the default 25 GB floor exists to stop an ordinary run reporting junk on a full host -- left
+# at its default it aborts every disk-tier case before it starts, which is measured: "DISK 4G
+# free, floor is 25G. Stopping before M8". The floor here tracks the tier being built.
+sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 E2E_MIN_FREE_GB=1 ${M_STATE_DIR:+M_STATE="$M_STATE_DIR"} \
     "$REPO/scripts/e2e/lane.sh" exclusive "disk tier $CASE on a $(numfmt --to=iec "$TARGET_FREE")-free host" -- \
     "$REPO/scripts/e2e/matrix/run.sh" "$CASE"
