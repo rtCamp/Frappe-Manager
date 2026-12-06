@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from typing import Annotated
 
-import tomlkit
 import typer
 from typer_examples import example
 
@@ -12,6 +11,7 @@ from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOptio
 from frappe_manager.exceptions import MissingArgumentError
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_service import BenchService
+from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
 from frappe_manager.site_manager.site import Bench, SiteSchema
 from frappe_manager.utils.process_lock import bench_lock
 
@@ -34,9 +34,9 @@ def _baked_images(bench: Bench) -> list[str]:
     refuses a mount bench, so a baked mount bench has no record at all and its images were
     unreachable by any fmx command the moment the bench was deleted.
 
-    Other benches are read raw rather than through `BenchConfig`: one unparseable config must not
-    take a delete down, and -- the direction that matters -- an unreadable neighbour must never
-    shrink the in-use set, so anything unreadable keeps every image rather than risking one.
+    The in-use scan over every OTHER bench (`neighbour_in_use_images`) is the same one
+    `prune_releases` uses to protect a shared image from its own bench's prune; see that
+    function's docstring for why an unreadable neighbour stops removal rather than guessing.
     """
     docker = bench.docker_client
     mine: list[str] = []
@@ -58,27 +58,9 @@ def _baked_images(bench: Bench) -> list[str]:
         if companion and companion not in mine:
             mine.append(companion)
 
-    in_use: set[str] = set()
-    for other in sorted(CLI_BENCHES_DIRECTORY.iterdir()):
-        config = other / "bench_config.toml"
-        if other.name == bench.name or not config.is_file():
-            continue
-        try:
-            parsed = tomlkit.parse(config.read_text())
-        except Exception as e:
-            get_global_output_handler().warning(f"Could not read {other.name}'s config, so no image is removed: {e}")
-            return []
-        deployed = parsed.get("deployments") or {}
-        for key in ("current", "previous"):
-            entry = deployed.get(key) or {}
-            for image in (entry.get("app_image"), entry.get("nginx_image")):
-                if image:
-                    in_use.add(str(image))
-        # The same set `prune_releases` protects: a bench seeded from an image, or built on a
-        # pinned base, still needs it even though nothing deployed it.
-        for key in ("apps_from", "base_image"):
-            if parsed.get(key):
-                in_use.add(str(parsed[key]))
+    in_use = neighbour_in_use_images(bench.name, CLI_BENCHES_DIRECTORY)
+    if in_use is None:
+        return []
     return [image for image in mine if image not in in_use]
 
 

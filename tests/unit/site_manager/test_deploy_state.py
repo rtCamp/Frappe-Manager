@@ -357,10 +357,17 @@ class TestSwitchResolvers:
 class TestReleasePrunePlanner:
     """Retention + artifact-safety contracts (pure fns in deploy_orchestrator)."""
 
-    def _hist(self, *tags, backups=None):
+    def _hist(self, *tags, backups=None, nginx=None):
         backups = backups or {}
+        nginx = nginx or {}
         return [
-            Deployment(app_image=t, deployed_at=f"d{i}", migrate_status="skipped", backups=backups.get(i) or {})
+            Deployment(
+                app_image=t,
+                nginx_image=nginx.get(t),
+                deployed_at=f"d{i}",
+                migrate_status="skipped",
+                backups=backups.get(i) or {},
+            )
             for i, t in enumerate(tags)
         ]
 
@@ -407,6 +414,33 @@ class TestReleasePrunePlanner:
         kept, pruned = plan_release_prune(self._hist("old1", "old2", "cur"), 1)
         backups, images = plan_artifact_removal(kept, pruned, {"cur", "old2"})  # old2 = previous
         assert images == ["old1"]
+
+    def test_a_shared_nginx_companion_between_a_pruned_and_a_kept_row_survives(self):
+        """Two releases pinning different app images can share the SAME nginx companion (the
+        stock image, unchanged across releases); pruning the older row's own app image must not
+        take the companion the kept row still runs down with it."""
+        from frappe_manager.site_manager.modules.deploy_orchestrator import (
+            plan_artifact_removal,
+            plan_release_prune,
+        )
+
+        history = self._hist("old1", "cur", nginx={"old1": "shared-nginx:1", "cur": "shared-nginx:1"})
+        kept, pruned = plan_release_prune(history, 1)
+        backups, images = plan_artifact_removal(kept, pruned, {"cur"})
+        assert images == ["old1"]  # the app image goes; the shared companion stays
+
+    def test_an_unshared_old_releases_app_and_nginx_images_are_both_removed(self):
+        """A release nobody else references loses BOTH its app image and its own nginx
+        companion -- the common case prune exists for."""
+        from frappe_manager.site_manager.modules.deploy_orchestrator import (
+            plan_artifact_removal,
+            plan_release_prune,
+        )
+
+        history = self._hist("old1", "cur", nginx={"old1": "old1-nginx:1", "cur": "cur-nginx:1"})
+        kept, pruned = plan_release_prune(history, 1)
+        backups, images = plan_artifact_removal(kept, pruned, {"cur", "cur-nginx:1"})
+        assert images == ["old1", "old1-nginx:1"]
 
     def test_backup_survives_while_a_kept_row_references_it(self):
         from frappe_manager.site_manager.modules.deploy_orchestrator import (

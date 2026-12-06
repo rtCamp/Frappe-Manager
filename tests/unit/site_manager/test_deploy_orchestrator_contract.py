@@ -3723,9 +3723,40 @@ class TestPruneReleases:
         orch.docker.rmi.assert_not_called()
 
     def test_the_apps_from_is_protected_too(self, tmp_path):
+        """``apps_from`` protects the APP image only: a mount bench it seeds runs the stock fm
+        nginx image (`MountShape`), never a baked companion, so the pruned row's own nginx
+        companion has no reason to survive just because its app image happens to be the seed."""
         orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
         orch.config.apps_from = "repo:a"
-        assert orch.prune_releases()["images"] == []
+        assert orch.prune_releases()["images"] == ["repo-nginx:a"]
+
+    def test_an_image_another_benchs_current_uses_survives(self, tmp_path):
+        """The B106-equivalent gap for prune: a nginx companion a NEIGHBOUR bench's current
+        deployment still runs must survive this bench's own prune, even though nothing of
+        THIS bench's kept history references it any more."""
+        orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
+        (tmp_path / "neighbour").mkdir()
+        (tmp_path / "neighbour" / "bench_config.toml").write_text(
+            'name = "neighbour"\n\n[deployments.current]\napp_image = "other:z"\nnginx_image = "repo-nginx:a"\n'
+        )
+        summary = orch.prune_releases()
+        assert summary["images"] == ["repo:a"]  # the shared companion stays; the app image goes
+        orch.docker.rmi.assert_called_once_with("repo:a", stream=False)
+
+    def test_a_neighbour_whose_config_cannot_be_read_stops_every_removal(self, tmp_path):
+        """Same rule `fmx delete --delete-baked-images` uses: an unreadable neighbour must not
+        shrink the in-use set, so prune removes no images this run rather than guess which one
+        was safe. The row still prunes out of history -- only image removal is held back."""
+        orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
+        (tmp_path / "broken").mkdir()
+        (tmp_path / "broken" / "bench_config.toml").write_text("name = [this is not toml\n")
+
+        summary = orch.prune_releases()
+
+        assert summary["entries"] == 1
+        assert summary["images"] == []
+        orch.docker.rmi.assert_not_called()
+        orch.config.export_to_toml.assert_called_once()
 
     def test_a_recorded_backup_dir_is_reported_and_deleted(self, tmp_path):
         backup_dir = tmp_path / "bench" / "backups" / "deploy-20240101000000"

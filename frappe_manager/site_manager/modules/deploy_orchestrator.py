@@ -60,6 +60,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
     container_transit_path,
     redis_server_identity,
 )
+from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
 from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
 from frappe_manager.utils.helpers import pluralise
@@ -322,19 +323,46 @@ def plan_release_prune(history: list, keep: int) -> tuple[list, list]:
 def plan_artifact_removal(kept: list, pruned: list, protected_images: set[str]) -> tuple[list[str], list[str]]:
     """``(backup_paths, images)`` safe to delete for the pruned rows.
 
-    A backup survives while ANY kept row references it; an image survives
-    while any kept row OR the protected set (current / previous / target)
-    references it -- pruning must never orphan an image the bench could still
-    switch back to.
+    A backup survives while ANY kept row references it. An image -- a pruned row's
+    ``app_image`` OR its ``nginx_image`` companion -- survives while that SAME reference
+    is also a kept row's ``app_image``/``nginx_image``, or is in the protected set
+    (current/previous app + nginx, apps_from, base_image): pruning must never orphan an
+    image the bench could still switch back to.
 
-    A row records one dump per SITE, so the sets are flattened across every
+    The two images on one pruned row are refcounted INDEPENDENTLY, not as a pair: an old
+    release's app image is routinely unique to it while its nginx companion is the one
+    stock image every release -- and every OTHER bench -- shares, so the companion must
+    stay even when the app image it arrived with goes, and goes even when the app image
+    it arrived with stays protected for an unrelated reason (``apps_from``/``base_image``
+    never deploy a baked nginx companion, so protecting the app image there is not a
+    reason to protect its pair too).
+
+    ``images`` keeps each pruned row's own (app, nginx) order, oldest row first, rather
+    than a plain alphabetical sort: that is the order `fmx prune --dry-run` prints them
+    in, and a row's own companion belongs right after its app image.
+
+    A row records one dump per SITE, so the backup sets are flattened across every
     site: a multi-site row whose dumps are all still referenced by a kept row
     must lose none of them, and one whose dumps are not must lose all of them.
+
+    Neighbour benches are NOT considered here: that scan reads disk and belongs to the
+    caller (``DeployOrchestrator.prune_releases``), which also decides what an unreadable
+    neighbour means for the run.
     """
     kept_backups = {path for entry in kept for path in entry.backups.values()}
     backups = sorted({path for entry in pruned for path in entry.backups.values()} - kept_backups)
-    kept_images = {entry.app_image for entry in kept} | protected_images
-    images = sorted({entry.app_image for entry in pruned} - kept_images)
+
+    kept_images = {entry.app_image for entry in kept} | {entry.nginx_image for entry in kept if entry.nginx_image}
+    kept_images |= protected_images
+
+    images: list[str] = []
+    seen: set[str] = set()
+    for entry in pruned:
+        for image in (entry.app_image, entry.nginx_image):
+            if image and image not in kept_images and image not in seen:
+                seen.add(image)
+                images.append(image)
+
     return backups, images
 
 
@@ -3257,9 +3285,14 @@ class DeployOrchestrator:
         History rows: keep the newest ``keep`` (default
         ``[switch] keep_releases``). Artifacts are refcounted
         separately: a recorded backup's ``deploy-*`` dir is deleted only when
-        no kept row references it; an image is rmi'd (app + paired -nginx,
-        best-effort) only when neither a kept row nor the protected set
-        (current/previous/seed/base) references it.
+        no kept row references it; an image -- app or nginx companion, each
+        refcounted on its own -- is rmi'd (best-effort) only when none of a
+        kept row, the protected set (current/previous app + nginx,
+        apps_from, base_image) or another bench's config (current/previous,
+        apps_from, base_image -- same scan `fmx delete --delete-baked-images`
+        uses) references it. A neighbour whose config cannot be parsed stops
+        ALL image removal for the run, never just that one image: an
+        unreadable neighbour must never shrink what counts as in use.
         Invoked by ``fm prune``, or after a successful deploy/switch when
         ``--keep N`` was passed. ``dry_run`` only reports.
         """
@@ -3277,7 +3310,9 @@ class DeployOrchestrator:
             image
             for image in (
                 state.current.app_image if state.current else None,
+                state.current.nginx_image if state.current else None,
                 state.previous.app_image if state.previous else None,
+                state.previous.nginx_image if state.previous else None,
                 self.config.apps_from,
                 getattr(self.config, "base_image", None),
             )
@@ -3295,12 +3330,11 @@ class DeployOrchestrator:
             if backup_dir.name.startswith("deploy-") and backup_dir.exists():
                 summary["backups"].append(str(backup_dir))
 
-        pruned_nginx = {entry.app_image: entry.nginx_image for entry in pruned}
-        for image in pruned_images:
-            summary["images"].append(image)
-            nginx_image = pruned_nginx.get(image)
-            if nginx_image:
-                summary["images"].append(nginx_image)
+        neighbours = neighbour_in_use_images(self.bench.name, self.bench_path.parent)
+        # An unreadable neighbour must never shrink what counts as in use (same rule
+        # `fmx delete --delete-baked-images` applies): stop ALL image removal this run
+        # rather than guess which of `pruned_images` is safe.
+        summary["images"] = [] if neighbours is None else [image for image in pruned_images if image not in neighbours]
 
         if dry_run:
             return summary
