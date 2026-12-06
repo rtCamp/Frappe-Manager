@@ -214,13 +214,29 @@ jobs:
             openssl x509 -req -days 1 -in "$RUNNER_TEMP/ext-tls/server.csr" \
               -CA "$RUNNER_TEMP/ext-tls/ca.pem" -CAkey "$RUNNER_TEMP/ext-tls/ca-key.pem" -CAcreateserial \
               -out "$RUNNER_TEMP/ext-tls/server-cert.pem" -extfile <(printf 'subjectAltName=IP:%s' "$GATEWAY")
+            # openssl's own `-keyout` default is 600, owned by this step's user -- read-only
+            # bind-mounted as-is, that is unreadable by the container's own internal `mysql`
+            # user (a different uid), so mariadbd cannot open its own TLS key and never
+            # answers the healthcheck below at all (matches: Postgres, same job, same
+            # --network host, no TLS cert involved, comes up clean). Throwaway, 1-day,
+            # CI-only cert -- nothing is protected by keeping it unreadable by others.
+            chmod 644 "$RUNNER_TEMP/ext-tls"/*.pem
             MARIADB_PASS="$(openssl rand -hex 16)"
             docker run -d --name ext-mariadb --network host \
               -e MARIADB_ROOT_PASSWORD="$MARIADB_PASS" \
               -v "$RUNNER_TEMP/ext-tls:/certs:ro" \
               mariadb:11.8 --port=3306 \
               --ssl-ca=/certs/ca.pem --ssl-cert=/certs/server-cert.pem --ssl-key=/certs/server-key.pem
-            for _ in $(seq 1 60); do docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && break; sleep 2; done
+            mariadb_ready=0
+            for _ in $(seq 1 60); do
+              docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && { mariadb_ready=1; break; }
+              sleep 2
+            done
+            if [[ "$mariadb_ready" -ne 1 ]]; then
+              echo "ext-mariadb never passed its healthcheck within 120s -- its own logs:" >&2
+              docker logs ext-mariadb >&2
+              exit 1
+            fi
             {
               echo "FM_E2E_EXT_MARIADB_HOST=$GATEWAY"
               echo "FM_E2E_EXT_MARIADB_PORT=3306"
