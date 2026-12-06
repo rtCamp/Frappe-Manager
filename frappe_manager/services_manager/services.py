@@ -576,6 +576,75 @@ class ServicesManager:
         if changed:
             fm_config.export_to_toml()
 
+    def sync_proxy_gid(self) -> tuple[int, int] | None:
+        """Re-derive this host's live docker group id and correct nginx-proxy's baked gid when
+        it drifted. Returns ``(old_gid, new_gid)`` when the compose file was rewritten, ``None``
+        otherwise.
+
+        The gid is a property of THIS host, not of the install: CI run 47676267818 built a
+        fixture on a runner where the docker group was gid 111 and restored it on one where it
+        was 112, and the proxy ran `1001:111` against a socket owned by 112 -- blind from its
+        first second, with no error anywhere but its own container log. Re-deriving on every
+        shared-services start makes a moved or restored install self-heal instead of going
+        silently blind. The caller still has to RECREATE nginx-proxy for a correction here to
+        reach it: a compose edit alone is invisible to a container already running.
+
+        Left untouched (returns ``None``) when there is nothing safer to write: Darwin never
+        bakes an explicit user (Docker Desktop maps uid/gid itself), and a host whose "docker"
+        group has disappeared entirely gets no rewrite -- a stale gid is no worse a guess than
+        one derived from a group that no longer exists, and the existing value is left for
+        `proxy_docker_gid_mismatch` to report rather than overwritten with a guess.
+        """
+        if platform.system() == "Darwin":
+            return None
+        current_user = self.compose_file_manager.get_user("nginx-proxy")
+        if not current_user or ":" not in str(current_user):
+            return None
+        docker_gid = get_unix_groups().get("docker")
+        if docker_gid is None:
+            return None
+        uid, _, gid = str(current_user).partition(":")
+        if not gid.isdigit() or int(gid) == docker_gid:
+            return None
+        self.compose_file_manager.set_user("nginx-proxy", uid, docker_gid)
+        self.compose_file_manager.write_to_file()
+        return int(gid), docker_gid
+
+    def proxy_docker_gid_mismatch(self) -> tuple[int, int] | None:
+        """``(baked_gid, host_gid)`` when the RUNNING nginx-proxy container's own gid disagrees
+        with this host's live docker group right now, ``None`` when they agree or either side
+        is unknown.
+
+        The backstop `fmx services info` shows for the state self-healing could not reach:
+        every OBSERVE_ONLY command -- `fmx services info` itself included -- never runs
+        `sync_proxy_gid` (that only runs on the general start gate), and a recreate attempted
+        there can itself fail. Asks the CONTAINER, not the compose file: `sync_proxy_gid` may
+        already have corrected the file on disk without a recreate landing, and only what the
+        daemon actually baked into the running container says whether the socket is readable
+        right now, so this cannot false-positive on a host where the file and the container
+        agree. A probe that cannot tell (Darwin, no live docker group, no running proxy
+        container) is not evidence and returns None, same rule every other leftover check in
+        this codebase follows.
+        """
+        if platform.system() == "Darwin":
+            return None
+        docker_gid = get_unix_groups().get("docker")
+        if docker_gid is None:
+            return None
+        container_name = self.compose_file_manager.get_container_names().get("nginx-proxy")
+        if not container_name:
+            return None
+        baked = self.docker_client.container_user(container_name)
+        if not baked or ":" not in str(baked):
+            return None
+        _, _, baked_gid = str(baked).partition(":")
+        if not baked_gid.isdigit():
+            return None
+        baked_gid_int = int(baked_gid)
+        if baked_gid_int == docker_gid:
+            return None
+        return baked_gid_int, docker_gid
+
     def entrypoint_checks(self, start=False):
         # A directory with no compose file is NOT an install: `fmx self uninstall` leaves one behind
         # whenever nginx-proxy's root-owned cache dirs defeat the removal, and the next `fmx create`
@@ -653,6 +722,30 @@ class ServicesManager:
                     status["Service"]: status["State"] for status in all_statuses if status.get("Name") in containers
                 }
                 all_running = all(running_statuses.get(s) == "running" for s in services)
+
+                gid_correction = self.sync_proxy_gid()
+                if gid_correction is not None:
+                    old_gid, new_gid = gid_correction
+                    if running_statuses.get("nginx-proxy") == "running":
+                        # A compose edit alone is invisible to an ALREADY-running container;
+                        # only a recreate re-reads `user:` off disk.
+                        try:
+                            self.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True)
+                        except Exception:
+                            # The corrected gid stays on disk either way, so the NEXT start
+                            # retries this same recreate; `proxy_docker_gid_mismatch` (fmx
+                            # services info) is the backstop while it keeps failing.
+                            self.output.warning(
+                                f"Corrected the shared proxy's docker group id ({old_gid} -> {new_gid}) but "
+                                "could not recreate it; every bench may answer 502/503 until "
+                                "'fmx services restart nginx-proxy --recreate' succeeds"
+                            )
+                        else:
+                            self.output.effect(
+                                f"Corrected the shared proxy's docker group id ({old_gid} -> {new_gid}) and recreated it"
+                            )
+                    # An already-stopped/absent proxy picks up the corrected compose file the
+                    # moment it is next created, below -- no separate action needed here.
 
                 if not all_running:
                     stopped = [s for s in services if running_statuses.get(s) != "running"]

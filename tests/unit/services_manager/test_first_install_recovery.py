@@ -23,6 +23,9 @@ def make_manager(path: Path) -> ServicesManager:
     manager = ServicesManager(path=path, output_handler=mock.MagicMock())
     manager.compose_file_manager = mock.MagicMock()
     manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
+    # entrypoint_checks' start branch now also runs sync_proxy_gid(); keep it a no-op here,
+    # this file pins the create/rollback transaction, not the gid self-heal.
+    manager.compose_file_manager.get_user.return_value = None
     manager.docker_client = mock.MagicMock()
     manager.docker_client.network_ls.return_value = ["bridge"]
     return manager

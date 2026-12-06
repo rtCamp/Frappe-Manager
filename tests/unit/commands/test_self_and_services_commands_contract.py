@@ -821,6 +821,9 @@ class ServicesInfoHarness:
         self.services.docker_client.compose.get_all_services_status.return_value = (
             default if statuses is None else statuses
         )
+        # Opt-in only: a bare MagicMock here is truthy and unpacks as `(baked, host)`, which
+        # would crash `info()`'s leftovers section for every test in this class.
+        self.services.proxy_docker_gid_mismatch.return_value = None
 
         from frappe_manager.metadata_manager import FMPruneConfig
 

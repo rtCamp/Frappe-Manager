@@ -82,6 +82,10 @@ class ServicesInfoHarness:
         self.services.docker_client.compose.get_all_services_status.return_value = (
             default if statuses is None else statuses
         )
+        # Every test below this one is about something else; a mismatch is the exception each
+        # proxy-gid test below opts into explicitly, not something a bare MagicMock should
+        # invent (unpacking it as (baked, host) would crash `info()` outright).
+        self.services.proxy_docker_gid_mismatch.return_value = None
 
         from frappe_manager.metadata_manager import FMPruneConfig
 
@@ -206,7 +210,7 @@ def test_build_services_info_data_never_hardcodes_a_single_engine_key_name(tmp_p
     from frappe_manager.metadata_manager import FMPruneConfig
 
     data = build_services_info_data(
-        services, {"mariadb": "running"}, [], True, FMPruneConfig(), {"total": 0, "running": 0}, {}
+        services, {"mariadb": "running"}, [], True, FMPruneConfig(), {"total": 0, "running": 0}, {}, None
     )
 
     assert set(data["database_servers"]) == {"mariadb"}
@@ -342,3 +346,39 @@ def test_card_has_no_leftovers_row_when_nothing_overlaps(tmp_path, monkeypatch):
     ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=False)
 
     assert "network" not in dict(_CardSpy.last.facts)
+
+
+def test_json_payload_proxy_gid_mismatch_defaults_to_none(tmp_path, monkeypatch):
+    """No drift on this host -> `None`, not a missing key."""
+    handler = ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["proxy"]["docker_gid_mismatch"] is None
+
+
+def test_json_payload_reports_the_proxy_gid_mismatch(tmp_path, monkeypatch):
+    h = ServicesInfoHarness(tmp_path)
+    h.services.proxy_docker_gid_mismatch.return_value = (111, 112)
+
+    handler = h.run(monkeypatch, wants_structured_data=True)
+
+    assert handler.printed["proxy"]["docker_gid_mismatch"] == {"baked": 111, "host": 112}
+
+
+def test_card_gets_a_leftovers_row_naming_the_proxy_gid_drift_and_the_fix(tmp_path, monkeypatch):
+    """The human card, not just --json, must show the stale gid and the one command that fixes
+    it, same as the network-overlap leftover row above."""
+    h = ServicesInfoHarness(tmp_path)
+    h.services.proxy_docker_gid_mismatch.return_value = (111, 112)
+
+    h.run(monkeypatch, wants_structured_data=False)
+
+    facts = dict(_CardSpy.last.facts)
+    assert "111" in facts["proxy"]
+    assert "112" in facts["proxy"]
+    assert "fmx services restart nginx-proxy --recreate" in facts["proxy"]
+
+
+def test_card_has_no_leftovers_row_when_the_proxy_gid_matches(tmp_path, monkeypatch):
+    ServicesInfoHarness(tmp_path).run(monkeypatch, wants_structured_data=False)
+
+    assert "proxy" not in dict(_CardSpy.last.facts)

@@ -964,3 +964,25 @@ class TestWriteToFileFailureStopsRatherThanContinues:
 
         assert compose_path.read_text() == original  # not truncated, not half-written
 
+
+
+class TestGetUser:
+    """`get_user` is the read half of the proxy-gid self-heal (`ServicesManager.sync_proxy_gid`):
+    it has to answer plainly rather than raise for every shape `set_user`/`remove_container_user`
+    can leave a service in."""
+
+    def test_reads_back_what_set_user_wrote(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+        cf.set_user("frappe", "1001", 112)
+
+        assert cf.get_user("frappe") == "1001:112"
+
+    def test_a_service_with_no_user_key_reads_as_none(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+
+        assert cf.get_user("frappe") is None
+
+    def test_an_undeclared_service_reads_as_none_rather_than_raising(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+
+        assert cf.get_user("ghost-service") is None

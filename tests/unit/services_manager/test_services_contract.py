@@ -45,6 +45,13 @@ from frappe_manager.utils.helpers import get_template_path
 SERVICES_MODULE = "frappe_manager.services_manager.services"
 
 
+def _on_linux():
+    """The gid self-heal (`sync_proxy_gid`, `proxy_docker_gid_mismatch`) is a Darwin no-op, so
+    every test exercising its Linux branch must pin the platform rather than inherit whatever
+    OS actually runs the suite."""
+    return mock.patch(f"{SERVICES_MODULE}.platform.system", return_value="Linux")
+
+
 def make_manager(
     path: Path,
     *,
@@ -71,6 +78,9 @@ def make_manager(
     manager.compose_file_manager = mock.MagicMock()
     manager.compose_file_manager.get_services_list.return_value = list(services)
     manager.compose_file_manager.get_container_names.return_value = containers
+    # sync_proxy_gid's own tests opt in explicitly; every other test here must not have the
+    # new self-heal pass fire a `compose up` or `write_to_file` nobody asked it to assert on.
+    manager.compose_file_manager.get_user.return_value = None
     manager.docker_client = mock.MagicMock()
     manager.docker_client.compose.get_all_services_status.return_value = (
         statuses
@@ -421,6 +431,97 @@ def test_status_rows_for_foreign_containers_are_ignored(tmp_path):
     with maria, info:
         manager.entrypoint_checks(start=True)
 
+    manager.docker_client.compose.up.assert_not_called()
+
+
+# --- entrypoint_checks: proxy gid self-heal ---
+
+
+def test_a_running_proxys_stale_gid_is_corrected_and_recreated(tmp_path):
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+    maria, info = _patch_database_manager()
+
+    with maria, info, _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        manager.entrypoint_checks(start=True)
+
+    manager.compose_file_manager.set_user.assert_called_once_with("nginx-proxy", "1001", 112)
+    manager.compose_file_manager.write_to_file.assert_called_once_with()
+    assert manager.docker_client.compose.up.call_args_list == [
+        mock.call(services=["nginx-proxy"], detach=True, force_recreate=True),
+    ]
+    manager.output.effect.assert_called_once_with(
+        "Corrected the shared proxy's docker group id (111 -> 112) and recreated it"
+    )
+
+
+def test_a_stopped_proxys_stale_gid_needs_no_separate_recreate(tmp_path):
+    """The general `compose up` a few lines down already creates it fresh off the corrected
+    file -- a second, targeted recreate would be redundant."""
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb", "nginx-proxy": "fm-nginx-proxy"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "running", "nginx-proxy": "exited"}),
+    )
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+    maria, info = _patch_database_manager()
+
+    with maria, info, _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        manager.entrypoint_checks(start=True)
+
+    manager.compose_file_manager.set_user.assert_called_once_with("nginx-proxy", "1001", 112)
+    assert manager.docker_client.compose.up.call_args_list == [
+        mock.call(services=[], detach=True, pull="missing"),
+    ]
+
+
+def test_a_correct_gid_triggers_no_write_and_no_extra_recreate(tmp_path):
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:112"
+    maria, info = _patch_database_manager()
+
+    with maria, info, _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        manager.entrypoint_checks(start=True)
+
+    manager.compose_file_manager.set_user.assert_not_called()
+    manager.compose_file_manager.write_to_file.assert_not_called()
+    manager.docker_client.compose.up.assert_not_called()
+
+
+def test_a_failed_recreate_after_a_gid_fix_warns_instead_of_failing_the_command(tmp_path):
+    """The corrected gid stays on disk either way -- the next start retries the same recreate,
+    and `proxy_docker_gid_mismatch` (`fmx services info`) is the backstop while it keeps failing."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+    manager.docker_client.compose.up.side_effect = DockerException(
+        ["docker", "compose", "up"], SubprocessOutput(stdout=[], stderr=[], combined=[], exit_code=1)
+    )
+    maria, info = _patch_database_manager()
+
+    with maria, info, _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        manager.entrypoint_checks(start=True)  # must not raise
+
+    manager.output.warning.assert_called_once_with(
+        "Corrected the shared proxy's docker group id (111 -> 112) but could not recreate it; "
+        "every bench may answer 502/503 until 'fmx services restart nginx-proxy --recreate' succeeds"
+    )
+
+
+def test_darwin_never_runs_the_gid_self_heal(tmp_path):
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+    maria, info = _patch_database_manager()
+
+    with maria, info, mock.patch(f"{SERVICES_MODULE}.platform.system", return_value="Darwin"):
+        manager.entrypoint_checks(start=True)
+
+    manager.compose_file_manager.set_user.assert_not_called()
     manager.docker_client.compose.up.assert_not_called()
 
 
@@ -1473,3 +1574,165 @@ class TestDisplacedContainerAliases:
             manager.reattach_to_frontend("squat")
 
         assert run.call_args[0][0] == ["docker", "network", "connect", "fm-frontend-network", "squat"]
+
+
+# --- sync_proxy_gid(): the isolated unit, below entrypoint_checks' own hook tests above ---
+
+
+def test_sync_proxy_gid_corrects_a_stale_gid(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        result = manager.sync_proxy_gid()
+
+    assert result == (111, 112)
+    manager.compose_file_manager.set_user.assert_called_once_with("nginx-proxy", "1001", 112)
+    manager.compose_file_manager.write_to_file.assert_called_once_with()
+
+
+def test_sync_proxy_gid_leaves_a_correct_gid_untouched(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:112"
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        result = manager.sync_proxy_gid()
+
+    assert result is None
+    manager.compose_file_manager.set_user.assert_not_called()
+    manager.compose_file_manager.write_to_file.assert_not_called()
+
+
+def test_sync_proxy_gid_falls_back_sanely_with_no_live_docker_group(tmp_path):
+    """A host whose docker group has vanished gets no rewrite: a stale gid on disk is no worse
+    a guess than one derived from a group that no longer exists."""
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={}):
+        result = manager.sync_proxy_gid()
+
+    assert result is None
+    manager.compose_file_manager.set_user.assert_not_called()
+    manager.compose_file_manager.write_to_file.assert_not_called()
+
+
+def test_sync_proxy_gid_is_a_noop_on_darwin(tmp_path):
+    """Docker Desktop maps uid/gid itself; nginx-proxy never carries an explicit user there."""
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = "1001:111"
+
+    with (
+        mock.patch(f"{SERVICES_MODULE}.platform.system", return_value="Darwin"),
+        mock.patch(f"{SERVICES_MODULE}.get_unix_groups") as get_unix_groups,
+    ):
+        result = manager.sync_proxy_gid()
+
+    assert result is None
+    get_unix_groups.assert_not_called()
+    manager.compose_file_manager.set_user.assert_not_called()
+
+
+def test_sync_proxy_gid_is_a_noop_when_the_compose_file_has_no_user_key_yet(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_user.return_value = None
+
+    with mock.patch(f"{SERVICES_MODULE}.get_unix_groups") as get_unix_groups:
+        result = manager.sync_proxy_gid()
+
+    assert result is None
+    get_unix_groups.assert_not_called()
+
+
+def _write_real_proxy_compose(tmp_path: Path, user: str) -> Path:
+    path = tmp_path / "docker-compose.yml"
+    path.write_text(f'services:\n  nginx-proxy:\n    image: nginx\n    user: "{user}"\n')
+    return path
+
+
+def test_sync_proxy_gid_leaves_the_real_file_byte_identical_when_already_correct(tmp_path):
+    """The isolated unit above proves the decision through a mock; this proves it against an
+    actual file, which is the thing `fmx services info --json`'s proxy section and every
+    operator's `cat docker-compose.yml` actually read."""
+    from frappe_manager.docker.compose_file import ComposeFile
+
+    compose_path = _write_real_proxy_compose(tmp_path, "1001:112")
+    before = compose_path.read_bytes()
+
+    manager = ServicesManager(path=tmp_path, output_handler=mock.MagicMock())
+    manager.compose_file_manager = ComposeFile(compose_path)
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        result = manager.sync_proxy_gid()
+
+    assert result is None
+    assert compose_path.read_bytes() == before
+
+
+def test_sync_proxy_gid_corrects_the_real_file_on_a_stale_gid(tmp_path):
+    from frappe_manager.docker.compose_file import ComposeFile
+
+    compose_path = _write_real_proxy_compose(tmp_path, "1001:111")
+
+    manager = ServicesManager(path=tmp_path, output_handler=mock.MagicMock())
+    manager.compose_file_manager = ComposeFile(compose_path)
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        result = manager.sync_proxy_gid()
+
+    assert result == (111, 112)
+    assert manager.compose_file_manager.get_user("nginx-proxy") == "1001:112"
+    assert "1001:112" in compose_path.read_text()
+
+
+# --- proxy_docker_gid_mismatch(): the `fmx services info` leftovers backstop ---
+
+
+def test_proxy_docker_gid_mismatch_reports_drift_between_the_container_and_the_host(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.docker_client.container_user.return_value = "1001:111"
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        result = manager.proxy_docker_gid_mismatch()
+
+    assert result == (111, 112)
+    manager.docker_client.container_user.assert_called_once_with("fm-nginx-proxy")
+
+
+def test_proxy_docker_gid_mismatch_is_none_when_they_agree(tmp_path):
+    """Not a sometime-false-positive: the exact state a successful self-heal leaves behind."""
+    manager = make_manager(tmp_path)
+    manager.docker_client.container_user.return_value = "1001:112"
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        assert manager.proxy_docker_gid_mismatch() is None
+
+
+def test_proxy_docker_gid_mismatch_is_none_on_darwin(tmp_path):
+    manager = make_manager(tmp_path)
+
+    with (
+        mock.patch(f"{SERVICES_MODULE}.platform.system", return_value="Darwin"),
+        mock.patch(f"{SERVICES_MODULE}.get_unix_groups") as get_unix_groups,
+    ):
+        assert manager.proxy_docker_gid_mismatch() is None
+
+    get_unix_groups.assert_not_called()
+
+
+def test_proxy_docker_gid_mismatch_is_none_with_no_live_docker_group(tmp_path):
+    manager = make_manager(tmp_path)
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={}):
+        assert manager.proxy_docker_gid_mismatch() is None
+
+    manager.docker_client.container_user.assert_not_called()
+
+
+def test_proxy_docker_gid_mismatch_is_none_when_the_proxy_container_is_absent(tmp_path):
+    manager = make_manager(tmp_path, containers={"mariadb": "fm-mariadb"})
+
+    with _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
+        assert manager.proxy_docker_gid_mismatch() is None
+
+    manager.docker_client.container_user.assert_not_called()

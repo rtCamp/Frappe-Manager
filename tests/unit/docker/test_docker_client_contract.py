@@ -526,6 +526,42 @@ class TestImageLabels:
         assert client.image_labels(image="alpine") == {}
 
 
+class TestContainerUser:
+    """`container_user` reads `Config.User` -- the gid actually baked into a RUNNING container,
+    as opposed to whatever the compose file currently says -- which is what the proxy-gid
+    self-heal's backstop (`ServicesManager.proxy_docker_gid_mismatch`) needs to tell a stale
+    container apart from a compose file that was already corrected."""
+
+    def test_argv_inspects_the_config_user(self, client, runner):
+        runner.return_value = _output(['"1001:112"'])
+
+        client.container_user(container_name="fm-nginx-proxy")
+
+        assert argv(runner) == [DOCKER, "inspect", "fm-nginx-proxy", "--format", "{{json .Config.User}}"]
+        assert opts(runner) == {"stream": False}
+
+    def test_the_raw_uid_gid_string_is_returned(self, client, runner):
+        runner.return_value = _output(['"1001:112"'])
+
+        assert client.container_user(container_name="fm-nginx-proxy") == "1001:112"
+
+    def test_an_empty_user_degrades_to_none(self, client, runner):
+        """Unset `user:` (an image default) prints `""`, not a useful uid:gid pair."""
+        runner.return_value = _output(['""'])
+
+        assert client.container_user(container_name="fm-nginx-proxy") is None
+
+    def test_a_missing_container_degrades_to_none(self, client, runner):
+        runner.side_effect = DockerException([DOCKER, "inspect"], _output(exit_code=1))
+
+        assert client.container_user(container_name="ghost") is None
+
+    def test_empty_stdout_degrades_to_none(self, client, runner):
+        runner.return_value = _output([])
+
+        assert client.container_user(container_name="fm-nginx-proxy") is None
+
+
 class TestImages:
     def test_argv_requests_json_and_never_streams(self, client, runner):
         runner.return_value = _output([])

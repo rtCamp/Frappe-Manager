@@ -52,15 +52,17 @@ def build_services_info_data(
     prune_cfg,
     bench_counts: dict,
     network_overlaps: dict,
+    proxy_gid_mismatch: tuple[int, int] | None,
 ) -> dict:
     """Structured facts for ``fm services info --json``, mirroring the card built in ``info()``.
 
     ``database_servers`` is keyed by engine (not a flat ``root_db``) precisely so a second engine
     is a new key, never a breaking rename of this one: postgres is added here only when
     ``statuses`` names it, i.e. some site on this host actually uses fm's own postgres (the
-    `disabled` compose profile is off for it). ``bench_counts`` and ``network_overlaps`` are
-    computed once in ``info()`` (each costs a docker call) and threaded through rather than
-    redone here, the same way ``statuses``/``disabled``/``active`` already are.
+    `disabled` compose profile is off for it). ``bench_counts``, ``network_overlaps`` and
+    ``proxy_gid_mismatch`` are computed once in ``info()`` (each costs a docker call) and
+    threaded through rather than redone here, the same way ``statuses``/``disabled``/``active``
+    already are.
     """
     from frappe_manager.migration_manager import backup_manager
     from frappe_manager.site_manager.bench_config import DatabaseEngine
@@ -108,6 +110,9 @@ def build_services_info_data(
                 "https": fm_config.proxy.https_port,
                 "bind": fm_config.proxy.bind,
             },
+            "docker_gid_mismatch": (
+                {"baked": proxy_gid_mismatch[0], "host": proxy_gid_mismatch[1]} if proxy_gid_mismatch else None
+            ),
         },
         "services": statuses,
         "disabled_services": disabled,
@@ -154,6 +159,7 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, output_handler=output)
     bench_counts = bench_service.count_benches()
     network_overlaps = shared_network_host_route_overlaps(docker=services_manager.docker_client)
+    proxy_gid_mismatch = services_manager.proxy_docker_gid_mismatch()
 
     # Same read entrypoint_checks makes: the union of declared services, each marked with the
     # live container's state, and "stopped" for a service whose container does not exist at all
@@ -230,7 +236,7 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
         # the other engine. A service is off because nothing on this host needs THAT server.
         card.fact("", "[fm.muted]no site on this host uses it; starts when one does[/fm.muted]")
 
-    if network_overlaps:
+    if network_overlaps or proxy_gid_mismatch:
         card.section("leftovers")
         for network_name, cidr in network_overlaps.items():
             field = SUBNET_FIELD_BY_NETWORK[network_name]
@@ -239,6 +245,14 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
                 f"{network_name} ({cidr}) is also used by this server's own network; see the fix "
                 f"in the migration warning, or: stop everything, docker network rm it, delete "
                 f"{field} in fm_config.toml, run any fmx command",
+            )
+        if proxy_gid_mismatch:
+            baked_gid, host_gid = proxy_gid_mismatch
+            card.fact(
+                "proxy",
+                f"cannot read the docker socket: baked for group {baked_gid}, this host's docker "
+                f"group is {host_gid} now. Every bench answers 502/503 until it is fixed; run "
+                "`fmx services restart nginx-proxy --recreate`",
             )
 
     # CLI_MIGARATIONS_DIR read as a module attribute: the test suite repoints it away from
@@ -266,7 +280,14 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
     if output.wants_structured_data:
         output.print_data(
             build_services_info_data(
-                services_manager, statuses, sorted(disabled), active, prune_cfg, bench_counts, network_overlaps
+                services_manager,
+                statuses,
+                sorted(disabled),
+                active,
+                prune_cfg,
+                bench_counts,
+                network_overlaps,
+                proxy_gid_mismatch,
             )
         )
     else:

@@ -505,6 +505,24 @@ class DockerClient:
             return {}
         return {}
 
+    def container_user(self, container_name: str) -> str | None:
+        """The ``Config.User`` ("uid:gid") baked into ``container_name`` when it was CREATED.
+
+        A compose-file edit never reaches an already-running container -- only the next
+        ``compose up --force-recreate`` re-reads ``user:`` off disk -- so this is the one way
+        to ask what gid a proxy is ACTUALLY running with, as opposed to what the compose file
+        currently says. ``None`` when the container is gone or carries no explicit user (an
+        image default, or Darwin, where fm never sets one).
+        """
+        cmd: list[str] = ["inspect", container_name, "--format", "{{json .Config.User}}"]
+        try:
+            output: SubprocessOutput = run_command_with_exit_code(self.docker_cmd + cmd, stream=False)
+            if output.stdout:
+                return json.loads(" ".join(output.stdout)) or None
+        except DockerException:
+            return None
+        return None
+
     def image_exists(self, image: str) -> bool:
         """True when the daemon can resolve ``image``, by tag reference or by digest.
 

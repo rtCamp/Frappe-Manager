@@ -273,6 +273,14 @@ class ComposeFile:
             output = get_global_output_handler()
             output.error("Issue in docker template. Not able to set user.", e)
 
+    def get_user(self, service: str) -> str | None:
+        """The raw ``user:`` value for ``service`` ("uid:gid"), or ``None`` when the service or
+        the key is absent -- Darwin never sets one, and ``remove_container_user`` strips it."""
+        try:
+            return self.yml["services"][service].get("user")
+        except KeyError:
+            return None
+
     def set_root_networks_name(self, networks_name, prefix, external: bool = False):
         """
         Sets the name of the top-level network in the Compose file.
