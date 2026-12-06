@@ -121,6 +121,16 @@ MAINTENANCE_PAGE_MARKER = "The system is being updated"
 # 15 * 2s = 30s, matching the bounded poll the operator decided on for the maintenance toggle.
 MAINTENANCE_POLL_RETRIES = 15
 MAINTENANCE_POLL_INTERVAL = 2
+# A container just (re)created by a rolling switch, `--previous`, or `fmx restart --recreate`
+# has not had its entrypoint write and bind /fm-sockets/frappe.sock yet by the time
+# `_reload_frappe_web` needs it -- every OTHER supervisorctl path in fmx waits for exactly this
+# (`BenchSupervisor.is_supervisord_running`, scaled to 600s on a cold `fm start`); this one,
+# reached seconds after a switch's own swap, had no wait at all, so its one-shot restart/HUP
+# silently no-op'd (exit 4, caught below as a warning only) while the maintenance poll above
+# raced the new process's own unassisted 60s config pickup instead. 20 * 1s keeps the common
+# already-ready case to one quick status check while still closing the gap that mattered.
+RELOAD_SUPERVISORD_READY_RETRIES = 20
+RELOAD_SUPERVISORD_READY_INTERVAL = 1.0
 # curl's own `--max-time 5` (or wget's `-T 5`) bounds the probe command itself in both
 # `_health_check` and `_curl_maintenance_probe`; this bounds the docker exec call CARRYING
 # it, since dispatch/startup overhead on a loaded host is not covered by curl's own timer.
@@ -683,6 +693,30 @@ class DeployOrchestrator:
         """
         return bool(self.bench.get_common_bench_config().get("pause_scheduler"))
 
+    def _wait_for_reload_supervisord_ready(self) -> bool:
+        """Whether the frappe container's supervisord is up and answering `supervisorctl`,
+        polled up to `RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL`
+        seconds. Same signal `BenchSupervisor.is_supervisord_running` uses for every OTHER
+        supervisorctl path: a `status all` that answers AT ALL -- even a non-zero exit naming
+        real programs -- means `/fm-sockets/frappe.sock` exists and the daemon is listening,
+        which is everything `_reload_frappe_web`'s own one-shot restart/HUP need. A container
+        just (re)created has not bound that socket yet, so `status all` instead fails with
+        "no such file" (or "connection refused"), which names no program and is told apart from
+        a real status failure by that absence.
+        """
+        status_command = f"supervisorctl -c {SUPERVISORD_CONF} status all"
+        for attempt in range(RELOAD_SUPERVISORD_READY_RETRIES):
+            try:
+                self._exec_frappe(status_command)
+            except DockerException as e:
+                if any("frappe-bench" in line for line in (e.output.combined if e.output else [])):
+                    return True
+            else:
+                return True
+            if attempt + 1 < RELOAD_SUPERVISORD_READY_RETRIES:
+                time.sleep(RELOAD_SUPERVISORD_READY_INTERVAL)
+        return False
+
     def _reload_frappe_web(self) -> bool:
         """Make the running web process see the config write just made, instead of waiting out
         Frappe's 60s per-worker cache. Prod's gunicorn master (program
@@ -700,6 +734,11 @@ class DeployOrchestrator:
         Dev's program sits inside a supervisor group, prod's does not (fmx strips groups when it
         writes the prod configs), so the two are addressed differently; a wrong name makes
         `supervisorctl` exit non-zero and the write never reaches the running worker.
+
+        Reached seconds after a rolling swap or recreate, on EITHER branch: the container's
+        entrypoint may not have bound `/fm-sockets/frappe.sock` yet, which makes a one-shot
+        `supervisorctl` silently no-op (exit 4) instead of actually reloading, so
+        `_wait_for_reload_supervisord_ready` closes that gap first.
         """
         if self.config.environment_type == FMBenchEnvType.dev:
             command = (
@@ -708,6 +747,14 @@ class DeployOrchestrator:
             )
         else:
             command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
+        if not self._wait_for_reload_supervisord_ready():
+            wait_seconds = RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL
+            self.output.warning(
+                f"Supervisord for {self.site} was not answering commands within {wait_seconds:.0f}s "
+                "of a (re)create; skipped the web process reload -- it may take up to 60s to see "
+                "the maintenance-mode change."
+            )
+            return False
         try:
             self._exec_frappe(command)
         except Exception as e:

@@ -41,6 +41,7 @@ from frappe_manager.site_manager.bench_config import (
     DatabaseEngine,
     Deployment,
     Deployments,
+    FMBenchEnvType,
     InProgressDeploy,
     JobsConfig,
     RedisConfig,
@@ -55,9 +56,15 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    DEV_WEB_SUPERVISOR_GROUP,
+    DEV_WEB_SUPERVISOR_PROGRAM,
     DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS,
     NGINX_QUIT_GRACE,
+    PROD_WEB_SUPERVISOR_PROGRAM,
     PROXY_DROP_DEADLINE,
+    RELOAD_SUPERVISORD_READY_INTERVAL,
+    RELOAD_SUPERVISORD_READY_RETRIES,
+    SUPERVISORD_CONF,
     BackgroundTierSwapError,
     DeployError,
     DeployOrchestrator,
@@ -132,6 +139,10 @@ class FakeConfig:
         # None (the default) is an un-paused bench: `fmx jobs pause` is the only writer, and its
         # `paused_at` is what `resume_workers` checks before lifting any suspend THIS pipeline made.
         self.jobs = jobs
+        # Only `_reload_frappe_web`'s own tests below set this to `.dev`; every other pipeline
+        # test never calls it (`set_maintenance_mode` is fully mocked in `SPIED`), so prod is a
+        # safe, unexercised default here.
+        self.environment_type = FMBenchEnvType.prod
         self.export_to_toml = MagicMock()
 
     def get_database_config(self, site):
@@ -3063,6 +3074,95 @@ class TestConfigMerges:
             (SITE2, {"b": 2}),
         ]
         orch.bench.set_common_bench_config.assert_called_once_with({"a": 1})
+
+
+# ================================================== _reload_frappe_web readiness wait
+
+
+@pytest.mark.usefixtures("no_sleep")
+class TestReloadFrappeWebSupervisordReadiness:
+    """A container just (re)created has not bound `/fm-sockets/frappe.sock` yet: the former
+    one-shot `supervisorctl` call landed on that gap and silently no-op'd. `_reload_frappe_web`
+    now polls `_wait_for_reload_supervisord_ready` first, on both the dev restart and the prod
+    HUP branch."""
+
+    _STATUS_CMD = f"supervisorctl -c {SUPERVISORD_CONF} status all"
+    _DEV_RELOAD_CMD = f"supervisorctl -c {SUPERVISORD_CONF} restart {DEV_WEB_SUPERVISOR_GROUP}:{DEV_WEB_SUPERVISOR_PROGRAM}"
+    _PROD_RELOAD_CMD = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
+    _NOT_READY = docker_error("OCI runtime exec failed: no such file or directory", exit_code=4)
+
+    def test_dev_restart_runs_once_the_socket_answers_after_n_polls(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY, self._NOT_READY, None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        calls = [c.args[0] for c in orch._exec_frappe.call_args_list]
+        assert calls == [self._STATUS_CMD, self._STATUS_CMD, self._STATUS_CMD, self._DEV_RELOAD_CMD]
+        orch.output.warning.assert_not_called()
+
+    def test_a_failed_status_naming_a_real_program_counts_as_ready(self, tmp_path):
+        """`status all` can exit non-zero (a program not RUNNING) against a daemon that is
+        genuinely up -- told apart from "socket missing" by whether the output names a program,
+        same signal `BenchSupervisor.is_supervisord_running` already uses."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        answered = docker_error("frappe-bench-frappe-dev         FATAL     needs restart", exit_code=3)
+        orch._exec_frappe = MagicMock(side_effect=[answered, None])
+
+        assert orch._reload_frappe_web() is True
+        assert [c.args[0] for c in orch._exec_frappe.call_args_list] == [self._STATUS_CMD, self._DEV_RELOAD_CMD]
+
+    def test_gives_up_and_warns_after_the_bound_without_ever_reloading(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY] * RELOAD_SUPERVISORD_READY_RETRIES)
+
+        assert orch._reload_frappe_web() is False
+
+        # Only the readiness poll ran -- the restart itself was never attempted once the bound
+        # was hit, matching the no-op this closes (a reload that never really happened must not
+        # masquerade as one that did).
+        assert orch._exec_frappe.call_args_list == [call(self._STATUS_CMD)] * RELOAD_SUPERVISORD_READY_RETRIES
+        bound = int(RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL)
+        warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert f"{bound}s" in warned
+        assert "skipped the web process reload" in warned
+
+    def test_prod_hup_path_is_unaffected_when_already_ready(self, tmp_path):
+        """The common case -- supervisord already up, which is every prod reload today -- must
+        keep behaving exactly as before: one quick status check, then the graceful HUP."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.prod
+        orch._exec_frappe = MagicMock(side_effect=[None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        assert [c.args[0] for c in orch._exec_frappe.call_args_list] == [self._STATUS_CMD, self._PROD_RELOAD_CMD]
+        orch.output.warning.assert_not_called()
+
+    def test_prod_hup_path_also_waits_out_a_just_recreated_container(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.prod
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY, self._NOT_READY, None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        calls = [c.args[0] for c in orch._exec_frappe.call_args_list]
+        assert calls == [self._STATUS_CMD, self._STATUS_CMD, self._STATUS_CMD, self._PROD_RELOAD_CMD]
+
+    def test_a_reload_command_failure_after_readiness_still_warns_as_before(self, tmp_path):
+        """Readiness is a separate gate from the reload command itself succeeding -- a ready
+        daemon that then rejects the actual restart/HUP must still warn with the ORIGINAL
+        message, not the readiness one."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[None, docker_error("no such process")])
+
+        assert orch._reload_frappe_web() is False
+        warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert "Could not reload the web process" in warned
 
 
 # ============================================================ the rolling swap
