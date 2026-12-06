@@ -62,6 +62,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
 )
 from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
+from frappe_manager.utils.helpers import pluralise
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
 from frappe_manager.utils.site import host_bench_dir
 
@@ -1712,8 +1713,32 @@ class DeployOrchestrator:
             text = line.strip() if isinstance(line, str) else ""
             if text.isdigit():
                 drained = int(text)
-        self.output.print(f"Drained {drained} RQ worker(s)")
+        # A container can be `Up` with its `rq worker` process still importing frappe and
+        # connecting to redis before `get_rq_worker_status()` ever sees it -- without this, a
+        # drain run moments after `fmx start` reports "Drained 0 RQ worker(s)" indistinguishably
+        # from an actually-empty queue.
+        still_starting = max(0, self._running_worker_container_count() - drained)
+        note = (
+            f" ({pluralise('worker container', still_starting)} still starting, not yet registered)"
+            if still_starting
+            else ""
+        )
+        self.output.print(f"Drained {drained} RQ worker(s){note}")
         return True
+
+    def _running_worker_container_count(self) -> int:
+        """Worker containers docker reports as running right now, independent of RQ registration.
+
+        Same statuses-filtered-by-container-name shape `bench_info.py`'s services card reads.
+        0 on any docker error: a gap this can't measure is not worth aborting a drain that
+        otherwise succeeded.
+        """
+        try:
+            containers = self.bench.workers.compose_file_manager.get_container_names().values()
+            all_statuses = self.bench.workers.docker_client.compose.get_all_services_status()
+        except DockerException:
+            return 0
+        return sum(1 for status in all_statuses if status.get("Name") in containers and status.get("State") == "running")
 
     def _queue_endpoint(self) -> str:
         """The redis the workers' queue lives on, fm's own container or an external one."""

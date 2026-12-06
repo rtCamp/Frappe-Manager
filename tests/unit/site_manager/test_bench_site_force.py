@@ -93,3 +93,17 @@ def test_external_force_without_no_setup_db_is_refused_before_running_anything()
         manager.create_bench_site()
 
     assert captured == []  # refused while still an argv, nothing reached the container
+
+
+def test_new_site_never_passes_verbose():
+    """`--verbose` streamed Frappe's pre-bootstrap probe traceback (installer.py's
+    `get_system_timezone` "Error in query") on every create: a ~70-line benign-looking stack
+    that reads exactly like a real failure. Dropping the flag loses that noise without touching
+    the identical shape that really IS the first evidence of a failed new-site."""
+    captured: list[str] = []
+    _manager(captured).create_bench_site()
+    assert "--verbose" not in captured[0]
+
+    captured_external: list[str] = []
+    _manager(captured_external, EXTERNAL_DB).create_bench_site()
+    assert "--verbose" not in captured_external[0]

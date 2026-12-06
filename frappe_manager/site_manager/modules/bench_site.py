@@ -344,7 +344,6 @@ class BenchSiteManager:
             # `compose.exec`, which shlex-splits it again, so a password carrying a space or a
             # quote has to be quoted here or it fragments into extra positional arguments.
             new_site_command += ["--admin-password", shlex.quote(admin_pass)]
-            new_site_command += ["--verbose"]
         else:
             # fm's OWN server, for the engine THIS SITE records: `services.database_manager` is
             # always the mariadb instance, so using it unconditionally would silently build a
@@ -364,7 +363,6 @@ class BenchSiteManager:
             new_site_command += ["--db-host", server.host]
             new_site_command += ["--admin-password", shlex.quote(admin_pass)]
             new_site_command += ["--db-port", str(server.port)]
-            new_site_command += ["--verbose"]
             if engine is DatabaseEngine.mariadb:
                 # A MariaDB grant scope; postgres roles are not scoped to a client host.
                 new_site_command += ["--mariadb-user-host-login-scope", "%"]

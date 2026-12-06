@@ -532,6 +532,44 @@ class TestDrainWorkers:
         assert "--no-drain" in str(exc.value)
         assert "\\[workers].drain = false" in str(exc.value)
 
+    def _worker_containers(self, orch, running: list[str]) -> None:
+        """Wires `orch.bench.workers` so `_running_worker_container_count` sees `running`
+        containers as `docker compose ps` would report them -- the same
+        container-names-then-statuses shape `bench_info.py`'s services card reads."""
+        names = {name: name for name in running}
+        orch.bench.workers.compose_file_manager.get_container_names.return_value = names
+        orch.bench.workers.docker_client.compose.get_all_services_status.return_value = [
+            {"Name": name, "State": "running"} for name in running
+        ]
+
+    def test_drain_message_names_no_still_starting_note_when_fully_registered(self, tmp_path):
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["2"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with("Drained 2 RQ worker(s)")
+
+    def test_drain_message_names_still_starting_containers_plural(self, tmp_path):
+        """A container can be `Up` with its `rq worker` process still importing frappe and
+        connecting to redis before `get_rq_worker_status()` ever sees it -- draining 0 jobs
+        moments after `fmx start` must not read like an empty queue."""
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["0"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with(
+            "Drained 0 RQ worker(s) (2 worker containers still starting, not yet registered)"
+        )
+
+    def test_drain_message_still_starting_note_uses_singular_grammar_for_one(self, tmp_path):
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["1"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with(
+            "Drained 1 RQ worker(s) (1 worker container still starting, not yet registered)"
+        )
+
     def test_resume_is_a_noop_when_drain_is_disabled(self, tmp_path):
         orch = self._drainable(tmp_path, drain=False)
         orch.resume_workers()

@@ -116,11 +116,27 @@ class BenchHarness:
 
 
 def build_bench(
-    tmp_path, *, bench_config=None, subnet=SUBNET, neutralise_nginx=True, per_site_nginx=True, **bench_kwargs
+    tmp_path,
+    *,
+    bench_config=None,
+    subnet=SUBNET,
+    neutralise_nginx=True,
+    per_site_nginx=True,
+    nginx_started=True,
+    **bench_kwargs,
 ) -> BenchHarness:
     root = tmp_path
     bench_path = root / SITE
     bench_path.mkdir(parents=True, exist_ok=True)
+    if nginx_started:
+        # Most benches these tests model have run before: their nginx container rendered
+        # `nginx.conf` onto this host mount at least once, which is the marker
+        # `ensure_fm_nginx_confs` uses to tell "started before" (a reload may legitimately warn
+        # "not running") from "never started" (the reload call is skipped outright, silently).
+        # `nginx_started=False` models a bench that was created but never booted.
+        conf_root = bench_path / "configs" / "nginx" / "conf"
+        conf_root.mkdir(parents=True, exist_ok=True)
+        (conf_root / "nginx.conf").write_text("events {}\n")
     if per_site_nginx:
         # A conf rendered by an image that has one server block per site. Without it the auth
         # render falls back to the bench-wide conf, because writing per-site files against an older
@@ -799,23 +815,26 @@ class TestEnsureFmNginxConfs:
 
         assert (harness.conf_dir / "custom" / "real-ip.conf").exists()
 
-    def test_a_reload_failure_with_no_nginx_conf_at_all_is_not_fatal(self, harness):
-        """A bench being created has an empty `configs/nginx/conf`, so its nginx container can be up
-        with NO configuration: `/etc/nginx/nginx.conf` does not exist inside it and every reload
-        exits non-zero. Nothing is being served, so there is nothing stale to warn about, and the
-        confs apply when the container next starts.
+    def test_a_never_started_bench_skips_the_reload_call_entirely(self, tmp_path):
+        """A bench being created has an empty `configs/nginx/conf`, so its nginx container can be
+        up with NO configuration: `/etc/nginx/nginx.conf` does not exist inside it yet. Nothing is
+        being served, so calling reload() here would only print "Reloading bench nginx" and then
+        warn "bench nginx is not running" about a bench that was never broken -- noise on every
+        `fm create`. The fix skips the reload call outright; the confs just written apply the
+        first time nginx boots.
 
-        This aborted every `fm create` whose nginx container came up before the confs were written,
-        with "nginx rejected the updated configuration and is still serving the previous one", and
-        then offered to roll the new bench back."""
-        assert not (harness.conf_dir / "nginx.conf").exists()
-        harness.bench.bench_nginx_controller.reload.side_effect = RuntimeError(
-            'open() "/etc/nginx/nginx.conf" failed (2: No such file or directory)'
-        )
+        This used to abort every `fm create` whose nginx container came up before the confs were
+        written, with "nginx rejected the updated configuration and is still serving the previous
+        one", and then offered to roll the new bench back; the reload call itself is now never
+        made, so neither that failure nor its noisy lines can happen."""
+        h = build_bench(tmp_path, nginx_started=False)
+        assert not (h.conf_dir / "nginx.conf").exists()
 
-        harness.bench.ensure_fm_nginx_confs()  # no raise
+        h.bench.ensure_fm_nginx_confs()  # no raise
 
-        assert (harness.conf_dir / "custom" / "real-ip.conf").exists()
+        assert (h.conf_dir / "custom" / "real-ip.conf").exists()
+        h.bench.bench_nginx_controller.reload.assert_not_called()
+        h.bench.output.warning.assert_not_called()
 
     def _auth_bench(self, tmp_path, **auth_kwargs):
         bench_path = tmp_path / SITE

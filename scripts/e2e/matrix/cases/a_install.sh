@@ -174,11 +174,13 @@ case_A5() {
 describe A6 "every --help page (walked, not hard-coded) exits 0 with no traceback and no leaked markup"
 case_A6() {
     local -a queue=("")
+    local -a visited=()
     local path child total=0
 
     while [[ ${#queue[@]} -gt 0 ]]; do
         path="${queue[0]}"
         queue=("${queue[@]:1}")
+        visited+=("$path")
 
         # shellcheck disable=SC2086
         fmx $path --help
@@ -204,6 +206,17 @@ case_A6() {
     done
 
     log "walked $total --help page(s)"
+
+    # A walk that silently stopped early (a broken child-name parse, a `--help` that exits
+    # non-zero before `fail` ever ran) would still report green on a matrix with a handful of
+    # commands -- these two catch that, on fmx's OWN tree rather than a hard-coded page count
+    # that would go stale the moment a command is added or renamed.
+    if [[ $total -lt 10 ]]; then
+        fail "help walk visited only $total page(s), wanted at least 10"
+    fi
+    if ! printf '%s\n' "${visited[@]}" | grep -qx 'create'; then
+        fail "help walk never visited 'create'"
+    fi
 }
 
 describe J1 "prune's releases/backups/logs categories, its --keep* flags and --rotate-over are independent, and --dry-run changes nothing"

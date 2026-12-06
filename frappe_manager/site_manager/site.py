@@ -2508,35 +2508,39 @@ class Bench:
         if changed:
             # The confs and the htpasswd are already on disk, so a reload that did not happen
             # leaves nginx serving the PREVIOUS config: for `fm auth --protect` that means the
-            # site keeps answering unauthenticated while the command reports it protected. There
-            # are THREE failure shapes here and only one of them is a live problem.
-            try:
-                reloaded = self.bench_nginx_controller.reload()
-            except Exception as e:
-                # A reload that errored means nginx was reachable but would not take the config,
-                # which is only dangerous when nginx HAS a config (still serving the old one). A
-                # bench being created has an empty `configs/nginx/conf`: the container may already be
-                # up from the compose file fm just wrote, but with no nginx.conf it serves nothing at
-                # all, so there is nothing stale -- same situation as the not-running case below.
-                # Without this check, create would abort here on a bench that was never broken.
-                if (conf_dir / "nginx.conf").exists():
+            # site keeps answering unauthenticated while the command reports it protected.
+            #
+            # A bench that has never started has no `nginx.conf` on this host mount at all --
+            # its entrypoint writes that file the first time the container boots -- so nothing is
+            # being served and there is no stale config to warn about. Calling reload() here would
+            # only print "Reloading bench nginx" and then "bench nginx is not running" about a
+            # bench that was never broken, so skip it outright; the confs just written apply the
+            # first time nginx boots. A bench that HAS started before keeps both lines below: its
+            # "not running" really did run once, and might really be serving something stale.
+            if not (conf_dir / "nginx.conf").exists():
+                self.logger.debug(
+                    f"Bench nginx has never started; fm nginx confs apply on first start: {self.name}",
+                    extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
+                )
+            else:
+                try:
+                    reloaded = self.bench_nginx_controller.reload()
+                except Exception as e:
+                    # A reload that errored means nginx was reachable but would not take the
+                    # config, and nginx.conf exists here, so it really is still serving the
+                    # previous one.
                     raise BenchException(
                         self.name,
                         message=f"nginx rejected the updated configuration and is still serving the previous one: {e}",
                     ) from e
-
-                self.logger.debug(
-                    f"Bench nginx has no configuration loaded yet; fm nginx confs apply on next start: {self.name}",
-                    extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name, "reason": str(e)},
-                )
-            else:
-                if not reloaded:
-                    # The nginx container is not running, so nothing is being served with the stale
-                    # config; the files are in place and apply when it next starts.
-                    self.logger.debug(
-                        f"Bench nginx is not running; fm nginx confs apply on next start: {self.name}",
-                        extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
-                    )
+                else:
+                    if not reloaded:
+                        # The nginx container is not running, so nothing is being served with the stale
+                        # config; the files are in place and apply when it next starts.
+                        self.logger.debug(
+                            f"Bench nginx is not running; fm nginx confs apply on next start: {self.name}",
+                            extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
+                        )
 
     def _parse_size_to_bytes(self, size_str: str) -> int:
         """

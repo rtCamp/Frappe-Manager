@@ -1,5 +1,6 @@
 import inspect
 import itertools
+import os
 import shlex
 from collections.abc import Callable, Iterable
 from functools import wraps
@@ -16,6 +17,13 @@ from frappe_manager.utils.docker import (
 )
 
 T = TypeVar("T")
+
+# Every bench's compose file lives in the same project directory, so they all share ONE
+# compose project: `docker compose`'s own orphan scan then trips on every OTHER bench's (or a
+# just-exited `run --rm` one-off's) containers and prints "Found orphan containers (...)" on an
+# otherwise clean `up`/`run`. fm deliberately never passes `--remove-orphans` here (that would
+# delete those other benches' containers); this only silences compose's own noise about them.
+COMPOSE_SUBPROCESS_ENV = {"COMPOSE_IGNORE_ORPHANS": "true"}
 
 
 def docker_command(
@@ -72,7 +80,9 @@ def docker_command(
             expected_failure = bool(parameters.get("expected_failure"))
 
             if should_stream:
-                stream_result = run_command_with_exit_code(full_cmd, stream=True, expected_failure=expected_failure)
+                stream_result = run_command_with_exit_code(
+                    full_cmd, stream=True, expected_failure=expected_failure, env=COMPOSE_SUBPROCESS_ENV
+                )
                 iterator = cast("Iterable[tuple[str, bytes]]", stream_result)
                 if self.output and stream_param is None:
                     display_iter, capture_iter = itertools.tee(iterator, 2)
@@ -88,8 +98,11 @@ def docker_command(
                     stream=False,
                     capture_output=parameters["capture_output"],
                     expected_failure=expected_failure,
+                    env=COMPOSE_SUBPROCESS_ENV,
                 )
-            return run_command_with_exit_code(full_cmd, stream=False, expected_failure=expected_failure)
+            return run_command_with_exit_code(
+                full_cmd, stream=False, expected_failure=expected_failure, env=COMPOSE_SUBPROCESS_ENV
+            )
 
         return wrapper
 
@@ -518,7 +531,9 @@ class DockerComposeWrapper:
         ls_cmd += parameters_to_options(parameters)
 
         try:
-            result = run(self.docker_compose_cmd + ls_cmd, capture_output=True)
+            result = run(
+                self.docker_compose_cmd + ls_cmd, capture_output=True, env={**os.environ, **COMPOSE_SUBPROCESS_ENV}
+            )
         except Exception:
             return False
 
@@ -543,7 +558,12 @@ class DockerComposeWrapper:
         """
         hash_arg = ",".join(services) if services else "*"
         try:
-            result = run([*self.docker_compose_cmd, "config", "--hash", hash_arg], capture_output=True, check=False)  # noqa: S603
+            result = run(  # noqa: S603
+                [*self.docker_compose_cmd, "config", "--hash", hash_arg],
+                capture_output=True,
+                check=False,
+                env={**os.environ, **COMPOSE_SUBPROCESS_ENV},
+            )
         except Exception:
             return {}
         if result.returncode != 0:
