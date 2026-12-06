@@ -223,7 +223,11 @@ case_S1() {
     fmx shell "$bench" --bench-console -c 'import frappe; frappe.enqueue("frappe.db.sql", query="select sleep(180)", queue="default", timeout=600)'
     expect_rc 0 "enqueue a 180s job ahead of the drain"
     # An image worker container chowns the whole baked workspace before supervisor starts, which
-    # takes minutes on a small host; until a worker has the job, there is nothing to drain.
+    # takes minutes on a small host; until a worker has the job, there is nothing to drain. The
+    # loop below budgets a full 600s for that, which on its own eats more than the 20-minute
+    # default case deadline once the fresh-build steps ahead of it (create, tag, failed-hook
+    # switch) have already run -- extend explicitly rather than let the hang guard race it.
+    _case_extend_hang 15
     local waited=0 started=""
     while ((waited < 600)); do
         started="$(docker exec "fm__${bench}__redis-queue" sh -c \
@@ -233,6 +237,14 @@ case_S1() {
         sleep 5
         waited=$((waited + 5))
     done
+    # The question this loop answers for the next person reading its log: how long did the
+    # fresh image's workers actually take to pick up a job, not just whether they eventually
+    # did. 600s is a budget, not an expectation, and the two should not look the same.
+    if ((started > 0)); then
+        log "  $(c_dim "worker picked up the job after ${waited}s")"
+    else
+        log "  $(c_dim "no worker had picked up the job after ${waited}s")"
+    fi
     ((started > 0)) || fail "no worker picked up the job within 600s"
     local third=""
     third="${EF_APP_IMAGE%:*}:s1g-$(date +%s)"

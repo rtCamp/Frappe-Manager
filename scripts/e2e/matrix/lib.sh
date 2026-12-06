@@ -635,6 +635,36 @@ _snapshot_add_second_site() {
     expect_rc 0 "add a second site to the image-two-site bench $bench"
 }
 
+# E2E_CI-only, called only for a case that has already recorded a failure: the job-level
+# debug-bundle step (e2e-matrix-fork.yml) collects every bench's own logs/config and every
+# container's `docker logs` once, at the end of the whole job -- after every case's own
+# cleanup, pass or fail, has already deleted its bench and removed its containers, so a
+# FAILING case's own evidence is gone before that step ever runs (measured: S1's hung
+# worker-pickup loop left nothing for it to find). Writes into the EXACT same paths that step
+# uses, so it simply finds this already there for a case that needed it, and finds nothing for
+# one that did not.
+_capture_bench_debug() {
+    [[ -n "${E2E_CI:-}" ]] || return 0
+    local bench="$1" root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
+    local run_dir="${E2E_RUN_DIR:-$HOME/fm-e2e}"
+    local dest="$run_dir/debug-bundle/benches/$bench" f c
+    mkdir -p "$dest/logs" "$dest/config" "$run_dir/debug-bundle/docker/logs"
+    cp "$root/$bench/bench_config.toml" "$dest/" 2>/dev/null
+    cp "$root/$bench"/docker-compose*.yml "$dest/" 2>/dev/null
+    for f in "$root/$bench"/workspace/frappe-bench/logs/*; do
+        [[ -f "$f" ]] || continue
+        tail -n 5000 "$f" >"$dest/logs/$(basename "$f")" 2>/dev/null
+    done
+    for f in "$root/$bench"/workspace/frappe-bench/config/*.conf; do
+        [[ -f "$f" ]] || continue
+        cp "$f" "$dest/config/" 2>/dev/null
+    done
+    for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^fm__${bench}__"); do
+        docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$run_dir/debug-bundle/docker/logs/$c.log"
+        docker exec "$c" supervisorctl status >"$dest/supervisorctl-$c.txt" 2>&1
+    done
+}
+
 _run_cleanup() {
     local b root
     root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
@@ -643,6 +673,7 @@ _run_cleanup() {
         # there is nothing to remove -- not a leak, and reporting one trains the reader to
         # ignore the word.
         [[ -d "$root/$b" ]] || continue
+        [[ $CASE_FAILURES -gt 0 ]] && _capture_bench_debug "$b"
         log "  $(c_dim "cleanup: fmx delete $b")"
         # Without --all-sites a bench serving more than one site refuses, and survives the
         # case that made it: on a 3.7 GB host that is what breaks every later case.
@@ -748,16 +779,17 @@ _CASE_HANG_ID=""
 _CASE_HANG_START=0
 _on_case_hang() {
     _hang_diag "case $_CASE_HANG_ID"
-    log "  $(c_red FAIL) $_CASE_HANG_ID hung past its own deadline -- killed"
-    _run_cleanup
-    local secs=$(($(date +%s) - _CASE_HANG_START))
-    printf '::endgroup::\n'
-    printf '::error title=%s::hung, killed after %ss\n' "$_CASE_HANG_ID" "$secs"
-    printf 'FAIL %s %ss (hung)\n' "$_CASE_HANG_ID" "$secs"
-    CASE_REPORT_NOTE[$_CASE_HANG_ID]="${CASE_DESC[$_CASE_HANG_ID]} (hung, killed)"
-    append_history "$_CASE_HANG_ID" FAIL "$secs"
-    rebuild_report
-    exit 1
+    log "  $(c_red FAIL) $_CASE_HANG_ID hung past its own deadline -- recording and moving on"
+    CASE_FAILURES=$((CASE_FAILURES + 1))
+    [[ -n "$_CASE_FIRST_FAIL" ]] || _CASE_FIRST_FAIL="hung past its own deadline, killed"
+    # `return` only unwinds the ONE function that was running when the signal landed -- the
+    # common case so far (S11's snapshot_bench, S1's own while loop) is case_$id's own top
+    # level, where this returns straight back to run_case's "case_$id"; rc=$? below. A hang
+    # buried inside a nested helper instead unwinds only that far, and case_$id's remaining
+    # statements keep running from there; CASE_FAILURES is already non-zero by then, so the
+    # case still reports FAIL regardless of how it eventually returns. No second alarm is
+    # armed, so a second hang in that remainder blocks for real -- accepted, not chased here.
+    return 1
 }
 
 # A one-shot `sleep Nm` cannot tell a hang from a case legitimately paying a one-time cost

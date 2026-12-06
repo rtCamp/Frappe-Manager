@@ -24,16 +24,25 @@ on:
       - work/merge-migrations
   workflow_dispatch:
     inputs:
-      groups:
-        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1"). Empty runs every slice.'
+      cases:
+        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M20) also narrows which migrations_ms/mb/disk job runs.'
         required: false
         default: ""
+      suite:
+        description: 'Which half to run.'
+        required: false
+        default: both
+        type: choice
+        options:
+          - ay
+          - migrations
+          - both
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -49,10 +58,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.build.outputs.matrix }}
+      run_ay: ${{ steps.build.outputs.run_ay }}
+      run_m: ${{ steps.build.outputs.run_m }}
+      m_ms: ${{ steps.build.outputs.m_ms }}
+      m_mb: ${{ steps.build.outputs.m_mb }}
+      m_disk: ${{ steps.build.outputs.m_disk }}
     steps:
       - id: build
         env:
-          GROUPS_INPUT: ${{ github.event.inputs.groups }}
+          CASES_INPUT: ${{ github.event.inputs.cases }}
+          SUITE_INPUT: ${{ github.event.inputs.suite }}
         run: |
           cat >/tmp/slices.json <<'JSON'
           [
@@ -79,22 +94,90 @@ jobs:
             {"slice": "21-image-ops-prod", "cases": "Z40 Z41 Z42 Z43 Z44 Z45 Z46 Z47 Z48 Z49"}
           ]
           JSON
-          python3 - "$GROUPS_INPUT" <<'PY' >/tmp/matrix.json
+          cat >/tmp/m_ms_cases.json <<'JSON'
+          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19"]
+          JSON
+          cat >/tmp/m_mb_cases.json <<'JSON'
+          ["M2", "M4", "M6", "M16", "M17"]
+          JSON
+          cat >/tmp/m_disk_cases.json <<'JSON'
+          ["M8", "M9"]
+          JSON
+          python3 - "$CASES_INPUT" "$SUITE_INPUT" <<'PY'
           import json, sys
+
           wanted = sys.argv[1].split()
+          suite = sys.argv[2] or "both"
+
+
+          def matches(want, case_id):
+              return want == case_id or (len(want) == 1 and case_id.startswith(want))
+
+
+          # `cases` narrows each slice's OWN case list, not just which slices run: a slice
+          # whose cases shrink to one still pays its full setup (checkout, disk, MTU, image
+          # restore) for that one case, same as every other slice -- the point is a single
+          # case on its own runner to prove a fix, not the whole slice.
           slices = json.load(open("/tmp/slices.json"))
           for s in slices:
               s.setdefault("ext_mariadb", False)
               s.setdefault("ext_postgres", False)
               s.setdefault("ext_redis", False)
           if wanted:
-              def keep(s):
-                  ids = s["cases"].split()
-                  return any(w == i or (len(w) == 1 and i.startswith(w)) for w in wanted for i in ids)
-              slices = [s for s in slices if keep(s)]
-          json.dump({"include": slices}, sys.stdout)
+              kept = []
+              for s in slices:
+                  ids = [i for i in s["cases"].split() if any(matches(w, i) for w in wanted)]
+                  if ids:
+                      s["cases"] = " ".join(ids)
+                      kept.append(s)
+              slices = kept
+
+
+          def m_ids(path):
+              ids = json.load(open(path))
+              if wanted:
+                  ids = [i for i in ids if any(matches(w, i) for w in wanted)]
+              return ids
+
+
+          m_ms = m_ids("/tmp/m_ms_cases.json")
+          m_mb = m_ids("/tmp/m_mb_cases.json")
+          m_disk = m_ids("/tmp/m_disk_cases.json")
+
+          run_ay = bool(slices) and suite in ("ay", "both")
+          run_m = bool(m_ms or m_mb or m_disk) and suite in ("migrations", "both")
+
+          # A dispatch that NAMES a side (suite=ay or suite=migrations) and gets nothing on
+          # it from the cases given is a typo, not an empty run: GitHub fails an empty
+          # `strategy.matrix` at expansion anyway, so failing here instead at least says why.
+          # suite=both tolerates one side coming up empty (a plain A-Y case list with the
+          # default suite is the common case, and should not have to also pass suite=ay).
+          if suite == "ay" and not slices:
+              sys.exit("suite=ay but none of the given cases match any A-Y slice")
+          if suite == "migrations" and not (m_ms or m_mb or m_disk):
+              sys.exit("suite=migrations but none of the given cases match an M id")
+          if suite == "both" and wanted and not slices and not (m_ms or m_mb or m_disk):
+              sys.exit("none of the given cases match any A-Y slice or M id")
+
+          with open("/tmp/matrix.json", "w") as f:
+              json.dump({"include": slices}, f)
+          with open("/tmp/m_ms_matrix.json", "w") as f:
+              json.dump({"case": m_ms}, f)
+          with open("/tmp/m_mb_matrix.json", "w") as f:
+              json.dump({"case": m_mb}, f)
+          with open("/tmp/m_disk_matrix.json", "w") as f:
+              json.dump({"case": m_disk}, f)
+          with open("/tmp/run_ay.txt", "w") as f:
+              f.write("true" if run_ay else "false")
+          with open("/tmp/run_m.txt", "w") as f:
+              f.write("true" if run_m else "false")
           PY
           echo "matrix=$(cat /tmp/matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_ms=$(cat /tmp/m_ms_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_mb=$(cat /tmp/m_mb_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_disk=$(cat /tmp/m_disk_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "run_ay=$(cat /tmp/run_ay.txt)" >>"$GITHUB_OUTPUT"
+          echo "run_m=$(cat /tmp/run_m.txt)" >>"$GITHUB_OUTPUT"
 
   # Pulls fmx's own stock images (mariadb, postgres, redis, nginx-proxy, ...) once and
   # caches them, so 20 parallel jobs don't each pay for the same pull against the registry's
@@ -149,12 +232,16 @@ jobs:
     name: e2e (${{ matrix.slice }})
     needs: [prepare, prewarm]
     # A-Y slices skip a push to work/migrations: that branch runs ONLY the migration jobs
-    # below (migrations_ms/mb/disk carry the mirrored condition).
+    # below (migrations_ms/mb/disk carry the mirrored condition). `run_ay` (prepare's own
+    # output) folds in `suite` and `cases` both -- a push event has neither, so prepare
+    # always sets it true there; a dispatch can turn it false (suite=migrations, or cases
+    # naming only M ids), which also dodges GitHub failing an empty `strategy.matrix`.
     if: >-
       github.repository_owner == 'Xieyt' &&
       (github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/work/restart' ||
-      github.ref == 'refs/heads/work/merge-migrations')
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_ay == 'true' 
     runs-on: ubuntu-latest
     # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
     # full 180 minutes silently; 60 is above the slowest real slice measured so far (S6 alone
