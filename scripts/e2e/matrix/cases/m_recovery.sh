@@ -16,13 +16,9 @@
 # returns 127, which is exactly the exit code the very first live run of this file reported,
 # for a migration that was still running, correctly, with nobody waiting for it any more.
 #
-# PYTHONUNBUFFERED=1 is load-bearing: measured on the test host, Python fully buffers stdout
-# once it is not a tty, leaving a redirected logfile EMPTY for 2.5+ seconds of real output and
-# flushing everything at once on exit. Buffered, `_mr_wait_for`'s polling grep can only ever
-# see a marker line once the run has ALSO already written every line after it -- the exact
-# shape of M19's flake (FAIL at 332s vs PASS at 341s/343s): the fast run's whole remaining ~60s
-# of work shared one flush with its own boot marker, so by the time the marker was visible the
-# run had already finished. Unbuffered, each line lands the instant it is printed.
+# PYTHONUNBUFFERED=1: Python fully buffers stdout once it is not a tty, so a marker grep over
+# a redirected log is blind until the OS flushes it -- and on a fast run that flush can arrive
+# bundled with the process's own exit (measured: FAIL at 332s vs PASS at 341s/343s).
 _mr_fmx_bg() {
     local logfile="$1"
     shift
@@ -325,11 +321,12 @@ case_M12() {
     expect_rc 130 "fmx services migrate interrupted mid-engine-upgrade"
 
     # Proof, not assumption, that this landed in M12's OWN window: `_rollback_engine_datadir`
-    # (migrate_1_0_0.py) prints this exact sentence only when `new_image_started` was still
-    # false at signal time; the post-boot window prints "Rolled back the global database
-    # engine" instead (M19's own proof string). Landing in the other window is this case
-    # failing to test its subject, not a product bug -- the ERROR verdict, not a FAIL, exactly
-    # what a stale version of this comment once mislabeled as M12's own cleanly-landed window.
+    # prints this exact sentence (migrate_1_0_0.py:4125-4133) only when `new_image_started`
+    # was still false at signal time; the post-boot window prints "Rolled back the global
+    # database engine" instead (migrate_1_0_0.py:4341,4433 -- M19's own proof string). Landing
+    # in the other window is this case failing to test its subject, not a product bug -- the
+    # ERROR verdict, not a FAIL, exactly what a stale version of this comment once mislabeled
+    # as M12's own cleanly-landed window.
     if ! grep -q 'was stopped for the upgrade but never started on the new image' "$logfile" 2>/dev/null; then
         setup_error "the interrupt landed after the new engine had already started (M19's window), not before it (M12's own) -- see $logfile"
         return 1
@@ -409,9 +406,9 @@ case_M19() {
     expect_not_out "Traceback \(most recent call last\)"
 
     # Proof, not assumption, this landed in M19's OWN window: `_rollback_datadir_bind_mount`
-    # (migrate_1_0_0.py) prints this exact phrase on both its outcomes (verified restore, or
-    # the dump-rung fallback) -- M12's pre-boot branch never does, so finding it here is what
-    # tells the two twins apart, not exit 130 alone, which both share.
+    # prints this exact phrase on both its outcomes (migrate_1_0_0.py:4341 verified restore,
+    # :4433 dump-rung fallback) -- M12's pre-boot branch never does, so finding it here is
+    # what tells the two twins apart, not exit 130 alone, which both share.
     expect_out "Rolled back the global database engine"
 
     # Unconditional, like M12's own post-interrupt check: this window has something real to
