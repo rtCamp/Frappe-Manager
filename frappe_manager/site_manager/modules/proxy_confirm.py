@@ -40,21 +40,43 @@ def container_network_ip(docker: DockerClient, container_id: str, network: str =
     return (networks or {}).get(network, {}).get("IPAddress") or None
 
 
-def wait_for_proxy_ip(ip: str, present: bool, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
-    """Block until the front proxy's rendered config lists (``present=True``) or drops
-    (``present=False``) ``ip``, up to ``deadline`` seconds. False means it never confirmed
-    the transition -- callers must fail or warn, not proceed as if the proxy had already caught
-    up. docker-gen (bundled in jwilder/nginx-proxy) re-renders on a container
-    add/remove/connect/disconnect/die event with a 100-500ms debounce (`-wait 100ms:500ms`), so
-    this polls for it instead of sleeping a guessed duration."""
+def _wait_for_proxy_render(satisfied, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
+    """Block until the front proxy's rendered config satisfies ``satisfied(config_text)``, up to
+    ``deadline`` seconds. False means it never confirmed -- callers must fail or warn, not proceed
+    as if the proxy had already caught up. A failed read proves nothing (docker-gen mid-render,
+    the container briefly gone), so it is treated as not-yet-satisfied rather than failing the
+    wait outright."""
     end = time.monotonic() + deadline
     while True:
         try:
-            seen = ip in proxy_vhost_text()
+            if satisfied(proxy_vhost_text()):
+                return True
         except Exception:
-            seen = not present  # a failed read proves nothing; keep polling instead of failing on it
-        if seen == present:
-            return True
+            pass
         if time.monotonic() >= end:
             return False
         time.sleep(poll_interval)
+
+
+def wait_for_proxy_ip(ip: str, present: bool, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
+    """Block until the front proxy's rendered config lists (``present=True``) or drops
+    (``present=False``) ``ip``, up to ``deadline`` seconds. docker-gen (bundled in
+    jwilder/nginx-proxy) re-renders on a container add/remove/connect/disconnect/die event with a
+    100-500ms debounce (`-wait 100ms:500ms`), so this polls for it instead of sleeping a guessed
+    duration."""
+    return _wait_for_proxy_render(lambda cfg: (ip in cfg) == present, deadline, poll_interval)
+
+
+def wait_for_proxy_text(texts, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
+    """Block until the front proxy's rendered config contains ``texts`` (one marker string, or
+    every marker in an iterable of them), up to ``deadline`` seconds.
+
+    For a hostname or a certificate path rather than a container IP: `domain add`/`ssl add` leave
+    the bench nginx's own address untouched (no container is replaced), so `wait_for_proxy_ip`
+    proves nothing about whether the alias or certificate just written is actually live. The
+    markers this is called with are docker-gen's own upstream comment (`# <domain>/`, the one
+    `proxy_backend_domains` already parses) and the `ssl_certificate <path>;` directive it emits
+    once a cert exists at render time -- both exact enough that one domain's marker is never a
+    substring of another's."""
+    wanted = [texts] if isinstance(texts, str) else list(texts)
+    return _wait_for_proxy_render(lambda cfg: all(t in cfg for t in wanted), deadline, poll_interval)

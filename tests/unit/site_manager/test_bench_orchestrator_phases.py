@@ -324,6 +324,7 @@ class _Harness:
             "_phase4_create_site": None,
             "_phase5_finalize": None,
             "confirm_proxy_serving": None,
+            "confirm_proxy_serving_domains": None,
             "_phase6_install_apps": True,
             "_skip_phase6_for_attach": True,
             "_report_bench_only_created": None,
@@ -2967,3 +2968,24 @@ def test_a_failure_puts_the_alias_list_back_the_way_it_was(tmp_path):
 
     assert _aliases(harness) == ["a.example.com"]
 
+
+def test_update_alias_domains_confirms_the_proxy_for_the_added_domains(tmp_path):
+    """A new alias never replaces the bench's own nginx container, so `confirm_proxy_serving`'s
+    IP check would prove nothing -- this confirms the alias's own upstream marker instead."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    orchestrator = harness.orchestrator()
+
+    orchestrator.update_alias_domains(add_domains=["a.example.com", "b.example.com"])
+
+    orchestrator.confirm_proxy_serving_domains.assert_called_once_with(["a.example.com", "b.example.com"])
+
+
+def test_update_alias_domains_skips_the_proxy_confirm_on_a_remove_only_call(tmp_path):
+    """Nothing new was added, so there is nothing for the shared proxy to confirm."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.config.sites[SITE].alias_domains = ["a.example.com"]
+    orchestrator = harness.orchestrator()
+
+    orchestrator.update_alias_domains(remove_domains=["a.example.com"])
+
+    orchestrator.confirm_proxy_serving_domains.assert_not_called()

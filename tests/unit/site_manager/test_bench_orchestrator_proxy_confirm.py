@@ -114,3 +114,71 @@ def test_phase5_never_confirms_the_proxy_when_the_site_itself_never_came_up():
         orchestrator._phase5_finalize(bench_only=False)
 
     orchestrator.confirm_proxy_serving.assert_not_called()
+
+
+def test_confirms_domains_silently_once_every_marker_is_present(monkeypatch):
+    """`domain add` never changes the bench nginx's address, so this checks docker-gen's own
+    upstream marker (`# <domain>/`) instead of an IP."""
+    bench = _bench()
+    waited = {}
+
+    def _wait(texts, deadline):
+        waited.update(texts=texts, deadline=deadline)
+        return True
+
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", _wait)
+    orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
+
+    orchestrator.confirm_proxy_serving_domains(["www.example.com", "api.example.com"])
+
+    assert waited == {
+        "texts": ["# www.example.com/", "# api.example.com/"],
+        "deadline": bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE,
+    }
+    orchestrator.output.warning.assert_not_called()
+
+
+def test_warns_but_does_not_raise_when_a_new_alias_never_shows_up(monkeypatch):
+    bench = _bench()
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", lambda *a, **k: False)
+    orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
+
+    orchestrator.confirm_proxy_serving_domains(["www.example.com"])  # must not raise
+
+    orchestrator.output.warning.assert_called_once_with(
+        "x.localhost is running, but the proxy is not serving it yet: run `fmx info x.localhost` to check"
+    )
+
+
+def test_confirms_certificate_silently_once_its_ssl_directive_is_present(monkeypatch):
+    """`ssl add` places the cert on disk and HUPs docker-gen, but never changes the bench
+    nginx's address either, so this checks the rendered `ssl_certificate` directive."""
+    bench = _bench()
+    waited = {}
+
+    def _wait(texts, deadline):
+        waited.update(texts=texts, deadline=deadline)
+        return True
+
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", _wait)
+    orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
+
+    orchestrator.confirm_proxy_serving_certificate("www.example.com")
+
+    assert waited == {
+        "texts": "ssl_certificate /etc/nginx/certs/www.example.com.crt;",
+        "deadline": bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE,
+    }
+    orchestrator.output.warning.assert_not_called()
+
+
+def test_warns_but_does_not_raise_when_a_new_certificate_never_shows_up(monkeypatch):
+    bench = _bench()
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", lambda *a, **k: False)
+    orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
+
+    orchestrator.confirm_proxy_serving_certificate("www.example.com")  # must not raise
+
+    orchestrator.output.warning.assert_called_once_with(
+        "x.localhost is running, but the proxy is not serving it yet: run `fmx info x.localhost` to check"
+    )

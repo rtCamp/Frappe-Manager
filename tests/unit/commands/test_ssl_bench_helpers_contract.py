@@ -500,6 +500,23 @@ def test_add_flips_host_name_to_https_and_confirms_when_not_a_test_ca(h):
 
 
 @pytest.mark.timeout(15)
+def test_add_confirms_the_proxy_serves_the_new_certificate(h):
+    """`ssl add` places the cert on disk and HUPs docker-gen, but never replaces the bench's own
+    nginx container, so this waits for the rendered `ssl_certificate` directive rather than an IP."""
+    _add(h, test_ca=False)
+
+    h.bench.orchestrator.confirm_proxy_serving_certificate.assert_called_once_with(DOMAIN)
+
+
+@pytest.mark.timeout(15)
+def test_add_test_ca_never_confirms_the_proxy(h):
+    """A test-CA rehearsal issues nothing real, so there is nothing for the proxy to serve."""
+    _add(h, test_ca=True)
+
+    h.bench.orchestrator.confirm_proxy_serving_certificate.assert_not_called()
+
+
+@pytest.mark.timeout(15)
 def test_host_name_carries_no_published_port(h, monkeypatch):
     """A moved `fm services ports` must not reach `host_name`: Frappe's own server-side calls
     resolve it through the bench's `extra_hosts`, which point straight at the proxy CONTAINER,

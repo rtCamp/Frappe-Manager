@@ -60,3 +60,38 @@ def test_container_network_ip_is_none_on_an_inspect_failure():
     docker.container_inspect.side_effect = RuntimeError("no such container")
 
     assert proxy_confirm.container_network_ip(docker, "fm__x__nginx") is None
+
+
+def test_wait_for_proxy_text_returns_true_once_a_single_marker_is_present(monkeypatch):
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "# www.example.com/\nupstream www.example.com { }")
+
+    assert proxy_confirm.wait_for_proxy_text("# www.example.com/", deadline=5.0) is True
+
+
+def test_wait_for_proxy_text_requires_every_marker_in_a_list(monkeypatch):
+    """`domain add` can add several aliases in one call: all of them must show up, not just one."""
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "# www.example.com/")
+
+    result = proxy_confirm.wait_for_proxy_text(
+        ["# www.example.com/", "# api.example.com/"], deadline=0.05, poll_interval=0.01
+    )
+
+    assert result is False
+
+
+def test_wait_for_proxy_text_returns_false_on_timeout_without_raising(monkeypatch):
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "nothing relevant here")
+
+    result = proxy_confirm.wait_for_proxy_text(
+        "ssl_certificate /etc/nginx/certs/x.com.crt;", deadline=0.05, poll_interval=0.01
+    )
+
+    assert result is False
+
+
+def test_wait_for_proxy_text_treats_a_read_failure_as_absent_and_keeps_polling(monkeypatch):
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", MagicMock(side_effect=RuntimeError("no such container")))
+
+    result = proxy_confirm.wait_for_proxy_text("# www.example.com/", deadline=0.05, poll_interval=0.01)
+
+    assert result is False
