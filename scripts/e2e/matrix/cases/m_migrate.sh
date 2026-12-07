@@ -145,12 +145,82 @@ _m_old_bin() {
     return 1
 }
 
+# Captures combined stdout+stderr into $M_OLD_RUN_OUTPUT (a global, not local: callers like
+# _m_old_create classify it) as well as appending it to $CURRENT_LOG as before -- a plain
+# `>>` redirect cannot also hand the text back to the caller.
 _m_old_run() {
-    local old="$1" flags=()
+    local old="$1" flags=() rc
     shift
     "$old" --help 2>&1 | grep -q -- '--non-interactive' && flags+=(--non-interactive)
     log "  $(c_dim "\$ $(basename "$old") $*")"
-    "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
+    M_OLD_RUN_OUTPUT="$("$old" ${flags[@]+"${flags[@]}"} "$@" 2>&1)"
+    rc=$?
+    printf '%s\n' "$M_OLD_RUN_OUTPUT" >>"$CURRENT_LOG"
+    return "$rc"
+}
+
+# Same bound and backoff clone_errors.py's B156 fix uses for its own transient-clone retry --
+# chosen there (and reused here rather than invented fresh) because three tries absorbs one bad
+# connection without paying for a repeat of an answer that will never change.
+_M_PULL_MAX_ATTEMPTS=3
+_M_PULL_RETRY_BACKOFF_SECONDS=2
+
+# Substrings (matched case-insensitively) that mark the old release's OWN registry pull as
+# transient -- worth retrying -- rather than a real answer ghcr.io gave. Deliberately NOT here,
+# so NOT retried: an unknown tag/"manifest unknown", an auth refusal ("unauthorized"/"denied"),
+# or a full disk ("no space left") -- B177's reasoning: retrying a real answer costs the same
+# minutes for the same result every time.
+_M_TRANSIENT_PULL_ERROR_PATTERNS=(
+    'connection reset'
+    'unexpected eof'
+    'early eof'
+    '\beof\b'
+    'i/o timeout'
+    'tls handshake'
+)
+_m_pull_error_is_transient() {
+    local text pattern
+    text="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+    for pattern in "${_M_TRANSIENT_PULL_ERROR_PATTERNS[@]}"; do
+        grep -qE "$pattern" <<<"$text" && return 0
+    done
+    grep -qE '\b5[0-9]{2}\b' <<<"$text"  # a 5xx from the registry itself
+}
+
+# The one line worth showing for a pull failure, out of `fm create`'s own much longer output --
+# same idiom _m_snapshot_sound uses on mariadb-dump's stderr (B167: a failed tool's own last
+# relevant line, not a generic wrapper message), widened to the last matching line here because
+# `fm create` keeps printing well past the point docker gave its real reason.
+_m_pull_error_detail() {
+    local text="$1" line
+    line="$(grep -iE 'error|failed|denied|unauthorized|manifest|timeout|reset|eof|handshake|no space|refused' <<<"$text" | tail -n1)"
+    line="${line:-${text##*$'\n'}}"
+    sed -E 's/^[[:space:]]+//' <<<"$line"
+}
+
+# A cold `fm create` (no fixture restored) has the old release pull its OWN images straight
+# from ghcr.io, inside a pinned pip install and outside fmx's own retry logic entirely -- a
+# single registry blip there used to cost the whole case (measured: CI run 47837773527, M13
+# ERRORED in 8s on "read tcp ...: read: connection reset by peer"). Retried up to
+# _M_PULL_MAX_ATTEMPTS times ONLY when _m_pull_error_is_transient recognises the cause; anything
+# else fails on the first attempt, with the registry's own words via _m_pull_error_detail.
+_m_old_create() {
+    local old="$1" attempt
+    shift
+    for ((attempt = 1; attempt <= _M_PULL_MAX_ATTEMPTS; attempt++)); do
+        _m_old_run "$old" create "$@" && return 0
+        if ! _m_pull_error_is_transient "$M_OLD_RUN_OUTPUT"; then
+            log "  $(c_dim "old fm create failed: $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT")")"
+            return 1
+        fi
+        if [[ "$attempt" -eq "$_M_PULL_MAX_ATTEMPTS" ]]; then
+            log "  $(c_dim "old fm create still hitting a transient registry error after $_M_PULL_MAX_ATTEMPTS attempts: $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT")")"
+            return 1
+        fi
+        log "  $(c_dim "old fm create hit a transient registry error (attempt $attempt/$_M_PULL_MAX_ATTEMPTS): $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT") -- retrying in ${_M_PULL_RETRY_BACKOFF_SECONDS}s")"
+        sleep "$_M_PULL_RETRY_BACKOFF_SECONDS"
+    done
+    return 1
 }
 
 # The old fmx's own `fm start` can lose a race baked into 0.20.0's compose: bench nginx
@@ -541,9 +611,9 @@ _m_source() {
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     if [[ "$env_name" == dev ]]; then
-        _m_old_run "$old" create "$bench" --environment dev
+        _m_old_create "$old" "$bench" --environment dev
     else
-        _m_old_run "$old" create "$bench"
+        _m_old_create "$old" "$bench"
     fi || {
         setup_error "the old fmx could not create $bench"
         return 1

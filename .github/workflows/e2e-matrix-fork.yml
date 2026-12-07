@@ -1054,6 +1054,17 @@ jobs:
             ~/fm-migsnap
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
+      # Today's own incident (M13, run 47837773527): the restore reported a miss for a key
+      # migrations_fixture_prewarm had HIT 27 minutes earlier in this same run, with the cache
+      # entry still live -- a GH Actions cache-backend false negative, not an actual miss. A
+      # miss here is survivable on its own (falls through to _m_source's own from-scratch
+      # build) and must stay a WARNING, not a failure: a genuine first run on a new key
+      # legitimately misses, and failing here would block the very run that creates the entry.
+      - name: Warn on a migration fixture cache miss
+        if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        run: |
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
+
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
       - name: Load cached migration fixture images
@@ -1317,6 +1328,15 @@ jobs:
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
+
+      # See migrations_ms's own comment on this step: a miss here can be a GH Actions
+      # cache-backend false negative rather than a real one, and must surface as a loud
+      # warning rather than only a log line nobody opens -- without failing, since a genuine
+      # first run on a new key legitimately misses.
+      - name: Warn on a migration fixture cache miss
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        run: |
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1589,6 +1609,15 @@ jobs:
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
+
+      # See migrations_ms's own comment on this step: a miss here can be a GH Actions
+      # cache-backend false negative rather than a real one, and must surface as a loud
+      # warning rather than only a log line nobody opens -- without failing, since a genuine
+      # first run on a new key legitimately misses.
+      - name: Warn on a migration fixture cache miss
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        run: |
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
