@@ -1,6 +1,8 @@
 from pathlib import Path
 
-from frappe_manager import CLI_BENCHES_DIRECTORY
+import typer
+
+from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_BENCHES_DIRECTORY
 from frappe_manager.logger import get_logger
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
@@ -22,6 +24,7 @@ from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.output_manager.context_managers import temporary_stop
 from frappe_manager.output_manager.plan import Fact, Plan, Section
+from frappe_manager.site_manager.bench_config import BenchConfig
 from frappe_manager.utils.helpers import get_current_fm_version
 
 # What each `--on-failure` choice does, named in the plan's "if it fails" section so the
@@ -39,6 +42,41 @@ _ON_FAILURE_OUTCOMES = {
 # does -- a holder that is genuinely still running is still refused, just a few seconds
 # later rather than instantly.
 _HOST_LOCK_WAIT_SECONDS = 5.0
+
+
+def _parked_switch_reason(bench_name: str) -> str | None:
+    """Why `bench_name` must be dropped from this migration run: an `fmx switch` parked mid-flight
+    (`[deployments.in_progress]`), found with a plain bench_config.toml read -- no live `Bench`,
+    no docker call, the same weight `get_bench_migration_version` already pays per target bench.
+
+    A parked bench's compose already names the switch's TARGET image (rendered before `_migrate`
+    ever runs, see `DeployOrchestrator.deploy`), while its containers may still be the switch's
+    FROM image. The generic bench-tier steps stop and restart a bench straight off whatever is on
+    disk (`migrate_1_0_0.py` `_service_rename_bench`), with no idea a park is in progress -- so a
+    migrate here recreates the containers onto the switch's target without running ITS migrate or
+    health check, and never calls `_record`, so `deployments.current` keeps naming the OLD image
+    forever while the containers are already on the new one. Returning early here, before this
+    bench's compose is touched, is cheaper than teaching every later step to recognise the park.
+
+    A config that fails to parse answers None (nothing safe to conclude, not "parked"): the
+    bench-tier migration steps already have to tolerate that shape on their own terms, and this
+    check exists only to add the parked-switch case, not to duplicate general config validation.
+    """
+    config_path = CLI_BENCHES_DIRECTORY / bench_name / CLI_BENCH_CONFIG_FILE_NAME
+    if not config_path.is_file():
+        return None
+    try:
+        config = BenchConfig.import_from_toml(config_path)
+    except Exception:
+        return None
+    in_progress = config.deployments.in_progress if config.deployments else None
+    if in_progress is None:
+        return None
+    return (
+        f"parked mid-switch to {in_progress.app_image} (started {in_progress.started_at}). Finish it "
+        f"(fmx switch {bench_name} {in_progress.app_image}), go back (fmx switch {bench_name} --previous), "
+        f"or accept it as-is (fmx switch {bench_name} --dismiss) before migrating it."
+    )
 
 
 class MigrationExecutor:
@@ -95,6 +133,12 @@ class MigrationExecutor:
         # Read back by `commands/migrate.py` to report "busy" -- never "already up to date"
         # -- for a bench this run skipped rather than touched.
         self.locked_out_benches: dict[str, str] = {}
+        # Benches parked mid-`fmx switch` (`[deployments.in_progress]`), filled the same way and
+        # for the same reason: migrating one would recreate its containers straight off the
+        # switch's own half-rewritten compose -- see `_parked_switch_reason` -- which runs no
+        # migrate/health-check for the switch's target image and never updates `deployments.current`,
+        # silently "finishing" the switch out from under its own ledger (B7's shape).
+        self.parked_benches: dict[str, str] = {}
 
         bench_filter = BenchFilter(target_benches=target_benches, exclude_benches=self.exclude_benches)
         self.validator = MigrationValidator(
@@ -189,6 +233,11 @@ class MigrationExecutor:
             if self.target_benches:
                 still_targeted = []
                 for bench_name in self.target_benches:
+                    parked_reason = _parked_switch_reason(bench_name)
+                    if parked_reason is not None:
+                        self.parked_benches[bench_name] = parked_reason
+                        self.output.display_error(f"Bench {bench_name} is {parked_reason}")
+                        continue
                     bench_path = process_lock.bench_lock_path(bench_name)
                     handle = process_lock.acquire(bench_path, exclusive=True, holder="migration")
                     if handle is None:
@@ -525,6 +574,13 @@ class MigrationExecutor:
             self.undo_stack = self.orchestrator.undo_stack
             self.output.info("Interrupted mid-migration (Ctrl+C)")
             self.error_handler.handle_system_migration_failure(Exception("interrupted by Ctrl+C"))
+            raise
+        except typer.Exit:
+            # A funnel refusal (parked-datadir guard in start_service/restart_service/
+            # start_disabled_database_service, reached here via _ensure_global_services_running)
+            # already printed its own reason and touched nothing -- undo_stack is still empty, so
+            # routing it through handle_system_migration_failure would print a second, generic
+            # "Migration failed" and attempt a rollback of a run that never started.
             raise
         except Exception as e:
             self.undo_stack = self.orchestrator.undo_stack
