@@ -307,6 +307,8 @@ case_V9() {
     before="$(cat "$cfg" 2>/dev/null)"
 
     fmx services migrate --dry-run
+    expect_rc 0 "services migrate --dry-run on an up-to-date host"
+    expect_out 'already at'
 
     after="$(cat "$cfg" 2>/dev/null)"
     [[ "$before" == "$after" ]] || {
