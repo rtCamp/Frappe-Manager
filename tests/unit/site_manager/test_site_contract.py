@@ -582,6 +582,16 @@ class TestLifecycleSequencing:
         harness.bench.orchestrator.start_bench.assert_called_once()
         assert "sites/assets symlink" in harness.output.warning.call_args.args[0]
 
+    def test_start_never_reloads_bench_nginx_before_bringing_it_up(self, harness):
+        """`ensure_fm_nginx_confs` used to reload bench nginx here, which can only ever warn
+        "bench nginx is not running" since `orchestrator.start_bench()` has not run yet --
+        pure noise on every `fmx start`. The confs it writes apply the moment nginx boots."""
+        harness.bench.docker_ops = MagicMock()
+        harness.bench.orchestrator = MagicMock()
+        harness.bench.start()
+        harness.bench.bench_nginx_controller.reload.assert_not_called()
+        assert not any("bench nginx" in str(c.args[0]) for c in harness.output.warning.call_args_list)
+
     def _stoppable(self, harness, *, workers=True, admin=True):
         bench = harness.bench
         bench.docker_ops = MagicMock(name="docker_ops")
@@ -836,6 +846,18 @@ class TestEnsureFmNginxConfs:
         assert (h.conf_dir / "custom" / "real-ip.conf").exists()
         h.bench.bench_nginx_controller.reload.assert_not_called()
         h.bench.output.warning.assert_not_called()
+
+    def test_reload_false_skips_the_reload_call_even_on_a_bench_that_has_started_before(self, harness):
+        """`Bench.start()` passes `reload=False`: it calls this BEFORE bringing the containers
+        up, so nginx is never running yet to reload either way -- unlike the never-started case
+        above, `nginx.conf` DOES exist here (`harness` defaults to `nginx_started=True`), so the
+        file check alone would not have skipped it. Calling reload() anyway would print
+        "Reloading bench nginx" and then warn "bench nginx is not running" about a bench `fmx
+        start` is about to start; the confs just written apply the moment it boots regardless."""
+        harness.bench.ensure_fm_nginx_confs(reload=False)
+        assert (harness.conf_dir / "custom" / "real-ip.conf").exists()
+        harness.bench.bench_nginx_controller.reload.assert_not_called()
+        harness.bench.output.warning.assert_not_called()
 
     def _auth_bench(self, tmp_path, **auth_kwargs):
         bench_path = tmp_path / SITE
