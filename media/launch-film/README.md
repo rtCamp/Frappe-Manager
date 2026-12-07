@@ -50,7 +50,19 @@ normalised to -26 LUFS so the key clicks and the lock stay audible over them.
 - **Moving a scene moves every SFX cue with it.** The cues are absolute times in
   `index.html`, so inserting the title card left them all firing 2.8 s early
   until each was shifted.
-- **An rtCamp-themed variant exists** in the brag worktree, on paper rather than
-  dark: their palette is `#C63C51` crimson, `#B54F7A` rose, `#1C1C1C` ink, with a
-  dashed grid and a `#AB3A6C → #E6533A` gradient. It reads as a screenshot of a
-  terminal rather than a terminal, which is why the dark cut ships.
+- **The terminal scene is a recording, not markup.** `casts/bake.cast` is a real
+  `fmx bake` run, replayed by a paused player that a GSAP tween seeks, which is
+  what makes it deterministic across render workers. Record another with
+  `./record-cast.sh <name> "<command>"`.
+- **A real bake is 528 seconds.** Every cast is rescaled to the film's beat, so
+  "real output" never means "real duration".
+
+## A failing check that is not a defect
+
+`check` reports `text_occluded` on the `⚙` glyphs inside the replay surface. The
+asciinema player paints each cell as absolutely positioned background and glyph
+spans, which the occlusion heuristic reads as text hidden under an opaque
+element. The snapshots show every glyph drawn correctly.
+
+Verify that scene with `snapshot` rather than `check`, and do not "fix" it by
+editing the cast: those characters are what fmx printed.

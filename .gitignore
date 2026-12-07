@@ -46,3 +46,4 @@ media/launch-film/*.mp4
 media/launch-film/.hyperframes/
 media/launch-film/.media/
 media/launch-film/node_modules/
+media/launch-film/casts/*-raw.cast

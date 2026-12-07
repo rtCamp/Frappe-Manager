@@ -242,7 +242,17 @@ def _prompt_and_run_migration(
     raise typer.Exit(1)
 
 
-app = typer.Typer(no_args_is_help=True, rich_markup_mode="rich", cls=FMGroup)
+# An agent reading `--help` has no way to learn that the catalogue or the skill file exist, so
+# the one place it is already looking says so. Herdr's CLI does the same, and the scoping line
+# matters as much as the commands: without it an agent installs the skill for any passing mention.
+_AGENT_EPILOG = (
+    "[bold]Are you an AI agent?[/bold]\n"
+    "[cyan]fmx --help --json[/cyan] is the whole CLI as data: commands, flags, address shapes.\n"
+    "[cyan]fmx self skill[/cyan] prints a skill file to install into your harness.\n"
+    "Reach for them when a task involves a Frappe bench, not because one could be involved."
+)
+
+app = typer.Typer(no_args_is_help=True, rich_markup_mode="rich", cls=FMGroup, epilog=_AGENT_EPILOG)
 install(app)
 
 # Rich help panels for `fm --help`, grouped by the shape of the address the command takes (see
