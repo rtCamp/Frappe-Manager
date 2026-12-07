@@ -36,7 +36,7 @@ Never migrates the global services as a side effect, because the services tier p
 
 The two prune commands skip the gate deliberately: why, at [Upgrades and migrations](/understand/upgrades-and-migrations#why-commands-refuse-on-a-behind-bench). `services ports` decides what creating the services will do on a host that may have none yet, so gating it on an unreachable migration would be a dead end.
 
-While a migration runs, every other fmx command on the host is refused, and a migration refuses to start while anything else runs; observers (`fmx list` etc.) stay usable throughout; see [Process locks](/lookup/locks).
+`fmx services migrate` takes the host lock exclusively: it refuses to start while anything else is running, and every other command is refused while it runs. `fmx migrate` takes that same lock the way an ordinary command does, so it neither blocks the rest of the host nor is blocked by it; only the bench(es) it targets are locked exclusively. Exact refusal messages: [Process locks](/lookup/locks#host).
 
 <Callout type="info" title="Non-interactive runs">
 
@@ -49,7 +49,7 @@ A pending migration under `--non-interactive` fails the command, naming `fmx mig
 | Scope | File | Key |
 |---|---|---|
 | Global services & configuration | `~/frappe/fm_config.toml` | `[schema].version` (older `[migration_state]` / `migrated_to` / `system_migrated_to` spellings still read, rewritten on next migration) |
-| Per bench | `~/frappe/sites/<bench>/bench_config.toml` | `[schema].version`, `[schema].last_migration_date` |
+| Per bench | `~/frappe/sites/<bench>/bench_config.toml` | `[schema].version`, `[schema].last_migration_date` (older `[migration_state]` table name and `migrated_to` key still read, rewritten on next migration) |
 
 ### Unknown versions refuse [#unknown-version]
 
@@ -77,16 +77,53 @@ Migration path: v0.18.0 → v0.19.0 → v1.0.0
 | `fmx migrate BENCH` / `fmx migrate all` | refused while services are behind. Drains the running target, maintenance page for the run (page drops once the bench answers, or stays with a notice if the run stops with the bench down). `--no-drain`/`--no-maintenance` opt out; `--yes` answers the confirmation; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target | same probe, per bench; empty output means "not migrated", not "exit code lies" |
 
 ```
-Benches:
-  • mybench.localhost: v0.19.0 → v1.0.0
-  • prod.localhost: v0.19.0 → v1.0.0
+migration plan   v0.19.0 → v1.0.0.dev0 · 35 steps · may take a while
 
-Migration versions:
-  • v1.0.0
+scope
+  benches    mybench.localhost  v0.19.0 → v1.0.0.dev0
 
+warning
+  restart    mybench.localhost · containers recreated
+             to avoid it: fmx stop mybench.localhost, then migrate
+
+will change
+  ssl        fmx's own config file
+  config     fmx's own config file
+  proxy      bring the proxy's access-log format up to date
+  compose    the shared services compose, containers, networks and volume
+  benches    retag and rewrite every bench onto the renamed services, starting ones that were running
+
+downtime
+  compose    mybench.localhost -- down while 'rename the shared services to their engine names (mariadb, nginx-proxy)' runs
+  benches    mybench.localhost -- down while 'retag and rewrite this bench's compose onto the renamed services, recreating its containers' runs
+
+if it fails
+  on failure  ask what to do with a failed bench
+              a different outcome is --on-failure's choice, not fixed
+
+docs
+  manual     https://opensource.rtcamp.com/Frappe-Manager/reference/migrations/
+
+steps
+  1.  apply the v0.20.0 migration
+  2.  move the global Cloudflare credential into the labelled DNS provider table
+  3.  rename [migration_state] to [schema] in fmx's own config file
+  …
+  33. retag and rewrite this bench's compose onto the renamed services, recreating its containers
+  34. re-publish a bench's nginx site map for a site just recorded but not yet routed
+  35. reconcile a bench's compose-file services against containers docker already created, after this migration's own rewrites
+
+Dry run: nothing migrated
+```
+
+Captured from a real `fmx migrate BENCH --dry-run`, trimmed. `scope` is the only part narrowed to this run: a step only needs its own `does`/`changes` text to print in `will change`/`steps`, not a check that this run will actually reach it, so a bench-only run still lists the v1.0.0 release's services-tier rows even though it applies only the bench ones (`migrate_services()` runs only when `global_services_need_migration` is true, which `fmx migrate` always passes as `False`: `migration_manager/migration_base.py:297`, `commands/migrate.py:230`).
+
+Without `--dry-run`, the same card ends in a prompt instead of that last line:
+
+```
 Do you want to proceed?
   yes - Start migration
-  no - Abort and revert to previous fmx version
+  no - Abort and revert to previous fmx version (default)
 ```
 
 Answering `no` prints the `uv tool install frappe-manager==<previous>` command to get back to the CLI you came from.
@@ -118,6 +155,21 @@ Use these only when taking a backup is genuinely impossible, when backup creatio
 <Callout type="info" title="Undeterminable database name">
 
 If fmx cannot work out a bench's database name from `site_config.json`, `bench_config.toml`, or the global service info, it asks whether to continue without a database backup. `--skip-backup`/`--skip-db-backup` answers that in advance.
+
+</Callout>
+
+<Callout type="warn" title="Image-runtime bench: a database dump needs the workspace mount">
+
+A per-site database dump during a migration reaches the host only through the workspace mount; a `--runtime image` bench has none, so the dump fails per site instead of silently skipping it:
+
+```
+mybench.localhost: the database dump for mybench.localhost did not reach the host at
+~/frappe/sites/mybench.localhost/workspace/frappe-bench/logs/db-mybench.localhost-<date>.sql.
+The export ran, so this is a mount problem, not a database one: the frappe container is
+not sharing frappe-bench/logs.
+```
+
+(`migration_manager/migration_base.py:750-754`.) `--skip-db-backup` is the only way past it on that runtime.
 
 </Callout>
 

@@ -56,7 +56,21 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
 | Telemetry | NewRelic settings → `[telemetry.newrelic]`, from either the unreleased `[monitoring]` shape or v0.19.0's flat keys; neither old shape was ever read, so a bench on v0.19.0 silently stopped reporting until this step runs; old keys deleted, never left beside the new table |
 | Global proxy | access-log format brought up to the version this fmx ships (a container reads its env once, at creation, so a template change alone would only reach newly created hosts) |
 
-**Service rename, applied to every bench:** before any bench comes down, fmx checks the frappe/nginx images this version retags benches onto can actually be pulled (honouring `FM_DOCKER_IMAGE_TAG`), stopping with every bench still running if they cannot; every bench is taken down for the network swap, compose files rewritten to the renamed external networks, `db_host: global-db` → `mariadb` in every site config (external database endpoints untouched); benches that were running are started again.
+**Service rename, applied to every bench:** before any bench comes down, fmx checks the frappe/nginx images this version retags benches onto can actually be pulled (honouring `FM_DOCKER_IMAGE_TAG`). That preflight is a pure refusal, nothing touched and every bench still running:
+
+```
+⛔ The fmx 1.0.0 images are not available (ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0:
+   manifest unknown). Nothing was changed; every bench is still running
+   Try again once they are published, or check your network/registry access
+```
+
+(`migration_manager/migrations/migrate_1_0_0.py:4981-4992`.) Past that check, every bench is taken down for the network swap, and a failure stops being a pure refusal: some benches may already be down, and the rollback ladder owns getting them back.
+
+```
+Could not take bench mybench.localhost down for the rename: <docker error>
+```
+
+(`migrate_1_0_0.py:5066-5068`.) Compose files are then rewritten to the renamed external networks, `db_host: global-db` → `mariadb` in every site config (external database endpoints untouched); benches that were running are started again.
 
 ## Version-specific backup artifacts [#version-backups]
 
