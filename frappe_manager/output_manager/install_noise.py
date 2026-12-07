@@ -8,6 +8,17 @@ query:` plus the SQL error on EVERY query against a table that does not exist ye
 looks exactly like a crash (a full stack, ending in what reads like an exception) but nothing
 failed: the command's own exit code is what decides that, untouched by this filter.
 
+`frappe/installer.py`'s `_is_scheduler_enabled()` -- called once per `bench new-site`, always
+before the schema exists -- wraps its own probe in `except Exception: pass`, so ANY failure
+under it, however deep, is caught there and nowhere else. On an external database (fm's own
+`--no-setup-db --force` new-site invocation) that probe's query runs through `get_hooks()` ->
+`get_installed_apps()` -> `db.get_global()`, many frames deeper than the direct `db.sql()`
+calls above, and the live capture has been seen to end mid-frame -- no
+`traceback.print_stack()` line, no `Error in query:`, nothing -- before any closing line ever
+arrives. The frame for `_is_scheduler_enabled` itself is proof enough: once it appears,
+everything beneath it is guaranteed caught by that same `except Exception: pass`, so the block
+is dropped once that frame is seen, whether or not the tail ever completes.
+
 This is NOT line_filters/DOCKER_LINE_NOISE (a stateless per-line substring drop for things like
 docker's progress bars): the shape here spans many lines and a REAL exception traceback
 ('Traceback (most recent call last):' followed by stack frames and an exception line) must
@@ -27,6 +38,10 @@ import re
 _FRAME_RE = re.compile(r'^\s*File "[^"]*", line \d+, in .+$')
 _LINE_MARKER_RE = re.compile(r"^LINE \d+:")
 _CARET_RE = re.compile(r"^\s*\^+\s*$")
+# `_is_scheduler_enabled` (frappe/installer.py) wraps its whole probe in `except Exception:
+# pass`: a frame naming it proves every frame beneath it, however the block ends, is caught
+# there and nowhere else.
+_SCHEDULER_PROBE_RE = re.compile(r'^\s*File "[^"]*", line \d+, in _is_scheduler_enabled$')
 
 Line = tuple[str, str]  # (source, text) -- the same shape live_lines already streams
 
@@ -47,6 +62,11 @@ class InstallNoiseFilter:
     def __init__(self) -> None:
         self._state = self._NORMAL
         self._buffer: list[Line] = []
+        self._provably_benign = False
+
+    def _note_frame(self, line: str) -> None:
+        if _SCHEDULER_PROBE_RE.match(line):
+            self._provably_benign = True
 
     def feed(self, source: str, line: str) -> list[Line]:
         # Normalized once here: real callers' lines never carry one (reader() in
@@ -64,6 +84,8 @@ class InstallNoiseFilter:
             if _FRAME_RE.match(line):
                 self._buffer = [item]
                 self._state = self._AFTER_HEADER
+                self._provably_benign = False
+                self._note_frame(line)
                 result = []
             else:
                 result = [item]
@@ -73,6 +95,7 @@ class InstallNoiseFilter:
             if _FRAME_RE.match(line):
                 # The previous frame had no retrievable source line (e.g. `<frozen runpy>`):
                 # this is the NEXT frame's header, not that frame's body.
+                self._note_frame(line)
                 result = []
             elif line.strip() == "traceback.print_stack()":
                 self._state = self._AWAIT_ERROR_LABEL
@@ -85,6 +108,7 @@ class InstallNoiseFilter:
             if _FRAME_RE.match(line):
                 self._buffer.append(item)
                 self._state = self._AFTER_HEADER
+                self._note_frame(line)
                 result = []
             else:
                 result = self._flush(item)
@@ -131,14 +155,23 @@ class InstallNoiseFilter:
 
     def flush(self) -> list[Line]:
         """Call once the stream ends: a candidate block still open never got to complete the
-        exact shape, so it is never silently dropped."""
+        exact shape, so it is never silently dropped -- unless `_is_scheduler_enabled()`'s own
+        frame already proved it benign (see `_flush`)."""
         return self._flush()
 
     def _flush(self, extra: Line | None = None) -> list[Line]:
-        out = [*self._buffer, extra] if extra is not None else self._buffer
+        if self._provably_benign:
+            # A frame for `_is_scheduler_enabled` was seen: everything buffered beneath it is
+            # caught by that function's own `except Exception: pass`, so it is noise no matter
+            # how the block ends. `extra` -- real, unrelated content that arrived once the
+            # candidate broke -- still reaches the screen.
+            out = [extra] if extra is not None else []
+        else:
+            out = [*self._buffer, extra] if extra is not None else self._buffer
         self._reset()
         return out
 
     def _reset(self) -> None:
         self._buffer = []
         self._state = self._NORMAL
+        self._provably_benign = False
