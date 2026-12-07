@@ -82,6 +82,21 @@ fmx create shop/erp.localhost --apps erpnext --remove-on-failure
 
 `fmx restart BENCH --recreate` above recreates the whole web and worker tier. Naming one container with `--service` scopes it down: `fmx restart BENCH --recreate --service NAME` replaces exactly that container and nothing else, and it works on every service alike, code or infra (nginx, redis).
 
+## A command refuses, saying it could not drain [#a-command-refuses-saying-it-could-not-drain]
+
+**Symptom:** a stop, restart, update, apps add or switch exits without doing anything:
+
+```
+Drain timed out after 300s: workers still busy. Nothing was changed and the workers are still running, so the restart can be retried. Raise [workers].drain_timeout, wait for the jobs to finish, or re-run with --no-drain to interrupt them.
+```
+
+**Meaning:** a job really was still running, and fmx refuses to touch a bench mid-job rather than risk corrupting it. Nothing changed, and the suspend fmx placed has been lifted again, so the bench is exactly as it was.
+
+**Fix.** Wait and re-run, raise [`[workers].drain_timeout`](/lookup/configuration/deploy#workers), or accept the loss with `--no-drain`.
+
+A crashed worker used to cause this with no job running at all: its last registration stayed marked busy, and every drain then waited out the whole budget before refusing. `fmx stop` and every non-rolling restart now stop the worker containers before the bench's own redis, so that registration cannot outlive the queue that holds it.
+
+
 ## A deploy or migration stopped halfway [#a-deploy-or-migration-stopped-halfway]
 
 **Symptom:** `fmx info mybench` shows `parked`, with an unfinished switch section naming the target image, phase and backup location; a plain `fmx switch mybench <other-image>` refuses.
