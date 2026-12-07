@@ -370,6 +370,13 @@ case_U6() {
         waited=$((waited + 5))
     done
 
+    # RQ cleans registries only under a per-queue redis lock (rq:clean_registries:<queue>, EX 899s)
+    # that every worker on "default" races for; the previous restart's workers may still hold it,
+    # and a loser retries only after maintenance_interval (600s), past this poll. Free it first.
+    docker exec "fm__${bench}__redis-queue" sh -c \
+        'for k in $(redis-cli --scan --pattern "rq:clean_registries:*"); do redis-cli del "$k"; done' \
+        >/dev/null 2>&1
+
     fmx restart "$bench" --workers --no-web --no-drain
     expect_rc 0 "fast cleanup restart (a fresh worker runs RQ's maintenance on its first loop)"
 
