@@ -497,7 +497,8 @@ case_B17() {
     # `docker exec` alone would run as the image's configured user, not whatever PID 1 dropped
     # to -- only `docker top` reads the real, host-visible uid of a running process.
     local uids
-    uids="$(docker top "$container" | awk 'NR>1{print $1}' | sort -u | tr '\n' ' ')"
+    # docker top prints names resolved on the HOST, where uid 1001 may be a named user (GitHub's runner).
+    uids="$(docker top "$container" -o uid | awk 'NR>1{print $1}' | sort -u | tr '\n' ' ')"
     [[ "$uids" == *1001* ]] || fail "no process in $container runs as uid 1001 after the recreate (saw: $uids)"
     [[ "$uids" == *1000* ]] && fail "a process in $container is still running as the old uid 1000"
 
