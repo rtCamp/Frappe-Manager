@@ -87,4 +87,15 @@ Beyond the standard set every migration takes ([fmx's own backups](/lookup/backu
 | `global-db-all-databases-<timestamp>.sql.gz` | v1.0.0 | whole-server dump taken while the old engine still runs (datadir upgrade is one-way); carries the old `global-db` name since the dump precedes this same migration's service rename |
 | `fm_config.toml` | v1.0.0 | its DNS-credential relocation backs the file up before rewriting; other versions rewind only the version field in place, no copy |
 
+### How a datadir rollback uses them [#how-a-datadir-rollback-uses-them]
+
+The engine upgrade is the one genuinely one-way step in either tier: the datadir is upgraded in place before anything is copied, so the old volume fmx keeps afterwards is a convenience, not a way back. The artifacts above are. A rollback tries them in order, and only stops when all three have failed:
+
+1. Move the upgraded directory aside, put the pre-upgrade copy or archive back, start the old engine, and check it against the row-count snapshot.
+2. If that engine will not start, or does not match the snapshot, move the restored directory aside too and load the whole-server dump into a fresh one.
+3. If that also fails, stop, exit 1, and name every path still worth recovering by hand.
+
+Which first rung a host gets depends on its free disk when the backup was taken, so "the backup" is not one thing: a host with room keeps a full copy, a tighter one keeps a compressed archive, and a host with room for neither is refused up front rather than migrated without a way back. The archive tier is also where the dump rung matters most, because the host that took it is the one with least room to recover by hand.
+
+
 **See also:** [Migrations reference](/lookup/migrations), [Configuration reference](/lookup/configuration)
