@@ -150,6 +150,25 @@ def asked_for_json_result(ctx: Context) -> bool:
     return "--json" in argv
 
 
+def asked_for_dry_run(ctx: Context) -> bool:
+    """Whether THIS invocation is a `--dry-run`.
+
+    Read from argv for the same reason `asked_for_json_result` is: the callback runs before any
+    command body and its own gates can mutate the host first -- `entrypoint_checks` minted real
+    DB secrets and started the shared stack on the way to a `--dry-run` command that had not
+    parsed its own flags yet. Same two exclusions as `--json`: anything after `--`, and the
+    passthrough commands that forward their tail to bench or docker.
+    """
+    import sys
+
+    if ctx.invoked_subcommand in PASSTHROUGH_COMMANDS:
+        return False
+    argv = sys.argv[1:]
+    if "--" in argv:
+        argv = argv[: argv.index("--")]
+    return "--dry-run" in argv
+
+
 def will_print_help(ctx: Context) -> bool:
     """Whether click is about to print help instead of running the command.
 
