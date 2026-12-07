@@ -63,7 +63,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
     redis_server_identity,
 )
 from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
-from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
+from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_upstream_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
 from frappe_manager.utils.helpers import pluralise
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
@@ -1103,9 +1103,13 @@ class DeployOrchestrator:
 
     def _wait_for_proxy_ip(self, ip: str, present: bool, deadline: float = PROXY_CONFIRM_DEADLINE) -> bool:
         """Block until the front proxy's rendered config lists (``present=True``) or drops
-        (``present=False``) ``ip``, up to ``deadline`` seconds. False means it never confirmed
-        the transition -- callers must fail, not proceed as if the proxy had already caught up."""
-        return wait_for_proxy_ip(ip, present, deadline)
+        (``present=False``) ``ip`` as a LIVE member of ``self.site``'s OWN upstream block, up to
+        ``deadline`` seconds. False means it never confirmed the transition -- callers must
+        fail, not proceed as if the proxy had already caught up. Scoped to ``self.site``, not a
+        whole-file search: `fm_nginx-proxy` is SHARED across every bench it fronts, so an
+        unscoped ``ip in config_text`` can be satisfied by an entirely different bench's live
+        address, or by ``ip`` merely being a prefix of some OTHER member's."""
+        return wait_for_proxy_upstream_ip(self.site, ip, present, deadline)
 
     def _require_proxy_confirmed(self, confirmed: bool, msg: str) -> None:
         """Raise ``DeployError(msg)`` unless ``confirmed`` -- keeps the raise itself out of

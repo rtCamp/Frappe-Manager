@@ -1,6 +1,6 @@
-"""`proxy_confirm.wait_for_proxy_ip`: the wait extracted out of `DeployOrchestrator` so `fmx
-create`/`fmx start` can confirm the SHARED front proxy (`fm_nginx-proxy`) without pulling in the
-whole deploy pipeline. Docker is never reached here: `proxy_vhost_text` is monkeypatched.
+"""`proxy_confirm.wait_for_proxy_upstream_ip`: the wait extracted out of `DeployOrchestrator` so
+`fmx create`/`fmx start` can confirm the SHARED front proxy (`fm_nginx-proxy`) without pulling in
+the whole deploy pipeline. Docker is never reached here: `proxy_vhost_text` is monkeypatched.
 """
 
 import time
@@ -11,15 +11,16 @@ from frappe_manager.site_manager.modules import proxy_confirm
 
 
 def test_wait_returns_true_once_the_ip_is_present(monkeypatch):
-    """The common case: the proxy already lists the IP by the first poll."""
+    """The common case: the proxy already lists the IP as a live member of THIS domain's own
+    upstream by the first poll."""
     monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "upstream x { server 10.1.0.9:80; }")
 
-    assert proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=5.0) is True
+    assert proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=True, deadline=5.0) is True
 
 
 def test_wait_returns_true_once_the_ip_is_dropped():
     """The DROP side: ``present=False`` is satisfied by the IP's absence."""
-    assert proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=False, deadline=5.0) is True
+    assert proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=False, deadline=5.0) is True
 
 
 def test_wait_returns_false_on_timeout_without_raising(monkeypatch):
@@ -27,7 +28,7 @@ def test_wait_returns_false_on_timeout_without_raising(monkeypatch):
     whether that is a warning or a hard failure."""
     monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "nothing relevant here")
 
-    result = proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
+    result = proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
 
     assert result is False
 
@@ -37,7 +38,35 @@ def test_a_read_failure_is_treated_as_absent_and_keeps_polling(monkeypatch):
     NOT raised through -- the poll just continues until the deadline."""
     monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", MagicMock(side_effect=RuntimeError("no such container")))
 
-    result = proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
+    result = proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
+
+    assert result is False
+
+
+def test_wait_ignores_the_ip_appearing_live_in_a_completely_different_benchs_upstream(monkeypatch):
+    """S8 regression: `fm_nginx-proxy` is a SHARED singleton fronting every bench at once. A
+    rolling swap's new replica must be confirmed against ITS OWN domain's upstream block, not
+    against whatever the whole rendered file happens to contain -- the old `ip in config_text`
+    whole-file search was satisfied by this exact shape and wrongly confirmed a replica nothing
+    could route to."""
+    rendered = "upstream x { server 127.0.0.1 down; }\nupstream some-other-bench.localhost { server 10.1.0.9:80; }"
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: rendered)
+
+    result = proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
+
+    assert result is False
+
+
+def test_wait_ignores_an_ip_that_is_merely_a_prefix_of_another_live_address(monkeypatch):
+    """S8 regression: the OLD replica's address (`10.1.0.1`) is a plain string prefix of the NEW
+    replica's own address (`10.1.0.15`) still live in the same upstream. The old whole-file
+    substring search (`ip in config_text`) could not tell these apart, so a swap whose new
+    replica the proxy never actually listed could still read as confirmed off the OLD replica's
+    entry alone."""
+    rendered = "upstream x { server 10.1.0.15:80; }"
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: rendered)
+
+    result = proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.1", present=True, deadline=0.05, poll_interval=0.01)
 
     assert result is False
 
@@ -191,7 +220,7 @@ def test_a_hung_exec_returns_not_served_within_the_deadline(monkeypatch):
     monkeypatch.setattr(proxy_confirm, "run_command_with_exit_code", fake_run_command_with_exit_code)
 
     start = time.monotonic()
-    result = proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=0.2, poll_interval=0.01)
+    result = proxy_confirm.wait_for_proxy_upstream_ip("x", "10.1.0.9", present=True, deadline=0.2, poll_interval=0.01)
     elapsed = time.monotonic() - start
 
     assert result is False

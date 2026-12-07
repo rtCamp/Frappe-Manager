@@ -78,13 +78,43 @@ def _wait_for_proxy_render(satisfied, deadline: float, poll_interval: float = PR
         time.sleep(poll_interval)
 
 
-def wait_for_proxy_ip(ip: str, present: bool, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
-    """Block until the front proxy's rendered config lists (``present=True``) or drops
-    (``present=False``) ``ip``, up to ``deadline`` seconds. docker-gen (bundled in
-    jwilder/nginx-proxy) re-renders on a container add/remove/connect/disconnect/die event with a
-    100-500ms debounce (`-wait 100ms:500ms`), so this polls for it instead of sleeping a guessed
-    duration."""
-    return _wait_for_proxy_render(lambda cfg: (ip in cfg) == present, deadline, poll_interval)
+def _upstream_live_ips(config_text: str, domain: str) -> set[str]:
+    """Every address docker-gen currently lists as a LIVE `server host:port;` member of
+    ``domain``'s OWN upstream block -- never the container's IP merely appearing somewhere else
+    in the file. `fm_nginx-proxy` is a SHARED singleton: one rendered config holds an upstream
+    block per bench/domain it fronts, often a dozen at once on a busy host, so an IP is only
+    proof of anything when it names a live member of THIS domain's own block -- it can
+    otherwise be a prefix of some OTHER address, sit in a comment, or belong to a completely
+    unrelated bench's upstream a few lines down."""
+    block = _upstream_block(config_text, domain)
+    if block is None:
+        return set()
+    ips: set[str] = set()
+    for line in block.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("server ") and not stripped.endswith("down;"):
+            addr = stripped[len("server ") :].rstrip(";")
+            ips.add(addr.rsplit(":", 1)[0] if ":" in addr else addr)
+    return ips
+
+
+def wait_for_proxy_upstream_ip(
+    domain: str, ip: str, present: bool, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL
+) -> bool:
+    """Block until ``domain``'s own upstream block in the front proxy's rendered config lists
+    (``present=True``) or drops (``present=False``) ``ip`` as a LIVE member, up to ``deadline``
+    seconds. docker-gen (bundled in jwilder/nginx-proxy) re-renders on a container
+    add/remove/connect/disconnect/die event with a 100-500ms debounce (`-wait 100ms:500ms`), so
+    this polls for it instead of sleeping a guessed duration.
+
+    Replaces a whole-file ``ip in config_text`` search (every caller used to run): on this
+    SHARED proxy that substring can be satisfied by an entirely different bench's live address,
+    by ``ip`` merely being a prefix of some OTHER member's (`10.1.0.1` inside `10.1.0.15`), or by
+    a comment -- none of which say anything about whether THIS domain's replica is reachable.
+    Scoping to ``domain``'s own upstream block and to actual `server` members closes all three."""
+    return _wait_for_proxy_render(
+        lambda cfg: (ip in _upstream_live_ips(cfg, domain)) == present, deadline, poll_interval
+    )
 
 
 def wait_for_proxy_text(texts, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
@@ -92,8 +122,8 @@ def wait_for_proxy_text(texts, deadline: float, poll_interval: float = PROXY_POL
     every marker in an iterable of them), up to ``deadline`` seconds.
 
     For a certificate path rather than a container IP: `ssl add` places the cert on disk and HUPs
-    docker-gen to re-render, without replacing any container, so `wait_for_proxy_ip` has no new
-    address to wait for. The marker this is called with is the `ssl_certificate <path>;`
+    docker-gen to re-render, without replacing any container, so `wait_for_proxy_upstream_ip` has
+    no new address to wait for. The marker this is called with is the `ssl_certificate <path>;`
     directive docker-gen emits once a cert exists at render time -- exact enough that one
     domain's path is never a substring of another's.
 
@@ -129,15 +159,10 @@ def upstream_has_live_server(config_text: str, domain: str) -> bool:
 
     An upstream with NO live member still gets one `server` line, not zero: nginx-proxy's own
     template refuses to emit an empty `upstream {}` block (nginx-proxy/nginx-proxy#1105), and
-    fills it with `server 127.0.0.1 down;` instead. That line starts with `server ` exactly like
-    a real one, so it is excluded by name -- `down` is the one nginx directive that marks a
-    server permanently unusable, never emitted on a genuinely live member."""
-    block = _upstream_block(config_text, domain)
-    if block is None:
-        return False
-    return any(
-        line.strip().startswith("server ") and not line.strip().endswith("down;") for line in block.splitlines()
-    )
+    fills it with `server 127.0.0.1 down;` instead -- `_upstream_live_ips` already excludes it by
+    name, since `down` is the one nginx directive that marks a server permanently unusable,
+    never emitted on a genuinely live member."""
+    return bool(_upstream_live_ips(config_text, domain))
 
 
 def wait_for_proxy_upstream_live(domains, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
