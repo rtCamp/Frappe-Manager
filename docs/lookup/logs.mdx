@@ -50,6 +50,7 @@ Lines tagged `[component=output] [OUTPUT]` mirror what printed to your terminal,
 |---|---|
 | Rotation | 10 MiB, keeps 3 gzipped backups (`fm.log.1.gz`..`.3.gz`); cannot be turned off |
 | File log level | `~/frappe/fm_config.toml` → `[logs] file_level`, one of `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL`; anything else is a configuration error. Applies to `fm.log` only, not console verbosity. See [`logs.file_level`](/lookup/configuration/global#logs-file-level) |
+| Frappe's harmless install-time noise | `bench new-site`/`install-app`/`migrate` print a stack plus `Error in query:` on every query against a table that does not exist yet (routine before the schema is created). The live screen hides that exact shape unless `-v` or higher is given; `fm.log` always has it, and a command that actually fails still shows it in full in the error output regardless of `-v` |
 
 ## `fmx logs` [#fmx-logs]
 

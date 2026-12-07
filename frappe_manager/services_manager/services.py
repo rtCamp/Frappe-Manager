@@ -37,6 +37,7 @@ from frappe_manager.site_manager.modules.realip import (
     build_proxy_trust_conf,
     trusted_ranges,
 )
+from frappe_manager.site_manager.modules.transport import pull_failure_cause
 from frappe_manager.ssl_manager.nginx_controller import NginxController
 from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
 from frappe_manager.utils.datadir_park import read_marker
@@ -245,6 +246,69 @@ class ServicesManager:
                     self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
                     self.docker_client.compose.rm(services=[service], stop=True, force=True)
 
+    def _pull_missing_images(self, services: list[str]) -> None:
+        """Pull only the images `services` need that are not already on this daemon, then let the
+        caller bring them up with `pull="never"`.
+
+        mariadb/postgres are digest-pinned (templates/compose.images.yml) and `docker load` drops
+        RepoDigests while keeping RepoTags, so a preloaded air-gapped host fails a straight digest
+        resolve even though the bytes are already here -- `stock_image_present` is the check that
+        accepts the paired tag as the same evidence. A blind `pull="missing"` does not know that
+        and reaches for a registry that, air-gapped, is not there to answer.
+        """
+        all_images = self.compose_file_manager.get_all_images()
+        candidates = services or list(all_images)
+        missing = [s for s in candidates if s in all_images and not stock_image_present(self.docker_client, all_images[s])]
+        if not missing:
+            return
+        try:
+            self.docker_client.compose.pull(services=missing, stream=False)
+        except DockerException as e:
+            self.output.display_error(
+                f"Could not start fmx's {', '.join(missing)}: {pull_failure_cause(all_images[missing[0]]['image'], e)}"
+            )
+            raise typer.Exit(1) from e
+
+    def _up_resolving_loaded_images(self, services: list[str] | None = None, **up_kwargs) -> None:
+        """`compose up` for a caller whose `up` can RECREATE a container -- `_pull_missing_images`
+        + `pull="never"` is not enough there, because recreating is what makes compose resolve a
+        service's image BY REFERENCE, and that resolution has the same RepoDigests gap
+        `stock_image_present` works around: `pull="missing"` silently re-pulls a digest-pinned
+        image `docker load` only loaded, and `pull="never"` refuses it outright with "No such
+        image", even though the bytes are local under the paired tag. Each declared image is
+        pointed at that tag for the duration of this one `up` when that is the only way docker
+        can resolve it, then restored on the compose file afterwards so no drift check downstream
+        (e.g. `_engine_already_upgraded`) ever sees anything but the pin.
+
+        Mirrors `migrate_1_0_0._up_resolving_loaded_images` -- same bug, but that one hangs off
+        `MigrationServicesManager`, a separate class this one cannot share attributes with.
+        """
+        compose_file_manager = self.compose_file_manager
+        all_images = compose_file_manager.get_all_images()
+        targets = services if services else [
+            name for name in all_images if not compose_file_manager.is_service_profile_disabled(name)
+        ]
+
+        substitute: dict[str, dict] = {}
+        for service in targets:
+            info = all_images[service]
+            if self.docker_client.image_exists(info["image"]):
+                continue
+            if info.get("tag") and info.get("digest") and self.docker_client.image_exists(f"{info['name']}:{info['tag']}"):
+                substitute[service] = {"name": info["name"], "tag": info["tag"]}
+
+        self._pull_missing_images(targets)
+
+        if substitute:
+            compose_file_manager.set_all_images(substitute)
+            compose_file_manager.write_to_file()
+        try:
+            self.docker_client.compose.up(services=services or [], pull="never", **up_kwargs)
+        finally:
+            if substitute:
+                compose_file_manager.set_all_images({service: all_images[service] for service in substitute})
+                compose_file_manager.write_to_file()
+
     def _start_shared_service(self, service: str) -> None:
         """`compose up` for one of fm's own shared services (mariadb/postgres), tolerating a
         container-name conflict left by the OTHER half of this exact race.
@@ -257,8 +321,9 @@ class ServicesManager:
         genuinely unrelated container squatting on the name is to ask docker who holds it -- so
         the conflict is resolved by re-checking that container's state, not by ignoring the error.
         """
+        self._pull_missing_images([service])
         try:
-            self.docker_client.compose.up(services=[service], detach=True, pull="missing")
+            self.docker_client.compose.up(services=[service], detach=True, pull="never")
         except DockerException as e:
             conflict_name = _conflicting_container_name(e)
             if conflict_name is None:
@@ -757,7 +822,12 @@ class ServicesManager:
                     stopped = [s for s in services if running_statuses.get(s) != "running"]
                     displaced = self.free_pinned_proxy_address()
                     try:
-                        self.docker_client.compose.up(services=[], detach=True, pull="missing")
+                        # Not `_pull_missing_images` + `pull="never"`: the gid-sync rewrite just
+                        # above this can leave a stopped/absent nginx-proxy with a compose file
+                        # that no longer matches any existing container, and a changed service
+                        # definition is exactly what makes compose RECREATE rather than just start
+                        # -- which is what makes it resolve an image by reference at all.
+                        self._up_resolving_loaded_images(services=[], detach=True)
                     except Exception as e:
                         # Docker's own text is a bare "Address already in use" that names neither
                         # the address nor what holds it, while every site on the host is down.
@@ -1478,8 +1548,12 @@ class ServicesManager:
         if force_recreate:
             # Same call shape as the proxy recreate in `services ports`: a restart alone never
             # picks up a compose-file change (an edited port, a pulled image under the same tag),
-            # only a recreate does.
-            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, stream=False)
+            # only a recreate does. `pull="never"` after the guarded pull: the tag this recreate
+            # is meant to pick up was already fetched (by whoever pulled it), so this needs no
+            # registry of its own -- and a digest-pinned engine's bytes can be local under that
+            # tag only (`_pull_missing_images`), which a blind `pull="missing"` fails against air-gapped.
+            self._pull_missing_images(services)
+            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, pull="never", stream=False)
         else:
             self.docker_client.compose.restart(services=services)
         # See start_service's own comment: a restart answers no sooner than a fresh start does,

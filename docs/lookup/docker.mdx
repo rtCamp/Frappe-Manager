@@ -52,6 +52,6 @@ fmx compose mybench logs -f frappe
 | Pairing record | `fmx bake` stamps an `fm.nginx.image` label on the app image naming its companion; the pair is deployed and pruned together, never re-derived |
 | Repository / tag source | repository from [`image`](/lookup/configuration/deploy#images) in `bench_config.toml`; tag from [`[deployments]`](/lookup/configuration/state#deployments) |
 | Pulling the current set | `fmx self update-images` |
-| Air-gapped or preloaded host | a first install only pulls what's missing, by local index, never by asking the registry; if every stock image is already there (`docker load`, a side-load), nothing ever dials out. A digest-pinned stock image loaded without its digest (`docker load` drops `RepoDigests`) still counts as present, matched by the paired tag it also carries |
+| Air-gapped or preloaded host | a first install, the 1.0 migration's image pulls, and `fmx services start` only pull what's missing, by local index, never by asking the registry; if every stock image is already there (`docker load`, a side-load), nothing ever dials out. A digest-pinned stock image loaded without its digest (`docker load` drops `RepoDigests`) still counts as present, matched by the paired tag it also carries. A service that is genuinely missing and cannot be pulled fails `fmx services start` with `Could not start fmx's <service>: <cause>` |
 
 **See also:** [The request path](/understand/request-path), [Workspace layout](/lookup/workspace)

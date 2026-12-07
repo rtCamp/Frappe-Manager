@@ -44,6 +44,7 @@ from frappe_manager.site_manager.modules.proxy_confirm import (
     container_network_ip,
     wait_for_proxy_ip,
     wait_for_proxy_text,
+    wait_for_proxy_upstream_live,
 )
 from frappe_manager.site_manager.provisioner import provision
 from frappe_manager.utils.site import host_bench_dir
@@ -750,14 +751,14 @@ class BenchOrchestrator:
             self._warn_proxy_not_serving()
 
     def confirm_proxy_serving_domains(self, domains: list[str]) -> None:
-        """Warn (never raise) unless the SHARED front proxy's rendered config already carries
-        every one of ``domains`` -- the upstream comment docker-gen writes just above a
-        container's `upstream <domain> {` block (`# <domain>/`, the same marker
-        `proxy_backend_domains` parses). `domain add` never replaces the bench's own nginx
-        container, so `confirm_proxy_serving`'s IP check proves nothing about whether a BRAND NEW
-        alias is actually routable yet; this confirms the thing that actually changed instead."""
-        markers = [f"# {domain}/" for domain in domains]
-        if not wait_for_proxy_text(markers, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+        """Warn (never raise) unless the SHARED front proxy's rendered config already has a LIVE
+        upstream member for every one of ``domains`` -- `domain add` force-recreates the bench
+        nginx container to pick up the new `VIRTUAL_HOST`, and docker-gen can write the header
+        comment for a brand new alias before the recreated container has an IP on the frontend
+        network, leaving an empty upstream that answers every request 502. Checking for the
+        comment alone (`wait_for_proxy_text`) would report success for exactly that domain;
+        `wait_for_proxy_upstream_live` waits for an actual `server host:port;` line instead."""
+        if not wait_for_proxy_upstream_live(domains, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
             self._warn_proxy_not_serving()
 
     def confirm_proxy_serving_certificate(self, domain: str) -> None:
@@ -1593,6 +1594,34 @@ class BenchOrchestrator:
         # finished.
         raise exception
 
+    def _remove_stale_rolling_replicas(self, bench) -> None:
+        """Before force-recreating `frappe`/`nginx` in `start_bench`'s rolling-shape heal below,
+        remove whichever of the two live replicas a killed `--rolling` left behind still holds
+        the CANONICAL `container_name` -- the pre-swap one, never promoted because the swap
+        never reached its own `_rename` (`deploy_orchestrator._rolling_swap`). Done directly
+        (`docker rm -f`), not through compose: letting `compose up --force-recreate` discover
+        the surplus container itself races its own removal of this one against the survivor's
+        claim on the freed name ("Error when allocating new name: Conflict ... already in use",
+        confirmed against real `docker compose`, not inferred). Best-effort and silent on any
+        probe failure -- this only ever runs on an ALREADY broken shape, so a failure here just
+        leaves the force-recreate below to hit the same race it would have hit without this,
+        not a new one."""
+        try:
+            statuses = list(bench.docker_ops.docker_client.compose.get_all_services_status())
+            canonical_names = dict(bench.compose_file_manager.get_container_names())
+        except Exception:
+            return
+        for service in ("frappe", "nginx"):
+            canonical = canonical_names.get(service)
+            if not canonical:
+                continue
+            names = {status.get("Name") for status in statuses if status.get("Service") == service}
+            if len(names) > 1 and canonical in names:
+                try:
+                    bench.docker_ops.docker_client.rm(canonical, force=True)
+                except DockerException as e:
+                    self.output.warning(f"Could not remove the stale rolling replica {canonical!r}: {e}")
+
     def start_bench(self) -> None:
         """
         Start what is stopped, from the files as they are, and nothing else.
@@ -1664,6 +1693,16 @@ class BenchOrchestrator:
                 # two scaled services here, before the general start below, makes whichever
                 # container the scale-down keeps re-run ITS OWN entrypoint -- reclaiming the
                 # socket and writing a pidfile that actually matches what is running.
+                #
+                # Force-recreate alone still raced, confirmed against real `docker compose`: with
+                # number 2 as the keeper, compose renames IT into number 1's canonical name while
+                # number 1 is still mid-stop, not yet removed -- "Error when allocating new name:
+                # Conflict ... already in use" on number 2, then "Error while Stopping" on number
+                # 1, both containers left behind, `fmx start` exit 1. `_remove_stale_rolling_
+                # replicas` removes number 1 itself first, freeing its name before compose ever
+                # tries to claim it, so there is only ONE container per service left below --
+                # nothing left to race.
+                self._remove_stale_rolling_replicas(bench)
                 bench.docker_ops.start(services=["frappe", "nginx"], force_recreate=True, pull="never")
 
         self.output.change_head("Starting bench services")

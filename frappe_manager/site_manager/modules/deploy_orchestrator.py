@@ -2455,6 +2455,19 @@ class DeployOrchestrator:
             ip.backup_quiesced = quiesced
             self._save_in_progress()
 
+    def _record_restore_db_dir(self, restore_db_dumps: dict[str, Path]) -> None:
+        """Persist the operator's --restore-db source (NOT backup_dir, fm's own insurance of the
+        CURRENT database) the moment this run attempts it -- before any park, so a decline/Ctrl-C
+        partway through the loop below still leaves a resume able to find the right dump. Every
+        site's dump lands in the same directory (`_backup_all` always writes one bench-wide dir,
+        and `current.backups`/a carried `backup_dir` both come from that same call), so the first
+        dump's parent names it.
+        """
+        ip = self._in_progress()
+        if ip is not None and restore_db_dumps:
+            ip.restore_db_dir = str(next(iter(restore_db_dumps.values())).parent)
+            self._save_in_progress()
+
     def _clear_in_progress(self) -> None:
         deployments = self.config.deployments
         if deployments and deployments.in_progress is not None:
@@ -3067,7 +3080,12 @@ class DeployOrchestrator:
             # Marked started/done exactly like a migrate: this replaces the site's live data the
             # same way a migrate replaces its schema, so a declined confirmation, a failed import,
             # or a Ctrl-C partway through the set must park rather than silently unwind a bench
-            # whose database already changed under a still-live old code path.
+            # whose database already changed under a still-live old code path. Recorded BEFORE the
+            # loop starts touching sites: a decline/Ctrl-C on the very first site already parks
+            # (`_mark_site` below sets `schema_moved`), and a resume must still find the operator's
+            # OWN dump rather than reading `backup_dir`'s insurance copy of the current database.
+            if restore_db_dumps:
+                self._record_restore_db_dir(restore_db_dumps)
             for site, dump in restore_db_dumps.items():
                 self._mark_site(site, "started", new_image)
                 self._restore_db(site, dump, requested=True, confirmed=restore_confirmed)

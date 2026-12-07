@@ -90,6 +90,74 @@ def test_a_declared_engine_move_names_both_images_and_the_copy_tier(step, tmp_pa
     assert by_label["restore headroom"].level == "fact"
 
 
+class TestAirgappedEngineImagePresence:
+    """`docker load` restores the engine's bytes but drops RepoDigests, so the digest-pinned
+    reference `upstream_images()["mariadb"]` names fails a direct lookup even on a host that
+    has it -- these pin that `_image_present_locally` and the plan built on it agree with
+    `stock_image_present`'s paired-tag fallback instead of sending an air-gapped operator
+    after a pull that cannot succeed.
+    """
+
+    def _only_present_by(self, *present_refs):
+        return lambda ref: ref in present_refs
+
+    def test_image_present_locally_counts_a_loaded_image_present_only_by_its_paired_tag(self, step):
+        target_image = upstream_images()["mariadb"]
+        paired_tag = target_image.split("@", 1)[0]
+        step.services_manager = MagicMock()
+        step.services_manager.docker.image_exists.side_effect = self._only_present_by(paired_tag)
+
+        assert step._image_present_locally(target_image) is True
+
+    def test_image_present_locally_is_false_when_neither_digest_nor_tag_resolve(self, step):
+        target_image = upstream_images()["mariadb"]
+        step.services_manager = MagicMock()
+        step.services_manager.docker.image_exists.return_value = False
+
+        assert step._image_present_locally(target_image) is False
+
+    def _plan_with_image_presence(self, step, tmp_path, monkeypatch, docker_image_exists):
+        target_image = upstream_images()["mariadb"]
+        datadir = _datadir(tmp_path, os.urandom(4096))
+        _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
+        monkeypatch.setattr(migrate_mod, "CLI_DIR", tmp_path)
+        monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=10**12))
+        monkeypatch.setattr(step, "_probe_reflink", lambda *_a: True)
+        # `_restore_headroom_inputs` builds a real `MariaDBManager` to read the redo log;
+        # these tests are about image presence alone, so that piece is stubbed out.
+        monkeypatch.setattr(migrate_mod, "MariaDBManager", MagicMock())
+        monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
+        monkeypatch.setattr(step, "_innodb_log_file_size_bytes", lambda *_a: 256 * 1024 * 1024)
+        step.services_manager.docker.image_exists.side_effect = docker_image_exists
+        return step._engine_plan_facts(), target_image
+
+    def test_a_loaded_not_pulled_image_is_not_claimed_as_a_pull_and_reserves_no_bytes(
+        self, step, tmp_path, monkeypatch
+    ):
+        target_image = upstream_images()["mariadb"]
+        paired_tag = target_image.split("@", 1)[0]
+        facts, target_image = self._plan_with_image_presence(
+            step, tmp_path / "present", monkeypatch, self._only_present_by(paired_tag)
+        )
+
+        by_label = {f.label: f for f in facts}
+        assert "to pull" not in by_label["restore headroom"].value
+        assert target_image not in by_label["restore headroom"].value
+        # No bytes set aside for a fetch that is never going to happen.
+        bare_needed = by_label["restore needs"].value.bytes
+
+        missing_facts, _ = self._plan_with_image_presence(step, tmp_path / "missing", monkeypatch, lambda _ref: False)
+        missing_needed = {f.label: f for f in missing_facts}["restore needs"].value.bytes
+        assert missing_needed - bare_needed == migrate_mod.ESTIMATED_MISSING_IMAGE_BYTES
+
+    def test_a_genuinely_absent_image_is_still_claimed_as_a_pull_and_reserved(self, step, tmp_path, monkeypatch):
+        facts, target_image = self._plan_with_image_presence(step, tmp_path, monkeypatch, lambda _ref: False)
+
+        by_label = {f.label: f for f in facts}
+        assert f"to pull {target_image}" in by_label["restore headroom"].value
+
+
+
 def test_skip_db_backup_names_the_run_as_unrecoverable_instead_of_a_backup_location(step, tmp_path, monkeypatch):
     """Mirrors `_upgrade_global_db_engine`'s own `skip_dump` gate: a real run under
     --skip-db-backup never takes the datadir copy or the dump, so the plan must not promise a

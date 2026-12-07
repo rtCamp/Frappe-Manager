@@ -52,11 +52,11 @@ env:
   # cached `path:`), so every restore across all six call sites moves together -- a bumped
   # literal copy-pasted into some call sites and not others desyncs writer and readers and
   # reintroduces 33276e2e's wedge (an entry one site expects that another can never match).
-  E2E_DOCKER_IMAGES_CACHE_VERSION: "v2"
+  E2E_DOCKER_IMAGES_CACHE_VERSION: "v3"
   # Same reasoning as E2E_DOCKER_IMAGES_CACHE_VERSION, for the migrations-fixture cache's
   # four restore call sites. Its one save site keys off `cache-primary-key` instead of this
   # literal, so it always tracks whatever this is bumped to without a second edit.
-  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v2"
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v3"
 
 jobs:
   # Computes which of the 29 slices below actually run, from the workflow_dispatch `groups`
@@ -252,10 +252,14 @@ jobs:
         run: |
           mkdir -p /tmp/docker-images
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
-          # re-pulls at use time. ANY `<none>` part makes an invalid reference: a digest-pinned
-          # image lists as `repo:<none>`, which errors `docker save` with "invalid reference
-          # format" -- measured, it failed the whole step.
-          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | sort -u) >/tmp/docker-images/images.tar
+          # re-pulls at use time, so everything with a usable `{{.Repository}}:{{.Tag}}` is
+          # saved by that reference. A digest-pinned stock image (compose.images.yml) can pull
+          # with NO paired tag at all -- `docker images` then lists it `repo:<none>`, and
+          # `docker save repo:<none>` errors "invalid reference format" (measured, failed the
+          # whole step) -- so those are saved by ID instead, via the shared script, which also
+          # records the tag half of each pin for docker-load-verify.sh to restore after load.
+          digest_ids="$(scripts/e2e/docker-save-digest-manifest.sh /tmp/docker-images/images-manifest.txt)"
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | sort -u) $digest_ids >/tmp/docker-images/images.tar
 
   matrix:
     name: e2e (${{ matrix.slice }})
@@ -679,6 +683,7 @@ jobs:
         with:
           path: |
             /tmp/migrations-fixture-images.tar
+            /tmp/migrations-fixture-images-manifest.txt
             ~/fm-migsnap
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
 
@@ -704,19 +709,23 @@ jobs:
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
-          # re-pulls at use time. ANY `<none>` part makes an invalid reference -- a digest-pinned
-          # image lists as `repo:<none>` and errors docker save -- so those are dropped, as is
-          # the current-version frappe/nginx pair: the build step above just produced that pair
-          # from THIS commit's Docker/, but the fixture cache key never hashes Docker/**, so a
-          # later run would re-load the frozen pair on top of a fresher one (docker load
-          # re-points the tag) and silently undo its from-source build. Everything else --
-          # the old release's OWN frappe/nginx pull (a different tag, e.g. v0.20.0) and its
-          # stock images (mariadb, redis, nginx-proxy, ...) -- is what this cache exists to
-          # avoid re-pulling, so only that one pair is excluded by name.
+          # re-pulls at use time, so everything with a usable `{{.Repository}}:{{.Tag}}` is
+          # saved by that reference, excluding the current-version frappe/nginx pair: the
+          # build step above just produced that pair from THIS commit's Docker/, but the
+          # fixture cache key never hashes Docker/**, so a later run would re-load the frozen
+          # pair on top of a fresher one (docker load re-points the tag) and silently undo its
+          # from-source build. Everything else -- the old release's OWN frappe/nginx pull (a
+          # different tag, e.g. v0.20.0) and its stock images (mariadb, redis, nginx-proxy,
+          # ...) -- is what this cache exists to avoid re-pulling, so only that one pair is
+          # excluded by name. A digest-pinned stock image can pull with NO paired tag at all,
+          # listing as `repo:<none>` -- `docker save repo:<none>` errors "invalid reference
+          # format" -- so those are saved by ID instead, via the shared script, which also
+          # records the tag half of each pin for docker-load-verify.sh to restore after load.
           CUR_VERSION="v$(uv run python3 -c "import importlib.metadata; print(importlib.metadata.version('frappe-manager'))")"
+          digest_ids="$(scripts/e2e/docker-save-digest-manifest.sh /tmp/migrations-fixture-images-manifest.txt)"
           docker save $(docker images --format '{{.Repository}}:{{.Tag}}' |
             awk -v cur="$CUR_VERSION" '$0 !~ /<none>/ && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
-            sort -u) >/tmp/migrations-fixture-images.tar
+            sort -u) $digest_ids >/tmp/migrations-fixture-images.tar
 
       # Neither save step carries `if: always()`: a failed build or an unproven fixture skips
       # both (GitHub's default per-step success() gate), so a bad run leaves no cache entry at
@@ -727,6 +736,7 @@ jobs:
         with:
           path: |
             /tmp/migrations-fixture-images.tar
+            /tmp/migrations-fixture-images-manifest.txt
             ~/fm-migsnap
           key: ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }}
 

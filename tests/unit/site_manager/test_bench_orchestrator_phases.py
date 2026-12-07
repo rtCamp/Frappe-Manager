@@ -2647,6 +2647,115 @@ def test_a_healed_rolling_render_force_recreates_the_scaled_web_services(tmp_pat
     harness.events.before("render_image_compose", "docker_ops_start(services=['frappe', 'nginx']")
 
 
+def test_a_healed_rolling_render_removes_the_stale_pre_swap_replica_first(tmp_path):
+    """Force-recreating both scaled services (above) still raced the pre-swap replica's own
+    removal against the survivor's claim on its canonical name, confirmed against real `docker
+    compose`: "Error when allocating new name: Conflict ... already in use", then "Error while
+    Stopping" on the pre-swap one, both left behind, `fmx start` exit 1. The pre-swap replica --
+    the one still holding the canonical `container_name` -- is removed directly first, before
+    the force-recreate runs, so there is nothing left for it to race."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+    harness.bench.compose_file_manager.get_container_names.return_value = {
+        "frappe": "fm__app__frappe",
+        "nginx": "fm__app__nginx",
+        "socketio": "fm__app__socketio",
+    }
+    harness.bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": "frappe", "Name": "fm__app__frappe", "State": "running"},
+        {"Service": "frappe", "Name": "app-frappe-2", "State": "running"},
+        {"Service": "nginx", "Name": "fm__app__nginx", "State": "running"},
+        {"Service": "nginx", "Name": "app-nginx-2", "State": "running"},
+        {"Service": "socketio", "Name": "fm__app__socketio", "State": "running"},
+    ]
+    harness.bench.docker_ops.docker_client.rm.side_effect = harness.events.hook(
+        "docker_rm", formatter=lambda name, **kw: f"docker_rm({name},force={kw.get('force')})"
+    )
+
+    harness.orchestrator().start_bench()
+
+    assert harness.events.only("docker_rm") == [
+        "docker_rm(fm__app__frappe,force=True)",
+        "docker_rm(fm__app__nginx,force=True)",
+    ]
+    harness.events.before("docker_rm(fm__app__frappe", "docker_ops_start(services=['frappe', 'nginx']")
+    harness.events.before("docker_rm(fm__app__nginx", "docker_ops_start(services=['frappe', 'nginx']")
+
+
+def test_a_healed_rolling_render_removes_nothing_when_only_one_replica_survives(tmp_path):
+    """A stuck rolling-render shape on the compose FILE does not by itself mean two containers
+    are actually live -- only the scale-down race needs the removal; a single survivor per
+    service must be left alone."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+    harness.bench.compose_file_manager.get_container_names.return_value = {
+        "frappe": "fm__app__frappe",
+        "nginx": "fm__app__nginx",
+        "socketio": "fm__app__socketio",
+    }
+    harness.bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": "frappe", "Name": "app-frappe-2", "State": "running"},
+        {"Service": "nginx", "Name": "app-nginx-2", "State": "running"},
+        {"Service": "socketio", "Name": "fm__app__socketio", "State": "running"},
+    ]
+    harness.bench.docker_ops.docker_client.rm.side_effect = harness.events.hook("docker_rm")
+
+    harness.orchestrator().start_bench()
+
+    assert harness.events.only("docker_rm") == []
+
+
+def test_a_failed_stale_replica_removal_warns_but_still_force_recreates(tmp_path):
+    """Removing the stale pre-swap replica is best effort: this only ever runs on an already
+    broken shape, so a failure here must not abort the start, just leave the force-recreate
+    below to hit the same conflict it would have hit without this -- not a new failure mode."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+    harness.bench.compose_file_manager.get_container_names.return_value = {
+        "frappe": "fm__app__frappe",
+        "nginx": "fm__app__nginx",
+        "socketio": "fm__app__socketio",
+    }
+    harness.bench.docker_ops.docker_client.compose.get_all_services_status.return_value = [
+        {"Service": "frappe", "Name": "fm__app__frappe", "State": "running"},
+        {"Service": "frappe", "Name": "app-frappe-2", "State": "running"},
+        {"Service": "nginx", "Name": "fm__app__nginx", "State": "running"},
+        {"Service": "nginx", "Name": "app-nginx-2", "State": "running"},
+    ]
+    harness.bench.docker_ops.docker_client.rm.side_effect = DockerException(
+        ["docker", "rm", "-f", "fm__app__frappe"], SubprocessOutput([], [], [], 1)
+    )
+
+    harness.orchestrator().start_bench()
+
+    assert harness.output.warning.call_args_list, "a failed removal must be surfaced, not swallowed"
+    assert harness.events.only("docker_ops_start") == [
+        "docker_ops_start(services=['frappe', 'nginx'],force_recreate=True)",
+        "docker_ops_start(services=[],force_recreate=False)",
+    ]
+
+
 def test_a_canonical_main_compose_is_never_re_rendered_just_because_it_is_checked(tmp_path):
     """Guard against the stuck-render check itself causing a spurious heal: every service
     already carries its `container_name`, so nothing is stuck and the render must not fire."""

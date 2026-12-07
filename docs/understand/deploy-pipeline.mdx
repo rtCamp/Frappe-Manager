@@ -75,6 +75,8 @@ That overlap is only safe to offer when nothing requires it not to exist: no mig
 
 Rolling **minimises** downtime; it doesn't close it to zero. A request can still land on an address the swap just removed, for as long as the shared proxy takes to notice, typically about one request per swap under continuous load. Nor is it zero-skew: during the overlap a request may see old assets served alongside new code, or the reverse. Eligibility only guarantees the two versions can't corrupt data together, not that every request sees a consistent version. A deploy that needs zero request loss trades the overlap away for a maintenance window instead.
 
+A kill between the new replicas coming up and the survivors being renamed leaves both old and new containers running, under docker compose's own auto-generated names rather than the canonical ones fmx, the bench's own nginx and `fmx shell` expect, since that rename never happened. `fmx start` detects the stuck shape and heals it: it scales the web tier back down to one container per service, removing the pre-swap replica itself first so the two containers' claims on the same canonical name can't race each other during the recreate.
+
 ## See also [#see-also]
 
 <Cards>

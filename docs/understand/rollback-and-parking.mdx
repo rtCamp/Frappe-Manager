@@ -19,6 +19,10 @@ Frappe's migrate has no concept of direction: it always syncs the schema to matc
 
 Rolling back to an image only works if that image's bytes are still on the host. fmx's pruning keeps enough images to make the common rollback-one-release case always available, but a rollback older than that is only possible if nothing has removed the image in the meantime: an image is a fact about the host's disk, not a permanent record fmx can reconstruct on demand.
 
+## Why a parked switch keeps two separate backups [#why-a-parked-switch-keeps-two-separate-backups]
+
+Parking takes a fresh insurance backup of the database exactly as it stands right now, so that going back or dismissing the park never loses whatever was written since the switch started. That backup has nothing to do with `--restore-db`: when a switch is asked to restore an *older* dump, it records that dump's own location separately, the moment the restore is attempted. Conflating the two would resume a `--restore-db` by reading fmx's own insurance copy of the current, broken database, which "restores" the bench onto itself and silently drops the older dump the operator actually asked for. A park recorded before fmx kept the two apart has no way to tell which directory was which, so resuming its `--restore-db` refuses outright rather than guess: see [Recovering a parked switch](/tasks/roll-back-a-release#recovering-a-parked-switch).
+
 ## See also [#see-also]
 
 <Cards>

@@ -24,6 +24,7 @@ import pytest
 import tomlkit
 from ruamel.yaml import YAML
 
+from frappe_manager.docker.compose_file import _image_report
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
@@ -1788,6 +1789,17 @@ def services(v100, tmp_path):
             },
         },
     }
+    # Read live off `yml`: `_upgrade_global_db_engine` rewrites `global-db`'s image in place
+    # before starting it, and the real `ComposeFile.get_all_images()` would see that too.
+    manager.compose_file_manager.get_all_images.side_effect = lambda: {
+        name: _image_report(svc["image"])
+        for name, svc in manager.compose_file_manager.yml["services"].items()
+        if "image" in svc
+    }
+    manager.compose_file_manager.is_service_profile_disabled.return_value = False
+    # Default: every declared image already resolves directly, so `_up_resolving_loaded_images`
+    # never pulls or substitutes -- these tests are about wiring/ordering, not image presence.
+    manager.docker.image_exists.return_value = True
     v100.services_manager = manager
     return manager
 
@@ -1900,7 +1912,7 @@ def test_the_engine_is_dumped_before_it_is_stopped_rewritten_and_restarted(v100,
         "exec_timeout": ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
     }
     up_kwargs = next(step[1] for step in order if not isinstance(step, str) and step[0] == "up")
-    assert up_kwargs == {"services": ["global-db"], "force_recreate": True, "detach": True, "pull": "missing"}
+    assert up_kwargs == {"services": ["global-db"], "force_recreate": True, "detach": True, "pull": "never"}
 
 
 def test_the_upgraded_compose_service_is_rewritten_in_place(v100, services):

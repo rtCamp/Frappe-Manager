@@ -41,13 +41,22 @@ def test_the_drift_is_applied_and_waited_on_through_the_shared_wait():
     not a second hand-rolled wait."""
     migration = _migration()
     migration.services_manager.compose_file_manager.exists.return_value = True
+    migration.services_manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"}
+    }
+    migration.services_manager.compose_file_manager.is_service_profile_disabled.return_value = False
+    migration.services_manager.docker.image_exists.return_value = True
 
     with patch("frappe_manager.services_manager.services.ServicesManager") as services_cls:
         migration._apply_services_compose_drift()
 
+    # Every declared image already resolves directly, so this reconcile never needs a
+    # registry -- `pull="never"` is what makes that stick instead of `compose up` silently
+    # re-pulling a digest-pinned image this host already has (see `_up_resolving_loaded_images`).
     migration.services_manager.compose.up.assert_called_once_with(
-        services=[], detach=True, pull="missing", stream=False
+        services=[], detach=True, pull="never", stream=False
     )
+    migration.services_manager.compose.pull.assert_not_called()
     services_cls.assert_called_once_with(output_handler=migration.output)
     services_cls.return_value.init.assert_called_once_with()
     services_cls.return_value.wait_for_database_services.assert_called_once_with()

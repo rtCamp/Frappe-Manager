@@ -773,7 +773,7 @@ class Bench:
             # deliberate: nginx must find the include when it boots. Best effort like the
             # seeding above, and surfaced rather than swallowed.
             try:
-                self.ensure_fm_nginx_confs()
+                self.ensure_fm_nginx_confs(reload=False)
                 # The proxy vhost entry is the other half, and it is the binding one: a bench with
                 # no entry gets the proxy's 1M default and answers 413 however permissive its own
                 # nginx conf is, no HSTS override strips the bench's own hardcoded header (see
@@ -2406,10 +2406,15 @@ class Bench:
         # `custom/<something>/*.conf`, as opposed to the bench-wide `custom/*.conf`.
         return bool(re.search(r"include\s+/etc/nginx/custom/[^*\s;]+/\*\.conf\s*;", conf.read_text()))
 
-    def ensure_fm_nginx_confs(self) -> None:
+    def ensure_fm_nginx_confs(self, reload: bool = True) -> None:
         """Materialize the fm-managed bench nginx confs, reloading once when
         anything changed. A no-op when nginx is not up yet; a reload nginx REJECTED
         raises, because the files on disk then describe a state the server is not in.
+
+        reload=False skips the reload attempt (and its "is not running" warning)
+        even when nginx.conf already exists: `Bench.start()` passes this, since it
+        calls this BEFORE bringing the containers up, so nginx is never running yet
+        to reload -- the confs just written apply the moment it boots regardless.
 
         Only runtime-dependent config lives here. The JSON access-log format is
         static and ships in the nginx image template instead.
@@ -2675,14 +2680,17 @@ class Bench:
             #
             # A bench that has never started has no `nginx.conf` on this host mount at all --
             # its entrypoint writes that file the first time the container boots -- so nothing is
-            # being served and there is no stale config to warn about. Calling reload() here would
-            # only print "Reloading bench nginx" and then "bench nginx is not running" about a
-            # bench that was never broken, so skip it outright; the confs just written apply the
-            # first time nginx boots. A bench that HAS started before keeps both lines below: its
-            # "not running" really did run once, and might really be serving something stale.
-            if not (conf_dir / "nginx.conf").exists():
+            # being served and there is no stale config to warn about. `reload=False` (from
+            # `Bench.start()`) is the same situation by caller's own knowledge instead of a file
+            # check: it is about to bring the containers up itself, so nginx is never running yet
+            # to reload either way. Calling reload() in both cases would only print "Reloading
+            # bench nginx" and then "bench nginx is not running" about a bench nothing is
+            # actually wrong with, so skip it outright; the confs just written apply the next
+            # time nginx boots. Every OTHER caller keeps both lines below: its "not running"
+            # really did run once, and might really be serving something stale.
+            if not reload or not (conf_dir / "nginx.conf").exists():
                 self.logger.debug(
-                    f"Bench nginx has never started; fm nginx confs apply on first start: {self.name}",
+                    f"Skipping bench nginx reload; fm nginx confs apply next time it starts: {self.name}",
                     extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
                 )
             else:

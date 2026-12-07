@@ -166,9 +166,9 @@ from frappe_manager.utils import toml_document
 from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.datadir_park import clear_marker, write_marker
 from frappe_manager.utils.docker import run_command_with_exit_code
-from frappe_manager.utils.helpers import get_container_name_prefix, get_template_path, upstream_images
+from frappe_manager.utils.helpers import ImageRef, get_container_name_prefix, get_template_path, upstream_images
 from frappe_manager.utils.prune import dir_size, format_size
-from frappe_manager.utils.site import host_bench_dir
+from frappe_manager.utils.site import host_bench_dir, stock_image_present
 
 
 # fm depends on ruamel-yaml, not PyYAML: a PyYAML dependency here would make this whole module
@@ -765,7 +765,7 @@ class MigrationV100(MigrationBase):
             return
 
         with spinner(self.output, "Reconciling the global services after the log-cap rewrite"):  # type: ignore[arg-type]
-            self.services_manager.compose.up(services=[], detach=True, pull="missing", stream=False)
+            self._up_resolving_loaded_images(services=[], detach=True, stream=False)
 
         from frappe_manager.services_manager.services import ServicesManager
 
@@ -3655,12 +3655,7 @@ class MigrationV100(MigrationBase):
         # upstream) never got here, so the datadir/volume is still the untouched pre-upgrade one.
         self._engine_rollback_state.new_image_started = True
         with spinner(self.output, f"Starting global-db on {target_image}"):  # type: ignore[arg-type]
-            self.services_manager.compose.up(
-                services=["global-db"],
-                force_recreate=True,
-                detach=True,
-                pull="missing",
-            )
+            self._up_resolving_loaded_images(services=["global-db"], force_recreate=True, detach=True)
             database_manager.wait_till_db_start()
 
         self.output.effect(f"Global database engine is now {target_image}")
@@ -3679,18 +3674,71 @@ class MigrationV100(MigrationBase):
             "own database server instead of the shared one.",
         )
 
-    @staticmethod
-    def _image_present_locally(image: str) -> bool:
-        """`docker image inspect` against the LOCAL daemon only -- never `docker manifest
-        inspect` or a pull, which would need the registry and block a plan on the network.
+    def _image_present_locally(self, image: str) -> bool:
+        """`stock_image_present`-based, not a raw `docker image inspect`: a digest-pinned
+        reference that was `docker load`ed rather than pulled has its RepoDigests dropped, so
+        inspecting the digest half directly misreads present content as absent. The paired tag
+        the load kept is the same daemon-local evidence a pull would have left, and is the one
+        other callers (prefetch, `fmx start`, `self update-images --check`) already accept too.
         """
+        ref = ImageRef.parse(image)
+        info = {"image": image, "name": ref.name, "tag": ref.tag, "digest": ref.digest}
+        return stock_image_present(self.services_manager.docker, info)
+
+    def _up_resolving_loaded_images(self, services: list[str] | None = None, **up_kwargs) -> None:
+        """`compose up`, with every declared image made locally resolvable first -- `pull=
+        "missing"` cannot be trusted to do that itself. A digest-pinned reference `docker load`
+        only LOADED (never pulled) has its RepoDigests dropped, and compose resolves a service's
+        image the same way `docker image inspect` does: confirmed empirically, `--pull missing`
+        silently re-pulls it from the registry, and `--pull never` refuses the container outright
+        with "No such image" -- neither falls back to the paired tag the way `stock_image_present`
+        does, even though the exact bytes are already local under that tag.
+
+        Each service's declared image is resolved here instead: genuinely absent ones (resolvable
+        by neither the pin nor its tag) are pulled explicitly, exactly as every other site this
+        defect family already fixed does; loaded-not-pulled ones are pointed at their paired tag
+        just for this `up`, which Docker CAN resolve purely locally. `pull="never"` is then always
+        safe, since nothing declared is still unresolvable. Swapped services are pointed straight
+        back at their pinned reference once `up` returns (or raises): the compose file's own
+        declared state must never drift from the pin, or `_engine_already_upgraded`'s exact
+        string compare (and every drift check that reads this file) stops matching reality.
+        """
+        compose_file_manager = self.services_manager.compose_file_manager
+        docker = self.services_manager.docker
+        all_images = compose_file_manager.get_all_images()
+
+        # `services=[]` (empty list) is compose's own "bring up everything whose profile is
+        # active" -- a disabled-profile service (postgres until a postgres site exists) is
+        # never started either way, so resolving or pulling its image here would impose a
+        # registry dependency `up` itself would never have needed. An explicit `services` list
+        # narrows the same way, to just what this call actually targets.
+        targets = services if services else [
+            name for name in all_images if not compose_file_manager.is_service_profile_disabled(name)
+        ]
+
+        missing: list[str] = []
+        substitute: dict[str, dict] = {}
+        for service in targets:
+            info = all_images[service]
+            if docker.image_exists(info["image"]):
+                continue
+            if info.get("tag") and info.get("digest") and docker.image_exists(f"{info['name']}:{info['tag']}"):
+                substitute[service] = {"name": info["name"], "tag": info["tag"]}
+            else:
+                missing.append(service)
+
+        if missing:
+            self.services_manager.compose.pull(services=missing, stream=False)
+
+        if substitute:
+            compose_file_manager.set_all_images(substitute)
+            compose_file_manager.write_to_file()
         try:
-            output = run_command_with_exit_code(
-                ["docker", "image", "inspect", image], stream=False, expected_failure=True
-            )
-        except Exception:
-            return False
-        return output.exit_code == 0  # type: ignore[union-attr]
+            self.services_manager.compose.up(services=services or [], pull="never", **up_kwargs)
+        finally:
+            if substitute:
+                compose_file_manager.set_all_images({service: all_images[service] for service in substitute})
+                compose_file_manager.write_to_file()
 
     @staticmethod
     def _innodb_log_file_size_bytes(database_manager: MariaDBManager) -> int:
@@ -5056,7 +5104,7 @@ class MigrationV100(MigrationBase):
 
         # 5. Up: recreates the networks (same subnets, new names) and both containers.
         with spinner(self.output, "Starting the renamed global stack"):  # type: ignore[arg-type]
-            self.services_manager.compose.up(services=[], detach=True, pull="missing")
+            self._up_resolving_loaded_images(services=[], detach=True)
             MariaDBManager(
                 DatabaseServerServiceInfo.import_from_compose_file("mariadb", compose_file_manager),
                 compose_file_manager,
@@ -5600,7 +5648,7 @@ class MigrationV100(MigrationBase):
         """
         compose_path = self.services_manager.compose_file_manager.compose_path
         try:
-            self.services_manager.compose.up(services=[], detach=True, pull="missing", stream=False)
+            self._up_resolving_loaded_images(services=[], detach=True, stream=False)
         except DockerException as e:
             self.rollback_incomplete.append("the global stack (would not start)")
             raise TerminalRollbackFailure(

@@ -36,7 +36,7 @@ Pointing a bench at a server fmx doesn't own: [Attach an external database](/tas
 | Fact | Detail |
 |---|---|
 | A shared network overlaps the host's own routes | `fm-frontend-network` or `fm-backend-network` picked a subnet that collides with one the host itself already routes. An existing network keeps whatever subnet it has, so fixing it means stopping everything, `docker network rm`-ing it, clearing its recorded subnet in `fm_config.toml`, then running any fmx command to let it pick a free range |
-| The shared proxy can't read Docker | the proxy image was built for one docker group id and the host's is now a different one (a restored backup, a moved disk, a renumbered group). Sites may not load until `fmx services restart nginx-proxy --recreate`; fmx also re-derives the gid and corrects the compose file on its own on every shared-services start, so this self-heals the next time services start if nothing recreates the proxy sooner |
+| The shared proxy can't read Docker | fmx reports: ``can't read Docker: built for docker group 111, this server's is 112. Sites may not load; run `fmx services restart nginx-proxy --recreate` `` -- the proxy image was built for one docker group id and the host's is now a different one (a restored backup, a moved disk, a renumbered group). fmx also re-derives the gid and corrects the compose file on its own on every shared-services start, so this self-heals the next time services start if nothing recreates the proxy sooner |
 
 ## Per-bench services [#per-bench]
 

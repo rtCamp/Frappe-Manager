@@ -33,6 +33,7 @@ import pytest
 import tomlkit
 
 from frappe_manager.docker import DockerException
+from frappe_manager.docker.compose_file import _image_report
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
@@ -1486,6 +1487,13 @@ def _engine_step(
     services = {"global-db": {"image": image}} if has_engine else {}
     cfm.yml = {"services": services}
     cfm.write_to_file.side_effect = lambda *a, **k: events.append("write")
+    # Read live off `cfm.yml` (not a fixed snapshot): `_upgrade_global_db_engine` rewrites
+    # `global-db`'s image in place before it ever starts the container, and the real
+    # `ComposeFile.get_all_images()` would see that rewrite too.
+    cfm.get_all_images.side_effect = lambda: {
+        name: _image_report(svc["image"]) for name, svc in cfm.yml["services"].items() if "image" in svc
+    }
+    cfm.is_service_profile_disabled.return_value = False
 
     if has_engine and datadir_stamp is not None:
         services["global-db"]["volumes"] = ["./mariadb/data:/var/lib/mysql"]
@@ -1497,6 +1505,10 @@ def _engine_step(
     step.services_manager.compose_file_manager = cfm
     step.services_manager.compose.stop.side_effect = lambda **k: events.append("stop")
     step.services_manager.compose.up.side_effect = lambda **k: events.append("up")
+    # Default: every declared image already resolves directly, so `_up_resolving_loaded_images`
+    # never pulls or substitutes -- these tests are about wiring/ordering, not image presence
+    # (that is covered separately for `_image_present_locally` and the air-gapped up path).
+    step.services_manager.docker.image_exists.return_value = True
     step.logger = MagicMock()
 
     step.backup_manager = MagicMock()

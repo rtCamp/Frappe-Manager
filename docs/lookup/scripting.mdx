@@ -137,6 +137,7 @@ $ fmx --events json info 2>&1
 | `ts` | UTC, written moment; tells a live reader nothing their own clock doesn't, but is the only way to see where a saved multi-minute run spent its time |
 | `run`, `cmd` | same correlation id as `fm.log`'s `corr=`/`cmd=`, so a stream and the log file cross-reference |
 | a step | a unit of work opening, not a printed sentence: a polling command (`fmx update` draining) is one `step.started`/`step.finished` regardless of how long it narrates |
+| `command.output` text | raw, one event per line, with no filtering at all: Frappe's own harmless install-time noise (`Error in query:` plus a stack, routine before `bench new-site`/`migrate` creates its schema) reaches this stream even though the terminal's own live display hides that shape by default. A reader scanning `command.output` for a crash must not treat that shape alone as one |
 
 ```bash
 fmx --events json restart mybench.localhost > run.jsonl

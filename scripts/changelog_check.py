@@ -45,6 +45,7 @@ COVERED = {
     "868b32d1",  # create: announce dotted bench names
     "69269fb3",  # bake: warn mount benches
     "98ec71aa",  # domain: suggest the remove grammar
+    "78e8f49c",  # services: the blind-proxy wording, covered by the gid entry it rephrases
     "b550ed92",  # ssl: address check before the HTTP-01 port guard
     "9b51a9ba",  # logs/apps list/Ctrl-C/nginx reload wording
     "7bdcfbbb",  # bench: get_bench no longer starts containers

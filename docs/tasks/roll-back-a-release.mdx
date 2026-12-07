@@ -41,7 +41,8 @@ fmx info mybench
     - It asks you to type the schema name before importing; `--yes` is the only unattended path, and a run with no terminal to ask on refuses outright rather than guessing.
     - Declining it aborts the deploy: an old dump landing on top of everything written since is exactly the mistake confirmation exists to catch.
     - It fails up front, before anything is touched, when the current deploy has no recorded dump. Dumps live under `<bench>/backups/deploy-*/` (see [fmx's own backups](/lookup/backups)).
-    - On a parked bench the dump instead comes from the stuck switch's own record, not a completed deploy's; it fails up front the same way when none was recorded.
+    - On a parked bench the dump instead comes from the stuck switch's own requested restore, recorded the moment `--restore-db` is attempted and kept separate from fmx's own insurance backup of the current database that parking always takes: finishing the switch restores the dump you asked for, never a snapshot of the broken bench. It fails up front the same way when none was recorded.
+    - A park from before fmx recorded that distinction has no requested-restore location to read. Resuming it with `--restore-db` refuses rather than guess, naming where to restore from by hand: "mybench's unfinished switch asked to restore an older database, but it was paused by an older fmx that didn't record which backup. Resuming would restore the wrong one, so fmx won't. Restore the backup you want from mybench/backups/deploy-*/ by hand, or cancel the switch: fmx switch mybench --dismiss"
 - After a rollback, `[deployments].previous.app_image` points at the image you just left. Running `fmx switch --previous` again re-deploys it: rollback of a rollback is a redo, deliberately.
 
 <Callout type="warn" title="Migrating backward can delete data">
@@ -60,6 +61,8 @@ Three ways out:
 
 - **Finish it.** `fmx switch mybench <image>` with the same image continues the stuck switch; add `--restore-db` to import the park's own pre-migrate dumps before re-running.
     - Finishing also drops the maintenance page and scheduler pause the park itself was holding, restoring whatever was there before the original switch: a `maintenance_mode`/`pause_scheduler` you had set yourself before switching is left as you set it.
+    - Resuming with a `--nginx-image` different from the one the park recorded warns, naming both, then proceeds with the new one: "mybench's unfinished switch recorded nginx image OLD-IMAGE; resuming with NEW-IMAGE instead."
+    - Resuming with `--no-migrate` while the park is still partway through `bench migrate` warns that whichever sites it never reached stay half-migrated, naming them: "mybench's paused switch was partway through shop.localhost; with --no-migrate, shop.localhost stays half-migrated". A custom `[switch].migrate_command`, which runs once for the whole bench rather than per site, warns the same way without naming a site: "mybench's paused switch was partway through its migrate command; with --no-migrate, it stays half-migrated."
 - **Go back.** `fmx switch mybench --previous --restore-db` returns to the image the switch started from and restores that switch's own dumps.
 - **Accept it.** `fmx switch mybench --dismiss` clears the record, drops the maintenance page it raised and resumes the jobs it suspended, leaving the new image live as is. An `fmx jobs pause` hold of your own stays paused until `fmx jobs resume`. It needs the bench running: on a stopped bench it refuses, naming `fmx start mybench` first.
 
