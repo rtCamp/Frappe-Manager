@@ -95,6 +95,17 @@ _u_enqueue_sleep_job() {
 }
 
 describe U1 "update --reconfigure-workers PICK-UP: a new custom queue and its process count land on the running bench"
+# supervisord reports a just-recreated program STARTING until its startsecs pass, so counting RUNNING
+# right after the recreate races it; poll until nothing is STARTING (bounded).
+_u1_settled_status() {
+    local bench="$1" i
+    for i in $(seq 1 30); do
+        fmx shell "$bench" --service u1queue-worker -c 'supervisorctl -c /opt/user/supervisord.conf status'
+        grep -q 'STARTING' <<<"$FM_OUT" || return 0
+        sleep 1
+    done
+}
+
 case_U1() {
     local bench common_config
     snapshot_bench mount-prod || return
@@ -121,7 +132,7 @@ PYEOF
     grep -q 'u1queue-worker' "$(_b_bench_root "$bench")/docker-compose.workers.yml" ||
         fail "docker-compose.workers.yml does not define u1queue-worker"
 
-    fmx shell "$bench" --service u1queue-worker -c 'supervisorctl -c /opt/user/supervisord.conf status'
+    _u1_settled_status "$bench"
     expect_rc 0 "supervisorctl status inside the new worker container"
     local running
     running="$(grep -c 'RUNNING' <<<"$FM_OUT")"
@@ -140,7 +151,7 @@ with open(path, "w") as fh:
 PYEOF
     fmx update "$bench" --reconfigure-workers --yes
     expect_rc 0 "update --reconfigure-workers picks up a changed worker count"
-    fmx shell "$bench" --service u1queue-worker -c 'supervisorctl -c /opt/user/supervisord.conf status'
+    _u1_settled_status "$bench"
     expect_rc 0 "supervisorctl status after the count change"
     running="$(grep -c 'RUNNING' <<<"$FM_OUT")"
     [[ "$running" -eq 1 ]] || fail "background_workers 3->1 did not shrink the live process count (still $running)"
