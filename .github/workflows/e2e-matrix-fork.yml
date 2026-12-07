@@ -872,8 +872,12 @@ jobs:
   # host to carry that state between separate case runs the way a long-lived test host does.
   # MB's own cases need the host's services tier already migrated and a per-env bench cache
   # that only a services-tier run builds (m_migrate.sh's _m_seed_bench_cache, a side effect
-  # of M1's/M20's own `_m_source`) -- `run.sh M1 M20 <case>` pays that setup on each MB job's
-  # own runner before its real case, so both outcomes land in that job's own report.tsv.
+  # of M1's/M20's own `_m_source`) -- `run.sh M20 M1 <case>` pays that setup on each MB job's
+  # own runner before its real case, so both outcomes land in that job's own report.tsv. M20
+  # BEFORE M1, not the reverse: `_m_source` restores a whole 0.20 HOME, so whichever of the
+  # two runs LAST is what the case inherits -- M1 last leaves the host migrated, M1 first gets
+  # undone the moment M20 runs its own restore (measured: CI run 47773736130, every MB case
+  # skipping with "the host's services tier is not migrated yet" after a green M1).
   migrations_ms:
     name: e2e migrations MS (${{ matrix.case }})
     # Without this edge, a fixture-key change (lib.sh/run.sh/m_migrate.sh, or a version-pin
@@ -1246,7 +1250,7 @@ jobs:
         run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
 
       - name: Seed the MB fixture cache, then run the case
-        run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
+        run: scripts/e2e/matrix/run.sh M20 M1 ${{ matrix.case }}
 
       # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
       # debug log (fm.log, which records every docker/compose command it ran and that
@@ -1513,7 +1517,7 @@ jobs:
 
       # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
       # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
-      # seeds the same way via its own `run.sh M1 M20 <case>`, this job had no seeding step at
+      # seeds the same way via its own `run.sh M20 M1 <case>`, this job had no seeding step at
       # all and never got past that guard. M1 (an MS "prod"-env case) is what builds it.
       - name: Seed the 0.20.0 prod fixture snapshot disk_tier_host.sh requires
         run: scripts/e2e/matrix/run.sh M1

@@ -41,6 +41,10 @@ declare -a CASE_CLEANUP=()
 # Per-id override for report.tsv's free-text column, used only by the disk-floor abort below --
 # every ordinary case's row uses CASE_DESC instead.
 declare -A CASE_REPORT_NOTE=()
+# Final verdict per id (PASS/FAIL/ERROR/SKIP), keyed the same as CASE_DESC -- run.sh reads
+# this to tell a case that was explicitly NAMED on the command line and skipped (tested
+# nothing it was asked to) from one that skipped as part of a bare group run (routine).
+declare -A CASE_STATUS=()
 # Where in E2E_HISTORY this run's own rows start; set by run.sh before the first case runs.
 E2E_HIST_START=0
 # run.sh's summary and exit code read these, never report.tsv: a file write can fail on a full
@@ -935,6 +939,7 @@ run_case() {
         printf '%s %s (%ss)\n' "$(c_green '  PASS')" "$id" "$secs" >&2
         [[ -n "${E2E_CI:-}" ]] && printf 'PASS %s %ss\n' "$id" "$secs"
     fi
+    CASE_STATUS[$id]="$status"
     append_history "$id" "$status" "$secs"
     # The report is truncated at the start of every run, so without this nothing on the host
     # remembers what a case cost last week -- and a case that doubles in time is the cheapest
