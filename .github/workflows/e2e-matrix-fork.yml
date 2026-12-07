@@ -53,7 +53,7 @@ env:
   # forgotten bump except _m_snapshot_sound's own schema-dump check (a structurally-fine
   # restore built by code this has since outgrown still passes it) -- see m_migrate.sh's own
   # top-of-file note, which carries the same obligation where that shape is actually defined.
-  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v5"
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v6"
 
 jobs:
   # Computes which of the 29 slices below actually run, from the dispatch's `cases` and

@@ -509,10 +509,11 @@ _m_seed_bench_cache() {
 # silently -- measured live as M6 logging a skip and the report recording a bare FAIL with no
 # failure text.
 _m_source() {
-    local env_name="$1" bench key snap old
+    local env_name="$1" bench snap old
     bench="${LANE_PREFIX:-}mig${env_name}.localhost"
-    key="$(printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$env_name" | tr -c 'A-Za-z0-9._-' '_')"
-    snap="$M_STATE/snap-$key"
+    # _mb_key, not a second printf here: MB's own benchsnap-* dir is keyed by the same call, so
+    # the two can never name mismatched snapshots -- see _mb_source/_mb_restore.
+    snap="$M_STATE/snap-$(_mb_key "$env_name")"
     cleanup_bench "$bench"
 
     # A failed restore is handled exactly like an unsound one (_m_snapshot_sound below): no
@@ -556,6 +557,11 @@ _m_source() {
     _m_seed_bench_cache "$env_name" "$bench"
     _m_containers_gone
     _m_snapshot "$snap" || return 1
+    # The one fact _mb_restore needs and cannot safely guess: the bench directory's name AS
+    # BAKED INTO home.tgz, which carries whatever $LANE_PREFIX was active on THIS build (bare on
+    # a real host's `lane.sh exclusive`, "l1-" under CI's single fixed lane) -- not necessarily
+    # the prefix of whichever lane restores it as MB later.
+    printf '%s\n' "$bench" >"$snap/bench_name"
     M_SOURCE_BENCH="$bench"
 }
 
@@ -583,52 +589,19 @@ _mb_bench_sites() {
 
 _mb_key() { printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 
-# Captures one bench's own directory tree and a per-site dump of its own database -- never the
-# engine's mysql/information_schema tables, never a volume: a dump restores onto ANY
-# already-migrated engine, a datadir tar only onto the exact MariaDB version that wrote it
-# (_m_restore's own invariant, applied here at one schema instead of the whole engine).
+# Captures a per-site dump of one bench's own database -- never the engine's mysql/
+# information_schema tables, never a volume: a dump restores onto ANY already-migrated engine,
+# a datadir tar only onto the exact MariaDB version that wrote it (_m_restore's own invariant,
+# applied here at one schema instead of the whole engine). The bench's own directory tree is NOT
+# captured here any more -- it used to be, byte-for-byte identical to the subtree _m_snapshot
+# already tars into the sibling snap-*/home.tgz in the same MS run (measured: 2.4G of
+# duplication per env, 4.8G of the whole fixture cache's 9.4G); _mb_restore now pulls that
+# subtree out of the shared tarball instead. sites.tsv still carries the BARE site name (lane
+# prefix stripped): _mb_restore re-prefixes the extracted tree for whichever lane restores it.
 _mb_snapshot() {
-    local bench="$1" dir="$2" bare site bare_site creds name user pass pw ping i scratch
-    bare="${bench#"${LANE_PREFIX:-}"}"
+    local bench="$1" dir="$2" site bare_site creds name user pass pw ping i
     rm -rf "$dir"
     mkdir -p "$dir/db"
-    # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
-    # costs MB a skip, never the MS case snapshotting it) -- `fail` would still count against
-    # the MS case's own verdict despite the `||` at that call site, since the counter lives in
-    # CASE_FAILURES, not in the return value the `||` discards. Same dim, uncounted log as
-    # there. Same excludes and same reasoning as _m_snapshot's own home.tgz above.
-    if ! docker run --rm -v "$HOME/frappe/sites/$bench:/d:ro" -v "$dir:/snap" busybox:latest \
-        tar -czf /snap/bench.tgz --exclude='*/__pycache__' --exclude='*/logs/*' \
-            -C /d . >>"$CURRENT_LOG" 2>&1; then
-        log "  $(c_dim "could not snapshot the bench directory for $bench")"
-        return 1
-    fi
-    # _mb_key carries no $LANE, so this fixture is read back by whichever lane happens to
-    # restore it later, not necessarily the one that built it. _mb_restore's own old==new_bench
-    # check compares against a BARE name, so a prefix baked in here would double it the moment
-    # a different lane (or the same lane, in CI, see _mb_source) restores this fixture --
-    # measured as mailpit probed under "l1-l1-migdev_localhost". Strip it before anything is
-    # persisted; a bench captured with no prefix at all (lane.sh exclusive) makes this a no-op.
-    if [[ "$bare" != "$bench" ]]; then
-        scratch="$dir/.rename-scratch"
-        rm -rf "$scratch"
-        mkdir -p "$scratch"
-        if ! docker run --rm -v "$dir:/snap:ro" -v "$scratch:/d" busybox:latest \
-            tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
-            log "  $(c_dim "could not unpack $bench's own snapshot to strip its lane prefix")"
-            rm -rf "$scratch"
-            return 1
-        fi
-        _mb_rename_site "$scratch" "$bench" "$bare"
-        if ! docker run --rm -v "$scratch:/d:ro" -v "$dir:/snap" busybox:latest \
-            tar -czf /snap/bench.tgz --exclude='*/__pycache__' --exclude='*/logs/*' \
-                -C /d . >>"$CURRENT_LOG" 2>&1; then
-            log "  $(c_dim "could not repack $bench's own snapshot after stripping its lane prefix")"
-            rm -rf "$scratch"
-            return 1
-        fi
-        rm -rf "$scratch"
-    fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
     [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to dump $bench's own database")"; return 1; }
     # Mirrors the bypass in _mb_restore below: a caller is not required to seed this fixture
@@ -705,9 +678,27 @@ _mb_db_service() {
 # Restores the bench directory under THIS lane's own name and recreates each site's database
 # AND its own login on the CURRENT engine, both lane-suffixed: a schema-only dump carries
 # neither CREATE USER nor CREATE DATABASE, and the cached name is shared by every lane.
+#
+# The bench directory itself comes out of ms_dir (the companion MS snap's own home.tgz), never
+# a dedicated bench.tgz any more -- see _mb_snapshot. ms_dir is handed in by _mb_source rather
+# than reconstructed here: the two already share one key (_mb_key), but the bench-directory NAME
+# baked inside that home.tgz is whatever $LANE_PREFIX was active when MS built it, which need not
+# match the lane restoring it as MB now -- ms_bench, read back from the sidecar file _m_source
+# wrote next to its own home.tgz, is the one fact that says what to look for. A missing ms_dir,
+# a missing sidecar, or a bench path home.tgz turns out not to carry are all the SAME failure
+# here: loud and immediate, never a partial bench left for a later step to trip over.
 _mb_restore() {
-    local old_bench="$1" dir="$2" new_bench="$3"
-    local pw site name user pass new_site new_name new_user suffix sql ping i db_service
+    local old_bench="$1" dir="$2" new_bench="$3" ms_dir="$4"
+    local pw site name user pass new_site new_name new_user suffix sql ping i db_service ms_bench
+    if [[ ! -f "$ms_dir/home.tgz" ]]; then
+        log "  $(c_dim "no MS snapshot at $ms_dir/home.tgz -- $old_bench needs its matching MS snap built first (run MS)")"
+        return 3
+    fi
+    ms_bench="$(cat "$ms_dir/bench_name" 2>/dev/null)"
+    if [[ -z "$ms_bench" ]]; then
+        log "  $(c_dim "$ms_dir carries no bench_name sidecar -- the MS snapshot predates this cache shape or is corrupt")"
+        return 3
+    fi
     rm -rf "$HOME/frappe/sites/$new_bench"
     mkdir -p "$HOME/frappe/sites/$new_bench"
     # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
@@ -715,10 +706,18 @@ _mb_restore() {
     # event as both a counted FAIL and the skip that follows it, and lib.sh's run_case counts
     # the FAIL first. Use the dim, uncounted log `_m_seed_bench_cache` already uses for the same
     # best-effort shape.
-    if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$dir:/snap:ro" busybox:latest \
-        tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
-        log "  $(c_dim "could not restore the bench directory for $old_bench")"
-        return 1
+    #
+    # --strip-components=3 drops ".", "sites" and "$ms_bench" itself, landing the bench's own
+    # files directly under $new_bench -- the same shape a dedicated bench.tgz used to extract
+    # to. A member name tar cannot find scans the WHOLE archive before reporting "not found in
+    # archive" and failing non-zero: that is the point, not a flaw -- a wrong or stale ms_bench
+    # must surface HERE, not three steps later as an empty or wrong-content bench.
+    if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$ms_dir:/snap:ro" busybox:latest \
+        tar -xzf /snap/home.tgz -C /d --strip-components=3 "./sites/$ms_bench" >>"$CURRENT_LOG" 2>&1 ||
+        [[ ! -d "$HOME/frappe/sites/$new_bench/workspace" ]]; then
+        log "  $(c_dim "could not restore sites/$ms_bench out of $ms_dir/home.tgz for $old_bench")"
+        rm -rf "$HOME/frappe/sites/$new_bench"
+        return 3
     fi
     db_service="$(_mb_db_service)"
     # _m_restore already fixes this when MS ran first in the same process (every M job does:
@@ -794,8 +793,9 @@ FLUSH PRIVILEGES;"
     done <"$dir/sites.tsv"
 }
 
-# bench.tgz was captured on whatever runner built the fixture, numeric ownership intact; `fmx
-# migrate`/`fmx start` next read and write these files NATIVELY, as THIS job's own unprivileged
+# The bench directory was captured (inside MS's own home.tgz) on whatever runner built the
+# fixture, numeric ownership intact; `fmx migrate`/`fmx start` next read and write these files
+# NATIVELY, as THIS job's own unprivileged
 # user, no container and no sudo involved. A runner image rollout that moves that runner's own
 # uid leaves every restored file owned by a number this job's user no longer has, and the first
 # sign is one of those commands failing deep inside a case, blamed on fmx itself rather than the
@@ -838,10 +838,14 @@ _mb_allowed() {
 # own name onto the host's already-current services. Same contract: sets $M_SOURCE_BENCH and
 # MUST be called as a plain statement, never `$(_mb_source env)` -- see _m_source's own note.
 _mb_source() {
-    local env_name="$1" old_bench new_bench dir
+    local env_name="$1" old_bench new_bench dir ms_dir
     old_bench="mig${env_name}.localhost"
     new_bench="${LANE_PREFIX:-}${old_bench}"
     dir="$M_STATE/benchsnap-$(_mb_key "$env_name")"
+    # Same _mb_key call as $dir above and as _m_source's own $snap: the companion MS snapshot
+    # this restore depends on is NAMED here, never re-derived from a second formula that could
+    # quietly drift from the one _m_source actually used.
+    ms_dir="$M_STATE/snap-$(_mb_key "$env_name")"
     cleanup_bench "$new_bench"
 
     if [[ ! -s "$dir/sites.tsv" ]]; then
@@ -856,7 +860,10 @@ _mb_source() {
 
     # Exit 2 means the HOST was wrong (no engine, no secret), not the fixture. Deleting the cache
     # then costs an hour of MS to rebuild something that was never broken -- measured, once.
-    _mb_restore "$old_bench" "$dir" "$new_bench"
+    # Exit 3 means the companion MS SNAPSHOT was the problem (missing, or missing its own
+    # bench_name/bench path) -- the per-bench dumps in $dir are unaffected and kept; only MS
+    # needs rebuilding.
+    _mb_restore "$old_bench" "$dir" "$new_bench" "$ms_dir"
     case $? in
         0)
             # Structurally restored but not provably usable: same shape as _m_snapshot_sound's
@@ -870,6 +877,10 @@ _mb_source() {
             ;;
         2)
             skip_case "the host could not serve the cached fixture for '$env_name' (see the log); the cache is kept"
+            return 1
+            ;;
+        3)
+            skip_case "no usable MS snapshot at $ms_dir for '$env_name' (see the log); run MS again to rebuild it -- the per-bench dumps are kept"
             return 1
             ;;
         *)
