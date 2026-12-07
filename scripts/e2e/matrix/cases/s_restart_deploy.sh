@@ -732,6 +732,24 @@ _s8_assert_clean_bench() {
     expect_http_until "${bench}.localhost" 200
 }
 
+# _s8_wait_new_container <bench> <service> <timeout> -- the scaled replica's container id,
+# pre-rename (never the canonical fm__<bench>__<service> name a rolling swap keeps the OLD
+# container under until the swap finishes). Polls because compose's own `up --scale` can take
+# a moment past the log line that announces it starting.
+_s8_wait_new_container() {
+    local bench="$1" service="$2" timeout="${3:-10}" waited=0 cid name
+    while ((waited < timeout * 5)); do
+        for cid in $(docker ps --filter "label=com.docker.compose.project=$bench" \
+            --filter "label=com.docker.compose.service=$service" -q); do
+            name="$(docker inspect -f '{{.Name}}' "$cid" 2>/dev/null | sed 's#^/##')"
+            [[ "$name" != "fm__${bench}__${service}" ]] && { printf '%s' "$cid"; return 0; }
+        done
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
 describe S8 "a rolling swap that fails late leaves a normal bench"
 case_S8() {
     local bench
@@ -743,35 +761,27 @@ case_S8() {
     local before_image
     before_image="$(json_res 'image')"
 
-    # Unpause no matter how this case exits: the shared proxy stalls every other bench's
-    # traffic on this host while paused.
-    trap 'docker unpause fm_nginx-proxy >/dev/null 2>&1 || true; trap - RETURN' RETURN
-
-    # (a) pausing the front proxy from BEFORE `fmx switch` even starts does not work: fmx's
-    # own preflight brings the shared services compose up first (`docker compose ... up
-    # --detach`), and compose refuses outright on a paused container ("cannot start a paused
-    # container"), so the swap never begins. Instead, the switch runs in the background and
-    # the proxy is paused the instant fmx's own log says it is about to wait on it -- still
-    # well before the first confirmation (new replica added) can succeed, so this lands
-    # deterministically in the "swap failed before old left" clean state.
+    # (a) the new nginx replica is disconnected from the shared front network the instant it
+    # exists -- well before its own health check even starts, let alone before fmx reaches
+    # "waiting for the front proxy to add" -- so docker-gen never has anything to render for
+    # it in the first place. A deterministic miss of the 15s PROXY_CONFIRM_DEADLINE
+    # (deploy_orchestrator.py), not a race: pausing the WHOLE proxy at that LATER log line
+    # used to try to win a race it almost always lost -- docker-gen reacts to the container's
+    # own network-attach event, which fires the moment it is created, typically seconds
+    # before "waiting for the front proxy" prints (once the health check in between has run),
+    # so the render was usually already done by the time anything reacted to that later line.
+    # A hang bug in proxy_confirm.py's own docker-exec briefly masked that the race never
+    # actually landed; fixed separately.
     local retag_a
     retag_a="${EF_APP_IMAGE%:*}:s8a-$(date +%s)"
     docker tag "$EF_APP_IMAGE" "$retag_a"
     local combined_a
     combined_a="$(mktemp)"
-    log "  $(c_dim "\$ fmx switch $bench $retag_a --rolling --no-migrate  (backgrounded, pausing the proxy the instant it starts waiting on it)")"
+    log "  $(c_dim "\$ fmx switch $bench $retag_a --rolling --no-migrate  (backgrounded, disconnecting the new nginx replica the instant it exists)")"
     # Slot taken inside the subshell (see S5 above); this one just finishes on its own (no
-    # kill), so the slot frees the normal way once the `wait` below returns. The slotmark
-    # lets the parent wait out a contended slot before the 20s proxy-pause watch window below
-    # starts counting (see S5) -- that window is far too tight to also cover a queued build.
-    # PYTHONUNBUFFERED=1: Python fully buffers stdout once it is not a tty, so a marker grep is
-    # blind until the OS flushes it, which a fast run can bundle with fmx's own exit (measured
-    # on M19: FAIL at 332s vs PASS at 341s/343s). _mr_wait_for polls the file instead of
-    # `tail -F | grep`: under this script's `set -o pipefail` a MATCHED grep still leaves the
-    # pipeline's exit status at the mercy of `tail`'s own (SIGPIPE 141, or 124 on timeout),
-    # which makes the `if` false on a marker that was seen -- and even when true, the shell
-    # blocks until `tail` itself dies, so the pause lands late waiting on a flush that may
-    # never come.
+    # kill), so the slot frees the normal way once the `wait` below returns.
+    # PYTHONUNBUFFERED=1 + _mr_wait_for: same trap as S5 -- a fast run can bundle a marker with
+    # fmx's own exit before Python's buffered stdout ever flushes it.
     local slotmark; slotmark="$(mktemp -u)"
     ( acquire_build_slot
       : >"$slotmark"
@@ -780,22 +790,25 @@ case_S8() {
     local switch_pid_a=$!
     bg_slot_wait_ready "$slotmark"
     rm -f "$slotmark"
-    # 20s was dev-sized: dev's single werkzeug process answers the health probe almost as soon
-    # as supervisor forks it. On a prod image bench the new replica runs gunicorn, which forks
-    # `background_workers` processes before any of them answers /api/method/ping, stacked on
-    # top of the image runtime's own documented per-replica startup cost (S1's comment above:
-    # 12.4s quiet / 20.5s under load) -- measured on CI: this window ran empty on a prod bench
-    # where it always fired well under 20s on dev. 90s stays comfortably inside the 300s
-    # [switch].startup_timeout the health gate itself budgets for the new replica.
-    if ! _mr_wait_for "$combined_a" 'waiting for the front proxy to add' 90; then
+    if ! _mr_wait_for "$combined_a" 'Rolling: starting new nginx replica' 90; then
         kill -9 "$switch_pid_a" 2>/dev/null
         wait "$switch_pid_a" 2>/dev/null
         rm -f "$combined_a"
         docker rmi -f "$retag_a" >/dev/null 2>&1 || true
-        setup_error "never saw 'waiting for the front proxy to add' within 90s; the proxy was never paused, so this run tested nothing"
+        setup_error "never saw 'starting new nginx replica' within 90s; nothing to disconnect, so this run tested nothing"
         return 1
     fi
-    docker pause fm_nginx-proxy
+    local new_nginx_a
+    new_nginx_a="$(_s8_wait_new_container "$bench" nginx 10)"
+    if [[ -z "$new_nginx_a" ]]; then
+        kill -9 "$switch_pid_a" 2>/dev/null
+        wait "$switch_pid_a" 2>/dev/null
+        rm -f "$combined_a"
+        docker rmi -f "$retag_a" >/dev/null 2>&1 || true
+        setup_error "could not find the new (scaled) nginx replica to disconnect within 10s"
+        return 1
+    fi
+    docker network disconnect fm-frontend-network "$new_nginx_a" 2>/dev/null
     wait "$switch_pid_a"
     FM_RC=$?
     FM_STDOUT="$(cat "$combined_a")"
@@ -803,33 +816,34 @@ case_S8() {
     FM_OUT="$FM_STDOUT"
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
     rm -f "$combined_a"
-    docker unpause fm_nginx-proxy >/dev/null 2>&1 || true
 
-    expect_rc 1 "a rolling swap with the front proxy paused the moment it starts waiting on it"
-    _s8_assert_clean_bench "$bench" "proxy paused before the first confirmation (before old left)"
+    expect_rc 1 "a rolling swap whose new nginx replica never reaches the front proxy"
+    grep -q 'Rolling: swap failed before old left' <<<"$FM_OUT" ||
+        fail "expected 'swap failed before old left' with the new replica disconnected, got: $FM_OUT"
+    _s8_assert_clean_bench "$bench" "new replica disconnected before the proxy ever saw it (before old left)"
     fmx info "$bench" --json
     expect_res 'image' "$before_image"
     [[ "$(_s_container_image "fm__${bench}__frappe")" == "$before_image" ]] ||
         fail "the frappe container is not running the old (pre-switch) image after the abort"
     docker rmi -f "$retag_a" >/dev/null 2>&1 || true
 
-    # (b) best effort: pause the proxy the instant fmx's own log says the old replica is
-    # about to retire -- past the point the FIRST confirmation (new replica added) already
-    # succeeded, trying to land on the "old already retiring" clean state instead. The second
-    # confirmation needs at least one debounce cycle to succeed (the front proxy's own
-    # config re-render lags the container's `die` event by 100-500ms), which is the window
-    # this is racing into; not guaranteed on a host under varying load, so whichever clean
-    # state it actually lands in is asserted, and a swap that outran the pause entirely is
-    # logged rather than failed.
+    # (b) the bench directory is made read-only the instant fmx says it is retiring old -- by
+    # then `old_retiring` is already true (deploy_orchestrator.py), so ANY later failure must
+    # unwind FORWARD onto the new replicas (`_finish_rolling_after_old_retired`), never back
+    # onto old. `render_image_compose`'s own atomic write (temp file + rename, same directory)
+    # is the last real step of a successful rolling swap and the easiest to break purely on
+    # the host side: a read-only bench directory cannot hold the temp file the rename needs,
+    # so a genuinely late failure is produced on every run, not raced into.
     local retag_b
     retag_b="${EF_APP_IMAGE%:*}:s8b-$(date +%s)"
     docker tag "$EF_APP_IMAGE" "$retag_b"
+    local bench_dir="$EF_FRAPPE_HOME/sites/$bench"
+    # Restored however this case exits: a read-only bench directory left behind would fail
+    # every later case that touches it.
+    trap 'chmod u+w "'"$bench_dir"'" 2>/dev/null || true; trap - RETURN' RETURN
     local combined_b
     combined_b="$(mktemp)"
-    log "  $(c_dim "\$ fmx switch $bench $retag_b --rolling --no-migrate  (backgrounded, pausing the proxy the instant the old replica starts retiring)")"
-    # Slot taken inside the subshell (see S5 above). The slotmark lets the parent wait out a
-    # contended slot before the 20s watch window below starts counting (see S8a).
-    # PYTHONUNBUFFERED=1 + _mr_wait_for: same trap as part (a) above.
+    log "  $(c_dim "\$ fmx switch $bench $retag_b --rolling --no-migrate  (backgrounded, bench directory made read-only the instant old starts retiring)")"
     local slotmark; slotmark="$(mktemp -u)"
     ( acquire_build_slot
       : >"$slotmark"
@@ -838,11 +852,24 @@ case_S8() {
     local switch_pid_b=$!
     bg_slot_wait_ready "$slotmark"
     rm -f "$slotmark"
-    local landed=""
-    if _mr_wait_for "$combined_b" 'retiring old nginx replica' 90; then
-        docker pause fm_nginx-proxy
-        landed=1
+    if ! _mr_wait_for "$combined_b" 'retiring old nginx replica' 90; then
+        kill -9 "$switch_pid_b" 2>/dev/null
+        wait "$switch_pid_b" 2>/dev/null
+        rm -f "$combined_b"
+        docker rmi -f "$retag_b" >/dev/null 2>&1 || true
+        setup_error "never saw 'retiring old nginx replica' within 90s; the bench directory was never made read-only, so this run tested nothing"
+        return 1
     fi
+    chmod 555 "$bench_dir"
+    # `_finish_rolling_after_old_retired` re-renders this SAME compose file to restore the
+    # canonical container_name once the ORIGINAL render has already failed and landed here --
+    # restoring write access the instant fmx prints that it has (not after `wait` below
+    # returns, by which point fmx's own recovery render has already failed too) is what lets
+    # THAT second render actually succeed, instead of leaving the file stuck in its mid-swap
+    # (container_name-less) shape for every assertion below to trip over.
+    ( tail -F -n0 "$combined_b" 2>/dev/null | grep -m1 'Rolling: swap failed after old left' >/dev/null
+      chmod u+w "$bench_dir" 2>/dev/null ) &
+    local restore_watcher_pid=$!
     wait "$switch_pid_b"
     FM_RC=$?
     FM_STDOUT="$(cat "$combined_b")"
@@ -850,32 +877,18 @@ case_S8() {
     FM_OUT="$FM_STDOUT"
     printf '%s\n' "$FM_OUT" >>"$CURRENT_LOG"
     rm -f "$combined_b"
-    docker unpause fm_nginx-proxy >/dev/null 2>&1 || true
+    kill "$restore_watcher_pid" 2>/dev/null
+    wait "$restore_watcher_pid" 2>/dev/null
+    chmod u+w "$bench_dir" 2>/dev/null
 
-    if grep -q 'Rolling: swap failed after old left' <<<"$FM_OUT"; then
-        log "  $(c_dim "landed in the 'old already retiring' clean state")"
-        expect_rc 1 "a rolling swap paused once the old replica started retiring"
-        _s8_assert_clean_bench "$bench" "proxy paused mid-retirement (after old left)"
-        fmx info "$bench" --json
-        expect_res 'image' "$retag_b"
-        [[ "$(_s_container_image "fm__${bench}__frappe")" == "$retag_b" ]] ||
-            fail "the frappe container is not running the new image after the forward-unwind"
-    elif grep -q 'Rolling: swap failed before old left' <<<"$FM_OUT"; then
-        log "  $(c_dim "landed in the 'before old left' clean state instead -- the pause came too early")"
-        expect_rc 1 "a rolling swap paused once the old replica started retiring"
-        _s8_assert_clean_bench "$bench" "proxy paused mid-retirement (fell back to before old left)"
-        fmx info "$bench" --json
-        expect_res 'image' "$before_image"
-    else
-        docker rmi -f "$retag_b" >/dev/null 2>&1 || true
-        if [[ -n "$landed" ]]; then
-            setup_error "the proxy paused but fmx's output matched neither known clean-state message (rc=$FM_RC) -- part (b) landed in neither window"
-        else
-            setup_error "never saw 'retiring old nginx replica' within 90s; the proxy pause never fired -- part (b) tested nothing"
-        fi
-        return 1
-    fi
-    expect_http_until "${bench}.localhost" 200
+    expect_rc 1 "a rolling swap whose late compose write is blocked"
+    grep -q 'Rolling: swap failed after old left' <<<"$FM_OUT" ||
+        fail "expected 'swap failed after old left' with the bench directory read-only, got: $FM_OUT"
+    _s8_assert_clean_bench "$bench" "bench directory read-only once old started retiring (after old left)"
+    fmx info "$bench" --json
+    expect_res 'image' "$retag_b"
+    [[ "$(_s_container_image "fm__${bench}__frappe")" == "$retag_b" ]] ||
+        fail "the frappe container is not running the new image after the forward-unwind"
     docker rmi -f "$retag_b" >/dev/null 2>&1 || true
 }
 
