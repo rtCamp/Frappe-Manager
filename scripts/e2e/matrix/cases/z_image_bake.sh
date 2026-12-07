@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Group Z -- image runtime hardening (owned by ImgBakePush; ids Z20-Z23).
+# Group Z -- image runtime hardening (owned by ImgBakePush; ids Z20-Z23), plus Z24 (added
+# separately: every OTHER bench-source bake in this suite -- E9, W2, Z20, Z21, Z22 -- sources
+# from a dev bench; Z24 is the one case that bakes FROM a real prod bench and proves the
+# image it produces is the real thing a second bench actually serves).
 #
 #   Z20  bake --push to a throwaway local registry, then a second bench pulls it back
 #   Z21  a real --base-image bake, pinned by digest, with its result's own provenance proved
@@ -7,6 +10,9 @@
 #        this is that claim, for real)
 #   Z22  --include src:dest lands a new file AND overrides an existing app file
 #   Z23  a monorepo subdirectory app (repo:ref#path) cloned over a real git transport
+#   Z24  --source workspace FROM a real prod bench: apps land at that bench's own commits,
+#        no site data rides along, and a second prod image bench it feeds actually runs
+#        gunicorn and serves its real (already-minified) assets
 #
 # Each spins up its own throwaway fixture (registry container, tiny git-over-http server,
 # disposable bench) and tears it down at case end -- nothing here is shared with any other
@@ -288,4 +294,95 @@ CFGEOF
         fail "eftestapp is not pip-installed in the baked image's own venv"
 
     docker rmi -f "$apptag" "$nginxtag" >/dev/null 2>&1 || true
+}
+
+describe Z24 "bake --source workspace FROM A REAL PROD BENCH carries that bench's own apps (at the same commits) and its already-built assets into an image a second prod bench actually runs: gunicorn, real asset bytes, no site data riding along"
+case_Z24() {
+    local bench="${LANE_PREFIX}e2ez24" imgbench="${LANE_PREFIX}e2ez24img"
+    local tag nginx_tag
+    local fb apps_txt apps_label app src_commit img_commit stray
+    local frappe_container procs page asset_path asset_code asset_body asset_bytes asset_lines
+
+    fmx create "$bench" --environment prod
+    cleanup_bench "$bench"
+    expect_rc 0 "create a prod bench to bake from" || return
+    expect_http_until "${bench}.localhost" 200
+
+    tag="localhost/fm-e2e-matrix/z24-prod:$(date +%s)"
+    nginx_tag="${tag%:*}-nginx:${tag##*:}"
+    fmx bake "$bench" --app-image "$tag" --source workspace
+    expect_rc 0 "bake --source workspace from a prod bench"
+    if [[ $FM_RC -ne 0 ]]; then
+        docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1
+        return
+    fi
+
+    # Apps carry the SOURCE bench's own commits. The app directories themselves ship with
+    # .git stripped (bake.py's _copy_workspace ignore list drops it, same as every other
+    # source), so the commit the image actually carries is readable only off its own
+    # fm.apps label -- read_bench_app_refs, run against the REAL source bench before the
+    # copy, is what bake.py stamps there (bake.py: labels["fm.apps"]).
+    fb="$(_b_workspace "$bench")"
+    apps_txt="$fb/sites/apps.txt"
+    expect_file "$apps_txt"
+    apps_label="$(docker inspect -f '{{index .Config.Labels "fm.apps"}}' "$tag" 2>/dev/null)"
+    [[ -n "$apps_label" ]] || fail "baked image carries no fm.apps label"
+    while IFS= read -r app; do
+        [[ -n "$app" ]] || continue
+        src_commit="$(git -C "$fb/apps/$app" rev-parse --short HEAD 2>/dev/null)"
+        [[ -n "$src_commit" ]] || { fail "could not read $app's own HEAD on the source bench"; continue; }
+        img_commit="$(APPS_JSON="$apps_label" APP="$app" python3 -c '
+import json, os
+for a in json.loads(os.environ["APPS_JSON"]):
+    if a.get("name") == os.environ["APP"]:
+        print(a.get("commit") or "")
+        break
+' 2>/dev/null)"
+        [[ -n "$img_commit" && "$img_commit" == "$src_commit" ]] ||
+            fail "app $app: source bench HEAD $src_commit, image's fm.apps label says ${img_commit:-<missing>}"
+    done <"$apps_txt"
+
+    # No site data rode along: sites/ carries only the built assets (symlink), never a
+    # site's own directory -- the whole-tree version of what E9 proves per-file.
+    stray="$(docker run --rm --entrypoint bash "$tag" -c \
+        'cd /workspace/frappe-bench/sites && for e in */; do e="${e%/}"; [[ "$e" == assets ]] && continue; printf "%s\n" "$e"; done' 2>/dev/null)"
+    [[ -z "$stray" ]] || fail "baked image's sites/ carries more than the assets symlink: $stray"
+
+    # The actual point of a prod-source bake: a second bench runs it for real.
+    fmx create "$imgbench" --runtime image --app-image "$tag" --environment prod
+    expect_rc 0 "create an image prod bench from the prod-sourced bake"
+    cleanup_bench "$imgbench"
+    if [[ $FM_RC -eq 0 ]]; then
+        expect_http_until "${imgbench}.localhost" 200
+
+        frappe_container="fm__${imgbench}__frappe"
+        procs="$(docker top "$frappe_container" -o pid,args 2>/dev/null)"
+        grep -q 'gunicorn' <<<"$procs" ||
+            fail "docker top $frappe_container lists no gunicorn process (saw: $procs)"
+
+        page="$(curl -s --max-time 20 -H "Host: ${imgbench}.localhost" "http://127.0.0.1/")"
+        asset_path="$(grep -oE '(src|href)="(/assets/[^"]+\.(js|css))"' <<<"$page" | head -1 |
+            grep -oE '/assets/[^"]+\.(js|css)')"
+        if [[ -z "$asset_path" ]]; then
+            fail "could not find a real /assets/... link on the page the image bench serves"
+        else
+            asset_code="$(_http_code "${imgbench}.localhost" "$asset_path")"
+            [[ "$asset_code" == 200 ]] || fail "asset $asset_path answered $asset_code through the proxy, wanted 200"
+            asset_body="$(curl -s --max-time 20 -H "Host: ${imgbench}.localhost" "http://127.0.0.1${asset_path}")"
+            asset_bytes="${#asset_body}"
+            [[ "$asset_bytes" -gt 0 ]] || fail "asset $asset_path served an empty body through the proxy"
+            # BakeSourceDiffs: source=workspace ships sites/assets verbatim, never rebuilding --
+            # a bench caught mid `bench watch` would carry an unminified bundle here. This
+            # source bench never ran watch, so its real `bench build` output must read as
+            # minified (the whole bundle folded onto very few lines despite its real size),
+            # proving the prod bench's OWN build is what made it into the image, untouched.
+            if [[ "$asset_path" == *.js && "$asset_bytes" -gt 5000 ]]; then
+                asset_lines="$(wc -l <<<"$asset_body")"
+                (( asset_lines < 20 )) ||
+                    fail "asset $asset_path is $asset_bytes bytes across $asset_lines lines -- reads as an unminified bundle, not the prod bench's real build"
+            fi
+        fi
+    fi
+
+    docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
 }

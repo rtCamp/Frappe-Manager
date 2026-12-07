@@ -77,7 +77,7 @@ jobs:
             {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
             {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
             {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
-            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23"},
+            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23 Z24"},
             {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
             {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
             {"slice": "08a-bake-combos-ebake", "cases": "B17 Z60"},
