@@ -5,7 +5,11 @@ This module tests the NginxController class which handles nginx process
 control operations (reload and restart).
 """
 
-from frappe_manager.ssl_manager.nginx_controller import NGINX_RELOAD_EXEC_TIMEOUT_SECONDS, NginxController
+from frappe_manager.ssl_manager.nginx_controller import (
+    NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+    NGINX_WORKER_PROBE_COMMAND,
+    NginxController,
+)
 
 
 class TestNginxControllerInitialization:
@@ -47,12 +51,16 @@ class TestNginxControllerReload:
         mock_output.effect.assert_called_once_with("Reloaded bench nginx")
         mock_output.warning.assert_not_called()
 
-        mock_docker_client.compose.exec.assert_called_once_with(
-            service="nginx",
-            command="nginx -s reload",
-            stream=False,
-            exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
-        )
+        reload_calls = [
+            call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") == "nginx -s reload"
+        ]
+        assert len(reload_calls) == 1
+        assert reload_calls[0].kwargs == {
+            "service": "nginx",
+            "command": "nginx -s reload",
+            "stream": False,
+            "exec_timeout": NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+        }
 
     def test_reload_signals_dockergen_then_nginx_for_global_proxy(
         self, mocker, mock_compose_file_manager, mock_docker_client
@@ -74,7 +82,11 @@ class TestNginxControllerReload:
         mock_output.change_head.assert_called_once_with("Reloading the global proxy")
         mock_output.effect.assert_called_once_with("Reloaded the global proxy")
 
-        calls = mock_docker_client.compose.exec.call_args_list
+        # Excludes the worker-PID confirmation probes (NGINX_WORKER_PROBE_COMMAND): this test is
+        # about the HUP-then-reload signaling sequence, not the confirmation step after it.
+        calls = [
+            call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") != NGINX_WORKER_PROBE_COMMAND
+        ]
         assert len(calls) == 2
         assert calls[0].kwargs == {
             "service": "nginx-proxy",
@@ -110,7 +122,9 @@ class TestNginxControllerReload:
         mock_output.change_head.assert_called_once_with("Reloading the global proxy")
         mock_output.effect.assert_called_once_with("Reloaded the global proxy")
 
-        calls = mock_docker_client.compose.exec.call_args_list
+        calls = [
+            call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") != NGINX_WORKER_PROBE_COMMAND
+        ]
         assert len(calls) == 2
         assert calls[0].kwargs == {
             "service": "global-nginx-proxy",
@@ -134,7 +148,21 @@ class TestNginxControllerReload:
             ["docker", "compose", "exec"],
             SubprocessOutput(stdout=[], stderr=["pread() returned only 2195 bytes"], combined=[], exit_code=1),
         )
-        mock_docker_client.compose.exec.side_effect = [None, raced, None]
+        reload_outcomes = iter([raced, None])
+        probe_pids = iter(range(1, 100))
+
+        def exec_side_effect(*args, **kwargs):
+            command = kwargs.get("command")
+            if command == NGINX_WORKER_PROBE_COMMAND:
+                return SubprocessOutput(stdout=[str(next(probe_pids))], stderr=[], combined=[], exit_code=0)
+            if command == "nginx -s reload":
+                outcome = next(reload_outcomes)
+                if outcome is not None:
+                    raise outcome
+                return SubprocessOutput(stdout=[], stderr=[], combined=[], exit_code=0)
+            return None  # the docker-gen HUP
+
+        mock_docker_client.compose.exec.side_effect = exec_side_effect
 
         controller = NginxController(
             "nginx-proxy",
@@ -144,8 +172,11 @@ class TestNginxControllerReload:
         )
         controller.reload()
 
+        reload_calls = [
+            call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") == "nginx -s reload"
+        ]
         # HUP + failed reload + successful retry
-        assert mock_docker_client.compose.exec.call_count == 3
+        assert len(reload_calls) == 2
         mock_output.warning.assert_not_called()
         mock_output.effect.assert_called_once_with("Reloaded the global proxy")
 
@@ -163,7 +194,16 @@ class TestNginxControllerReload:
             ["docker", "compose", "exec"],
             SubprocessOutput(stdout=[], stderr=["pread() returned only 2195 bytes"], combined=[], exit_code=1),
         )
-        mock_docker_client.compose.exec.side_effect = [None, raced, raced, raced]
+
+        def exec_side_effect(*args, **kwargs):
+            command = kwargs.get("command")
+            if command == NGINX_WORKER_PROBE_COMMAND:
+                return SubprocessOutput(stdout=["1"], stderr=[], combined=[], exit_code=0)
+            if command == "nginx -s reload":
+                raise raced
+            return None  # the docker-gen HUP
+
+        mock_docker_client.compose.exec.side_effect = exec_side_effect
 
         controller = NginxController(
             "nginx-proxy",
@@ -173,7 +213,7 @@ class TestNginxControllerReload:
         )
         controller.reload()
 
-        reloads = [call for call in mock_docker_client.compose.exec.call_args_list if "reload" in str(call)]
+        reloads = [call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") == "nginx -s reload"]
         assert [call.kwargs["expected_failure"] for call in reloads] == [True, True, False]
 
     def test_reload_does_not_execute_when_not_running(self, mocker, mock_compose_file_manager, mock_docker_client):
@@ -229,12 +269,132 @@ class TestNginxControllerReload:
         controller.reload()
 
         mock_docker_client.compose.is_service_running.assert_called_once_with("custom-nginx-service")
-        mock_docker_client.compose.exec.assert_called_once_with(
-            service="custom-nginx-service",
-            command="nginx -s reload",
-            stream=False,
-            exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+        reload_calls = [
+            call for call in mock_docker_client.compose.exec.call_args_list if call.kwargs.get("command") == "nginx -s reload"
+        ]
+        assert len(reload_calls) == 1
+        assert reload_calls[0].kwargs == {
+            "service": "custom-nginx-service",
+            "command": "nginx -s reload",
+            "stream": False,
+            "exec_timeout": NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+        }
+
+
+class TestNginxControllerReloadConfirmation:
+    """Tests for the decision reload() makes about whether the new config is actually live,
+    not just signaled: a new worker PID appearing (new generation seen) vs. none ever showing
+    up within NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS (never seen)."""
+
+    def test_new_generation_seen_returns_true_without_waiting_out_the_bound(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        """nginx.org/en/docs/control.html: the master starts new workers BEFORE it tells old
+        ones to stop taking connections, so a new PID is sufficient proof the new config is
+        live. reload() must return True on the very first poll that sees one, not after
+        the whole bound elapses."""
+        from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+        mock_output = mocker.Mock()
+        probes = iter(
+            [
+                SubprocessOutput(stdout=["100"], stderr=[], combined=[], exit_code=0),  # before the signal
+                SubprocessOutput(stdout=["200"], stderr=[], combined=[], exit_code=0),  # confirm: a NEW pid
+            ]
         )
+
+        def exec_side_effect(*args, **kwargs):
+            if kwargs.get("command") == NGINX_WORKER_PROBE_COMMAND:
+                return next(probes)
+            return None  # the plain `nginx -s reload`
+
+        mock_docker_client.compose.exec.side_effect = exec_side_effect
+        sleep = mocker.patch("frappe_manager.ssl_manager.nginx_controller.time.sleep")
+
+        controller = NginxController(
+            "nginx", mock_compose_file_manager, mock_docker_client, output_handler=mock_output
+        )
+
+        assert controller.reload() is True
+        mock_output.warning.assert_not_called()
+        mock_output.effect.assert_called_once_with("Reloaded bench nginx")
+        sleep.assert_not_called()
+
+    def test_never_seen_within_bound_returns_false_and_warns(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        """A reload that signaled fine but never actually swapped workers must NOT be reported
+        as applied: every caller (maintenance enable/disable, trusted-proxies, migration guard,
+        update.py) treats False as "the running config did not change" and either fails or
+        warns the operator to restart manually -- a silent True here would be the exact bug
+        class this fix closes. The timeout itself is also logged (fm.log, via output.warning)."""
+        from frappe_manager.docker.subprocess_output import SubprocessOutput
+        from frappe_manager.ssl_manager.nginx_controller import NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS
+
+        mock_output = mocker.Mock()
+        same_pid = SubprocessOutput(stdout=["100"], stderr=[], combined=[], exit_code=0)
+
+        def exec_side_effect(*args, **kwargs):
+            if kwargs.get("command") == NGINX_WORKER_PROBE_COMMAND:
+                return same_pid  # the SAME pid, every probe: no new generation ever appears
+            return None  # the plain `nginx -s reload`
+
+        mock_docker_client.compose.exec.side_effect = exec_side_effect
+        mocker.patch("frappe_manager.ssl_manager.nginx_controller.time.sleep")
+        # One poll inside the bound, then one past it -- without a real NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS wait.
+        clock = iter([0.0, 0.0, NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS + 1])
+        mocker.patch("frappe_manager.ssl_manager.nginx_controller.time.monotonic", side_effect=lambda: next(clock))
+
+        controller = NginxController(
+            "nginx", mock_compose_file_manager, mock_docker_client, output_handler=mock_output
+        )
+
+        assert controller.reload() is False
+        mock_output.effect.assert_not_called()
+        mock_output.warning.assert_called_once_with(
+            "bench nginx accepted the reload but no new nginx worker process appeared within "
+            f"{NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS}s; treating it as not reloaded"
+        )
+
+    def test_probe_failure_is_not_read_as_no_workers(self, mocker, mock_compose_file_manager, mock_docker_client):
+        """A probe exec that itself fails (e.g. it raced a container that just stopped) must
+        not collapse into "zero workers": `_worker_pids()` returns None for that, not an empty
+        set, and the confirmation loop just keeps polling instead of treating it as evidence of
+        anything. A later probe that succeeds with a new PID still confirms the reload."""
+        from frappe_manager.docker import DockerException
+        from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+        mock_output = mocker.Mock()
+        probe_error = DockerException(
+            ["docker", "compose", "exec"],
+            SubprocessOutput(stdout=[], stderr=["container is restarting"], combined=[], exit_code=1),
+        )
+        probe_outcomes = iter(
+            [
+                probe_error,  # the "before" probe races a container that is not ready yet
+                probe_error,  # first confirm poll: still not ready
+                SubprocessOutput(stdout=["200"], stderr=[], combined=[], exit_code=0),  # now up, new pid
+            ]
+        )
+
+        def exec_side_effect(*args, **kwargs):
+            if kwargs.get("command") == NGINX_WORKER_PROBE_COMMAND:
+                outcome = next(probe_outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            return None  # the plain `nginx -s reload`
+
+        mock_docker_client.compose.exec.side_effect = exec_side_effect
+        mocker.patch("frappe_manager.ssl_manager.nginx_controller.time.sleep")
+
+        controller = NginxController(
+            "nginx", mock_compose_file_manager, mock_docker_client, output_handler=mock_output
+        )
+
+        assert controller.reload() is True
+        mock_output.warning.assert_not_called()
+        mock_output.effect.assert_called_once_with("Reloaded bench nginx")
 
 
 class TestNginxControllerRestart:

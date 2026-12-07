@@ -16,6 +16,36 @@ from frappe_manager.output_manager import OutputHandler, get_global_output_handl
 # tight -- only a wedged daemon or a crash-looping proxy would ever take longer.
 NGINX_RELOAD_EXEC_TIMEOUT_SECONDS = 10
 
+# Nginx's own docs (nginx.org/en/docs/control.html) describe HUP as: the master checks the new
+# config, starts new worker processes against it, and only THEN tells the old ones to shut down
+# gracefully -- so by the time a new worker exists, the master has already stopped handing the
+# old ones anything new. `nginx -s reload` itself only sends that signal and returns immediately;
+# the reread/fork/signal happens in the master's own event loop afterward, asynchronously to the
+# command that sent it. A new worker's PID is therefore the earliest point nginx itself
+# guarantees new connections reach the new config, which is what reload() polls for below.
+# Bounded like the exec calls above -- a daemon that still has not spawned a replacement worker
+# after this long is wedged, not slow.
+NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS = 10
+
+# How often the worker-PID probe below repeats within NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS. New
+# workers normally appear within milliseconds of the signal, so this only controls how fast a
+# healthy reload is noticed, not how long a stuck one is tolerated.
+NGINX_RELOAD_CONFIRM_POLL_SECONDS = 0.2
+
+# A worker process overwrites its own argv in place with its title (the title itself is
+# documented at nginx.org/en/docs/control.html), so /proc/<pid>/cmdline carries that exact text
+# for either generation: "nginx: worker process" for one still taking connections, "nginx:
+# worker process is shutting down" for one the master has told to drain. Read straight from
+# /proc instead of `ps`: neither the bench nginx image nor jwilder/nginx-proxy is guaranteed to
+# ship one, and /proc needs nothing beyond a shell and `tr`, which both (Debian-based) images
+# have.
+NGINX_WORKER_PROBE_COMMAND = (
+    "sh -c 'for f in /proc/[0-9]*/cmdline; do "
+    "c=$(tr \"\\0\" \" \" < \"$f\" 2>/dev/null); "
+    "case \"$c\" in \"nginx: worker process\"*) p=${f#/proc/}; echo \"${p%/cmdline}\";; esac; "
+    "done'"
+)
+
 
 class NginxController:
     """
@@ -63,11 +93,23 @@ class NginxController:
         content-only edits, which leave default.conf byte-identical.
         Regular nginx uses the standard reload signal.
 
-        Returns True when nginx was actually reloaded, False when the service is not
-        running or every reload attempt failed, so callers that report success to the
-        operator can tell the difference instead of claiming a reload that never happened.
-        A service that is not running also gets a warning here, once, so every caller
-        gets it without printing its own.
+        `nginx -s reload` only sends SIGHUP and returns immediately -- the master's reread,
+        fork of new workers, and graceful shutdown of old ones all happen afterward, in its own
+        event loop (nginx.org/en/docs/control.html). So the signal returning is not "reloaded";
+        this polls for a new worker PID (NGINX_WORKER_PROBE_COMMAND) for up to
+        NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS, which is the earliest point nginx itself
+        guarantees new connections reach the new config -- the docs have the master starting new
+        workers BEFORE it tells old ones to stop accepting connections. This deliberately does
+        NOT wait for old workers to fully exit: they drain gracefully and may hold a long
+        keep-alive or websocket connection open for minutes, which would make an ordinary reload
+        look hung.
+
+        Returns True when nginx was actually reloaded AND a new worker generation was confirmed
+        serving; False when the service is not running, every reload attempt failed, or no new
+        worker ever showed up within the bound -- so callers that report success to the operator
+        are never telling them the new config is live before it actually is. A service that is
+        not running also gets a warning here, once, so every caller gets it without printing its
+        own.
         """
         # Named, because a bench command reloads BOTH nginxes -- the bench's own and the shared
         # proxy -- and two identical "Reloading nginx" lines read as one reload done twice.
@@ -80,6 +122,7 @@ class NginxController:
 
         if self.docker_client.compose.is_service_running(self.service_name):
             reloaded = True
+            before_workers = self._worker_pids() or set()
             if is_docker_gen_proxy:
                 self.docker_client.compose.exec(
                     service=self.service_name,
@@ -121,12 +164,49 @@ class NginxController:
                     stream=False,
                     exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
                 )
+            if reloaded and not self._new_worker_generation_confirmed(before_workers):
+                reloaded = False
+                self.output.warning(
+                    f"{which} accepted the reload but no new nginx worker process appeared within "
+                    f"{NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS}s; treating it as not reloaded"
+                )
             if reloaded:
                 self.output.effect(f"Reloaded {which}")
             return reloaded
         # Callers have no other way to learn the reload they just asked for never ran.
         self.output.warning(f"{which} is not running; the change is written but not applied until it starts")
         return False
+
+    def _worker_pids(self) -> set[str] | None:
+        """PIDs of nginx worker processes (either generation) in the container right now.
+
+        None means the probe itself could not run -- e.g. the exec raced a container that just
+        stopped -- which is NOT "no workers" and must not be read as one by a caller.
+        """
+        try:
+            result = self.docker_client.compose.exec(
+                service=self.service_name,
+                command=NGINX_WORKER_PROBE_COMMAND,
+                stream=False,
+                exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+            )
+        except DockerException:
+            return None
+        return {pid for pid in (line.strip() for line in result.stdout) if pid}
+
+    def _new_worker_generation_confirmed(self, before: set[str]) -> bool:
+        """Poll until a worker PID shows up that was not in `before`, bounded by
+        NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS. See reload() for why that -- not old workers
+        exiting -- is what "reloaded" means.
+        """
+        deadline = time.monotonic() + NGINX_RELOAD_CONFIRM_TIMEOUT_SECONDS
+        while True:
+            after = self._worker_pids()
+            if after and after - before:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(NGINX_RELOAD_CONFIRM_POLL_SECONDS)
 
     def restart(self):
         """
