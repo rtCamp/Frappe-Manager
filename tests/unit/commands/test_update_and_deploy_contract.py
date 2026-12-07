@@ -1356,8 +1356,24 @@ class TestBackwardMigrateWarning:
         ship.output.prompt_ask.assert_not_called()
 
 
-def _in_progress(app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir=None):
-    return SimpleNamespace(app_image=app_image, from_image=from_image, backup_dir=backup_dir)
+def _in_progress(
+    app_image="local/mybench:t9",
+    from_image="local/mybench:t2",
+    backup_dir=None,
+    restore_db_dir=None,
+    nginx_image=None,
+    sites=None,
+    all_sites=False,
+):
+    return SimpleNamespace(
+        app_image=app_image,
+        from_image=from_image,
+        backup_dir=backup_dir,
+        restore_db_dir=restore_db_dir,
+        nginx_image=nginx_image,
+        sites=sites or {},
+        all_sites=all_sites,
+    )
 
 
 class TestParkedBench:
@@ -1387,13 +1403,16 @@ class TestParkedBench:
 
         assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t9",)
 
-    def test_finishing_with_restore_db_uses_the_parks_own_backup_dir_not_deployments_current(self, ship):
-        """s3: `current.backups` is still the PREVIOUS successful deploy's dumps -- the parked
-        switch never reached `_record`. Falling back to it silently restores an older deploy's
-        database instead of the parked switch's own pre-migrate snapshot."""
+    def test_finishing_with_restore_db_uses_restore_db_dir_not_backup_dir_or_current(self, ship):
+        """s3/E6: `current.backups` is still the PREVIOUS successful deploy's dumps -- the parked
+        switch never reached `_record`. `in_progress.backup_dir` is fmx's OWN insurance backup of
+        the CURRENT database, taken fresh on park -- never the operator's requested dump. Only
+        `restore_db_dir` names that, and it must be the one read here."""
         ship.config.deployments = _deploy_state(
             backups={BENCH: "/old/db-mybench.sql"},
-            in_progress=_in_progress(app_image="local/mybench:t9", backup_dir="/park/deploy-x"),
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", backup_dir="/insurance/deploy-y", restore_db_dir="/park/deploy-x"
+            ),
         )
         ship.orchestrator.sites = [BENCH]
         ship.orchestrator.backups_from.return_value = {BENCH: Path("/park/deploy-x/db-mybench.sql")}
@@ -1404,6 +1423,26 @@ class TestParkedBench:
         assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
             BENCH: Path("/park/deploy-x/db-mybench.sql")
         }
+
+    def test_finishing_with_restore_db_refuses_when_the_old_record_has_no_restore_db_dir(self, ship):
+        """A record written before `restore_db_dir` existed has only `backup_dir` (fmx's own
+        insurance backup). Resuming must refuse rather than guess that is the operator's
+        requested dump -- silently restoring the current database onto itself."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(app_image="local/mybench:t9", backup_dir="/insurance/deploy-y"),
+        )
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(image="local/mybench:t9", restore_db=True)
+
+        assert exc.value.exit_code == 1
+        assert ship.errors == [
+            f"{BENCH}'s unfinished switch asked to restore an older database, but it was paused by "
+            "an older fmx that didn't record which backup. Resuming would restore the wrong one, so "
+            f"fmx won't. Restore the backup you want from {BENCH}/backups/deploy-*/ by hand, or "
+            f"cancel the switch: fmx switch {BENCH} --dismiss"
+        ]
+        ship.orchestrator.deploy.assert_not_called()
 
     def test_previous_without_restore_db_refuses_naming_the_fix(self, ship):
         ship.config.deployments = _deploy_state(in_progress=_in_progress())
@@ -1423,7 +1462,7 @@ class TestParkedBench:
             current="local/mybench:t9",
             previous="local/mybench:t0",
             in_progress=_in_progress(
-                app_image="local/mybench:t9", from_image="local/mybench:t2", backup_dir="/b/deploy-x"
+                app_image="local/mybench:t9", from_image="local/mybench:t2", restore_db_dir="/b/deploy-x"
             ),
         )
         ship.orchestrator.sites = [BENCH]
@@ -1438,8 +1477,8 @@ class TestParkedBench:
             BENCH: Path("/b/deploy-x/db-mybench.sql")
         }
 
-    def test_previous_with_restore_db_refuses_when_no_backup_dir_was_recorded(self, ship):
-        ship.config.deployments = _deploy_state(in_progress=_in_progress(backup_dir=None))
+    def test_previous_with_restore_db_refuses_when_no_restore_db_dir_was_recorded(self, ship):
+        ship.config.deployments = _deploy_state(in_progress=_in_progress(restore_db_dir=None))
 
         with pytest.raises(typer.Exit) as exc:
             ship.switch(previous=True, restore_db=True)
@@ -1480,6 +1519,61 @@ class TestParkedBench:
 
         assert exc.value.exit_code == 1
         ship.orchestrator_cls.assert_not_called()
+
+    def test_resuming_with_a_different_nginx_image_warns_and_proceeds_with_the_new_one(self, ship):
+        """Operator decision, 7 December 2026: a --nginx-image different from the one the
+        paused switch recorded is allowed, with a warning naming both images."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(app_image="local/mybench:t9", nginx_image="localhost/x-nginx:v1"),
+        )
+
+        ship.switch(image="local/mybench:t9", nginx_image="localhost/x-nginx:v2")
+
+        assert ship.warnings == [
+            f"{BENCH}'s unfinished switch recorded nginx image localhost/x-nginx:v1; "
+            "resuming with localhost/x-nginx:v2 instead."
+        ]
+        assert ship.orchestrator.deploy.call_args.kwargs["nginx_image"] == "localhost/x-nginx:v2"
+
+    def test_resuming_with_the_same_nginx_image_is_silent(self, ship):
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(app_image="local/mybench:t9", nginx_image="localhost/x-nginx:v1"),
+        )
+
+        ship.switch(image="local/mybench:t9", nginx_image="localhost/x-nginx:v1")
+
+        assert ship.warnings == []
+
+    def test_no_migrate_on_a_mid_migrate_park_warns_naming_the_sites(self, ship):
+        """Operator decision, 7 December 2026: --no-migrate on a switch paused mid-migration
+        (some sites done or in progress) is allowed, with a warning naming the half-migrated
+        sites."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(
+                app_image="local/mybench:t9",
+                sites={
+                    "a.localhost": SimpleNamespace(status="done", image="local/mybench:t9"),
+                    "b.localhost": SimpleNamespace(status="started", image="local/mybench:t9"),
+                },
+            ),
+        )
+
+        ship.switch(image="local/mybench:t9", migrate=False)
+
+        assert ship.warnings == [
+            f"{BENCH}'s paused switch had migrated a.localhost and was partway "
+            "through b.localhost; with --no-migrate, b.localhost stays half-migrated"
+        ]
+        assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is False
+
+    def test_no_migrate_on_a_park_that_never_reached_migrate_is_silent(self, ship):
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(app_image="local/mybench:t9", sites={}),
+        )
+
+        ship.switch(image="local/mybench:t9", migrate=False)
+
+        assert ship.warnings == []
 
 
 class TestPrune:

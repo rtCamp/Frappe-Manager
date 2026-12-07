@@ -1009,6 +1009,16 @@ class InProgressDeploy(BaseModel):
         default=False, description="A custom [switch].migrate_command ran once for every site (one sentinel entry '*')."
     )
     backup_dir: str | None = Field(None, description="Pre-migrate DB dump directory for this switch, once dumps exist.")
+    restore_db_dir: str | None = Field(
+        None,
+        description="Directory holding the dump(s) the OPERATOR asked to restore via --restore-db for this "
+        "switch, recorded the moment that restore is attempted -- before any park, so it survives one. "
+        "Distinct from backup_dir: that is fm's OWN insurance backup of the CURRENT database, taken fresh "
+        "whenever this switch parks or resumes; this is the older dump the operator actually asked to land, "
+        "found again via `backups_from` on resume. A record written before this field existed has it unset, "
+        "which a resume's --restore-db must refuse rather than fall back to backup_dir (that would silently "
+        "restore the current database onto itself).",
+    )
     backup_quiesced: bool = Field(
         default=True,
         description="Whether backup_dir's dumps were taken with the maintenance page actually up (or frappe not "

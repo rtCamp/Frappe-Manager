@@ -459,3 +459,44 @@ case_Z6() {
 
     docker rmi -f "$nginx_b" >/dev/null 2>&1
 }
+
+describe Z7 "resuming a parked switch with a --nginx-image different from the one it recorded warns and lands the NEW image on the bench, not the recorded one"
+case_Z7() {
+    local bench
+    snapshot_bench image-prod || return
+    bench="$SNAPSHOT_BENCH"
+    expect_http_until "${bench}.localhost" 200
+
+    local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
+    local img
+    img="$(_s_build_schema_diff_image "$EF_APP_IMAGE" e2e_z7_extra)"
+    [[ -n "$img" ]] || {
+        fail "could not build the schema-diff image for Z7"
+        return
+    }
+
+    # Park the switch: schema moves (migrate completes) then the after_migrate hook fails,
+    # same shape as S6. The first attempt names no --nginx-image, so it resolves from $img's
+    # own label (inherited from EF_APP_IMAGE) and records that as in_progress.nginx_image.
+    _ef_toml_set_str "$cfg" switch.hooks.host.after_migrate 'exit 1'
+    fmx switch "$bench" "$img" --migrate
+    fmx info "$bench" --json
+    expect_res 'unfinished_switch.app_image' "$img"
+
+    local nginx_b
+    nginx_b="${EF_NGINX_IMAGE%:*}:z7-$(date +%s)"
+    docker tag "$EF_NGINX_IMAGE" "$nginx_b"
+
+    # Resume the SAME app image, naming a DIFFERENT --nginx-image than the park recorded.
+    _ef_toml_set_str "$cfg" switch.hooks.host.after_migrate ""
+    fmx switch "$bench" "$img" --nginx-image "$nginx_b"
+    expect_rc 0 "resume with a different --nginx-image"
+    expect_out "recorded nginx image"
+
+    [[ "$(_s_container_image "fm__${bench}__nginx")" == "$nginx_b" ]] ||
+        fail "the bench's nginx container is not running the NEW --nginx-image given on resume"
+    expect_http_until "${bench}.localhost" 200
+
+    _ef_toml_set_str "$cfg" switch.hooks.host.after_migrate ""
+    docker rmi -f "$nginx_b" "$img" >/dev/null 2>&1 || true
+}

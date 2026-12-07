@@ -172,6 +172,41 @@ def _warn_backward_migrate(output, bench: Bench, state, target: str) -> None:
     if choice != "yes":
         output.print("Aborted; nothing touched", emoji_code="")
         raise typer.Exit(1)
+
+
+def _warn_resume_no_migrate(output, benchname: str, in_progress) -> None:
+    """Warn when `--no-migrate` resumes a switch already partway through `bench migrate`
+    (Operator decision, 7 December 2026): allowed, but any site this park never finished
+    migrating ships exactly as half-applied as the interrupted run left it.
+
+    Silent when the park never reached migrate (nothing to leave half-done) or already
+    finished every site it touched (no site is still 'started').
+    """
+    if in_progress.all_sites:
+        # A custom [switch].migrate_command runs once for the whole bench: no per-site
+        # record, so the sentinel site "*" stands in for all of them (SiteMigration docstring).
+        mark = in_progress.sites.get("*")
+        if mark is None or mark.status != "started":
+            return
+        output.warning(
+            f"{benchname}'s paused switch was partway through its migrate command; "
+            "with --no-migrate, it stays half-migrated."
+        )
+        return
+    partial = sorted(s for s, m in in_progress.sites.items() if m.status == "started")
+    if not partial:
+        return
+    done = sorted(s for s, m in in_progress.sites.items() if m.status == "done")
+    partial_join = ", ".join(partial)
+    verb = "stays" if len(partial) == 1 else "stay"
+    prefix = f"{benchname}'s paused switch "
+    if done:
+        prefix += f"had migrated {', '.join(done)} and was partway through {partial_join}; "
+    else:
+        prefix += f"was partway through {partial_join}; "
+    output.warning(prefix + f"with --no-migrate, {partial_join} {verb} half-migrated")
+
+
 def _switch_result(bench: Bench) -> dict:
     """What is running after a successful switch: image, digest, the deploy record's id, the
     sites it migrated, and every service's current state -- read off the bench's own config
@@ -425,10 +460,27 @@ def switch(
             output.display_error(error)
             raise typer.Exit(1)
 
+    if (
+        in_progress is not None
+        and not previous
+        and nginx_image
+        and in_progress.nginx_image
+        and nginx_image != in_progress.nginx_image
+    ):
+        output.warning(
+            f"{benchname}'s unfinished switch recorded nginx image {in_progress.nginx_image}; "
+            f"resuming with {nginx_image} instead."
+        )
+
+    requested_no_migrate = migrate is False
+
     # Rollback safety default: old code must never migrate a newer schema.
     if previous and migrate is None:
         migrate = False
         output.effect("Rollback: migrate disabled for this run (override with --migrate)", changed=False)
+
+    if in_progress is not None and not previous and requested_no_migrate:
+        _warn_resume_no_migrate(output, benchname, in_progress)
 
     if _is_backward_migrate(state, target, _effective_migrate(bench, migrate)) and not allow_backward_migrate:
         _warn_backward_migrate(output, bench, state, target)
@@ -436,18 +488,22 @@ def switch(
     dumps: dict[str, Path] = {}
     if restore_db:
         if in_progress is not None:
-            # A parked switch's dumps live under its OWN backup_dir, not `current.backups`:
-            # `current` is still the record of the switch BEFORE this one -- true whether this
-            # run finishes the park (same target image) or goes back (`--previous`, target is
-            # `from_image`). Falling through to `current.backups` here silently restores an
-            # OLDER deploy's dump instead of the parked switch's own pre-migrate snapshot.
-            if not in_progress.backup_dir:
+            # A parked switch's REQUESTED-restore dumps live under its own restore_db_dir, recorded
+            # the moment the restore was attempted -- never backup_dir, which only ever names fmx's
+            # OWN insurance backup of the CURRENT database, taken fresh on park/resume. Reading
+            # backup_dir here "restores" the bench onto itself and silently loses the dump the
+            # operator actually asked for. A record from before restore_db_dir existed has it unset:
+            # refuse rather than guess backup_dir is the target.
+            if not in_progress.restore_db_dir:
                 output.display_error(
-                    f"No DB backup recorded for the unfinished switch to {in_progress.app_image}. Dumps "
-                    "live under <bench>/backups/deploy-*/ -- restore manually if one exists."
+                    f"{benchname}'s unfinished switch asked to restore an older database, but it was "
+                    "paused by an older fmx that didn't record which backup. Resuming would restore "
+                    "the wrong one, so fmx won't. Restore the backup you want from "
+                    f"{benchname}/backups/deploy-*/ by hand, or cancel the switch: "
+                    f"fmx switch {benchname} --dismiss"
                 )
                 raise typer.Exit(1)
-            recorded = orch().backups_from(in_progress.backup_dir)
+            recorded = orch().backups_from(in_progress.restore_db_dir)
             missing = [site for site in orch().sites if site not in recorded]
             if missing:
                 output.display_error(f"Recorded DB backup(s) missing on disk for: {', '.join(sorted(missing))}")

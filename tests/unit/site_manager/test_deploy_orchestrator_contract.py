@@ -1368,6 +1368,18 @@ class TestMigrateInterrupt:
         assert "fmx switch mybench --previous --restore-db" in suggestions
         assert "fmx switch mybench --dismiss" in suggestions
 
+    def test_a_migrate_only_park_leaves_restore_db_dir_unset(self, rig):
+        """A park caused by a plain migrate failure (no ``--restore-db`` in play at all) must
+        not touch `restore_db_dir` -- that field names only the operator's OWN requested dump,
+        recorded solely where `restore_db_dumps` is non-empty."""
+        error = DockerException(["docker", "compose", "run"], SubprocessOutput(["^C"], [], ["^C"], 130))
+        r = self._interrupt_rig(rig, error=error, deployments=_current_state(OLD_TAG))
+        with pytest.raises(KeyboardInterrupt):
+            r.orch.deploy(NEW_TAG)
+        ip = r.orch.config.deployments.in_progress
+        assert ip is not None
+        assert ip.restore_db_dir is None
+
     def test_a_sigint_parked_abort_also_pins_workers_back_to_the_old_image(self, rig):
         """The generic pre-swap handler (`except BaseException`) reverts the compose files via
         `_restore_compose` AND re-pins the workers via `_pin_workers(old_image, ...)` -- the SAME
@@ -2300,6 +2312,9 @@ class TestParkCarryOver:
         assert ip is not None
         assert ip.sites[SITE].status == "done"
         assert ip.sites[SITE2].status == "started"
+        # Recorded before the loop touched either site, from the dumps' own shared directory --
+        # NOT `backup_dir`, which this run never even takes (no insurance dump with migrate off).
+        assert ip.restore_db_dir == str(tmp_path)
 
     def test_a_go_back_run_keeps_the_original_backup_dir_after_its_own_backup_fails(self, rig, tmp_path):
         """A go-back run (target is `from_image`) still takes its own insurance dump, but that
@@ -2327,6 +2342,9 @@ class TestParkCarryOver:
         ip = r.orch.config.deployments.in_progress
         assert ip is not None
         assert ip.backup_dir == "/b/deploy-old"
+        # The operator's requested dump is recorded separately from the insurance `backup_dir`
+        # above, and from its OWN directory -- proving the two never collide.
+        assert ip.restore_db_dir == str(tmp_path)
 
     def test_finishing_a_park_with_migrate_off_still_clears_its_recorded_maintenance(self, rig):
         """Finishing with `--no-migrate` makes THIS run's own `maintenance` flag False, but the
