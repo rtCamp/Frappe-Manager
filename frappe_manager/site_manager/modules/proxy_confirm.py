@@ -35,7 +35,15 @@ def proxy_vhost_text(timeout: float | None = None) -> str:
         expected_failure=True,
         timeout=timeout,
     )
-    return "".join(out.stdout)
+    # `out.stdout` is one element per LINE with its own newline already stripped (the reader
+    # thread that built it splits on `\n`/`\r` and discards the separator), so joining on "" ran
+    # every line of the file into one another with no boundary left at all. `_upstream_block`'s
+    # `"\n}"` search then never matched, so it fell through to "rest of the string", and
+    # `upstream_has_live_server`'s `splitlines()` saw the entire remainder of the config as a
+    # SINGLE line -- reporting not-live for a domain whose `server host:port;` member was sitting
+    # right there from the very first read. Rejoining with "\n" is what makes both of those
+    # line-based checks see the same line structure the file actually has on disk.
+    return "\n".join(out.stdout)
 
 
 def container_network_ip(docker: DockerClient, container_id: str, network: str = DEFAULT_NETWORK_NAME) -> str | None:
@@ -117,11 +125,19 @@ def upstream_has_live_server(config_text: str, domain: str) -> bool:
     container so it picks up the new `VIRTUAL_HOST`) attaches networks after the container
     starts, so a render that lands in that gap writes the comment with an empty upstream. nginx
     answers every request to an empty upstream 502 -- immediately, not a timeout -- so a marker
-    check that stops at the comment reports success for a domain nothing can reach yet."""
+    check that stops at the comment reports success for a domain nothing can reach yet.
+
+    An upstream with NO live member still gets one `server` line, not zero: nginx-proxy's own
+    template refuses to emit an empty `upstream {}` block (nginx-proxy/nginx-proxy#1105), and
+    fills it with `server 127.0.0.1 down;` instead. That line starts with `server ` exactly like
+    a real one, so it is excluded by name -- `down` is the one nginx directive that marks a
+    server permanently unusable, never emitted on a genuinely live member."""
     block = _upstream_block(config_text, domain)
     if block is None:
         return False
-    return any(line.strip().startswith("server ") for line in block.splitlines())
+    return any(
+        line.strip().startswith("server ") and not line.strip().endswith("down;") for line in block.splitlines()
+    )
 
 
 def wait_for_proxy_upstream_live(domains, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
