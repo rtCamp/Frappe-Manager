@@ -1854,13 +1854,18 @@ jobs:
               with open(path) as f:
                   for line in f:
                       cols = line.rstrip("\n").split("\t")
-                      if not cols or not cols[0] or cols[0] in seen:
+                      if len(cols) < 2 or cols[1] != "SKIP" or cols[0] in seen:
                           continue
-                      reason = reasons.get(cols[0])
-                      if reason is None:
-                          continue
-                      print(f"| {cols[0]} | {reason} |")
+                      print(f"| {cols[0]} | {reasons.get(cols[0], 'not on the by-design list')} |")
                       seen.add(cols[0])
+          for path in sorted(glob.glob(f"{sys.argv[1]}/*/logs/*.log")):
+              case = path.rsplit("/", 1)[1][:-4]
+              with open(path, errors="replace") as f:
+                  for line in f:
+                      m = re.search(r"PARTIAL-SKIP: (.*)", line)
+                      if m and (case, m.group(1)) not in seen:
+                          print(f"| {case} | partial: {m.group(1).strip()} |")
+                          seen.add((case, m.group(1)))
           if not seen:
-              print("_none of this run's cases hit a known by-design skip_")
+              print("_no case skipped, in whole or in part_")
           PY

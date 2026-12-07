@@ -766,18 +766,14 @@ declare -A CI_REQUIRED_CASES=(
 # two ways: the e2e-matrix-fork.yml summary job lists these by name with their reason instead
 # of burying them in an undifferentiated SKIP count, and run.sh's explicit-skip rule (an id
 # NAMED on the command line that SKIPs normally fails that run) exempts exactly these ids, so
-# a proof run naming e.g. "G6 H11" is not failed by the very skip it expects. F3/B16/H11 are
-# PARTIAL skips -- the case itself still reports PASS; they are listed here only so the
-# summary names the untested half, not because their row is ever SKIP.
+# a proof run naming e.g. "G6" is not failed by the very skip it expects. The summary lists an
+# id only when its row really is SKIP; a case that skips only PART of itself calls partial_skip.
 declare -A SKIP_BY_DESIGN=(
     [A1]="FM_E2E_DESTRUCTIVE is not 1 -- A1 would wipe this host's fmx install"
     [J5]="FM_E2E_DESTRUCTIVE is not 1 -- J5 would tear this host's fmx install apart tier by tier"
     [A2]="host already has an fmx install; A2 needs a bare host"
     [A3]="host already has an fmx install; A3 needs a bare host"
     [A4]="host already has an fmx install; A4 needs a bare host"
-    [F3]="FM_E2E_EXT_REDIS_URL not set -- partial: --redis-cache/--redis-queue against a real external redis not exercised (case still passes)"
-    [B16]="FM_E2E_EXT_REDIS_URL not set -- partial: created without external redis, the redis-suppression assertions do not run (case still passes)"
-    [H11]="FM_E2E_NGROK_TOKEN not set -- partial: the ngrok tunnel itself is not exercised (case still passes)"
     [G6]="FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set -- dns01 issuance needs a real Cloudflare zone this fork has no credential for"
     [M8]="fmx's home is not the small filesystem this case needs; only disk_tier_host.sh's loopback mount builds it"
     [M9]="fmx's home is not the small filesystem this case needs; only disk_tier_host.sh's loopback mount builds it"
@@ -787,6 +783,13 @@ declare -A SKIP_BY_DESIGN=(
 skip_case() {
     CASE_SKIP="$1"
     log "skipping: $1"
+}
+
+# partial_skip <reason> -- the case still runs and reports PASS, but one half of it could not run
+# here. The CI summary lists it from this exact marker in the case's own log, so it appears only
+# when the half really was skipped.
+partial_skip() {
+    log "PARTIAL-SKIP: $1"
 }
 
 # setup_error <reason> -- marks the row ERROR instead of FAIL: fixture scaffolding (an OLD
