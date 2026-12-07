@@ -50,7 +50,20 @@ class TestServiceRenameBenchRecreates:
         bench.compose.down.assert_called_once_with(
             remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
         )
-        migration._start_bench.assert_called_once_with(bench)
+        migration._start_bench.assert_called_once_with(bench, verify_externally=True)
+
+    def test_a_bench_with_a_pending_republish_skips_the_external_wait(self):
+        """`_republish_site_map` is about to recreate this bench's frappe/nginx again and is the
+        first point the proxy can route to it (measured on case M15: the external wait otherwise
+        burns its full 90s here, every time, since nothing before republish can satisfy it)."""
+        migration = _migration()
+        migration._rewrite_bench_files = MagicMock(return_value=True)
+        migration._newly_recorded_sites = {"shop.localhost": {"second.localhost"}}
+        bench = _bench(running=True)
+
+        migration._service_rename_bench(bench)
+
+        migration._start_bench.assert_called_once_with(bench, verify_externally=False)
 
     def test_a_rewrite_that_changes_nothing_leaves_a_running_bench_alone(self):
         """An idempotent re-run (dev build, or a bench already current) must not cost downtime
