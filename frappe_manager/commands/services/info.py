@@ -250,9 +250,8 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
             baked_gid, host_gid = proxy_gid_mismatch
             card.fact(
                 "proxy",
-                f"cannot read the docker socket: baked for group {baked_gid}, this host's docker "
-                f"group is {host_gid} now. Every bench answers 502/503 until it is fixed; run "
-                "`fmx services restart nginx-proxy --recreate`",
+                f"can't read Docker: built for docker group {baked_gid}, this server's is {host_gid}. "
+                "Sites may not load; run `fmx services restart nginx-proxy --recreate`",
             )
 
     # CLI_MIGARATIONS_DIR read as a module attribute: the test suite repoints it away from

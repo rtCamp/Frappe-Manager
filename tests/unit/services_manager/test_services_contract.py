@@ -493,9 +493,10 @@ def test_a_running_proxys_stale_gid_is_corrected_and_recreated(tmp_path):
     assert manager.docker_client.compose.up.call_args_list == [
         mock.call(services=["nginx-proxy"], detach=True, force_recreate=True),
     ]
-    manager.output.effect.assert_called_once_with(
-        "Corrected the shared proxy's docker group id (111 -> 112) and recreated it"
-    )
+    # The wording is the operator's to change; what must survive a rewrite is that the message
+    # names BOTH gids, so the reader can tell which way it moved.
+    (said,) = manager.output.effect.call_args.args
+    assert "111" in said and "112" in said
 
 
 def test_a_stopped_proxys_stale_gid_needs_no_separate_recreate(tmp_path):
@@ -548,10 +549,10 @@ def test_a_failed_recreate_after_a_gid_fix_warns_instead_of_failing_the_command(
     with maria, info, _on_linux(), mock.patch(f"{SERVICES_MODULE}.get_unix_groups", return_value={"docker": 112}):
         manager.entrypoint_checks(start=True)  # must not raise
 
-    manager.output.warning.assert_called_once_with(
-        "Corrected the shared proxy's docker group id (111 -> 112) but could not recreate it; "
-        "every bench may answer 502/503 until 'fmx services restart nginx-proxy --recreate' succeeds"
-    )
+    # Wording is the operator's; the load-bearing part is that a failed recreate still names the
+    # command that finishes the job, since the corrected gid alone changes nothing until then.
+    (warned,) = manager.output.warning.call_args.args
+    assert "fmx services restart nginx-proxy --recreate" in warned
 
 
 def test_darwin_never_runs_the_gid_self_heal(tmp_path):

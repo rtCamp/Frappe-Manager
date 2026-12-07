@@ -743,13 +743,12 @@ class ServicesManager:
                             # retries this same recreate; `proxy_docker_gid_mismatch` (fmx
                             # services info) is the backstop while it keeps failing.
                             self.output.warning(
-                                f"Corrected the shared proxy's docker group id ({old_gid} -> {new_gid}) but "
-                                "could not recreate it; every bench may answer 502/503 until "
-                                "'fmx services restart nginx-proxy --recreate' succeeds"
+                                f"The shared proxy can't read Docker since this server's docker group changed ({old_gid} to {new_gid}). "
+                                "Sites may not load until `fmx services restart nginx-proxy --recreate` succeeds"
                             )
                         else:
                             self.output.effect(
-                                f"Corrected the shared proxy's docker group id ({old_gid} -> {new_gid}) and recreated it"
+                                f"The shared proxy couldn't read Docker after this server's docker group changed ({old_gid} to {new_gid}); fixed and restarted it"
                             )
                     # An already-stopped/absent proxy picks up the corrected compose file the
                     # moment it is next created, below -- no separate action needed here.
