@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 
+from frappe_manager.docker.compose_exceptions import ComposeFileException
 from frappe_manager.migration_manager import migration_guard as guard_mod
-from frappe_manager.migration_manager.migration_guard import migration_guard
+from frappe_manager.migration_manager.migration_guard import _bench_is_running, migration_guard
 
 BENCHES_DIR = Path("/benches")
 
@@ -21,10 +22,23 @@ def _out():
 
 def _bench_factory(running: dict):
     """A `MigrationBench(name, path, output=...)` stand-in whose `.running` reads live off
-    RUNNING, so a test can flip a bench's state between entering and leaving the guard."""
+    RUNNING, so a test can flip a bench's state between entering and leaving the guard. A
+    RUNNING value that is an exception instance makes `.running` raise it instead, standing in
+    for a corrupt compose file or similar unreadable status."""
+
+    class _RaisingBench:
+        def __init__(self, exc: Exception):
+            self._exc = exc
+
+        @property
+        def running(self):
+            raise self._exc
 
     def factory(name, path, output=None):
-        return MagicMock(running=running.get(name, False))
+        value = running.get(name, False)
+        if isinstance(value, Exception):
+            return _RaisingBench(value)
+        return MagicMock(running=value)
 
     return factory
 
@@ -80,6 +94,7 @@ def _patched(
             "rq_suspended": rq_suspended_mock,
             "orchestrator_cls": orchestrator_cls,
             "services_cls": services_cls,
+            "bench_cls": bench_cls,
         }
 
 
@@ -248,3 +263,79 @@ def test_no_benches_or_nothing_enabled_is_a_pure_no_op():
     with migration_guard(["a"], drain=False, maintenance=False, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
         ran = True
     assert ran
+
+
+# --- unreadable status (B133 safety net must not fail open) ------------------ #
+def test_unreadable_status_is_never_a_confirmed_false():
+    """`_bench_is_running` reports a status it could not read as `None`, never `False`: both
+    call sites in `migration_guard` only skip-the-guard / lower-the-page on a confirmed `False`
+    or `True` respectively, so `None` must come back, not the "nothing to guard" value, and the
+    reason must reach the operator rather than vanish."""
+    out = _out()
+    with patch.object(guard_mod, "MigrationBench", side_effect=_bench_factory({"a": ComposeFileException("docker-compose.yml has no usable 'services' section")})):
+        assert _bench_is_running("a", BENCHES_DIR, out) is None
+
+    assert "a" in str(out.warning.call_args)
+    assert "could not read bench status" in str(out.warning.call_args)
+
+
+def test_a_genuinely_missing_bench_is_not_run_through_the_unreadable_path():
+    """A clean `False` (no exception) still reads as not-running and stays silent: the
+    conservative branch is for status fmx could NOT read, not a blanket override."""
+    out = _out()
+    with patch.object(guard_mod, "MigrationBench", side_effect=_bench_factory({"a": False})):
+        assert _bench_is_running("a", BENCHES_DIR, out) is False
+    out.warning.assert_not_called()
+
+
+def test_an_unreadable_bench_still_gets_the_maintenance_page():
+    """The actual B133 defect: a bench whose status could not be read used to hit `continue` and
+    skip the page entirely. It must now be paged like any other running bench."""
+    out = _out()
+    exc = ComposeFileException("corrupt compose file")
+    with _patched(running={"a": exc}) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            pass
+        mocks["write"].assert_called_once()
+        assert mocks["write"].call_args.args[0] == "a"
+        assert "could not read bench status" in str(out.warning.call_args_list[0])
+
+
+def test_drain_setup_failure_on_an_unreadable_bench_warns_and_does_not_abort_the_run():
+    """`Bench.get_object` hits the same corrupt compose file `_bench_is_running` already warned
+    about. That must not crash the whole migration: it is reported and this one bench's drain is
+    skipped, while a healthy sibling bench is still drained normally."""
+    out = _out()
+    exc = ComposeFileException("corrupt compose file")
+    with _patched(running={"a": exc, "b": True}) as mocks:
+        mocks["bench_cls"].get_object.side_effect = [exc, MagicMock()]
+        ran = False
+        with migration_guard(
+            ["a", "b"], drain=True, maintenance=False, action="bench migrate", output=out, benches_dir=BENCHES_DIR
+        ):
+            ran = True
+
+        assert ran, "one bench's unreadable compose file must not abort the whole run"
+        assert mocks["bench_cls"].get_object.call_count == 2
+        mocks["orchestrator_cls"].assert_called_once()  # only for "b", "a" gave up before construction
+        mocks["rq_suspended"].assert_called_once()
+        warnings = [str(call) for call in out.warning.call_args_list]
+        assert any("could not set up the RQ drain" in w and "a" in w for w in warnings)
+
+
+def test_a_halted_run_with_an_unreadable_exit_status_leaves_the_page_up():
+    """The exit check reuses `_bench_is_running`: a status it cannot read when the run ends must
+    read as still running (page stays up), the same conservative default as on entry -- dropping
+    a page fmx cannot confirm is safe would be the exact failure this whole fix closes."""
+    out = _out()
+    running: dict = {"a": True}
+    with _patched(running=running) as mocks:
+        with migration_guard(["a"], drain=False, maintenance=True, action="bench migrate", output=out, benches_dir=BENCHES_DIR):
+            running["a"] = ComposeFileException("corrupt compose file")
+
+        mocks["clear"].assert_not_called()
+        assert "fmx maintenance disable a" in str(out.warning.call_args)
+        # The page outlives the run because the state could not be READ, not because the run
+        # halted: an operator told the wrong one of those goes looking for a failure that did
+        # not happen, on a bench that is meanwhile serving 503.
+        assert "could not be read" in str(out.warning.call_args)

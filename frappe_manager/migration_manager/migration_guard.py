@@ -27,15 +27,24 @@ if TYPE_CHECKING:
     from frappe_manager.output_manager import OutputHandler
 
 
-def _bench_is_running(name: str, benches_dir: Path, output: OutputHandler) -> bool:
-    """Best-effort: an unreachable docker daemon, or a bench with no compose file at all (every
-    fixture `fmx migrate`'s own test suite builds, and any bench a prior crash left half-built),
-    must read as "nothing to drain or page" rather than crash the migration before it starts --
-    the same tolerance `_bench_domains` documents for reading a broken bench's domains."""
+def _bench_is_running(name: str, benches_dir: Path, output: OutputHandler) -> bool | None:
+    """A bench whose directory is genuinely gone reads as not-running with no exception at all:
+    `ComposeFile` and the docker status read both tolerate a missing file and return False cleanly
+    -- the same tolerance `_bench_domains` documents for reading a broken bench's domains.
+    Everything that DOES reach the except below is therefore a status fmx could not read, not one
+    it read as down: a corrupt compose file, a permissions error, docker itself refusing. Returns
+    None rather than collapsing into True/False, because "unreadable" must stay guarded at BOTH
+    ends of a migration and those are opposite booleans: the entry check below must NOT skip it
+    (unlike a confirmed-False), and the exit check must NOT lower its page (unlike a confirmed-
+    True) -- one boolean meaning "could not tell" read correctly at only one of the two call
+    sites. An unnecessary drain and maintenance page on a bench that really is down costs far
+    less than silently skipping one that is not (B133), so this reports why rather than vanishing
+    the failure (B167), and leaves both call sites to stay on their conservative branch for it."""
     try:
         return MigrationBench(name, benches_dir / name, output=output).running
-    except Exception:
-        return False
+    except Exception as e:
+        output.warning(f"{name}: could not read bench status ({e}); leaving it guarded rather than assuming it's safe.")
+        return None
 
 
 @contextmanager
@@ -86,7 +95,7 @@ def migration_guard(
     with stack:
         try:
             for name in bench_names:
-                if not _bench_is_running(name, benches_dir, output):
+                if _bench_is_running(name, benches_dir, output) is False:
                     continue
 
                 if services is None:
@@ -125,8 +134,16 @@ def migration_guard(
                         raised.append((name, domains))
 
                 if drain:
-                    bench = Bench.get_object(name, services, benches_path=benches_dir, output_handler=output)
-                    orchestrator = DeployOrchestrator(bench, output_handler=output)
+                    try:
+                        bench = Bench.get_object(name, services, benches_path=benches_dir, output_handler=output)
+                        orchestrator = DeployOrchestrator(bench, output_handler=output)
+                    except Exception as e:
+                        # The same unreadable compose file `_bench_is_running` already assumed
+                        # running over: constructing a Bench from it fails the same way, so there
+                        # is nothing safe to drain. A page may already be up for this name (above);
+                        # this only gives up on draining it, not on the whole run.
+                        output.warning(f"{name}: could not set up the RQ drain ({e}). Continuing without draining it.")
+                        continue
                     stack.enter_context(rq_suspended(orchestrator, output, action=action))
 
             entered = True
@@ -140,8 +157,17 @@ def migration_guard(
                     _lower_page(domains, dropins, services, output)
             else:
                 for name, domains in raised:
-                    if _bench_is_running(name, benches_dir, output):
+                    status = _bench_is_running(name, benches_dir, output)
+                    if status is True:
                         _lower_page(domains, dropins, services, output)
+                    elif status is None:
+                        # The page stays up because the status could not be READ, which is not the
+                        # same as a halted migration: the run may have finished cleanly.
+                        output.warning(
+                            f"{name}: its state could not be read, so the maintenance page was left up "
+                            f"rather than lowered over a bench nobody could check. Fix its compose file, "
+                            f"then run 'fmx maintenance disable {name}'"
+                        )
                     else:
                         output.warning(
                             f"{name}: migration stopped with the maintenance page still up. "
