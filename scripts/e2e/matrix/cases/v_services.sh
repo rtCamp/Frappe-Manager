@@ -309,7 +309,10 @@ case_V9() {
     fmx services migrate --dry-run
 
     after="$(cat "$cfg" 2>/dev/null)"
-    [[ "$before" == "$after" ]] || fail "services migrate --dry-run rewrote $cfg on an up-to-date host"
+    [[ "$before" == "$after" ]] || {
+        diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -20
+        fail "services migrate --dry-run rewrote $cfg on an up-to-date host"
+    }
 }
 
 describe V10 "trusted-proxies set --local trusts the frontend gateway; --cdn cloudflare writes CF-Connecting-IP ranges from the live list or its vendored fallback"
