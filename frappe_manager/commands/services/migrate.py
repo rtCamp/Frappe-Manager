@@ -11,6 +11,7 @@ from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
 from frappe_manager.migration_manager.migration_guard import migration_guard
 from frappe_manager.migration_manager.migration_helpers import MigrationBenches
+from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.utils.helpers import get_current_fm_version
@@ -122,14 +123,21 @@ def migrate_services(
     current_version = Version(get_current_fm_version())
     global_services_version = fm_config_manager.get_system_migration_version()
 
-    # The ledger can claim current while the compose file still carries the pre-rename
-    # service names -- a config recreated after the real one was lost, or a stamp written
-    # before the rename itself ever ran (`_baseline_a_new_host`'s old new-host guard did not
-    # look at `services/` at all). Legacy names outrank the ledger: a version string that
-    # disagrees with what is actually on disk is how a host gets stuck claiming current
-    # forever, with nothing left that would ever run the rename again.
+    # The ledger can claim the rename is done while the compose file still carries the
+    # pre-rename service names -- a config recreated after the real one was lost, or a stamp
+    # written before the rename ever ran (`_baseline_a_new_host`'s old new-host guard did not
+    # look at `services/` at all). Legacy names outrank the ledger there: a version that
+    # disagrees with what is on disk is how a host gets stuck claiming current forever, with
+    # nothing left that would ever run the rename again. An ordinary upgrade also has the old
+    # names on disk, and its ledger is telling the truth about them, so the disagreement is
+    # only real once the recorded version is at or past the release that did the rename.
     service_names = services_manager.compose_file_manager.get_services_list()
-    if "global-db" in service_names and "mariadb" not in service_names and not rerun:
+    legacy_services = "global-db" in service_names and "mariadb" not in service_names
+    # The floor is the rename release's own `.dev0`, not the release: the stamp this rescues is
+    # what `_baseline_a_new_host` wrote, which carries the running build's `.dev0`, and
+    # `1.0.0.dev0 < 1.0.0` would leave exactly that host claiming current forever.
+    rename_floor = Version(f"{MigrationV100.version}.dev0")
+    if legacy_services and not rerun and not global_services_version < rename_floor:
         output.warning(
             f"The ledger says v{global_services_version}, but the compose file still has "
             "'global-db', not 'mariadb': migrating anyway to cut this install over."
