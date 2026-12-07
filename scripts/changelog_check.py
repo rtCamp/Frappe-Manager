@@ -70,6 +70,8 @@ COVERED = {
     "1d42f4df",  # deps: Node.js patched for CVE-2026-111497
     "61546fcf",  # info: keep markup out of the JSON payload
     "4172015f",  # info: name the upload limit on a plain bench's card
+    "78e8f49c",  # services: blind-proxy wording, covered by the blind-proxy entry
+    "d0bc7132",  # cli: --help points an agent at the catalogue and the skill
 }
 
 # Paths that cannot change what a user observes. Deliberately generous.
