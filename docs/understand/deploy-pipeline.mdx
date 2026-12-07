@@ -77,6 +77,8 @@ Rolling **minimises** downtime; it doesn't close it to zero. A request can still
 
 A kill between the new replicas coming up and the survivors being renamed leaves both old and new containers running, under docker compose's own auto-generated names rather than the canonical ones fmx, the bench's own nginx and `fmx shell` expect, since that rename never happened. `fmx start` detects the stuck shape and heals it: it scales the web tier back down to one container per service, removing the pre-swap replica itself first so the two containers' claims on the same canonical name can't race each other during the recreate.
 
+The old frappe replica is stopped with `docker stop --signal SIGKILL`, and both halves of that matter. A catchable signal lets the departing container's supervisord run its own shutdown, which unlinks a control socket the surviving replica is using, so the reload after each swap silently did nothing and a later go-back with `--restore-db` refused. A plain `docker kill` is not a substitute: Docker reads it as a crash and the restart policy revives the container. Only `stop --signal SIGKILL` is both an uncatchable kill and a manual stop that suppresses the restart policy.
+
 ## See also [#see-also]
 
 <Cards>

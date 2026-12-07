@@ -38,6 +38,7 @@ from frappe_manager.site_manager.bench_config import (
     RestartPolicyEnum,
     SiteConfig,
     SiteCreationRecord,
+    apps_list_to_toml_array,
     requests_immutable_runtime_inputs,
 )
 from frappe_manager.site_manager.bench_service import BenchService
@@ -219,6 +220,14 @@ def _resolved_config_text(bc: BenchConfig) -> str:
     credentials, the generated DB password, `admin_pass`) is absent here for free, because it is
     absent from the real write.
 
+    `[[apps]]` is the one table `export_to_toml` deliberately omits even here (`apps_list` is a
+    `READ_ONLY_INPUT_KEY`, bench_config.py ~459: a save must never clobber an on-disk table a bake
+    config wrote). Apps are also the costliest thing for this preview to get wrong -- the whole
+    point of `--dry-run` is to catch a bad app/ref/subdir before anything clones -- so this is the
+    one place the preview adds something `export_to_toml`'s own writer does not: reparsed onto the
+    writer's output rather than hand-formatted, so every other key still comes verbatim from the
+    real writer.
+
     The output is valid `--config` input, so it round-trips: preview, save, pass back.
     """
     import tempfile
@@ -226,7 +235,12 @@ def _resolved_config_text(bc: BenchConfig) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         rendered = Path(tmp) / "bench_config.toml"
         bc.export_to_toml(rendered)
-        text = rendered.read_text()
+        toml_doc = tomlkit.parse(rendered.read_text())
+
+    if bc.apps_list:
+        toml_doc["apps"] = apps_list_to_toml_array(bc.apps_list)
+
+    text = tomlkit.dumps(toml_doc)
 
     # `github_token` IS written to disk, so the writer keeps it -- but a preview goes to a terminal,
     # a scrollback buffer and any CI log that captures stdout, and it is the user's GitHub

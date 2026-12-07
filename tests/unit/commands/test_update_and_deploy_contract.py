@@ -1903,6 +1903,29 @@ class TestPlanningIsSeparateFromApplying:
         world.bench.restart_workers_containers_services.assert_not_called()
         assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True}
 
+    def test_workers_conf_regen_lands_before_any_container_recreate(self, world):
+        """A restart-policy change force-recreates every container, workers included; combined
+        with `--reconfigure-workers` in the same run, the conf write must land BEFORE that
+        recreate brings a worker container up, or the freshly (re)created container finds no
+        `*.workers.fm.supervisor.conf` yet and polls `launch_supervisor_service.sh`'s own gate
+        for up to five minutes waiting for a file nothing has written yet."""
+        world.bench.workers.compose_file_manager.compose_path.exists.return_value = True
+
+        world.run(restart_policy=RestartPolicyEnum.unless_stopped, reconfigure_workers=True)
+
+        names = [c[0] for c in world.bench.mock_calls if isinstance(c[0], str)]
+        conf_calls = [i for i, n in enumerate(names) if n == "sync_workers_compose"]
+        recreate_calls = [
+            i for i, n in enumerate(names) if n in ("docker_client.compose.up", "workers.docker_client.compose.up")
+        ]
+        assert conf_calls, "test did not exercise --reconfigure-workers"
+        assert recreate_calls, "test did not exercise a container recreate"
+        assert max(conf_calls) < min(recreate_calls), (
+            "sync_workers_compose (which (re)writes the workers' supervisor conf) ran AFTER a "
+            "compose up that force-recreates containers -- a brand new or recreated worker would "
+            "start before its own conf file exists"
+        )
+
     def test_compose_is_rendered_once_for_several_flags(self, world):
         world.run(environment=FMBenchEnvType.prod, restart_policy=RestartPolicyEnum.unless_stopped)
 

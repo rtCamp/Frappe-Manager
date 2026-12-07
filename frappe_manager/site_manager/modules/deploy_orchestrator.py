@@ -124,12 +124,20 @@ MAINTENANCE_POLL_INTERVAL = 2
 # A container just (re)created by a rolling switch, `--previous`, or `fmx restart --recreate`
 # has not had its entrypoint write and bind /fm-sockets/frappe.sock yet by the time
 # `_reload_frappe_web` needs it -- every OTHER supervisorctl path in fmx waits for exactly this
-# (`BenchSupervisor.is_supervisord_running`, scaled to 600s on a cold `fm start`); this one,
-# reached seconds after a switch's own swap, had no wait at all, so its one-shot restart/HUP
-# silently no-op'd (exit 4, caught below as a warning only) while the maintenance poll above
-# raced the new process's own unassisted 60s config pickup instead. 20 * 1s keeps the common
-# already-ready case to one quick status check while still closing the gap that mattered.
+# (`BenchSupervisor.is_supervisord_running`, scaled to 600s on image runtime -- see
+# `BenchOrchestrator`'s own `supervisord_timeout` and `BenchSupervisor.restart_supervisor_service`);
+# this one, reached seconds after a switch's own swap, had no wait at all, so its one-shot
+# restart/HUP silently no-op'd (exit 4, caught below as a warning only) while the maintenance
+# poll above raced the new process's own unassisted 60s config pickup instead. 20 * 1s keeps the
+# common already-ready case to one quick status check on MOUNT runtime, where the host already
+# owns every file and there is no such startup cost to wait out.
 RELOAD_SUPERVISORD_READY_RETRIES = 20
+# IMAGE runtime's entrypoint still has real work to do before supervisord binds its socket --
+# `update_uid_gid`'s group-share wiring (Docker/frappe/helper-function.sh) measured 12.4s quiet /
+# 20.5s under 8-core load at a host uid other than 1000, i.e. routinely PAST the 20s above on a
+# busy CI runner -- so a fixed 20s here silently skips the reload on every normal, unloaded
+# deploy too. Matches `BenchOrchestrator`'s own 600-vs-30 split exactly, not a new number.
+RELOAD_SUPERVISORD_READY_RETRIES_IMAGE = 600
 RELOAD_SUPERVISORD_READY_INTERVAL = 1.0
 # curl's own `--max-time 5` (or wget's `-T 5`) bounds the probe command itself in both
 # `_health_check` and `_curl_maintenance_probe`; this bounds the docker exec call CARRYING
@@ -693,9 +701,20 @@ class DeployOrchestrator:
         """
         return bool(self.bench.get_common_bench_config().get("pause_scheduler"))
 
+    def _reload_supervisord_ready_retries(self) -> int:
+        """Retry count for `_wait_for_reload_supervisord_ready`, scaled exactly like
+        `BenchOrchestrator`'s own `supervisord_timeout` and
+        `BenchSupervisor.restart_supervisor_service`'s `wait_timeout`: image runtime's entrypoint
+        has real group-share wiring to do before supervisord binds its socket (measured up to
+        20.5s under load -- see `RELOAD_SUPERVISORD_READY_RETRIES_IMAGE`), mount runtime does not.
+        """
+        if self.config.runtime == BenchRuntime.image:
+            return RELOAD_SUPERVISORD_READY_RETRIES_IMAGE
+        return RELOAD_SUPERVISORD_READY_RETRIES
+
     def _wait_for_reload_supervisord_ready(self) -> bool:
         """Whether the frappe container's supervisord is up and answering `supervisorctl`,
-        polled up to `RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL`
+        polled up to `_reload_supervisord_ready_retries() * RELOAD_SUPERVISORD_READY_INTERVAL`
         seconds. Same signal `BenchSupervisor.is_supervisord_running` uses for every OTHER
         supervisorctl path: a `status all` that answers AT ALL -- even a non-zero exit naming
         real programs -- means `/fm-sockets/frappe.sock` exists and the daemon is listening,
@@ -705,7 +724,8 @@ class DeployOrchestrator:
         a real status failure by that absence.
         """
         status_command = f"supervisorctl -c {SUPERVISORD_CONF} status all"
-        for attempt in range(RELOAD_SUPERVISORD_READY_RETRIES):
+        retries = self._reload_supervisord_ready_retries()
+        for attempt in range(retries):
             try:
                 self._exec_frappe(status_command)
             except DockerException as e:
@@ -713,7 +733,7 @@ class DeployOrchestrator:
                     return True
             else:
                 return True
-            if attempt + 1 < RELOAD_SUPERVISORD_READY_RETRIES:
+            if attempt + 1 < retries:
                 time.sleep(RELOAD_SUPERVISORD_READY_INTERVAL)
         return False
 
@@ -754,7 +774,7 @@ class DeployOrchestrator:
             command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
         try:
             if not self._wait_for_reload_supervisord_ready():
-                wait_seconds = RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL
+                wait_seconds = self._reload_supervisord_ready_retries() * RELOAD_SUPERVISORD_READY_INTERVAL
                 self.output.warning(
                     f"Supervisord for {self.site} was not answering commands within {wait_seconds:.0f}s "
                     "of a (re)create; skipped the web process reload -- it may take up to 60s to see "
@@ -1119,11 +1139,30 @@ class DeployOrchestrator:
                 self.logger.debug(f"front-proxy settle probe for {self.site}: {e}")
 
     def _stop(self, container_id: str) -> None:
-        # Graceful stop (SIGTERM): gunicorn/nginx finish in-flight and close their listener,
-        # so new connections are refused-fast (not black-holed); also drops the container from
-        # Docker's embedded DNS immediately.
+        """Only ever called on a FRAPPE replica (`_stop_rm`'s abort-rollback path, and the two
+        old-replica retirements below) -- never nginx, which has its own `_retire_old_nginx`.
+
+        `docker stop`'s plain SIGTERM reaches supervisord through this container's own
+        entrypoint, which forwards it and waits -- giving supervisord's OWN graceful exit time
+        to run. That exit calls `cleanup()` (supervisor/options.py), which unconditionally
+        unlinks whatever CURRENTLY sits at its configured socket path -- `/fm-sockets/frappe.sock`,
+        shared by every replica of this service (see `_drain_frappe`'s docstring). By the time
+        this runs, the NEW replica's own entrypoint has already `rm -rf`'d and rebound that same
+        path (last-writer-wins), so the file supervisord unlinks on ITS way out is the SURVIVING
+        replica's live socket, not this (old, doomed) one's -- confirmed against a real rolling
+        switch: every `supervisorctl` against the renamed-canonical container then reports
+        "no such file" forever, since nothing recreates it until that container's own next
+        restart. `docker kill` alone does not fix this: Docker treats a killed container as a
+        crash and its restart policy immediately revives it (`_retire_old_nginx`'s own comment
+        warns of exactly this for a replica that exits any way OTHER than through `docker stop`).
+        `docker stop --signal SIGKILL` is the one combination that is BOTH tracked as a manual,
+        policy-suppressing stop AND delivers an uncatchable kill -- supervisord's Python signal
+        handler, and so its `cleanup()` unlink, never runs. Gunicorn's own graceful draining is
+        unaffected: `_drain_frappe` already signals it directly, moments before this is reached,
+        bypassing supervisord entirely for exactly the same "shared control socket" reason.
+        """
         try:
-            self._raw_docker("stop", container_id)
+            self._raw_docker("stop", "--signal", "SIGKILL", container_id)
         except Exception as e:
             self.logger.debug(f"could not stop {container_id}: {e}")
 

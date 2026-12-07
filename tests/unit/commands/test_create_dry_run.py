@@ -14,14 +14,15 @@ with what lands on disk, and every field fm refuses to persist is absent here fo
 """
 
 import json
-
 from unittest.mock import MagicMock, patch
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from frappe_manager import STABLE_APP_BRANCH_MAPPING_LIST
 from frappe_manager.commands.create import create
+from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppValidationResult
 
 runner = CliRunner()
 
@@ -49,6 +50,43 @@ def _invoke(cli, args):
             obj={"services": MagicMock(), "verbose": False, "fm_config_manager": MagicMock()},
         )
     return result, bench_service_cls
+
+
+def _fake_validate_ok(apps, token=None, max_workers=10):
+    """Stand-in for `AppConfig.validate_repos_batch`: marks every app valid and resolves
+    `repo_url`/`default_branch_hint` the same way the real network validator would (B158), so the
+    `--apps`/`--config` dry-run tests below exercise the preview without touching the network."""
+    results = []
+    for app in apps:
+        app.repo_url = f"https://github.com/{app.repo}.git"
+        if not app.ref:
+            app.default_branch_hint = "develop"
+        results.append(
+            AppValidationResult(
+                app_name=app.name,
+                repo=app.repo,
+                ref=app.ref,
+                success=True,
+                auth_method="HTTPS",
+                validated_url=app.repo_url,
+            )
+        )
+    return AppBatchValidationResult(results=results)
+
+
+def _invoke_with_apps(cli, args):
+    with (
+        patch("frappe_manager.commands.create.BenchService"),
+        patch(
+            "frappe_manager.site_manager.bench_config.AppConfig.validate_repos_batch",
+            classmethod(lambda cls, apps, token=None, max_workers=10: _fake_validate_ok(apps)),
+        ),
+    ):
+        return runner.invoke(
+            cli,
+            [*args, "--dry-run"],
+            obj={"services": MagicMock(), "verbose": False, "fm_config_manager": MagicMock()},
+        )
 
 
 @pytest.mark.timeout(20)
@@ -148,3 +186,88 @@ def test_json_dry_run_reflects_the_flag_that_overrode_the_file(cli, benches):
     # to list, and a reader branches on this rather than on knowing which command it called.
     assert payload["kind"] == "config"
     assert payload["config"]["environment"] == "dev"
+
+
+@pytest.mark.timeout(20)
+def test_an_app_given_without_a_ref_shows_its_resolved_repo_and_default_branch(cli, benches):
+    result = _invoke_with_apps(cli, ["new.localhost", "--apps", "erpnext"])
+
+    assert result.exit_code == 0, result.output
+    assert "[[apps]]" in result.output
+    assert 'name = "erpnext"' in result.output
+    assert 'repo = "frappe/erpnext"' in result.output
+    assert 'ref = "develop"' in result.output
+    assert 'repo_url = "https://github.com/frappe/erpnext.git"' in result.output
+
+
+@pytest.mark.timeout(20)
+def test_frappe_itself_appears_as_a_real_create_would_write_it(cli, benches):
+    """No --apps/--config at all: `_ensure_frappe_first` injects frappe pinned to the stable
+    branch, and nothing is validated (there is no user-given app to check), so it carries no
+    `repo_url` -- only what a real create resolves before ever touching the network."""
+    result, _ = _invoke(cli, ["new.localhost"])
+
+    assert result.exit_code == 0, result.output
+    apps_section = result.output[result.output.index("[[apps]]") :]
+    assert 'name = "frappe"' in apps_section
+    assert 'repo = "frappe/frappe"' in apps_section
+    assert f'ref = "{STABLE_APP_BRANCH_MAPPING_LIST["frappe"]}"' in apps_section
+    assert "repo_url" not in apps_section
+
+
+@pytest.mark.timeout(20)
+def test_apps_from_a_config_file_appear(cli, benches):
+    result = _invoke_with_apps(
+        cli,
+        [
+            "new.localhost",
+            "--config",
+            '[[apps]]\nname = "erpnext"\nrepo = "frappe/erpnext"\nref = "version-14"\n',
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'name = "erpnext"' in result.output
+    assert 'repo = "frappe/erpnext"' in result.output
+    assert 'ref = "version-14"' in result.output
+
+
+@pytest.mark.timeout(20)
+def test_a_config_apps_entry_overridden_by_the_apps_flag_shows_the_flags_value(cli, benches):
+    """`--apps` replaces the whole config-supplied array (frappe first, B15's layering rule
+    applied to apps): the preview must show what the FLAG resolved to, never the config's."""
+    result = _invoke_with_apps(
+        cli,
+        [
+            "new.localhost",
+            "--config",
+            '[[apps]]\nname = "erpnext"\nrepo = "frappe/erpnext"\nref = "version-14"\n',
+            "--apps",
+            "erpnext:version-16",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'ref = "version-16"' in result.output
+    assert "version-14" not in result.output
+
+
+@pytest.mark.timeout(20)
+def test_a_monorepo_app_shows_its_subdirectory(cli, benches):
+    result = _invoke_with_apps(cli, ["new.localhost", "--apps", "frappe/frappe:version-15#apps/frappe"])
+
+    assert result.exit_code == 0, result.output
+    assert 'subdir_path = "apps/frappe"' in result.output
+
+
+@pytest.mark.timeout(20)
+def test_json_dry_run_carries_the_same_apps_the_toml_preview_shows(cli, benches):
+    """`--dry-run --json` is parsed off the identical rendered TOML (`_resolved_config_data`), so
+    it must carry the apps array too, not just the scalar keys the earlier json test pins."""
+    result = _invoke_with_apps(cli, ["new.localhost", "--apps", "erpnext", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = _json_result(result.output)
+    apps = {app["name"]: app for app in payload["config"]["apps"]}
+    assert apps["erpnext"]["ref"] == "develop"
+    assert apps["frappe"]["ref"] == STABLE_APP_BRANCH_MAPPING_LIST["frappe"]

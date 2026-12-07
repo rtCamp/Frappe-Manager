@@ -25,6 +25,22 @@ That fetches `erpnext`'s code onto the bench, installs it into every site `shop`
 
 You never have to name Frappe itself: fmx puts it at the head of the app list either way, pinned to `version-16` when you leave the ref off. Everything else you pass installs after it, in the order you gave.
 
+Check the list before paying for it. `--dry-run` prints the config a real create would write, including an `[[apps]]` entry per app with the ref it resolves to, so a typo in a repo name or a branch costs a second instead of a build:
+
+```bash
+fmx create shop/erp.localhost --apps erpnext --apps hrms --dry-run
+```
+
+```toml
+[[apps]]
+name = "erpnext"
+repo = "frappe/erpnext"
+ref = "develop"
+```
+
+The ref comes from the same `ls-remote` that checks the repository exists, so what you see is the branch the clone will take, not a guess.
+
+
 ## How to tell it worked [#how-to-tell-it-worked]
 
 ```bash

@@ -64,6 +64,7 @@ from frappe_manager.site_manager.modules.deploy_orchestrator import (
     PROXY_DROP_DEADLINE,
     RELOAD_SUPERVISORD_READY_INTERVAL,
     RELOAD_SUPERVISORD_READY_RETRIES,
+    RELOAD_SUPERVISORD_READY_RETRIES_IMAGE,
     SUPERVISORD_CONF,
     BackgroundTierSwapError,
     DeployError,
@@ -3133,8 +3134,11 @@ class TestReloadFrappeWebSupervisordReadiness:
         assert [c.args[0] for c in orch._exec_frappe.call_args_list] == [self._STATUS_CMD, self._DEV_RELOAD_CMD]
 
     def test_gives_up_and_warns_after_the_bound_without_ever_reloading(self, tmp_path):
+        """MOUNT runtime: the host already owns every file, so there is no image-runtime
+        startup cost to wait out -- the short 20 * 1s bound applies."""
         orch = make_orch(tmp_path)
         orch.config.environment_type = FMBenchEnvType.dev
+        orch.config.runtime = BenchRuntime.mount
         orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY] * RELOAD_SUPERVISORD_READY_RETRIES)
 
         assert orch._reload_frappe_web() is False
@@ -3144,6 +3148,43 @@ class TestReloadFrappeWebSupervisordReadiness:
         # masquerade as one that did).
         assert orch._exec_frappe.call_args_list == [call(self._STATUS_CMD)] * RELOAD_SUPERVISORD_READY_RETRIES
         bound = int(RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL)
+        warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert f"{bound}s" in warned
+        assert "skipped the web process reload" in warned
+
+    def test_image_runtime_outlasts_the_mount_bound_instead_of_skipping_the_reload(self, tmp_path):
+        """The actual regression this closes: `update_uid_gid`'s group-share wiring on image
+        runtime measured 20.5s under CI load (Docker/frappe/helper-function.sh) -- past the 20s
+        mount-runtime bound. A socket that answers on the 25th poll must still get its reload,
+        not get silently skipped the way a fixed 20 * 1s bound would."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch.config.runtime = BenchRuntime.image
+        polls_past_mount_bound = RELOAD_SUPERVISORD_READY_RETRIES + 5
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY] * polls_past_mount_bound + [None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        calls = [c.args[0] for c in orch._exec_frappe.call_args_list]
+        assert calls == [self._STATUS_CMD] * (polls_past_mount_bound + 1) + [self._DEV_RELOAD_CMD]
+        orch.output.warning.assert_not_called()
+
+    def test_image_runtime_gives_up_after_its_own_longer_bound(self, tmp_path):
+        """Image runtime's own bound is `RELOAD_SUPERVISORD_READY_RETRIES_IMAGE`, matching
+        `BenchOrchestrator`'s 600s `supervisord_timeout` and
+        `BenchSupervisor.restart_supervisor_service`'s 600s `wait_timeout` -- not the mount
+        runtime's 20s."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch.config.runtime = BenchRuntime.image
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY] * RELOAD_SUPERVISORD_READY_RETRIES_IMAGE)
+
+        assert orch._reload_frappe_web() is False
+
+        assert (
+            orch._exec_frappe.call_args_list == [call(self._STATUS_CMD)] * RELOAD_SUPERVISORD_READY_RETRIES_IMAGE
+        )
+        bound = int(RELOAD_SUPERVISORD_READY_RETRIES_IMAGE * RELOAD_SUPERVISORD_READY_INTERVAL)
         warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
         assert f"{bound}s" in warned
         assert "skipped the web process reload" in warned
@@ -3236,7 +3277,7 @@ class TestRollingSwap:
         not there and the drain count would otherwise include it. That probe is not a step in
         the swap's order, so it is not recorded here.
         """
-        flag_arity = {"-f": 0, "-u": 1, "-t": 1}
+        flag_arity = {"-f": 0, "-u": 1, "-t": 1, "--signal": 1}
         calls = []
         for c in orch._raw_docker.call_args_list:
             verb, *rest = c.args
@@ -3308,6 +3349,23 @@ class TestRollingSwap:
             ("rename", "newF"),
             ("rename", "newN"),
         ]
+
+    def test_old_frappe_is_stopped_with_an_explicit_sigkill_not_a_plain_sigterm(self, tmp_path):
+        """A plain `docker stop` on the OLD replica forwards SIGTERM through its own entrypoint,
+        giving supervisord's graceful exit time to run its `cleanup()` -- which unconditionally
+        unlinks whatever is CURRENTLY at its configured socket path. The NEW replica's entrypoint
+        has already rebound that same shared `/fm-sockets/frappe.sock` by this point (last writer
+        wins), so that unlink destroys the SURVIVING replica's live socket, not this one's --
+        confirmed live: every `supervisorctl` against the renamed-canonical container then reports
+        "no such file" until its own next restart. `docker stop --signal SIGKILL` is required
+        instead, not plain `docker kill`: a killed container is NOT tracked as a manual stop, so
+        its restart policy would revive it immediately (`_retire_old_nginx`'s own docstring warns
+        of exactly that for a replica that exits any way other than through `docker stop`)."""
+        orch = self._swap(tmp_path)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        stop_calls = [c.args for c in orch._raw_docker.call_args_list if c.args[:1] == ("stop",)]
+        assert ("stop", "--signal", "SIGKILL", "oldF") in stop_calls
+        assert not any(c[-1] == "oldF" and c != ("stop", "--signal", "SIGKILL", "oldF") for c in stop_calls)
 
     def test_a_prompt_proxy_drop_prints_no_warning(self, tmp_path):
         """The rig's default `_wait_for_proxy_ip` confirms the drop immediately -- the common

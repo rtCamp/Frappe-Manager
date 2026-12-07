@@ -9,7 +9,14 @@ import subprocess
 
 import pytest
 
-from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppConfig, AppValidationResult
+from frappe_manager.site_manager.bench_config import (
+    AppBatchValidationResult,
+    AppConfig,
+    AppValidationResult,
+    _parse_default_branch,
+    app_config_to_toml_doc,
+    apps_list_to_toml_array,
+)
 
 
 class TestAppConfigParsing:
@@ -657,3 +664,137 @@ class TestValidateRepoExistsAuthFailures:
 
         assert not result.success
         assert "ghp_SECRETTOKEN123" not in result.error_message
+
+
+class TestValidateRepoExistsResolvesDefaultBranch:
+    """An app given with no explicit ref gets its default branch resolved from the SAME
+    `git ls-remote` call that confirms the repo is reachable (`--symref`, no `--heads`/`--tags`
+    filter), so `fmx create --dry-run` can show the branch a real create would actually clone,
+    with no second network round trip."""
+
+    def test_the_symref_head_line_resolves_the_default_branch(self, monkeypatch):
+        stdout = (
+            "ref: refs/heads/develop\tHEAD\n"
+            "abc123\tHEAD\n"
+            "abc123\trefs/heads/develop\n"
+            "def456\trefs/heads/version-15\n"
+        )
+        calls = _ls_remote_calls(monkeypatch, {"https://github.com/frappe/erpnext.git": [(0, stdout, "")]})
+        config = AppConfig.from_string("frappe/erpnext")
+
+        result = config.validate_repo_exists()
+
+        assert result.success
+        assert calls == ["https://github.com/frappe/erpnext.git"]  # one call, no extra round trip
+        assert config.default_branch_hint == "develop"
+
+    def test_an_explicit_ref_never_triggers_default_branch_resolution(self, monkeypatch):
+        """The branch is already pinned; nothing is left to resolve, and `default_branch_hint`
+        must stay unset so the preview never shows a second, unrelated branch beside it."""
+        ok = (0, "abc123\trefs/heads/version-15\n", "")
+        _ls_remote_calls(monkeypatch, {"https://github.com/frappe/erpnext.git": [ok]})
+        config = AppConfig.from_string("frappe/erpnext:version-15")
+
+        result = config.validate_repo_exists()
+
+        assert result.success
+        assert config.default_branch_hint is None
+
+    def test_a_missing_symref_line_leaves_the_hint_unset_rather_than_guess(self, monkeypatch):
+        """A remote that answers with no HEAD symref at all must not invent a branch name."""
+        _ls_remote_calls(monkeypatch, {"https://github.com/frappe/erpnext.git": [(0, "", "")]})
+        config = AppConfig.from_string("frappe/erpnext")
+
+        result = config.validate_repo_exists()
+
+        assert result.success
+        assert config.default_branch_hint is None
+
+
+class TestParseDefaultBranch:
+    """Unit coverage for the symref-line parser itself, isolated from any subprocess."""
+
+    def test_extracts_the_branch_name_off_a_symref_head_line(self):
+        assert _parse_default_branch("ref: refs/heads/develop\tHEAD\nabc\tHEAD\n") == "develop"
+
+    def test_a_branch_name_containing_a_slash_is_kept_whole(self):
+        assert _parse_default_branch("ref: refs/heads/release/v2\tHEAD\n") == "release/v2"
+
+    def test_no_symref_line_returns_none(self):
+        assert _parse_default_branch("abc123\trefs/heads/main\n") is None
+
+    def test_empty_output_returns_none(self):
+        assert _parse_default_branch("") is None
+
+
+class TestAppConfigToTomlDoc:
+    """`app_config_to_toml_doc`/`apps_list_to_toml_array`: the `fmx create --dry-run`-only
+    renderer of the `[[apps]]` entries a real create would write, were the table not read-only."""
+
+    def test_a_plain_app_with_no_ref_and_no_hint_carries_no_ref_key(self):
+        app = AppConfig.from_string("erpnext")
+
+        doc = app_config_to_toml_doc(app)
+
+        assert dict(doc) == {
+            "name": "erpnext",
+            "repo": "frappe/erpnext",
+            "shallow_clone": True,
+            "symlink": False,
+        }
+
+    def test_an_explicit_ref_is_shown_verbatim(self):
+        app = AppConfig.from_string("erpnext:version-15")
+
+        doc = app_config_to_toml_doc(app)
+
+        assert doc["ref"] == "version-15"
+
+    def test_a_resolved_default_branch_fills_in_ref_right_after_repo(self):
+        app = AppConfig.from_string("erpnext")
+        app.default_branch_hint = "develop"
+
+        doc = app_config_to_toml_doc(app)
+
+        assert doc["ref"] == "develop"
+        assert list(doc.keys()).index("ref") == list(doc.keys()).index("repo") + 1
+
+    def test_default_branch_hint_never_appears_as_its_own_key(self):
+        """It only ever substitutes for `ref`; it is `exclude=True` on the model for exactly
+        this reason."""
+        app = AppConfig.from_string("erpnext")
+        app.default_branch_hint = "develop"
+
+        doc = app_config_to_toml_doc(app)
+
+        assert "default_branch_hint" not in doc
+
+    def test_an_explicit_ref_wins_over_a_stray_default_branch_hint(self):
+        app = AppConfig.from_string("erpnext:version-15")
+        app.default_branch_hint = "develop"  # should never be set together, but ref must still win
+
+        doc = app_config_to_toml_doc(app)
+
+        assert doc["ref"] == "version-15"
+
+    def test_a_resolved_repo_url_appears(self):
+        app = AppConfig.from_string("erpnext")
+        app.repo_url = "https://github.com/frappe/erpnext.git"
+
+        doc = app_config_to_toml_doc(app)
+
+        assert doc["repo_url"] == "https://github.com/frappe/erpnext.git"
+
+    def test_a_monorepo_subdir_app_shows_its_subdir_path(self):
+        app = AppConfig.from_string("frappe/frappe:version-15#apps/frappe")
+
+        doc = app_config_to_toml_doc(app)
+
+        assert doc["subdir_path"] == "apps/frappe"
+
+    def test_apps_list_to_toml_array_keeps_order(self):
+        apps = [AppConfig.from_string("frappe"), AppConfig.from_string("erpnext"), AppConfig.from_string("hrms")]
+
+        array = apps_list_to_toml_array(apps)
+
+        assert [dict(entry)["name"] for entry in array] == ["frappe", "erpnext", "hrms"]

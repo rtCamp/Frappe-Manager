@@ -125,6 +125,17 @@ def _ls_remote_with_retry(cmd: list[str], env: dict[str, str]) -> tuple[bool, st
     return False, "", error_text
 
 
+_SYMREF_HEAD_RE = re.compile(r"^ref:\s+refs/heads/(\S+)\tHEAD$", re.MULTILINE)
+
+
+def _parse_default_branch(ls_remote_output: str) -> str | None:
+    """Pull the branch name off a `git ls-remote --symref` HEAD line
+    (``ref: refs/heads/<name>\\tHEAD``). None when the line is absent -- an unreachable remote,
+    or one answering with no HEAD at all -- so the caller leaves `ref` out rather than guess."""
+    match = _SYMREF_HEAD_RE.search(ls_remote_output)
+    return match.group(1) if match else None
+
+
 def extract_python_version_requirement(frappe_app_path: Path) -> str | None:
     """
     Extract Python version requirement from frappe app's pyproject.toml.
@@ -469,6 +480,15 @@ class AppConfig(BaseModel):
     subdir_path: str | None = Field(None, description="Subdirectory path for monorepo apps")
     symlink: bool = Field(False, description="Use symlink for subdirectory apps")
     hooks: "AppBuildHooks | None" = Field(None, description="Per-app build hooks (deps/build, container + host).")
+    # exclude=True: a `--dry-run` preview is the only reader (see `app_config_to_toml_doc`). An
+    # app left without a ref clones whatever `HEAD` resolves to on the real clone, same as
+    # before -- this is never fed back into `ref` itself, so it cannot pin a bench to a branch
+    # name nobody asked for. Set by `validate_repo_exists`, which already learns it from the
+    # SAME `git ls-remote` call that confirms the repo is reachable, so showing it costs no
+    # extra network round trip.
+    default_branch_hint: str | None = Field(
+        None, exclude=True, description="Default branch resolved by repo validation, preview-only."
+    )
 
     @property
     def is_commit(self) -> bool:
@@ -724,12 +744,18 @@ class AppConfig(BaseModel):
                 logger.debug(f"Skipping SSH for {self.name}: HTTPS did not fail for an auth reason")
                 continue
 
+            # No explicit ref: `--symref`, with no `--heads`/`--tags` filter, makes the SAME call
+            # that confirms the repo is reachable also return HEAD's symbolic target -- the
+            # default branch a real clone (and this preview) would use. Filtering by
+            # `--heads --tags` suppresses that line entirely (git only emits it for a queried ref
+            # outside those namespaces), so the no-ref case has to drop the filter to get it.
+            resolve_default_branch = not self.is_commit and not self.ref
             if self.is_commit:
                 cmd = ["git", "ls-remote", url, "HEAD"]
+            elif resolve_default_branch:
+                cmd = ["git", "ls-remote", "--symref", url]
             else:
-                cmd = ["git", "ls-remote", "--heads", "--tags", url]
-                if self.ref:
-                    cmd.extend([self.ref])
+                cmd = ["git", "ls-remote", "--heads", "--tags", url, self.ref]
 
             env = os.environ.copy()
             env["GIT_TERMINAL_PROMPT"] = "0"
@@ -760,6 +786,10 @@ class AppConfig(BaseModel):
 
             if ok:
                 self.repo_url = url
+                if resolve_default_branch:
+                    # Absent (unreachable, or no HEAD symref in the output) leaves it None --
+                    # the preview then shows no `ref` at all rather than guess one.
+                    self.default_branch_hint = _parse_default_branch(stdout)
                 logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
                 return AppValidationResult(
                     app_name=self.name,
@@ -913,6 +943,55 @@ def ssl_certificates_to_toml_array(certs: list[SSLCertificate]) -> TOMLArray:
             cert_doc = ssl_certificate_to_toml_doc(cert)
             if cert_doc:
                 toml_aot.append(cert_doc)
+    return toml_aot
+
+
+def app_config_to_toml_doc(app: AppConfig) -> tomlkit.TOMLDocument:
+    """Convert a single resolved app to the ``[[apps]]`` entry a real create would write for it,
+    were the table not read-only (see `READ_ONLY_INPUT_KEYS`).
+
+    Used only by `fmx create --dry-run`'s preview (`commands/create.py:_resolved_config_text`):
+    `export_to_toml` itself must never call this, since a save must never produce an `[[apps]]`
+    table that a later save could then go and clobber a bake config's own table with.
+
+    Nothing is excluded and nothing is renamed, mirroring `ssl_certificate_to_toml_doc`: the model
+    holds exactly the keys that belong in the entry, `repo_url` included once `--apps`/`--config`
+    validation has resolved it. exclude_none drops fields this app never set (`subdir_path`,
+    `hooks`) so a plain app does not gain empty lines a hand-written config never had either.
+
+    `ref` is the one field that can come from OFF the model: an app given with no explicit ref
+    shows `default_branch_hint` instead, when validation resolved one (see `validate_repo_exists`)
+    -- the branch a real create would actually clone, not a bare absence that reads as "none
+    picked yet". `default_branch_hint` is `exclude=True` precisely so it never appears as its own
+    key here; it only ever substitutes for `ref`.
+    """
+    model_dict = app.model_dump(exclude_none=True)
+    if "ref" not in model_dict and app.default_branch_hint:
+        # Inserted right after `repo`, matching the field's normal position, so this reads the
+        # same as an app that pinned its own ref.
+        with_ref = {}
+        for key, value in model_dict.items():
+            with_ref[key] = value
+            if key == "repo":
+                with_ref["ref"] = app.default_branch_hint
+        model_dict = with_ref
+    toml_doc = tomlkit.document()
+    for key, value in model_dict.items():
+        if isinstance(value, Path):
+            toml_doc[key] = str(value.absolute())
+        else:
+            toml_doc[key] = value
+    return toml_doc
+
+
+def apps_list_to_toml_array(apps: list["AppConfig"]) -> TOMLArray:
+    """Convert a resolved app list to the ``[[apps]]`` array-of-tables a real create would write.
+
+    Same dry-run-only caveat as `app_config_to_toml_doc`.
+    """
+    toml_aot = tomlkit.aot()
+    for app in apps:
+        toml_aot.append(app_config_to_toml_doc(app))
     return toml_aot
 
 
