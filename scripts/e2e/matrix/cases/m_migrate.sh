@@ -1032,17 +1032,59 @@ describe M20 "MS seeds the dev bench fixture cache M2 needs, since no MS case ot
 # restore-cheap like the other four already are; the first run pays the old fmx's own dev
 # create, well under M2's old 570s standalone figure since there is no migrate or http check
 # here -- just the fixture.
+#
+# Every check below is a fact about the ARTIFACTS this case produced, never a token assertion
+# riding on `_m_source dev`'s own success: M20's one job is leaving behind a fixture M2 (via
+# _mb_restore) and every other MB case can actually restore, so that is the only thing worth
+# proving. `expect_file`/`expect_dir` count on both branches -- a case whose only checks were
+# bare `[[ ]] || fail` conditionals reported success with zero assertions recorded despite
+# genuinely seeding the cache, because the guard that catches that only fires on a FAIL path.
 case_M20() {
     _m_allowed || return 0
-    local bench cache want got
+    local bench cache snap ms_bench want got site bare_site
     _m_source dev || return 1
     bench="$M_SOURCE_BENCH"
-    [[ -d "$HOME/frappe/sites/$bench" ]] || fail "_m_source dev restored no $bench directory"
+    expect_dir "$HOME/frappe/sites/$bench"
+
     cache="$M_STATE/benchsnap-$(_mb_key dev)"
+    snap="$M_STATE/snap-$(_mb_key dev)"
+
+    # sites.tsv: one row per site the bench actually has -- _mb_restore's own per-site
+    # db/user recreation reads nothing else, so a short or empty one silently restores less
+    # than the bench really needs.
+    expect_file "$cache/sites.tsv"
     want="$(_mb_bench_sites "$bench" | wc -l | tr -d ' ')"
     got="$(wc -l <"$cache/sites.tsv" 2>/dev/null | tr -d ' ')"
     [[ "$got" -gt 0 && "$got" == "$want" ]] ||
         fail "$cache/sites.tsv lists $got site(s), the bench has $want -- _mb_snapshot did not actually seed it"
+
+    # Each site's own dump, non-empty: _mb_restore's import has no fallback for one missing
+    # or truncated.
+    while read -r site; do
+        [[ -n "$site" ]] || continue
+        bare_site="${site#"${LANE_PREFIX:-}"}"
+        expect_file "$cache/db/$bare_site.sql"
+    done < <(_mb_bench_sites "$bench")
+
+    # The companion MS snapshot _mb_restore pulls the bench directory out of -- missing
+    # either file is exit 3 ("no usable MS snapshot") for every MB case that restores this
+    # fixture, not just a slow path.
+    expect_file "$snap/home.tgz"
+    expect_file "$snap/bench_name"
+    ms_bench="$(cat "$snap/bench_name" 2>/dev/null)"
+
+    # The one fact _mb_restore trusts without re-checking at restore time: that ms_bench's own
+    # path is really inside home.tgz. Proving it here, once, at seed time is worth more than
+    # proving it later -- a stale or wrong sidecar would otherwise surface only as every MB
+    # case's own --strip-components extract failing, one restore at a time. Captured into a
+    # variable rather than piped straight into `grep -q`: under this file's own `pipefail`, a
+    # `grep -q` that matches and exits before `tar` finishes writing kills `tar` with SIGPIPE,
+    # and pipefail reports THAT as the pipeline's status -- a false fail on a genuinely sound
+    # archive (confirmed live: `set -o pipefail; seq 1 1000000 | grep -q 5` exits 141).
+    local tar_list=""
+    [[ -n "$ms_bench" ]] && tar_list="$(tar -tzf "$snap/home.tgz" 2>/dev/null)"
+    [[ -n "$ms_bench" ]] && grep -qF "./sites/$ms_bench/workspace/" <<<"$tar_list" ||
+        fail "$snap/home.tgz does not carry sites/$ms_bench/workspace -- _mb_restore would fail to extract it"
 }
 
 describe M2 "a dev bench upgrades and serves"
