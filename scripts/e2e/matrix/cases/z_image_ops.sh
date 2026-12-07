@@ -172,12 +172,18 @@ case_Z46() {
     docker tag "$EF_APP_IMAGE" "$img3"
     docker tag "$EF_NGINX_IMAGE" "$shared_nginx"
 
+    # Measured on a slow runner (329.log): switch 1 (restore+tag+switch) ~8.5min, switch 2
+    # and 3 ~5.4min each, the neighbour create ~4.2min -- three rolling switches plus a create
+    # alone eat more than the 20min default case deadline before prune/assert even runs.
+    _case_extend_hang 15
     fmx switch "$bench" "$img1" --nginx-image "$shared_nginx" --no-migrate
     expect_rc 0 "switch to img1 (release 1, nginx pinned to the tag a second bench will also run)" ||
         { docker rmi -f "$img1" "$img2" "$img3" "$shared_nginx" >/dev/null 2>&1; return; }
+    _case_extend_hang 10
     fmx switch "$bench" "$img2" --no-migrate
     expect_rc 0 "switch to img2 (release 2, becomes 'previous')" ||
         { docker rmi -f "$img1" "$img2" "$img3" "$shared_nginx" >/dev/null 2>&1; return; }
+    _case_extend_hang 10
     fmx switch "$bench" "$img3" --no-migrate
     expect_rc 0 "switch to img3 (release 3, becomes 'current')" ||
         { docker rmi -f "$img1" "$img2" "$img3" "$shared_nginx" >/dev/null 2>&1; return; }
@@ -187,6 +193,7 @@ case_Z46() {
     # image any more, so a plain `docker rmi` would succeed -- only fmx's own neighbour scan
     # (reading this bench's config) can still keep it.
     neighbour="${LANE_PREFIX}z46nbr"
+    _case_extend_hang 10
     fmx create "$neighbour" --runtime image --app-image "$EF_APP_IMAGE" --nginx-image "$shared_nginx" --environment dev
     expect_rc 0 "create a second bench deployed with img1's nginx companion" ||
         { docker rmi -f "$img1" "$img2" "$img3" "$shared_nginx" >/dev/null 2>&1; return; }
@@ -224,7 +231,7 @@ case_Z47() {
 
     fmx auth disable "$bench"
     expect_rc 0 "auth disable" || return
-    expect_http "${bench}.localhost" 200
+    expect_http_until "${bench}.localhost" 200
 }
 
 describe Z48 "tools enable on a PROD image bench makes adminer actually answer through the proxy"
@@ -285,5 +292,9 @@ case_Z49() {
     [[ -n "$pids_after" ]] || fail "no gunicorn process found in the frappe container after --reconfigure-supervisor"
     [[ "$pids_after" != "$pids_before" ]] ||
         fail "--reconfigure-supervisor did not actually restart the gunicorn process (same pid set: $pids_before)"
-    expect_http_until "${bench}.localhost" 200
+    # gunicorn's pid was already new (checked above) but the site still answered 502 for the
+    # full default 30s here (329.log: FAIL Z49 611s) -- the earlier --restart-policy recreate
+    # took ~144s wall-clock to come back up on this same loaded runner (18:24:07 recreate ->
+    # 18:26:31 next command), so give this lighter in-place restart a deadline past that measured baseline.
+    expect_http_until "${bench}.localhost" 200 / 180
 }

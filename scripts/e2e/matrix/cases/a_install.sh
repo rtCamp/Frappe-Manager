@@ -296,13 +296,13 @@ case_J1() {
     # Only a dry run touches --keep-backups anywhere else in this file; plant real session dirs
     # so one real run proves the flag deletes, not just prints a plan (releases' own real
     # deletion is already exercised by E5's `switch --keep`, the same prune_releases() call).
-    local backups_root="$HOME/frappe/sites/e2ej1/backups/migrations"
+    local backups_root="$HOME/frappe/sites/$bench/backups/migrations"
     mkdir -p "$backups_root/s1" "$backups_root/s2" "$backups_root/s3"
     touch -t 202001010000 "$backups_root/s1"
     touch -t 202001020000 "$backups_root/s2"
     touch -t 202001030000 "$backups_root/s3"
 
-    fmx prune e2ej1 --only backups --keep-backups 1 --yes
+    fmx prune "$bench" --only backups --keep-backups 1 --yes
     expect_rc 0 "prune --only backups --keep-backups 1 (real deletion)"
     expect_out 'Done'
     expect_dir "$backups_root/s3"

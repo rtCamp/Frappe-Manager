@@ -94,9 +94,14 @@ case_W2() {
     local sole_tag="localhost/fm-e2e-matrix/w2-sole:$(date +%s)"
     local sole_nginx="${sole_tag%:*}-nginx:${sole_tag##*:}"
 
+    # Measured on a slow CI runner (190.log): create ~3.5min, the first bake ~5.25min,
+    # create onto the shared image ~2.8min, the second create ~3.8min, its bake ~6.1min --
+    # together well past the 20min default case deadline before delete/assert even starts.
+    _case_extend_hang 10
     fmx create "$owner" --environment dev
     expect_rc 0 "create $owner (the bench the shared image is baked from)"
     cleanup_bench "$owner"
+    _case_extend_hang 15
     fmx bake "$owner" --app-image "$shared_tag" --source workspace
     expect_rc 0 "bake $shared_tag from $owner"
     docker image inspect "$shared_tag" >/dev/null 2>&1 || fail "$shared_tag was not built"
@@ -104,6 +109,7 @@ case_W2() {
 
     # A second bench deployed onto the SAME image: this is the neighbour _baked_images (delete.py)
     # must find via bench_config.toml's [deployments].current.app_image before it ever touches a tag.
+    _case_extend_hang 10
     fmx create "$share" --runtime image --app-image "$shared_tag" --environment dev
     expect_rc 0 "create $share onto the shared image"
     cleanup_bench "$share"
@@ -120,9 +126,11 @@ case_W2() {
 
     # A second, dedicated image with no neighbour at all: --delete-baked-images must actually
     # remove it, not just report that it would.
+    _case_extend_hang 10
     fmx create "$sole" --environment dev
     expect_rc 0 "create $sole (sole owner of its own image)"
     cleanup_bench "$sole"
+    _case_extend_hang 15
     fmx bake "$sole" --app-image "$sole_tag" --source workspace
     expect_rc 0 "bake $sole_tag from $sole"
     docker image inspect "$sole_tag" >/dev/null 2>&1 || fail "$sole_tag was not built"
