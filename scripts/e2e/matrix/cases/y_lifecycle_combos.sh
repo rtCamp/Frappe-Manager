@@ -103,7 +103,8 @@ PYEOF
     local sv_deadline=$((SECONDS + 600)) sv_ready=""
     while ((SECONDS < sv_deadline)); do
         fmx shell "$bench" --service y2queue-worker -c 'supervisorctl -c /opt/user/supervisord.conf status'
-        [[ $FM_RC -eq 0 ]] && { sv_ready=1; break; }
+        # Answering is not enough: a just-started program reads STARTING until its startsecs pass.
+        [[ $FM_RC -eq 0 ]] && ! grep -q 'STARTING' <<<"$FM_OUT" && { sv_ready=1; break; }
         sleep 5
     done
     [[ -n "$sv_ready" ]] || fail "supervisorctl status inside the new worker container never answered within 600s"
