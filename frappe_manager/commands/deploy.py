@@ -96,6 +96,36 @@ def _reject_impossible_keep(output, keep: int | None) -> None:
         raise typer.Exit(2)
 
 
+def _parked_restore_db_source(benchname: str, in_progress) -> "tuple[str | None, str | None]":
+    """(restore source dir, error) for ``--restore-db`` against a PARKED switch.
+
+    ``restore_db_dir`` names the operator's own requested dump once ANY ``--restore-db`` has
+    been attempted anywhere in this park's life -- the right source whenever it is set.
+    Otherwise ``restore_db_requested`` says whether that is because none ever was (``False``,
+    proven by a fmx new enough to record it the moment this park began: ``backup_dir``, this
+    switch's OWN pre-migrate snapshot, is exactly what a --previous/finish now wants) or because
+    the record cannot tell (``None``, a park from before this field existed): refuse rather than
+    guess ``backup_dir`` is the operator's requested dump -- that silently restores the current
+    database onto itself, the bug ``restore_db_dir`` was added to fix.
+    """
+    if in_progress.restore_db_dir:
+        return in_progress.restore_db_dir, None
+    if in_progress.restore_db_requested is False:
+        if not in_progress.backup_dir:
+            return None, (
+                f"No DB backup recorded for {benchname}'s unfinished switch; nothing to restore. "
+                f"Dumps live under {benchname}/backups/deploy-*/ -- restore manually if one exists."
+            )
+        return in_progress.backup_dir, None
+    return None, (
+        f"{benchname}'s unfinished switch asked to restore an older database, but it was "
+        "paused by an older fmx that didn't record which backup. Resuming would restore "
+        "the wrong one, so fmx won't. Restore the backup you want from "
+        f"{benchname}/backups/deploy-*/ by hand, or cancel the switch: "
+        f"fmx switch {benchname} --dismiss"
+    )
+
+
 def _find_current_deploy_backups(state) -> "tuple[dict[str, str], str | None]":
     """({site: dump_path}, error) -- the pre-migrate DB dumps recorded for the CURRENT deploy.
 
@@ -488,22 +518,11 @@ def switch(
     dumps: dict[str, Path] = {}
     if restore_db:
         if in_progress is not None:
-            # A parked switch's REQUESTED-restore dumps live under its own restore_db_dir, recorded
-            # the moment the restore was attempted -- never backup_dir, which only ever names fmx's
-            # OWN insurance backup of the CURRENT database, taken fresh on park/resume. Reading
-            # backup_dir here "restores" the bench onto itself and silently loses the dump the
-            # operator actually asked for. A record from before restore_db_dir existed has it unset:
-            # refuse rather than guess backup_dir is the target.
-            if not in_progress.restore_db_dir:
-                output.display_error(
-                    f"{benchname}'s unfinished switch asked to restore an older database, but it was "
-                    "paused by an older fmx that didn't record which backup. Resuming would restore "
-                    "the wrong one, so fmx won't. Restore the backup you want from "
-                    f"{benchname}/backups/deploy-*/ by hand, or cancel the switch: "
-                    f"fmx switch {benchname} --dismiss"
-                )
+            source_dir, error = _parked_restore_db_source(benchname, in_progress)
+            if error:
+                output.display_error(error)
                 raise typer.Exit(1)
-            recorded = orch().backups_from(in_progress.restore_db_dir)
+            recorded = orch().backups_from(source_dir)
             missing = [site for site in orch().sites if site not in recorded]
             if missing:
                 output.display_error(f"Recorded DB backup(s) missing on disk for: {', '.join(sorted(missing))}")

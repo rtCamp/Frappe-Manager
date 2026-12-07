@@ -1361,6 +1361,7 @@ def _in_progress(
     from_image="local/mybench:t2",
     backup_dir=None,
     restore_db_dir=None,
+    restore_db_requested=None,
     nginx_image=None,
     sites=None,
     all_sites=False,
@@ -1370,6 +1371,7 @@ def _in_progress(
         from_image=from_image,
         backup_dir=backup_dir,
         restore_db_dir=restore_db_dir,
+        restore_db_requested=restore_db_requested,
         nginx_image=nginx_image,
         sites=sites or {},
         all_sites=all_sites,
@@ -1477,8 +1479,57 @@ class TestParkedBench:
             BENCH: Path("/b/deploy-x/db-mybench.sql")
         }
 
+    def test_previous_with_restore_db_on_an_ordinary_migrate_park_uses_backup_dir(self, ship):
+        """S7's exact shape: a plain migrating switch (no `--restore-db` anywhere in its life)
+        killed outright mid-migrate, resumed with `fmx switch BENCH --previous --restore-db`.
+        `restore_db_requested=False` PROVES this park never asked to restore anything, so
+        `backup_dir` -- its own pre-migrate snapshot -- is the right go-back source, same as
+        before `restore_db_dir` existed; it must not be refused."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(
+                app_image="local/mybench:t9",
+                from_image="local/mybench:t2",
+                backup_dir="/mybench/backups/deploy-20261207120000",
+                restore_db_dir=None,
+                restore_db_requested=False,
+            ),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/mybench/backups/deploy-20261207120000/db.sql")}
+
+        ship.switch(previous=True, restore_db=True, yes=True)
+
+        ship.orchestrator.backups_from.assert_called_once_with("/mybench/backups/deploy-20261207120000")
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t2",)
+        assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
+            BENCH: Path("/mybench/backups/deploy-20261207120000/db.sql")
+        }
+
+    def test_previous_with_restore_db_on_an_ordinary_park_with_no_backup_refuses_naming_it(self, ship):
+        """`restore_db_requested=False` proves no restore was ever requested, but there is still
+        nothing to restore from if `[switch].backup_db` was off for this switch -- a different
+        refusal than the ambiguous-record one, and it must name the real reason."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(backup_dir=None, restore_db_dir=None, restore_db_requested=False),
+        )
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, restore_db=True)
+
+        assert exc.value.exit_code == 1
+        assert ship.errors == [
+            f"No DB backup recorded for {BENCH}'s unfinished switch; nothing to restore. "
+            f"Dumps live under {BENCH}/backups/deploy-*/ -- restore manually if one exists."
+        ]
+        ship.orchestrator.deploy.assert_not_called()
+
     def test_previous_with_restore_db_refuses_when_no_restore_db_dir_was_recorded(self, ship):
-        ship.config.deployments = _deploy_state(in_progress=_in_progress(restore_db_dir=None))
+        """`restore_db_requested=None` (the default): the record cannot prove whether this park
+        ever asked to restore anything, the shape a park from before that field existed leaves
+        behind. Must refuse rather than guess `backup_dir` is the operator's requested dump."""
+        ship.config.deployments = _deploy_state(
+            in_progress=_in_progress(restore_db_dir=None, restore_db_requested=None)
+        )
 
         with pytest.raises(typer.Exit) as exc:
             ship.switch(previous=True, restore_db=True)

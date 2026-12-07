@@ -1370,9 +1370,12 @@ class TestMigrateInterrupt:
         assert "fmx switch mybench --dismiss" in suggestions
 
     def test_a_migrate_only_park_leaves_restore_db_dir_unset(self, rig):
-        """A park caused by a plain migrate failure (no ``--restore-db`` in play at all) must
-        not touch `restore_db_dir` -- that field names only the operator's OWN requested dump,
-        recorded solely where `restore_db_dumps` is non-empty."""
+        """S7's exact shape: a plain migrate failure (no ``--restore-db`` in play at all,
+        i.e. a switch killed outright mid-migrate) must not touch `restore_db_dir` -- that
+        field names only the operator's OWN requested dump, recorded solely where
+        `restore_db_dumps` is non-empty. `restore_db_requested` becomes explicitly False
+        (not left unset), PROVING a later `--previous --restore-db` may fall back to
+        `backup_dir` instead of refusing."""
         error = DockerException(["docker", "compose", "run"], SubprocessOutput(["^C"], [], ["^C"], 130))
         r = self._interrupt_rig(rig, error=error, deployments=_current_state(OLD_TAG))
         with pytest.raises(KeyboardInterrupt):
@@ -1380,6 +1383,8 @@ class TestMigrateInterrupt:
         ip = r.orch.config.deployments.in_progress
         assert ip is not None
         assert ip.restore_db_dir is None
+        assert ip.restore_db_requested is False
+        assert ip.backup_dir is not None
 
     def test_a_sigint_parked_abort_also_pins_workers_back_to_the_old_image(self, rig):
         """The generic pre-swap handler (`except BaseException`) reverts the compose files via
@@ -2268,6 +2273,33 @@ class TestParkCarryOver:
         assert ip.worker_image is None
         assert ip.pinned_image == NEW_TAG  # falls back to this run's OWN target, not the stale revert
 
+    def test_begin_in_progress_never_resets_a_carried_restore_db_requested(self, tmp_path):
+        """Decision 2/3's proof lives on the PARK, not the run: a finish/go-back retry that
+        itself requests no restore must not downgrade an earlier TRUE back to this run's own
+        False, and a retry that still requests none must not "discover" a False a prior
+        ambiguous (pre-fix, ``None``) record never proved."""
+        carried_true = InProgressDeploy(
+            app_image=NEW_TAG, from_image=OLD_TAG, started_at="t0", phase="migrate", restore_db_requested=True
+        )
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=carried_true))
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch._in_progress().restore_db_requested is True
+
+        carried_unknown = InProgressDeploy(
+            app_image=NEW_TAG, from_image=OLD_TAG, started_at="t0", phase="migrate", restore_db_requested=None
+        )
+        orch2 = make_orch(tmp_path, deployments=Deployments(in_progress=carried_unknown))
+        orch2._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch2._in_progress().restore_db_requested is None
+
+    def test_begin_in_progress_proves_false_on_a_fresh_park_that_never_requests_restore(self, tmp_path):
+        """A brand-new park (no carried record) written by current code always records an
+        explicit answer -- never leaves `restore_db_requested` as the ambiguous `None` an
+        older fmx's park would."""
+        orch = make_orch(tmp_path, deployments=None)
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch._in_progress().restore_db_requested is False
+
     def test_a_finish_run_reuses_the_carried_dumps_instead_of_a_fresh_one(self, rig, tmp_path):
         """The dumps under the carried ``backup_dir`` are the pre-migrate state; a fresh
         ``_backup_all`` now would instead capture whatever this run's already-migrated sites
@@ -2316,6 +2348,9 @@ class TestParkCarryOver:
         # Recorded before the loop touched either site, from the dumps' own shared directory --
         # NOT `backup_dir`, which this run never even takes (no insurance dump with migrate off).
         assert ip.restore_db_dir == str(tmp_path)
+        # Decision 1: this park's life DID attempt --restore-db, proven explicitly so a later
+        # resume reads `restore_db_dir`, never guesses `backup_dir` is the operator's dump.
+        assert ip.restore_db_requested is True
 
     def test_a_go_back_run_keeps_the_original_backup_dir_after_its_own_backup_fails(self, rig, tmp_path):
         """A go-back run (target is `from_image`) still takes its own insurance dump, but that
