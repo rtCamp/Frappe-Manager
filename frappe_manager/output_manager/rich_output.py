@@ -14,6 +14,7 @@ from rich.text import Text
 
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.output_manager.console_singleton import get_stderr_console, get_stdout_console
+from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 
 EMOJI_WORKING = "⚙️"
 
@@ -301,8 +302,24 @@ class RichOutputHandler(OutputHandler):
                 (caller-owned noise knowledge, e.g. docker's progress bars)
         """
         filters = tuple(f.lower() for f in (line_filters or ()))
+        # Verbose asked to see everything Frappe printed, including this block; everyone else
+        # gets it held back from the SCREEN only -- fm.log (reader(), utils/subprocess.py) and a
+        # failure's captured output (stream_stdout_and_stderr, utils/docker.py) are both built
+        # upstream of this filter and see every line regardless of what it does here.
+        install_noise = None if self.verbose else InstallNoiseFilter()
 
         if not self._animates:
+
+            def _show_plain(shown_source: str, shown_line: str) -> None:
+                # A child's stdout is fm's stdout for a person watching a build, and never
+                # under `--json`, where stdout carries one document. Measured on a real
+                # `fmx create --json`: 640 lines of yarn and esbuild in front of the result.
+                if shown_source == "stdout" and stdout:
+                    console = self.stderr if self.wants_structured_data else self.stdout
+                    self._emit(console, f"{log_prefix} {shown_line.rstrip()}")
+                elif shown_source == "stderr" and stderr:
+                    self._emit(self.stderr, f"{log_prefix} {shown_line.rstrip()}")
+
             while True:
                 try:
                     source, line = next(data)
@@ -312,14 +329,9 @@ class RichOutputHandler(OutputHandler):
                     if any(f in line.lower() for f in filters):
                         continue
 
-                    # A child's stdout is fm's stdout for a person watching a build, and never
-                    # under `--json`, where stdout carries one document. Measured on a real
-                    # `fmx create --json`: 640 lines of yarn and esbuild in front of the result.
-                    if source == "stdout" and stdout:
-                        console = self.stderr if self.wants_structured_data else self.stdout
-                        self._emit(console, f"{log_prefix} {line.rstrip()}")
-                    elif source == "stderr" and stderr:
-                        self._emit(self.stderr, f"{log_prefix} {line.rstrip()}")
+                    to_show = install_noise.feed(source, line) if install_noise is not None else [(source, line)]
+                    for shown_source, shown_line in to_show:
+                        _show_plain(shown_source, shown_line)
 
                     if stop_string and stop_string.lower() in line.lower():
                         break
@@ -330,10 +342,21 @@ class RichOutputHandler(OutputHandler):
                     # `fm create` ignored the interrupt and ran to completion, exit 0.
                     raise
                 except StopIteration:
+                    if install_noise is not None:
+                        for shown_source, shown_line in install_noise.flush():
+                            _show_plain(shown_source, shown_line)
                     break
             return
 
         displayed_lines: deque = deque(maxlen=lines)
+
+        def _show_animated(shown_source: str, shown_line: str) -> None:
+            if (shown_source == "stdout" and stdout) or (shown_source == "stderr" and stderr):
+                # Build each line's Text ONCE (not per refresh) -- streaming
+                # thousands of lines must not re-wrap the whole buffer each time.
+                rendered = Text(log_prefix + " ", no_wrap=True)
+                rendered.append_text(Text.from_ansi(shown_line))
+                displayed_lines.append(rendered)
 
         while True:
             try:
@@ -344,12 +367,9 @@ class RichOutputHandler(OutputHandler):
                 if any(f in line.lower() for f in filters):
                     continue
 
-                if (source == "stdout" and stdout) or (source == "stderr" and stderr):
-                    # Build each line's Text ONCE (not per refresh) -- streaming
-                    # thousands of lines must not re-wrap the whole buffer each time.
-                    rendered = Text(log_prefix + " ", no_wrap=True)
-                    rendered.append_text(Text.from_ansi(line))
-                    displayed_lines.append(rendered)
+                to_show = install_noise.feed(source, line) if install_noise is not None else [(source, line)]
+                for shown_source, shown_line in to_show:
+                    _show_animated(shown_source, shown_line)
 
                 if stop_string and stop_string.lower() in line.lower():
                     raise StopIteration
@@ -364,6 +384,9 @@ class RichOutputHandler(OutputHandler):
                 raise
 
             except StopIteration:
+                if install_noise is not None:
+                    for shown_source, shown_line in install_noise.flush():
+                        _show_animated(shown_source, shown_line)
                 self.update_live()
                 break
 
