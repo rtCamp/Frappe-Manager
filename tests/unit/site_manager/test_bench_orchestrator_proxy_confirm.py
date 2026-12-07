@@ -116,31 +116,33 @@ def test_phase5_never_confirms_the_proxy_when_the_site_itself_never_came_up():
     orchestrator.confirm_proxy_serving.assert_not_called()
 
 
-def test_confirms_domains_silently_once_every_marker_is_present(monkeypatch):
-    """`domain add` never changes the bench nginx's address, so this checks docker-gen's own
-    upstream marker (`# <domain>/`) instead of an IP."""
+def test_confirms_domains_silently_once_every_domain_has_a_live_upstream_member(monkeypatch):
+    """`domain add` force-recreates the bench nginx container, so this waits for an actual
+    `server host:port;` line per domain rather than docker-gen's header comment alone."""
     bench = _bench()
     waited = {}
 
-    def _wait(texts, deadline):
-        waited.update(texts=texts, deadline=deadline)
+    def _wait(domains, deadline):
+        waited.update(domains=domains, deadline=deadline)
         return True
 
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", _wait)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_live", _wait)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving_domains(["www.example.com", "api.example.com"])
 
     assert waited == {
-        "texts": ["# www.example.com/", "# api.example.com/"],
+        "domains": ["www.example.com", "api.example.com"],
         "deadline": bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE,
     }
     orchestrator.output.warning.assert_not_called()
 
 
-def test_warns_but_does_not_raise_when_a_new_alias_never_shows_up(monkeypatch):
+def test_warns_but_does_not_raise_when_a_new_alias_never_gets_a_live_upstream_member(monkeypatch):
+    """docker-gen can write the header comment before the recreated container has a network IP,
+    leaving an empty upstream (every request answers 502) -- this must still warn, not pass."""
     bench = _bench()
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_text", lambda *a, **k: False)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_live", lambda *a, **k: False)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving_domains(["www.example.com"])  # must not raise

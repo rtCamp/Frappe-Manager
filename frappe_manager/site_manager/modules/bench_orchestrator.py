@@ -44,6 +44,7 @@ from frappe_manager.site_manager.modules.proxy_confirm import (
     container_network_ip,
     wait_for_proxy_ip,
     wait_for_proxy_text,
+    wait_for_proxy_upstream_live,
 )
 from frappe_manager.site_manager.provisioner import provision
 from frappe_manager.utils.site import host_bench_dir
@@ -750,14 +751,14 @@ class BenchOrchestrator:
             self._warn_proxy_not_serving()
 
     def confirm_proxy_serving_domains(self, domains: list[str]) -> None:
-        """Warn (never raise) unless the SHARED front proxy's rendered config already carries
-        every one of ``domains`` -- the upstream comment docker-gen writes just above a
-        container's `upstream <domain> {` block (`# <domain>/`, the same marker
-        `proxy_backend_domains` parses). `domain add` never replaces the bench's own nginx
-        container, so `confirm_proxy_serving`'s IP check proves nothing about whether a BRAND NEW
-        alias is actually routable yet; this confirms the thing that actually changed instead."""
-        markers = [f"# {domain}/" for domain in domains]
-        if not wait_for_proxy_text(markers, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+        """Warn (never raise) unless the SHARED front proxy's rendered config already has a LIVE
+        upstream member for every one of ``domains`` -- `domain add` force-recreates the bench
+        nginx container to pick up the new `VIRTUAL_HOST`, and docker-gen can write the header
+        comment for a brand new alias before the recreated container has an IP on the frontend
+        network, leaving an empty upstream that answers every request 502. Checking for the
+        comment alone (`wait_for_proxy_text`) would report success for exactly that domain;
+        `wait_for_proxy_upstream_live` waits for an actual `server host:port;` line instead."""
+        if not wait_for_proxy_upstream_live(domains, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
             self._warn_proxy_not_serving()
 
     def confirm_proxy_serving_certificate(self, domain: str) -> None:

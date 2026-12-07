@@ -95,3 +95,54 @@ def test_wait_for_proxy_text_treats_a_read_failure_as_absent_and_keeps_polling(m
     result = proxy_confirm.wait_for_proxy_text("# www.example.com/", deadline=0.05, poll_interval=0.01)
 
     assert result is False
+
+
+def test_upstream_has_live_server_is_true_once_a_server_line_is_rendered():
+    config = "# www.example.com/\nupstream www.example.com {\n    server 10.1.0.9:80;\n    keepalive 2;\n}\n"
+
+    assert proxy_confirm.upstream_has_live_server(config, "www.example.com") is True
+
+
+def test_upstream_has_live_server_is_false_for_a_header_comment_with_an_empty_block():
+    """docker-gen can write the comment and `upstream {}` before the recreated container has an
+    IP on the frontend network -- the comment alone is not proof anything is reachable."""
+    config = "# www.example.com/\nupstream www.example.com {\n    keepalive 2;\n}\n"
+
+    assert proxy_confirm.upstream_has_live_server(config, "www.example.com") is False
+
+
+def test_upstream_has_live_server_is_false_when_the_domain_has_no_upstream_at_all():
+    assert proxy_confirm.upstream_has_live_server("nothing relevant here", "www.example.com") is False
+
+
+def test_wait_for_proxy_upstream_live_returns_true_once_every_domain_has_a_member(monkeypatch):
+    """`domain add` can add several aliases in one call: all of them must have a live member."""
+    rendered = (
+        "upstream www.example.com {\n    server 10.1.0.9:80;\n}\n"
+        "upstream api.example.com {\n    server 10.1.0.9:80;\n}\n"
+    )
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: rendered)
+
+    result = proxy_confirm.wait_for_proxy_upstream_live(
+        ["www.example.com", "api.example.com"], deadline=5.0
+    )
+
+    assert result is True
+
+
+def test_wait_for_proxy_upstream_live_returns_false_while_the_upstream_is_still_empty(monkeypatch):
+    monkeypatch.setattr(
+        proxy_confirm, "proxy_vhost_text", lambda: "upstream www.example.com {\n    keepalive 2;\n}\n"
+    )
+
+    result = proxy_confirm.wait_for_proxy_upstream_live("www.example.com", deadline=0.05, poll_interval=0.01)
+
+    assert result is False
+
+
+def test_wait_for_proxy_upstream_live_treats_a_read_failure_as_absent_and_keeps_polling(monkeypatch):
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", MagicMock(side_effect=RuntimeError("no such container")))
+
+    result = proxy_confirm.wait_for_proxy_upstream_live("www.example.com", deadline=0.05, poll_interval=0.01)
+
+    assert result is False

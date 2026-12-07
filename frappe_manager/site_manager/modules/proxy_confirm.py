@@ -71,12 +71,52 @@ def wait_for_proxy_text(texts, deadline: float, poll_interval: float = PROXY_POL
     """Block until the front proxy's rendered config contains ``texts`` (one marker string, or
     every marker in an iterable of them), up to ``deadline`` seconds.
 
-    For a hostname or a certificate path rather than a container IP: `domain add`/`ssl add` leave
-    the bench nginx's own address untouched (no container is replaced), so `wait_for_proxy_ip`
-    proves nothing about whether the alias or certificate just written is actually live. The
-    markers this is called with are docker-gen's own upstream comment (`# <domain>/`, the one
-    `proxy_backend_domains` already parses) and the `ssl_certificate <path>;` directive it emits
-    once a cert exists at render time -- both exact enough that one domain's marker is never a
-    substring of another's."""
+    For a certificate path rather than a container IP: `ssl add` places the cert on disk and HUPs
+    docker-gen to re-render, without replacing any container, so `wait_for_proxy_ip` has no new
+    address to wait for. The marker this is called with is the `ssl_certificate <path>;`
+    directive docker-gen emits once a cert exists at render time -- exact enough that one
+    domain's path is never a substring of another's.
+
+    NOT used for a new alias (`domain add`): see `wait_for_proxy_upstream_live`, which checks for
+    a live member instead of docker-gen's header comment alone."""
     wanted = [texts] if isinstance(texts, str) else list(texts)
     return _wait_for_proxy_render(lambda cfg: all(t in cfg for t in wanted), deadline, poll_interval)
+
+
+def _upstream_block(config_text: str, domain: str) -> str | None:
+    """The text strictly between docker-gen's `upstream <domain> {` line and its closing `}`,
+    or None if ``domain`` has no upstream block at all."""
+    marker = f"upstream {domain} {{"
+    start = config_text.find(marker)
+    if start == -1:
+        return None
+    start += len(marker)
+    end = config_text.find("\n}", start)
+    return config_text[start:end] if end != -1 else config_text[start:]
+
+
+def upstream_has_live_server(config_text: str, domain: str) -> bool:
+    """True once ``domain``'s upstream block carries an actual `server host:port;` member, not
+    just docker-gen's own header comment (`# <domain>/`) above it.
+
+    docker-gen writes the comment and the upstream block together as soon as it has MATCHED a
+    container to the host, but the container needs its OWN IP on the shared frontend network to
+    get a `server` line -- a container recreate (`domain add` force-recreates the bench nginx
+    container so it picks up the new `VIRTUAL_HOST`) attaches networks after the container
+    starts, so a render that lands in that gap writes the comment with an empty upstream. nginx
+    answers every request to an empty upstream 502 -- immediately, not a timeout -- so a marker
+    check that stops at the comment reports success for a domain nothing can reach yet."""
+    block = _upstream_block(config_text, domain)
+    if block is None:
+        return False
+    return any(line.strip().startswith("server ") for line in block.splitlines())
+
+
+def wait_for_proxy_upstream_live(domains, deadline: float, poll_interval: float = PROXY_POLL_INTERVAL) -> bool:
+    """Block until every one of ``domains`` (one hostname, or an iterable of them) has a LIVE
+    upstream member in the front proxy's rendered config, up to ``deadline`` seconds -- what
+    `domain add` needs: a brand new alias answers 502 from an empty upstream until docker-gen's
+    NEXT render adds the member, and `wait_for_proxy_text`'s header-comment check is satisfied
+    before that happens."""
+    wanted = [domains] if isinstance(domains, str) else list(domains)
+    return _wait_for_proxy_render(lambda cfg: all(upstream_has_live_server(cfg, d) for d in wanted), deadline, poll_interval)
