@@ -514,6 +514,13 @@ _m_source() {
         rm -rf "$snap"
     fi
 
+    # Measured (CI run 47773736130): M1/M3/M5/M7 all missed the fixture cache at once (a
+    # deliberate `env.ImageVersion` cache-key change) and paid this cold build -- 19m04s,
+    # 19m45s, 25m02s, 26m40s -- against the 20min default case deadline; M3 and M7 were killed
+    # mid-build or just past it, M7 1.5s after it had already printed success. 35min leaves
+    # ~8min above the slowest observed build for the case's own work after it (M7's four real
+    # migration steps: ~104s; M3's rollback-and-retry: more, still well inside the margin).
+    _case_extend_hang 35
     _m_old_bin || return 1
     old="$M_OLD_BIN"
     _m_wipe_docker
