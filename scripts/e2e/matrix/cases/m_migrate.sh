@@ -869,6 +869,74 @@ FLUSH PRIVILEGES;"
             return 1
         fi
     done <"$dir/sites.tsv"
+    _mb_restore_names_sound "$new_bench" "$old_bench" "$dir" "$ms_prefix" || return 1
+}
+
+# The exact invariant the prefix rewrite above exists to establish, checked rather than assumed:
+# every compose/config file under the restored bench must name ONLY this lane's own bench, never
+# MS's build lane and never a doubled prefix. Both incidents that shipped today (9d8743a2,
+# d1ccf96) surfaced three steps later as `fmx start` waiting on a container that could never
+# exist; this catches the same class here, before any case runs. Glob matches _mb_rename_site's
+# own fileset -- app code, site assets, fm-web-server.sh's own NewRelic error-hint text are never
+# an identity and are never scanned.
+_mb_restore_names_sound() {
+    local new_bench="$1" old_bench="$2" dir="$3" ms_prefix="$4"
+    local root="$HOME/frappe/sites/$new_bench"
+    local f files=() site name user pass new_site stale stale_u new_site_u hit_files remaining
+    while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$root" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.json' -o -name '*.conf' \) -print0)
+    [[ ${#files[@]} -gt 0 ]] || {
+        log "  $(c_dim "restored $new_bench: no compose/config file found to verify its own names")"
+        return 1
+    }
+    # Doubled prefix first, unconditionally: the shape BOTH incidents actually took (a name
+    # otherwise correct, prefixed a second time) and the one pattern that can never occur in a
+    # genuine name -- no bench is ever named for its own lane twice.
+    if [[ -n "${LANE_PREFIX:-}" ]]; then
+        mapfile -t hit_files < <(grep -lF -- "${LANE_PREFIX}${LANE_PREFIX}" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            log "  $(c_dim "restored $new_bench carries a doubled lane prefix (${LANE_PREFIX}${LANE_PREFIX}...) in ${hit_files[*]} -- a naming mismatch from an incomplete rename, not a container health problem")"
+            return 1
+        fi
+    fi
+    # Per site: the name _mb_rename_site was actually asked to replace (ms_prefix+site, what the
+    # extracted tree really carries) must leave no trace once every CORRECT occurrence of the
+    # renamed name is stripped first -- new_site always CONTAINS the bare site name as its own
+    # tail (LANE_PREFIX + site), so grepping for the bare name directly would fail on every
+    # healthy restore, not just a broken one.
+    while IFS=$'\t' read -r site name user pass; do
+        [[ -n "$name" ]] || continue
+        if [[ "$site" == "$old_bench" ]]; then
+            new_site="$new_bench"
+        else
+            new_site="${LANE_PREFIX:-}${site}"
+        fi
+        stale="${ms_prefix}${site}"
+        [[ "$stale" == "$new_site" ]] && continue
+        stale_u="${stale//./_}"
+        new_site_u="${new_site//./_}"
+
+        mapfile -t hit_files < <(grep -lF -- "$stale" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            remaining="$(grep -hF -- "$stale" "${hit_files[@]}" | sed "s/${new_site//./\\.}//g" | grep -F -- "$stale")"
+            if [[ -n "$remaining" ]]; then
+                log "  $(c_dim "restored $new_bench: '$stale' still appears in ${hit_files[*]} where '$new_site' was expected -- a naming mismatch from an incomplete rename, not a container health problem")"
+                return 1
+            fi
+        fi
+
+        mapfile -t hit_files < <(grep -lF -- "$stale_u" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            remaining="$(grep -hF -- "$stale_u" "${hit_files[@]}" | sed "s/${new_site_u}//g" | grep -F -- "$stale_u")"
+            if [[ -n "$remaining" ]]; then
+                log "  $(c_dim "restored $new_bench: '$stale_u' still appears in ${hit_files[*]} where '$new_site_u' was expected -- a naming mismatch from an incomplete rename, not a container health problem")"
+                return 1
+            fi
+        fi
+    done <"$dir/sites.tsv"
+    [[ -d "$root/workspace/frappe-bench/sites/$new_bench" ]] || {
+        log "  $(c_dim "restored $new_bench: no sites/$new_bench directory after rename -- a naming mismatch, not a container health problem")"
+        return 1
+    }
 }
 
 # The bench directory was captured (inside MS's own home.tgz) on whatever runner built the
