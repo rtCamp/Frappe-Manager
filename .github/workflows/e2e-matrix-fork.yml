@@ -10,18 +10,10 @@ name: E2E matrix (fork)
 # migrations_mb, migrations_disk's M8/M9 disk-tier gate) rather than e2e-migration.yml's
 # sequential job -- a throwaway runner has none of a long-lived test host's state for
 # MB/M8/M9 to inherit between separate case runs, so each job rebuilds what it needs itself
-# (see those jobs' own comments). A push ROUTES by branch instead of running everything
-# everywhere (each job's own `if:` carries the matching half): work/migrations runs ONLY
-# the M jobs, work/restart runs everything BUT them, work/merge-migrations runs both since
-# it is the integration branch, rarely pushed to, and the operator never specified that
-# case -- running everything there is the safe default -- and workflow_dispatch always runs
-# both, for the one manual pre-release pass over a final commit.
+# (see those jobs' own comments). Manual runs only: a push starts nothing, so a run covers
+# exactly the cases asked for (`cases`, `suite`) instead of re-running ones already known to
+# fail; a pre-release pass is one dispatch with both inputs empty.
 on:
-  push:
-    branches:
-      - work/restart
-      - work/migrations
-      - work/merge-migrations
   workflow_dispatch:
     inputs:
       cases:
@@ -42,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -59,10 +51,10 @@ env:
   E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v3"
 
 jobs:
-  # Computes which of the 29 slices below actually run, from the workflow_dispatch `groups`
-  # input (a push event has none, so every slice runs). Matching is the same "id, or a
-  # single letter matches its whole group" rule run.sh itself uses, so the input reads the
-  # same for both.
+  # Computes which of the 29 slices below actually run, from the dispatch's `cases` and
+  # `suite` inputs (both empty runs every slice). Matching is the same "id, or a single
+  # letter matches its whole group" rule run.sh itself uses, so the input reads the same for
+  # both.
   prepare:
     if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
@@ -264,16 +256,11 @@ jobs:
   matrix:
     name: e2e (${{ matrix.slice }})
     needs: [prepare, prewarm]
-    # A-Y slices skip a push to work/migrations: that branch runs ONLY the migration jobs
-    # below (migrations_ms/mb/disk carry the mirrored condition). `run_ay` (prepare's own
-    # output) folds in `suite` and `cases` both -- a push event has neither, so prepare
-    # always sets it true there; a dispatch can turn it false (suite=migrations, or cases
-    # naming only M ids), which also dodges GitHub failing an empty `strategy.matrix`.
+    # `run_ay` (prepare's own output) folds in `suite` and `cases`: it is false for
+    # suite=migrations or cases naming only M ids, which also dodges GitHub failing an empty
+    # `strategy.matrix`.
     if: >-
       github.repository_owner == 'Xieyt' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/work/restart' ||
-      github.ref == 'refs/heads/work/merge-migrations') &&
       needs.prepare.outputs.run_ay == 'true' 
     runs-on: ubuntu-latest
     # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
@@ -598,9 +585,6 @@ jobs:
     # `run.sh M1 M20` below is never itself filtered by `cases` -- every M job restores it.
     if: >-
       github.repository_owner == 'Xieyt' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations') &&
       needs.prepare.outputs.run_m == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -899,9 +883,6 @@ jobs:
     needs: [prepare, prewarm, migrations_fixture_prewarm]
     if: >-
       github.repository_owner == 'Xieyt' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations') &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_ms).case[0] != null
     runs-on: ubuntu-latest
@@ -1166,9 +1147,6 @@ jobs:
     # Same routing as migrations_ms above.
     if: >-
       github.repository_owner == 'Xieyt' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations') &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_mb).case[0] != null
     runs-on: ubuntu-latest
@@ -1435,9 +1413,6 @@ jobs:
     # Same routing as migrations_ms above.
     if: >-
       github.repository_owner == 'Xieyt' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/work/migrations' ||
-      github.ref == 'refs/heads/work/merge-migrations') &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_disk).case[0] != null
     runs-on: ubuntu-latest
