@@ -833,11 +833,30 @@ _snap_save_generic() {
 
 _snap_restore_volumes() {
     local dir="$1" bench="$2" vol tarball vname
+    local bench_dir="$FM_HOME/sites/$bench"
+    # Provision every compose-owned volume THROUGH compose, before the tar restore below ever
+    # touches one directly. Docker only stamps a volume with the `com.docker.compose.*` labels
+    # compose itself checks for when COMPOSE is what creates it; a raw `docker volume create`
+    # (now just the fallback a couple of lines down) makes an identical but unlabeled volume,
+    # and compose never retroactively labels a volume it finds already sitting there -- it just
+    # warns, forever, on every single `up` from here on: `level=warning msg="volume ... already
+    # exists but was not created by Docker Compose"`. `create` (never `up`) provisions volumes
+    # and networks without starting a single container; `--pull never` keeps it offline, since
+    # the images this bench needs were already pulled the first time it was created.
+    docker compose -f "$bench_dir/docker-compose.yml" create --pull never >/dev/null 2>&1 || true
+    if [[ -f "$bench_dir/docker-compose.admin-tools.yml" ]]; then
+        docker compose -f "$bench_dir/docker-compose.admin-tools.yml" create --pull never >/dev/null 2>&1 || true
+    fi
+
     for vol in "${SNAP_VOLUMES[@]}"; do
         tarball="$dir/volumes/$vol.tar.gz"
         [[ -f "$tarball" ]] || continue
         vname="fm__${bench}__${vol}"
-        docker volume create "$vname" >/dev/null
+        # Fallback only: the `compose create` calls above already made (and labeled) every
+        # volume either compose file declares. A volume still missing here means compose
+        # itself couldn't run (no cached image, bad compose file, ...) -- better to restore
+        # content into an unlabeled volume than to fail the whole restore over it.
+        docker volume inspect "$vname" >/dev/null 2>&1 || docker volume create "$vname" >/dev/null
         # fm-sockets holds only live unix sockets a running bench recreates itself -- tar
         # cannot archive a socket (same reason the bench-dir archive logs "socket ignored"),
         # so this step never actually restores fm-sockets' CONTENTS; it is recreated empty

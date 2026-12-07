@@ -82,7 +82,14 @@ Most commands take one address argument, not a bare name. The grammar is publish
 
 ## Reading a plan first: `--dry-run` [#reading-a-plan-first-dry-run]
 
-Prints the plan, changes nothing, exits 0, never prompts: safe without `--yes` or a real bench. Combine with `--json` for the plan as data:
+On every plan-first command (`create`, `prune`, `update`, `migrate`, `services migrate`, `services prune`, `ssl ca remove`), `--dry-run` prints the plan, changes nothing, exits 0, never prompts: safe without `--yes`, a real bench, or the shared services (mariadb, postgres, nginx-proxy) installed at all. That used to not hold on a host where those services were never installed or merely stopped, since working out the plan could start or create them, write fm's own config, or create a network on the way. On a host with no shared services installed, one of these now prints this and exits 0 instead:
+
+```bash
+$ fmx create demobench --dry-run
+fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on this host; a real run would create them first
+```
+
+Combine with `--json` for the plan as data:
 
 ```bash
 $ fmx create demobench --dry-run --json 2>/dev/null

@@ -27,6 +27,8 @@ Frappe apps declare scheduled events in their own code (hourly, daily, cron expr
 
 Because a paused scheduler silently stops all of that, fmx treats it as something worth noticing rather than a quiet no-op: a restart, update or stop pauses it deliberately as a safety measure alongside maintenance mode, and a scheduler left paused with no fmx command actually holding the bench is reported as a leftover rather than left to go unnoticed.
 
+Adding a site to a running bench recreates `schedule` too, named explicitly alongside `nginx` (whose own `depends_on` on `frappe` and `socketio` pulls those two along in the same recreate): all three carry the new site's hostname in their `extra_hosts`, and only a recreated container picks up a changed one. Left out, the scheduler would go on enqueuing jobs that resolve every OTHER site's domain but the one just added. The worker tier is not part of this recreate; a site add does not touch it.
+
 ## Worker concurrency [#worker-concurrency]
 
 How many RQ processes run inside a worker container is read once, at container startup, by the process supervisor managing it. That's why changing it needs the worker containers recreated, not merely restarted: a plain restart only restarts the process inside the same container, and the container was already told how many processes to run when it was created.

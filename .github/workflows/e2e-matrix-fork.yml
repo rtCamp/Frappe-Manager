@@ -53,7 +53,7 @@ env:
   # forgotten bump except _m_snapshot_sound's own schema-dump check (a structurally-fine
   # restore built by code this has since outgrown still passes it) -- see m_migrate.sh's own
   # top-of-file note, which carries the same obligation where that shape is actually defined.
-  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v4"
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v6"
 
 jobs:
   # Computes which of the 29 slices below actually run, from the dispatch's `cases` and
@@ -90,7 +90,7 @@ jobs:
             {"slice": "09-deploy-image-a", "cases": "D1 D4 D6 D7 W5 X6"},
             {"slice": "10-deploy-image-b", "cases": "D2 D3 X5 Y2"},
             {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5 Z1 Z2 Z3", "ext_mariadb": true},
-            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6"},
+            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6 Z7"},
             {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
             {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
             {"slice": "15a-surfaces-mount-dev", "cases": "H1 H2 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2"},
@@ -101,7 +101,7 @@ jobs:
             {"slice": "17b-restart-deploy-b2", "cases": "S8 S9 Z70"},
             {"slice": "17c-restart-deploy-b3", "cases": "S10 S11"},
             {"slice": "18-update-restart", "cases": "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14", "ext_mariadb": true},
-            {"slice": "19-services", "cases": "V1 V2 V3 V4 V5 V7 V8"},
+            {"slice": "19-services", "cases": "V12 V1 V2 V3 V4 V5 V7 V8 V11"},
             {"slice": "20a-switch-lifecycle-mariadb", "cases": "X1 Y1 X2 Y4", "ext_mariadb": true},
             {"slice": "20b-switch-lifecycle-postgres", "cases": "X7 Y6 X3 Y7", "ext_postgres": true},
             {"slice": "20c-switch-lifecycle-rest", "cases": "X4 Y3 Y5 Y8"},

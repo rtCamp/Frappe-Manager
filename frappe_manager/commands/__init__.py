@@ -17,6 +17,7 @@ from frappe_manager import (
     CLI_DIR,
     CLI_FM_CONFIG_PATH,
     DEFAULT_EXTENSIONS,
+    DRY_RUN_PLAN_COMMANDS,
     MIGRATION_COMMANDS,
     OBSERVE_ONLY_COMMANDS,
     PRE_INSTALL_COMMANDS,
@@ -30,6 +31,7 @@ from frappe_manager.commands.gating import (
     BrokenHostCommand,
     FMCommand,
     FMGroup,
+    asked_for_dry_run,
     asked_for_json_result,
     command_args,
     command_path,
@@ -567,11 +569,18 @@ def app_callback(
             # a first install and PULL the entire stack on the way to removing it. Observers are
             # exempt because they answer a question about state that does not exist yet: `fm list`
             # on a fresh host has nothing to list and must not spend minutes pulling images first.
+            #
+            # `--dry-run` is exempt for the same reason, on the commands that make the promise:
+            # a dry run must change nothing, and a prefetch pull is a change. Read from argv, not
+            # from the command's own parameter -- this callback runs before Click has parsed the
+            # subcommand's flags, so there is nothing else to read it from yet.
+            dry_run_skips_services = asked_for_dry_run(ctx) and command_path(ctx) in DRY_RUN_PLAN_COMMANDS
             needs_stock_images = (
                 not tolerates_broken_host(ctx)
                 and command_path(ctx) not in OBSERVE_ONLY_COMMANDS
                 and command_path(ctx) not in PRE_INSTALL_COMMANDS
                 and invoked_command not in STOCK_IMAGE_PREFETCH_SKIP_COMMANDS
+                and not dry_run_skips_services
             )
             # Asked of docker, not inferred from `config_is_new`. The config is a PROXY for "this
             # host has never been set up", and an observer breaks the proxy: `fm list` is exempt
@@ -601,7 +610,13 @@ def app_callback(
             # It has to happen here because a command may never save a setting at all (`fm info` on
             # a missing bench writes nothing), and it has to happen AFTER the prefetch because an
             # install that could not pull its images must not be recorded as a complete one.
-            if config_is_new:
+            #
+            # Skipped under `--dry-run` on a never-installed host: `export_to_toml` persists every
+            # default (`[validation]`, `[logs]`, `[prune]`, ...) fm_config.toml does not have yet --
+            # measured live, minting the file is exactly the mutation `--dry-run` promises not to
+            # make. `fm_config_manager` stays usable from here on regardless: the gates below read
+            # it as an in-memory object, never the file.
+            if config_is_new and not dry_run_skips_services:
                 fm_config_manager.export_to_toml()
 
             from frappe_manager.migration_manager.migration_constants import (
@@ -644,6 +659,10 @@ def app_callback(
                 not tolerates_broken_host(ctx)
                 and invoked_command not in commands_skip_migration_check
                 and full_command not in commands_skip_migration_check
+                # A dry run never prompts (CLI flag vocabulary). Narrower than whitelisting
+                # `update` outright: that would also exempt a REAL `fmx update` from the gate,
+                # which must still refuse an unmigrated host. See migration_constants.py.
+                and not dry_run_skips_services
             )
 
             if should_check_migration:
@@ -771,18 +790,32 @@ def app_callback(
             # very services being removed, and on a never-created host it would build them from
             # scratch just to delete them.
             if invoked_command != "bake" and full_command not in PRE_INSTALL_COMMANDS and not tolerates_broken_host(ctx):
-                try:
-                    services_manager.entrypoint_checks(start=invoked_command != "migrate")
-                except ServicesNotCreated as e:
-                    # Rolled back to nothing, so the next run is a first install again: the fix is
-                    # to clear the cause and re-run, never to hunt for leftovers by hand. Same rule
-                    # as the prefetch cleanup above -- only the home THIS run created goes, so a
-                    # failure never deletes an existing install's logs and backups.
-                    services_manager.remove_itself()
-                    if created_home and CLI_DIR.exists():
-                        shutil.rmtree(CLI_DIR)
-                    output.display_error(f"{e}\nNothing was left behind. Fix the cause above, then run the command again.")
-                    raise typer.Exit(1)
+                if dry_run_skips_services:
+                    # `entrypoint_checks` both CREATES the shared stack on a never-installed host and
+                    # STARTS it on a stopped one -- it has no `start=` value that asks it to do
+                    # neither, which is the exact mutation `--dry-run` promises not to make. Skip the
+                    # call outright; a command whose plan needs the mariadb manager gets it lazily
+                    # from `_resolved_database_manager`, the same fallback `delete` already relies on.
+                    if not services_manager.path.exists() or not services_manager.compose_path.exists():
+                        output.print(
+                            "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on "
+                            "this host; a real run would create them first",
+                            emoji_code="",
+                        )
+                        raise typer.Exit(0)
+                else:
+                    try:
+                        services_manager.entrypoint_checks(start=invoked_command != "migrate")
+                    except ServicesNotCreated as e:
+                        # Rolled back to nothing, so the next run is a first install again: the fix is
+                        # to clear the cause and re-run, never to hunt for leftovers by hand. Same rule
+                        # as the prefetch cleanup above -- only the home THIS run created goes, so a
+                        # failure never deletes an existing install's logs and backups.
+                        services_manager.remove_itself()
+                        if created_home and CLI_DIR.exists():
+                            shutil.rmtree(CLI_DIR)
+                        output.display_error(f"{e}\nNothing was left behind. Fix the cause above, then run the command again.")
+                        raise typer.Exit(1)
 
             ctx.obj["services"] = services_manager
             ctx.obj["fm_config_manager"] = fm_config_manager

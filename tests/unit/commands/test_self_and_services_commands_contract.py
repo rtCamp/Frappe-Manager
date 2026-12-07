@@ -1150,15 +1150,18 @@ def test_services_restart_all_with_recreate_forwards_it_to_every_service_but_ski
 # =========================================================================== #
 
 
-def _run_services_migrate(*, system_version="0.19.0", current_version="1.0.0", execute_result=True, **kwargs):
+def _run_services_migrate(*, system_version="0.19.0", current_version="1.0.0", execute_result=True, service_names=("mariadb", "nginx-proxy"), **kwargs):
     from frappe_manager.commands.services.migrate import migrate_services
     from frappe_manager.migration_manager.version import Version
 
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version(system_version)
 
+    services_manager = MagicMock()
+    services_manager.compose_file_manager.get_services_list.return_value = list(service_names)
+
     ctx = MagicMock(spec=typer.Context)
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     with (
         patch("frappe_manager.commands.services.migrate.get_current_fm_version", return_value=current_version),
@@ -1171,7 +1174,7 @@ def _run_services_migrate(*, system_version="0.19.0", current_version="1.0.0", e
             raised = None
         except typer.Exit as exc:
             raised = exc
-    return SimpleNamespace(executor_cls=executor_cls, fm_config_manager=fm_config_manager, exit=raised)
+    return SimpleNamespace(executor_cls=executor_cls, fm_config_manager=fm_config_manager, services_manager=services_manager, exit=raised)
 
 
 def test_services_migrate_runs_the_services_tier_only_and_never_stamps_itself(out):
@@ -1193,6 +1196,30 @@ def test_services_migrate_is_a_noop_when_already_current(out):
     assert r.exit.exit_code == 0
     r.executor_cls.assert_not_called()
     r.fm_config_manager.set_system_migration_version.assert_not_called()
+
+
+def test_services_migrate_distrusts_a_ledger_that_disagrees_with_the_compose_file(out):
+    """A host whose config was lost and recreated (or stamped by the old, unguarded
+    `_baseline_a_new_host`) can have the ledger say current while `global-db` is still the
+    compose service name. That contradiction must force a real migration rather than
+    reporting up to date, because nothing else will ever re-run the rename once this exits 0."""
+    r = _run_services_migrate(
+        system_version="1.0.0", current_version="1.0.0", service_names=("global-db", "nginx-proxy")
+    )
+
+    assert r.exit is None
+    r.executor_cls.assert_called_once()
+    assert r.executor_cls.call_args.kwargs["rerun"] is True
+    assert any("global-db" in t for t in texts(out.warning))
+
+
+def test_services_migrate_noop_check_trusts_an_already_renamed_compose(out):
+    """Control: a host actually current (mariadb present, global-db gone) still gets the
+    cheap noop exit -- the compose check above must not force a migration on every run."""
+    r = _run_services_migrate(system_version="1.0.0", current_version="1.0.0")
+
+    assert r.exit.exit_code == 0
+    r.executor_cls.assert_not_called()
 
 
 def test_services_migrate_dry_run_on_an_up_to_date_host_reports_it_and_writes_nothing(out):

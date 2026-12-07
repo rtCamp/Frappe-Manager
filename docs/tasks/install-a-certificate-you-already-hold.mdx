@@ -52,12 +52,12 @@ If the certificate chains to a private CA rather than a public root, pass the CA
 ```bash
 fmx ssl add mybench/example.com --custom --cert ./example.com.crt \
   --key ./example.com.key --ca ./private-ca.pem
-fmx start mybench
+fmx restart mybench --recreate
 ```
 
 fmx stores it beside the certificate as `ca.pem` and mounts it into the bench's frappe, socketio, schedule and worker containers, setting `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` so server-side HTTPS calls to the bench's own domain (PDF rendering, OAuth callbacks, `get_url` fetches) trust it. This is the same mechanism `--dev` uses for fmx's local CA; a bench holding both trusts a combined bundle.
 
-The import rewrites the bench's compose files on the spot and tells you to run `fmx start BENCH`, which recreates only the services whose definition changed; the trust is live from that point, and a batch of imports needs just one `fmx start` at the end. A publicly-trusted certificate needs no `--ca` at all.
+The import rewrites the bench's compose files on the spot. On a bench that is running, it tells you: "Run 'fmx restart BENCH --recreate' to apply it (drains the workers first; running jobs are undisturbed until then)." That command replaces the drifted `frappe`, `socketio`, `schedule` and worker containers so the mount actually lands; a batch of imports needs just one `fmx restart --recreate` at the end. On a bench that isn't running yet, it tells you instead: "Run 'fmx start BENCH' once it is started, to pick up the compose change." since starting a stopped bench already picks up every compose change, nothing left to recreate. A publicly-trusted certificate needs no `--ca` at all.
 
 ---
 

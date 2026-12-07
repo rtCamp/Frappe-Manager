@@ -342,15 +342,25 @@ class FMConfigManager(BaseModel):
         credentials), and none of those callers has any business knowing about migrations. Putting
         it at the one point the file can be created makes an unstamped config unconstructable.
 
-        NOT applied when benches already exist beside the config. That is a host whose config was
-        lost or deleted, not a new one, and those benches may genuinely need migrating -- baselining
-        it would skip their migration silently. Flyway carries the same caveat on
-        `baselineOnMigrate`, for the same reason. fm refuses to guess and the gate says so.
+        NOT applied when benches already exist beside the config, OR when a services compose
+        file already exists beside it. Both are a host whose config was lost or deleted, not a
+        new one, and both may genuinely need migrating -- baselining would skip that silently.
+        Flyway carries the same caveat on `baselineOnMigrate`, for the same reason. fm refuses to
+        guess and the gate says so.
+
+        The services check is the compose FILE, not the directory: `services/` can exist empty
+        (a halted first install, `fmx self uninstall` leaving root-owned cache dirs it could not
+        remove) and that shape is indistinguishable from a brand new host, so it must still
+        baseline. Only `docker-compose.yml` actually existing is real pre-existing state --
+        the same test `ServicesManager.entrypoint_checks` uses to decide "is this an install".
         """
         from frappe_manager.utils.helpers import get_current_fm_version
 
         benches = path.parent / "sites"
         if benches.is_dir() and any(entry.is_dir() for entry in benches.iterdir()):
+            return
+
+        if (path.parent / "services" / "docker-compose.yml").is_file():
             return
 
         if not hasattr(self, "_raw_config"):

@@ -757,7 +757,7 @@ _case_bench_collision() {
 # required case must fail either way.
 declare -A CI_REQUIRED_CASES=(
     [B4]=1 [B5]=1 [B6]=1 [B7]=1 [B9]=1
-    [X1]=1 [X7]=1 [Z1]=1 [Y1]=1 [Y6]=1 [V3]=1
+    [X1]=1 [X7]=1 [Z1]=1 [Y1]=1 [Y6]=1 [V3]=1 [V12]=1
     [M2]=1 [M4]=1 [M6]=1 [M16]=1 [M17]=1
 )
 

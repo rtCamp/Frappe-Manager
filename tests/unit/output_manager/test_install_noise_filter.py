@@ -6,7 +6,11 @@ back from the screen unless the operator asked for `-v`, while every line still 
 and a failure still shows everything.
 
 Real samples: CI job /tmp/j4/146445019218.log ~1409-1479 (B11, MariaDB) and
-/tmp/j4/146445019378.log around its line 1219 (X7, Postgres).
+/tmp/j4/146445019378.log around its line 1219 (X7, Postgres). A third shape, CI job
+47810569640's /tmp/j5/146600236366.log lines ~4854-4921 (B5, external postgres; identical in
+B6/B7, external mariadb), is a block that is cut off mid-frame -- no `traceback.print_stack()`
+line, no `Error in query:` -- because it runs through `_is_scheduler_enabled()`
+(frappe/installer.py), which wraps its own probe in `except Exception: pass`.
 """
 
 from unittest.mock import patch
@@ -48,6 +52,70 @@ REAL_EXCEPTION_TRACEBACK = [
     '  File "foo.py", line 2, in bar',
     '    raise ValueError("boom")',
     "ValueError: boom",
+]
+
+# Real sample, verbatim (minus the CI timestamp and `=>` log prefix): CI job 47810569640,
+# /tmp/j5/146600236366.log lines 4854-4921 (B5, "mount + external postgres + dev"), right after
+# "Creating bench site e2eb5.localhost". Identical in B6 (external mariadb --db-ca) and B7
+# (--attach-existing-site). The block simply stops here -- the very next line in the log is
+# fmx's own "Restarting frappe server", which never goes through this filter at all.
+SCHEDULER_PROBE_NOISE = [
+    '  File "<frozen runpy>", line 203, in _run_module_as_main',
+    '  File "<frozen runpy>", line 88, in _run_code',
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py", line 177, in <module>',
+    "    main()",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py", line 77, in main',
+    '    FrappeClickWrapper(click.Group, handle_exception)(commands=commands)(prog_name="bench")',
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 1569, in __call__',
+    "    return self.main(*args, **kwargs)",
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 1490, in main',
+    "    rv = self.invoke(ctx)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py", line 48, in invoke',
+    "    return super().invoke(ctx)",
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 1970, in invoke',
+    "    return _process_result(sub_ctx.command.invoke(sub_ctx))",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py", line 48, in invoke',
+    "    return super().invoke(ctx)",
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 1970, in invoke',
+    "    return _process_result(sub_ctx.command.invoke(sub_ctx))",
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 1353, in invoke',
+    "    return ctx.invoke(self.callback, **ctx.params)",
+    '  File "/workspace/frappe-bench/env/lib/python3.14/site-packages/click/core.py", line 907, in invoke',
+    "    return callback(*args, **kwargs)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/commands/site.py", line 127, in new_site',
+    "    _new_site(",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/installer.py", line 75, in _new_site',
+    "    enable_scheduler = _is_scheduler_enabled(site)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/installer.py", line 31, in _is_scheduler_enabled',
+    '    enable_scheduler = cint(frappe.db.get_single_value("System Settings", "enable_scheduler"))',
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/database.py", line 921, in get_single_value',
+    "    val = frappe.qb.get_query(",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/query_builder/utils.py", line 77, in get_query',
+    "    return Engine().get_query(*args, **kwargs)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/query.py", line 330, in get_query',
+    "    self.apply_filters(filters)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/query.py", line 461, in apply_filters',
+    "    self.apply_dict_filters(filters, collect=collect)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/query.py", line 600, in apply_dict_filters',
+    "    self._apply_filter(field, value, operator, collect=collect)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/query.py", line 611, in _apply_filter',
+    "    criterion = self._build_criterion_for_simple_filter(field, value, operator, doctype)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/query.py", line 629, in _build_criterion_for_simple_filter',
+    "    additional_filters_config = get_additional_filters_from_hooks()",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/boot.py", line 521, in get_additional_filters_from_hooks',
+    '    filter_hooks = frappe.get_hooks("filters_config")',
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/__init__.py", line 1018, in get_hooks',
+    "    hooks = _site_cached_load_app_hooks()",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/caching.py", line 157, in site_cache_wrapper',
+    "    result = func(*args, **kwargs)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/__init__.py", line 979, in _load_app_hooks',
+    "    apps =  if app_name else get_installed_apps(_ensure_on_bench=True)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/utils/caching.py", line 71, in wrapper',
+    "    return_val = func(*args, **kwargs)",
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/__init__.py", line 949, in get_installed_apps',
+    '    installed = orjson.loads(db.get_global("installed_apps") or "[]")',
+    '  File "/workspace/frappe-bench/apps/frappe/frappe/database/database.py", line 1158, in get_global',
+    "    return self.get_default(key, user)",
 ]
 
 
@@ -103,6 +171,22 @@ class TestInstallNoiseFilterShape:
         """Message + LINE marker but no caret line: not the exact shape, shown unchanged."""
         block = [*POSTGRES_NOISE[:-1], "not a caret line"]
         assert _run(block, surround=False) == block
+
+    def test_scheduler_probe_block_cut_mid_frame_is_dropped(self):
+        """Real sample (B5/B6/B7): the stream ends right after `_is_scheduler_enabled()`'s own
+        frame, mid-chain -- no `traceback.print_stack()` line, no 'Error in query:'. Still
+        dropped: that frame proves everything beneath it is caught by frappe's own
+        `except Exception: pass`, whether or not the shape ever completes."""
+        assert _run(SCHEDULER_PROBE_NOISE, surround=False) == []
+
+    def test_scheduler_probe_block_dropped_with_trailing_content(self):
+        assert _run(SCHEDULER_PROBE_NOISE) == ["before", "after"]
+
+    def test_provably_benign_flag_resets_between_blocks(self):
+        """The scheduler-probe block being cut mid-frame must not make the NEXT, unrelated
+        candidate benign too."""
+        combined = [*SCHEDULER_PROBE_NOISE, *REAL_EXCEPTION_TRACEBACK]
+        assert _run(combined) == ["before", *REAL_EXCEPTION_TRACEBACK, "after"]
 
     def test_source_tag_is_preserved_through_buffering(self):
         noise_filter = InstallNoiseFilter()

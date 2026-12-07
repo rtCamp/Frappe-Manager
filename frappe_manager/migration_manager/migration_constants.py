@@ -25,6 +25,11 @@ MIGRATION_CHECK_WHITELIST_COMMANDS: list[str] = [
     "services ports",
     # Teardown commands are NOT listed here: they declare `tolerates_broken_host` on the command
     # itself (commands/gating.py), which the same gate honours.
+    #
+    # `update` is NOT listed here either, on purpose: that would whitelist a REAL `fmx update` on
+    # an unmigrated host too, not just its `--dry-run`. `update --dry-run` not prompting is fixed
+    # narrower, in `app_callback`'s `should_check_migration` (skipped only when `asked_for_dry_run`
+    # and the command is in `DRY_RUN_PLAN_COMMANDS`), which leaves a real `update` still gated.
 ]
 
 MIGRATION_CHECK_WHITELIST_BENCH_COMMANDS: list[str] = ["maintenance"]

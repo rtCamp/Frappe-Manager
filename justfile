@@ -302,6 +302,10 @@ docs-lint:
 output-lint:
     uv run python scripts/outputlint.py
 
+# Refuse an e2e case that no slice runs: defined, green-looking and executed nowhere.
+case-coverage:
+    uv run python scripts/e2e/matrix/check_case_coverage.py
+
 # Refuse commits that ship behavior with no changelog entry. Pass a ref to audit older history.
 changelog-check since="":
     uv run python scripts/changelog_check.py {{since}}

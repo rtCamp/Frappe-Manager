@@ -117,6 +117,16 @@ def test_upstream_has_live_server_is_false_when_the_domain_has_no_upstream_at_al
     assert proxy_confirm.upstream_has_live_server("nothing relevant here", "www.example.com") is False
 
 
+def test_upstream_has_live_server_is_false_for_nginx_proxys_own_down_fallback():
+    """nginx-proxy/nginx-proxy#1105: an upstream with no live member is never left truly empty --
+    docker-gen fills it with `server 127.0.0.1 down;` instead, which starts with `server ` exactly
+    like a real member. Mistaking that placeholder for a live one is the same false "it's serving"
+    verdict this function exists to avoid for the header-comment-only case."""
+    config = "# www.example.com/\nupstream www.example.com {\n    # Fallback entry\n    server 127.0.0.1 down;\n}\n"
+
+    assert proxy_confirm.upstream_has_live_server(config, "www.example.com") is False
+
+
 def test_wait_for_proxy_upstream_live_returns_true_once_every_domain_has_a_member(monkeypatch):
     """`domain add` can add several aliases in one call: all of them must have a live member."""
     rendered = (
@@ -186,3 +196,55 @@ def test_a_hung_exec_returns_not_served_within_the_deadline(monkeypatch):
 
     assert result is False
     assert elapsed < 1.0
+
+
+def test_proxy_vhost_text_rejoins_lines_with_newlines_not_nothing(monkeypatch):
+    """`out.stdout` is one element per line with the newline already stripped off by the reader
+    thread that built it. Joining those elements on "" (the original bug) ran every line of the
+    rendered config into its neighbour with no boundary left at all, so `_upstream_block`'s
+    `"\\n}}"` search never matched and `upstream_has_live_server`'s `splitlines()` saw the whole
+    remainder of the file as one line -- reporting not-live for a domain whose `server` line was
+    sitting right there. Joining on "\\n" is what a real multi-line `cat` of the file looks like."""
+    monkeypatch.setattr(
+        proxy_confirm,
+        "run_command_with_exit_code",
+        lambda full_cmd, **kwargs: SubprocessOutput(
+            ["upstream www.example.com {", "    server 10.1.0.9:80;", "}"], [], [], 0
+        ),
+    )
+
+    assert proxy_confirm.proxy_vhost_text() == "upstream www.example.com {\n    server 10.1.0.9:80;\n}"
+
+
+def test_wait_for_proxy_upstream_live_sees_a_live_member_on_the_first_real_read(monkeypatch):
+    """End-to-end regression for the bug: a real `docker exec` reads the rendered config back as
+    separate lines (one per element of `out.stdout`), with the alias's `server` line already
+    present and ANOTHER domain's upstream block following right after it in the same file --
+    exactly the Z43/H3/G8 CI shape. Before the `proxy_vhost_text` newline fix this returned False
+    for the whole deadline because the missing line boundaries both swallowed the second domain's
+    block into the first one's search and collapsed the block into a single unmatched line."""
+    rendered_lines = [
+        "# alias.example.com/",
+        "upstream alias.example.com {",
+        "    # Container: fm__bench__nginx",
+        "    server 10.2.0.6:80;",
+        "    keepalive 2;",
+        "}",
+        "",
+        "# bench.localhost/",
+        "upstream bench.localhost {",
+        "    server 10.2.0.6:80;",
+        "}",
+    ]
+    monkeypatch.setattr(
+        proxy_confirm,
+        "run_command_with_exit_code",
+        lambda full_cmd, **kwargs: SubprocessOutput(rendered_lines, [], [], 0),
+    )
+
+    start = time.monotonic()
+    result = proxy_confirm.wait_for_proxy_upstream_live("alias.example.com", deadline=5.0, poll_interval=0.01)
+    elapsed = time.monotonic() - start
+
+    assert result is True
+    assert elapsed < 0.5

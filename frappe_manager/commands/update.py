@@ -303,7 +303,7 @@ def update(
         bool,
         typer.Option(
             "--dry-run",
-            help="Print what would change and exit without touching the bench.",
+            help="Print what would change and exit without touching the bench; never prompts.",
             show_default=False,
         ),
     ] = False,

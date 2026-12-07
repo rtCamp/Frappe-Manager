@@ -89,8 +89,9 @@ def _regenerate_bench_compose(bench: Bench, output) -> bool:
     apply it (`docker compose restart` reuses a container's already-created mounts/env; it does
     not re-read the compose file the way `compose up` does). Idempotent, so calling it once per
     certificate in a batch of adds costs nothing beyond the write itself -- the actual container
-    recreation is deliberately left to the operator's own `fm start`, once, at the end of the
-    batch, rather than bounced automatically here on every single certificate.
+    recreation is deliberately left to the operator's own `fmx restart --recreate`, once, at the
+    end of a batch, rather than bounced automatically here on every single certificate (which
+    would also interrupt whatever the worker tier is mid-job on, with no drain).
 
     Returns True if the compose files were rewritten, so the caller only prints the converge
     instruction when there is actually something to converge.
@@ -106,6 +107,37 @@ def _regenerate_bench_compose(bench: Bench, output) -> bool:
         return False
     else:
         return True
+
+
+def _apply_bench_compose_regen(bench: Bench, output, benchname: str) -> None:
+    """Regenerate compose for a certificate add/remove, then name the command that actually
+    applies it.
+
+    This used to name `fmx start BENCH`, claiming it "recreates only the services whose
+    definition changed" -- `fmx start` does not back that up: it never recreates a container
+    whose compose has drifted, not even on an already-running bench (see `start_bench`'s own
+    docstring). `fmx restart BENCH --recreate` is the command that actually replaces a drifted
+    `frappe`/`socketio`/`schedule`/worker container (`restart`'s `web`/`workers` groups are both
+    on by default), draining the worker tier first unless told not to.
+
+    A bench that is not running yet still gets the old hint: `--recreate` refuses outright on a
+    stopped bench ("restart only bounces what is running"), and `fmx start` is what brings it
+    up -- starting it picks up this compose change along with everything else, nothing left to
+    apply.
+    """
+    if not _regenerate_bench_compose(bench, output):
+        return
+    if bench.running:
+        output.print(
+            f"Run 'fmx restart {benchname} --recreate' to apply it (drains the workers first; "
+            "running jobs are undisturbed until then).",
+            emoji_code=":information:",
+        )
+    else:
+        output.print(
+            f"Run 'fmx start {benchname}' once it is started, to pick up the compose change.",
+            emoji_code=":information:",
+        )
 
 
 def _replace_existing_custom_certificate(
@@ -285,12 +317,7 @@ def _add_bench_certificate(
         output.effect(f"SSL certificate added for {domain}", emoji_code=":white_check_mark:")
         bench.orchestrator.confirm_proxy_serving_certificate(domain)
 
-        if _regenerate_bench_compose(bench, output):
-            output.print(
-                f"Run 'fmx start {benchname}' to apply it (recreates only the services whose "
-                "definition changed; running jobs are undisturbed until then).",
-                emoji_code=":information:",
-            )
+        _apply_bench_compose_regen(bench, output, benchname)
 
 
 def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, yes: bool):
@@ -363,12 +390,7 @@ def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, y
 
         output.effect(f"SSL certificate removed for {domain}", emoji_code=":white_check_mark:")
 
-        if _regenerate_bench_compose(bench, output):
-            output.print(
-                f"Run 'fmx start {benchname}' to apply it (recreates only the services whose "
-                "definition changed; running jobs are undisturbed until then).",
-                emoji_code=":information:",
-            )
+        _apply_bench_compose_regen(bench, output, benchname)
 
     except SSLCertificateNotFoundError as e:
         output.display_error(f"Certificate not found: {e}")
