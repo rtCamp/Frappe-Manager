@@ -27,7 +27,7 @@ import datetime
 
 import pytest
 
-from frappe_manager.site_manager.bench_config import BenchConfig, Deployments
+from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig, Deployments
 from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS
@@ -254,6 +254,22 @@ class TestCreateTimeOnlyFieldsAreNeverSerialized:
         assert "db_password_generated" not in text
         assert "generated-secret" not in text
         assert "encryption_key" not in text
+
+
+class TestAppsListNeverReachesExportToTomlSave:
+    """`fmx create --dry-run`'s preview adds `[[apps]]` by re-parsing `export_to_toml`'s own
+    output (`commands/create.py:_resolved_config_text`); `export_to_toml` itself must keep
+    ignoring `apps_list` (`apps`/`apps_list` is a READ_ONLY_INPUT_KEY) so a REAL create's save can
+    never clobber an on-disk `[[apps]]` table a bake config wrote."""
+
+    def test_a_populated_apps_list_still_writes_no_apps_table(self, tmp_path):
+        bc = _import(tmp_path, _BASE)
+        bc.apps_list = [AppConfig.from_string("frappe:version-16"), AppConfig.from_string("erpnext")]
+
+        out = tmp_path / "out.toml"
+        bc.export_to_toml(out)
+
+        assert "[[apps]]" not in out.read_text()
 
 
 _DELEGATED_CERT = (
