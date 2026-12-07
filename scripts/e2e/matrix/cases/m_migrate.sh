@@ -19,6 +19,13 @@
 # PLUS every fm docker volume. The volumes are not an optimisation: a bench's database lives in
 # one, so restoring the directory alone would migrate an 0.18 config over an already-upgraded
 # datadir and the case would be measuring a host that never existed.
+#
+# This file's own snapshot/restore shape -- _m_snapshot/_m_restore's tar layout,
+# _mb_snapshot/_mb_restore's dump format, or e2e-matrix-fork.yml's image-save filter -- is NOT
+# in the migrations-fixture cache KEY: a file hash there busted the cache on nearly every
+# harness commit that never touched any of this, so it was dropped for a hand-bumped version
+# instead. Changing any of those four means bumping E2E_MIGRATIONS_FIXTURE_CACHE_VERSION in
+# e2e-matrix-fork.yml, or a later run restores a fixture built the OLD way under this NEW code.
 
 # The last published release: what an operator actually upgrades from. M5 overrides this with
 # 0.19.0, the oldest version fmx will migrate at all.
@@ -369,9 +376,16 @@ _m_snapshot() {
     rm -rf "$dir"
     mkdir -p "$dir"
     # ERROR, not FAIL: this tars a bench the old fmx already built, with nothing left to fall
-    # back to -- a failure here is the host's tar/docker, never fmx's subject.
+    # back to -- a failure here is the host's tar/docker, never fmx's subject. node_modules is
+    # deliberately NOT excluded despite being pure build-time bloat: the M1/M20 prove-it-serves
+    # gate below tests the LIVE tree, not this tar, so a bad guess here would only surface on a
+    # DIFFERENT runner restoring it later, air-gapped and with no yarn cache to reinstall from
+    # -- exactly the poisoned-fixture failure this cache's own soundness checks exist to rule
+    # out, not reintroduce. __pycache__ and logs are regenerable and nothing reads them back,
+    # so those two stay excluded.
     if ! docker run --rm -v "$HOME/frappe:/d:ro" -v "$dir:/snap" busybox:latest \
-        tar -czf /snap/home.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
+        tar -czf /snap/home.tgz --exclude='*/__pycache__' --exclude='*/logs/*' \
+            -C /d . >>"$CURRENT_LOG" 2>&1; then
         setup_error "could not snapshot ~/frappe"
         return 1
     fi
@@ -580,9 +594,11 @@ _mb_snapshot() {
     # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
     # costs MB a skip, never the MS case snapshotting it) -- `fail` would still count against
     # the MS case's own verdict despite the `||` at that call site, since the counter lives in
-    # CASE_FAILURES, not in the return value the `||` discards. Same dim, uncounted log as there.
+    # CASE_FAILURES, not in the return value the `||` discards. Same dim, uncounted log as
+    # there. Same excludes and same reasoning as _m_snapshot's own home.tgz above.
     if ! docker run --rm -v "$HOME/frappe/sites/$bench:/d:ro" -v "$dir:/snap" busybox:latest \
-        tar -czf /snap/bench.tgz -C /d . >>"$CURRENT_LOG" 2>&1; then
+        tar -czf /snap/bench.tgz --exclude='*/__pycache__' --exclude='*/logs/*' \
+            -C /d . >>"$CURRENT_LOG" 2>&1; then
         log "  $(c_dim "could not snapshot the bench directory for $bench")"
         return 1
     fi
