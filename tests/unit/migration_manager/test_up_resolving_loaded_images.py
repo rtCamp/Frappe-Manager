@@ -60,13 +60,15 @@ def test_a_digest_present_directly_is_started_untouched(step):
 
 
 def test_a_loaded_image_is_pointed_at_its_paired_tag_then_restored(step):
-    """The air-gapped case this exists for: `docker load` kept the tag, not the digest. The
-    service is pointed at the tag for exactly the `up` call, and back at the pin once it
-    returns -- never left on disk, or `_engine_already_upgraded`'s exact-string compare
-    against the pin stops matching on every future run."""
+    """The air-gapped case this exists for: `docker load` kept the tag, not the digest, and
+    dropped RepoDigests entirely. The service is pointed at the tag for exactly the `up`
+    call, and back at the pin once it returns -- never left on disk, or
+    `_engine_already_upgraded`'s exact-string compare against the pin stops matching on every
+    future run."""
     info = _mariadb_info()
     cfm = _declare(step, {"global-db": info})
     step.services_manager.docker.image_exists.side_effect = lambda ref: ref == MARIADB_TAG
+    step.services_manager.docker.image_repo_digests.return_value = []
 
     calls: list[str] = []
     cfm.set_all_images.side_effect = lambda images: calls.append(("substitute", images))
@@ -84,12 +86,31 @@ def test_a_loaded_image_is_pointed_at_its_paired_tag_then_restored(step):
     assert cfm.write_to_file.call_count == 2
 
 
+def test_a_stale_paired_tag_is_pulled_not_substituted(step):
+    """M18: the paired tag resolves, but it is an OLDER pull the pin has since moved past, not
+    a load -- its RepoDigests say so. Substituting it here would start the container on those
+    older bytes with no error at all, which is strictly worse than the plain-absent case this
+    whole mechanism exists to avoid: it must be pulled instead, exactly like a genuinely
+    missing image."""
+    info = _mariadb_info()
+    cfm = _declare(step, {"global-db": info})
+    step.services_manager.docker.image_exists.side_effect = lambda ref: ref == MARIADB_TAG
+    step.services_manager.docker.image_repo_digests.return_value = ["sha256:" + "c" * 64]
+
+    step._up_resolving_loaded_images(services=["global-db"])
+
+    step.services_manager.compose.pull.assert_called_once_with(services=["global-db"], stream=False)
+    cfm.set_all_images.assert_not_called()
+    step.services_manager.compose.up.assert_called_once_with(services=["global-db"], pull="never")
+
+
 def test_the_pin_is_restored_even_when_up_raises(step):
     """A failed `up` must not leave the compose file pointed at the mutable tag: the next run
     (or any drift check in between) reads the file as declaring the pin, always."""
     info = _mariadb_info()
     cfm = _declare(step, {"global-db": info})
     step.services_manager.docker.image_exists.side_effect = lambda ref: ref == MARIADB_TAG
+    step.services_manager.docker.image_repo_digests.return_value = []
     failure = DockerException(
         ["docker", "compose", "up"], SubprocessOutput(stdout=[], stderr=["boom"], combined=[], exit_code=1)
     )
