@@ -108,7 +108,7 @@ Declining a confirmation exits non-zero: the command was asked to act and did no
 The route an agent usually misses. It opens a Python REPL with `frappe` already imported and connected to the site, so there is no bootstrapping to write:
 
 ```bash
-fmx shell mybench/shop.example.com --bench-console <<'PY'
+fmx shell clientone/shop.example.com --bench-console <<'PY'
 import frappe
 print(frappe.get_all("User", filters={'enabled': 1}, limit=3))
 PY
@@ -121,7 +121,7 @@ Name the site in the address. `fmx shell BENCH/SITE` exports `FRAPPE_SITE`, so e
 ### Shell commands
 
 ```bash
-fmx shell mybench/shop.example.com <<'SHELL'
+fmx shell clientone/shop.example.com <<'SHELL'
 bench list-apps
 SHELL
 ```

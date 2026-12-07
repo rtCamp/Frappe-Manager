@@ -124,8 +124,7 @@ pipx install --python 3.14 \
 <Tab value="script">
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
-  | bash -s -- --branch develop
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --branch develop
 ```
 
 `--branch NAME` installs from that branch and implies `--dev`; the branch also decides which copy of the script itself is fetched, which is why both halves of the command move together, change one and you'd fetch `develop`'s script to install a different branch. `--dev` alone is the same thing pinned to `develop`. Re-running replaces an existing stable install.
@@ -145,8 +144,7 @@ A dev build is ahead of the released version on PyPI, so `fmx self upgrade` repo
 The install script (the method that also sets up Docker) supports unattended runs for provisioning:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
-  | bash -s -- --non-interactive
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --non-interactive
 ```
 
 Piped like this it's already non-interactive, since stdin isn't a terminal. Run as root it creates a user to own the benches (`--username`, default `frappe`); run as yourself it configures the account you're in.

@@ -12,10 +12,10 @@ By the end of this page, a Frappe site is running at a `.localhost` address in y
 ## Create the bench [#1-create-the-bench]
 
 ```bash
-fmx create mybench
+fmx create shop/erp.localhost --apps erpnext
 ```
 
-A bare name like `mybench` gets `.localhost` appended, so this bench answers at `mybench.localhost`. Creating a bench also starts it.
+`shop` is the bench name, `erp.localhost` is the site it serves, and `--apps` names what to install on it. Creating a bench also starts it. You never name Frappe itself; it is always installed first.
 
 Success looks like fmx printing a URL, an administrator login and the installed apps when it finishes. The first `fmx create` on a machine also pulls the shared Docker images and starts the shared database and proxy every bench uses, so it takes a few minutes; later creates are fast.
 
@@ -25,10 +25,10 @@ Success looks like fmx printing a URL, an administrator login and the installed 
 
 ## Open the site [#2-open-the-site]
 
-Visit `http://mybench.localhost` and log in as `Administrator`. Read the password back any time with:
+Visit `http://erp.localhost` and log in as `Administrator`. Read the password back any time with:
 
 ```bash
-fmx info mybench
+fmx info shop
 ```
 
 Success looks like the Frappe desk loading once you paste that password in.

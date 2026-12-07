@@ -6,7 +6,7 @@ description: "Point a new bench at a MariaDB or Postgres server you run instead 
 Point a new bench at a database you already run:
 
 ```bash
-fmx create mybench \
+fmx create shop/erp.localhost \
   --db-host db.example.com \
   --db-name app_prod \
   --db-password - \
@@ -16,7 +16,7 @@ fmx create mybench \
 Check it:
 
 ```bash
-fmx info mybench
+fmx info shop
 ```
 
 A site record with no `[database]` table means fmx's own container; one naming `db.example.com` confirms the site is on your server. Every site records its database per site, not per bench, as a [`[sites."<sitename>".database]`](/lookup/configuration/deploy#sites-database) table in `bench_config.toml`: `type` is the engine, `host` is whose server, and no `host` means fmx's own container for that engine.
@@ -46,7 +46,7 @@ fmx detects which one applies from the server rather than asking for a mode.
 You (or your provider's console) created the schema, the login and the grant. fmx only needs the site login, and opens no administrative connection at all:
 
 ```bash
-fmx create mybench \
+fmx create shop/erp.localhost \
   --db-host db.example.com \
   --db-name app_prod \
   --db-password - \
@@ -62,7 +62,7 @@ The schema must exist and hold no tables; one with tables is refused unless you 
 Give fmx an administrative login and Frappe creates the schema, the site user and the grant in one shot:
 
 ```bash
-fmx create mybench \
+fmx create shop/erp.localhost \
   --db-host db.example.com \
   --db-name app_prod \
   --db-admin-user admin \
@@ -90,10 +90,10 @@ A site can run on PostgreSQL instead of MariaDB, on fmx's own server or on yours
 
 ```bash
 # fmx's own postgres container
-fmx create mybench --db-type postgres
+fmx create shop/erp.localhost --db-type postgres
 
 # a server you run
-fmx create mybench \
+fmx create shop/erp.localhost \
   --db-type postgres \
   --db-host pg.example.com \
   --db-name shop_app \
@@ -122,7 +122,7 @@ Adminer runs in its own container, mounted only with the sites directory, with n
 Providers rotate CAs on a schedule. Refresh a rotated one with:
 
 ```bash
-fmx update mybench --db-ca /etc/ssl/rds-bundle-2027.pem
+fmx update shop --db-ca /etc/ssl/rds-bundle-2027.pem
 ```
 
 Do not hand-edit the copied PEM. `fmx update` refreshes the per-site certificate, the bench-wide bundle that dump processes read, and the recorded path together; editing one of the three leaves the site working while backups stay broken.
@@ -132,7 +132,7 @@ Do not hand-edit the copied PEM. `fmx update` refreshes the per-site certificate
 If the schema already holds a Frappe site, `--attach-existing-site` builds the bench around it and writes nothing at all to the database:
 
 ```bash
-fmx create mybench \
+fmx create shop/erp.localhost \
   --db-host db.example.com \
   --db-name app_prod \
   --db-password - \
@@ -150,7 +150,7 @@ Pass the original site's `encryption_key`. Without it Frappe mints a new one and
 The same flag family covers redis, per bench rather than per site:
 
 ```bash
-fmx create mybench --redis-cache redis://r.example:6379/0 \
+fmx create shop/erp.localhost --redis-cache redis://r.example:6379/0 \
   --redis-queue redis://r.example:6379/1
 ```
 
@@ -158,11 +158,11 @@ The two sides are independent: naming only `--redis-queue` moves the queue out a
 
 ```bash
 # move a side out after create
-fmx update mybench --redis-cache URL
+fmx update shop --redis-cache URL
 # bring it back to fmx's own container
-fmx update mybench --no-redis-cache
+fmx update shop --no-redis-cache
 # print the plan, including current queue depth
-fmx update mybench --dry-run
+fmx update shop --dry-run
 ```
 
 Moving the queue drains it first, pausing producers and letting in-flight jobs finish, rather than copying its backlog; `--abandon-queued` skips the drain and leaves those jobs behind, unrun. `fmx switch` re-checks the same-index rule live on every run, not just at config load, and refuses before touching anything if cache and queue resolve to the same server.

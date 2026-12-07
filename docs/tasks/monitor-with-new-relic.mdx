@@ -52,7 +52,7 @@ fmx telemetry enable mybench newrelic --force-config
 There are no monitoring flags on `fmx create` itself; APM is a subsystem with its own lifecycle on `fmx telemetry`. A bench can still start out monitored by passing the table through create-time config:
 
 ```bash
-fmx create mybench --config 'telemetry.newrelic={enabled=true,license_key="KEY"}'
+fmx create shop/erp.localhost --config 'telemetry.newrelic={enabled=true,license_key="KEY"}'
 ```
 
 ## If it does not work [#if-it-does-not-work]

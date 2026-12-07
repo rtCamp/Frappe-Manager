@@ -24,10 +24,10 @@
 # installs fmx, and Docker too if this machine has none
 curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 
-fmx create mybench --apps erpnext
+fmx create shop/erp.localhost --apps erpnext
 ```
 
-The bench answers at `http://mybench.localhost` and fmx prints the administrator password when it finishes. A bare name becomes a `.localhost` domain, so there is nothing to add to `/etc/hosts`.
+The bench answers at `http://erp.localhost` and fmx prints the administrator password when it finishes. `.localhost` names resolve on their own, so there is nothing to add to `/etc/hosts`.
 
 Already have Docker?
 

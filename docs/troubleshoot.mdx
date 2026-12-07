@@ -19,7 +19,13 @@ Start from what you see, not from a job you wanted to do. Each entry names a sym
 4. On Windows 10, `*.localhost` may not resolve; add a `hosts` entry as described in [Running fmx on Windows](/tasks/run-fmx-on-windows)
 5. Still stuck? Read the log: `fmx logs mybench -f`, then [Which log answers which question](#which-log-answers-which-question)
 
-`fmx create`, `start`, `restart`, `domain add` and `ssl add` all wait up to 60 seconds for the shared proxy to confirm it picked up the change before reporting success, and warn rather than silently hide it when the proxy is merely slow to re-render: `"{bench} is running, but the proxy is not serving it yet: run \`fmx info {bench}\` to check"`. Seeing that warning means wait a moment and re-check with `fmx info`, not step 3 above.
+`fmx create`, `start`, `restart`, `domain add` and `ssl add` wait up to 60 seconds for the shared proxy to confirm it picked up the change, and warn rather than hide it when the proxy is merely slow to re-render:
+
+```text
+mybench is running, but the proxy is not serving it yet: run `fmx info mybench` to check
+```
+
+That warning means wait a moment and re-check with `fmx info`, not that step 3 above failed.
 
 ## HTTPS shows a certificate error [#https-shows-a-certificate-error]
 
@@ -44,11 +50,11 @@ Start from what you see, not from a job you wanted to do. Each entry names a sym
 **Fix.** What happens next depends on how you ran it:
 
 - Run interactively, fmx asks whether to remove the bench and its containers.
-- Run non-interactively (`-n`, no TTY, a CI runner), fmx declines on your behalf and prints the path and the command to remove it yourself: `fmx delete mybench --yes`.
+- Run non-interactively (`-n`, no TTY, a CI runner), fmx declines on your behalf and prints the path and the command to remove it yourself: `fmx delete shop --yes`.
 - Add `--remove-on-failure` to skip the question and always clean up. The command still exits non-zero either way: cleaning up is not the same as succeeding.
 
 ```bash
-fmx create mybench --apps erpnext --remove-on-failure
+fmx create shop/erp.localhost --apps erpnext --remove-on-failure
 ```
 
 ## fmx warns about something, unprompted [#fmx-warns-about-something-unprompted]

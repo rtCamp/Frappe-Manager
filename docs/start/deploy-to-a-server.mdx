@@ -26,8 +26,7 @@ Nothing else on the server is a prerequisite: the installer in the next step bri
 SSH in as `root` and run the installer:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
-  | bash
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 ```
 
 Run as root on a fresh server it does the whole setup: creates a `frappe` user to own the benches, puts it in the `sudo` and `docker` groups, installs Docker Engine and Compose, installs `uv` and `fmx` for that user, and sets up its `PATH` and shell completion. Piped like this it takes the defaults without prompting; `--username` and `--password` override them.

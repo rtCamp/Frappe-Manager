@@ -37,15 +37,15 @@ Serve the same bench under more than one name:
 
 ```bash
 # at create time
-fmx create mybench --alias-domains www.example.com,api.example.com
+fmx create shop/erp.localhost --alias-domains www.example.com,api.example.com
 
 # on an existing bench
-fmx domain add mybench shop.example.com
-fmx domain remove mybench/shop.example.com
-fmx domain list mybench
+fmx domain add shop shop.example.com
+fmx domain remove shop/shop.example.com
+fmx domain list shop
 ```
 
-`fmx domain list mybench` prints every site's primary domain and its aliases, one per line. A wildcard alias (`*.example.com`) is accepted; pair it with a wildcard certificate, see [Issuing a certificate when port 80 is closed](/tasks/issue-certificate-when-port-80-is-closed#wildcard-certificates).
+`fmx domain list shop` prints every site's primary domain and its aliases, one per line. A wildcard alias (`*.example.com`) is accepted; pair it with a wildcard certificate, see [Issuing a certificate when port 80 is closed](/tasks/issue-certificate-when-port-80-is-closed#wildcard-certificates).
 
 The two commands take opposite halves of an address on purpose. `fmx domain add BENCH/SITE DOMAIN...` takes the site the aliases are joining, because the domain does not exist yet to be named on its own; an alias belongs to one site, so `all` is refused. `fmx domain remove BENCH/DOMAIN` takes the domain itself and looks up which site serves it.
 

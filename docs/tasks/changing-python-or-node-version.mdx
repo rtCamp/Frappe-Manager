@@ -4,32 +4,32 @@ description: "Move a running bench's virtual environment to a specific Python or
 ---
 
 ```bash
-fmx update mybench --python 3.12
+fmx update shop --python 3.12
 ```
 
 ```bash
-fmx update mybench --node 20
+fmx update shop --node 20
 ```
 
 Either command prints the plan and asks for confirmation before touching the bench. Pass `--yes` (or `-y`) to skip the prompt in a script or CI job, or `--dry-run` to print the plan and exit without changing anything:
 
 ```bash
-fmx update mybench --python 3.12 --yes
-fmx update mybench --python 3.12 --dry-run
+fmx update shop --python 3.12 --yes
+fmx update shop --python 3.12 --dry-run
 ```
 
 ## How to tell it worked [#how-to-tell-it-worked]
 
 ```bash
-fmx info mybench
+fmx info shop
 ```
 
 The `runtime` section lists `python` and `node`. To see what the bench's venv was actually built with, rather than the bench's current default:
 
 ```bash
-fmx shell mybench -c "python --version"
-fmx shell mybench -c "/workspace/frappe-bench/env/bin/python --version"
-fmx shell mybench -c "node --version"
+fmx shell shop -c "python --version"
+fmx shell shop -c "/workspace/frappe-bench/env/bin/python --version"
+fmx shell shop -c "node --version"
 ```
 
 The first command reports the uv default interpreter; the second reports the one the venv was built with. They can differ after `--no-recreate-python-env` (below).
@@ -40,7 +40,7 @@ The first command reports the uv default interpreter; the second reports the one
 - `fmx create` checks the version you ask for against Frappe's declared requirement, and refuses an incompatible pair rather than building a broken bench. If you only need the version pinned from the start, do it there instead of updating afterward:
 
 ```bash
-fmx create mybench --python 3.11 --node 20
+fmx create shop/erp.localhost --python 3.11 --node 20
 ```
 
 A constraint string works too, but fmx does not resolve a range: it pulls one version number out of it. For Python it takes the first `major.minor`; for Node, the first run of digits. `--python ">=3.11,<3.14"` installs 3.11, not 3.13; `--node ">=20"` installs 20. Pass the plain version you want unless the floor really is what you meant.
@@ -57,7 +57,7 @@ Changing `--python` or `--node` drains RQ workers first (suspends them, waits fo
 `--no-recreate-python-env` stops after step 2: the interpreter becomes the bench default, but `env/` and its apps are left as they were.
 
 ```bash
-fmx update mybench --python 3.14 --no-recreate-python-env
+fmx update shop --python 3.14 --no-recreate-python-env
 ```
 
 Node is simpler: fmx reads `node --version` in the container, and if that major already satisfies the request it skips the install; otherwise `fnm install <major>` runs and `fnm default <major>` makes it the bench default. Only the major version is ever used: `>=20`, `20.11.0` and `20.x` all mean `20`. Either way this restarts web and worker at the end, after the drain.
@@ -67,7 +67,7 @@ Node is simpler: fmx reads `node --version` in the container, and if that major 
 No version change needed; `--recreate-python-env` on its own rebuilds `env/` at the bench's recorded Python/Node and reinstalls every app, the repair verb for a corrupted or half-installed venv:
 
 ```bash
-fmx update mybench --recreate-python-env
+fmx update shop --recreate-python-env
 ```
 
 <Callout type="warn">
@@ -81,7 +81,7 @@ This reinstalls every app from scratch and takes a few minutes depending on how 
 Both `fmx create` and `fmx update` check that the version you ask for satisfies Frappe's declared requirement, and fail with a hint for a compatible version if it does not.
 
 ```bash
-fmx update mybench --python 3.10 --skip-version-check
+fmx update shop --python 3.10 --skip-version-check
 ```
 
 <Callout type="error">

@@ -7,17 +7,32 @@ fmx runs Frappe and ERPNext benches on Docker. A bench is one Frappe installatio
 
 It is for Frappe developers who would otherwise hand-roll the same stack themselves: a bench directory, MariaDB, Redis, a supervisor config, an nginx vhost, and a pile of shell aliases. You bring Docker; fmx owns the rest, and every bench on a machine shares one database server and one proxy instead of each carrying its own.
 
-## What it costs to try [#what-it-costs-to-try]
+## Where does it run? [#where-does-it-run]
 
-One command installs fmx, and Docker with it if you don't already have it. One more creates a running bench. Both finish in minutes, longer the first time while Docker pulls several gigabytes of shared images.
+<Cards>
+
+<Card title="Put a bench on a server" href="/start/deploy-to-a-server">
+
+A domain, HTTPS, deploys you can roll back.
+
+</Card>
+
+<Card title="Run a bench on your machine" href="/start/first-bench">
+
+A local bench to develop against, on `.localhost`, nothing to configure.
+
+</Card>
+
+</Cards>
+
+## Install fmx [#install-fmx]
+
+One command installs fmx, and Docker with it if you don't already have it.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/develop/scripts/install.sh \
-  | bash
-fmx create mybench
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+fmx create shop/erp.localhost --apps erpnext
 ```
-
-The bench answers at `http://mybench.localhost`, and fmx prints the administrator password when it finishes. Nothing here touches a server or a domain you own; that is a separate, later step.
 
 Prefer your own Python tooling? Install it with `uv`:
 
