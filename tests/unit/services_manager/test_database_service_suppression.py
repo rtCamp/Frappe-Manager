@@ -341,6 +341,62 @@ class TestSharedServiceStartRace:
         assert "fm_mariadb" in manager.output.display_error.call_args.args[0]
 
 
+class TestSharedServiceStartOffline:
+    """mariadb/postgres are digest-pinned (templates/compose.images.yml), and `docker load` drops
+    RepoDigests while keeping RepoTags -- so a preloaded air-gapped host's `_start_shared_service`
+    must agree with `stock_image_present`'s paired-tag fallback instead of reaching for a
+    registry that is not there to answer.
+    """
+
+    def _manager(self, tmp_path, *, image=None):
+        manager = _manager(tmp_path)
+        manager.compose_file_manager = mock.MagicMock()
+        manager.compose_file_manager.get_services_list.return_value = ["mariadb", "postgres"]
+        manager.compose_file_manager.is_service_profile_disabled.return_value = True
+        manager.compose_file_manager.get_all_images.return_value = {
+            "mariadb": image
+            or {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"},
+        }
+        manager.docker_client = mock.MagicMock()
+        manager.database_manager = mock.MagicMock()
+        return manager
+
+    def test_present_only_via_its_paired_tag_starts_without_any_pull(self, tmp_path):
+        manager = self._manager(tmp_path)
+        manager.docker_client.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+
+        manager.reconcile_database_services({"mariadb"})
+
+        manager.docker_client.compose.pull.assert_not_called()
+        manager.docker_client.compose.up.assert_called_once_with(services=["mariadb"], detach=True, pull="never")
+
+    def test_a_genuinely_missing_image_is_still_pulled(self, tmp_path):
+        manager = self._manager(tmp_path)
+        manager.docker_client.image_exists.return_value = False
+
+        manager.reconcile_database_services({"mariadb"})
+
+        manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+        manager.docker_client.compose.up.assert_called_once_with(services=["mariadb"], detach=True, pull="never")
+
+    def test_missing_and_offline_fails_with_the_clear_pull_cause_not_a_raw_docker_error(self, tmp_path):
+        manager = self._manager(tmp_path)
+        manager.docker_client.image_exists.return_value = False
+        line = "dial tcp: lookup registry-1.docker.io: no such host"
+        manager.docker_client.compose.pull.side_effect = DockerException(
+            ["docker", "compose", "pull"],
+            SubprocessOutput(stdout=[], stderr=[line], combined=[line], exit_code=1),
+        )
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        manager.docker_client.compose.up.assert_not_called()
+        message = manager.output.display_error.call_args.args[0]
+        assert "could not reach" in message
+        assert "Conflict" not in message
+
+
 class TestThePostgresMajorGuard:
     """Postgres has no equivalent of MariaDB's automatic datadir upgrade. Started against a
     datadir from another major it exits with "database files are incompatible with server", and

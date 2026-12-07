@@ -37,6 +37,7 @@ from frappe_manager.site_manager.modules.realip import (
     build_proxy_trust_conf,
     trusted_ranges,
 )
+from frappe_manager.site_manager.modules.transport import pull_failure_cause
 from frappe_manager.ssl_manager.nginx_controller import NginxController
 from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
 from frappe_manager.utils.datadir_park import read_marker
@@ -245,6 +246,29 @@ class ServicesManager:
                     self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
                     self.docker_client.compose.rm(services=[service], stop=True, force=True)
 
+    def _pull_missing_images(self, services: list[str]) -> None:
+        """Pull only the images `services` need that are not already on this daemon, then let the
+        caller bring them up with `pull="never"`.
+
+        mariadb/postgres are digest-pinned (templates/compose.images.yml) and `docker load` drops
+        RepoDigests while keeping RepoTags, so a preloaded air-gapped host fails a straight digest
+        resolve even though the bytes are already here -- `stock_image_present` is the check that
+        accepts the paired tag as the same evidence. A blind `pull="missing"` does not know that
+        and reaches for a registry that, air-gapped, is not there to answer.
+        """
+        all_images = self.compose_file_manager.get_all_images()
+        candidates = services or list(all_images)
+        missing = [s for s in candidates if s in all_images and not stock_image_present(self.docker_client, all_images[s])]
+        if not missing:
+            return
+        try:
+            self.docker_client.compose.pull(services=missing, stream=False)
+        except DockerException as e:
+            self.output.display_error(
+                f"Could not start fmx's {', '.join(missing)}: {pull_failure_cause(all_images[missing[0]]['image'], e)}"
+            )
+            raise typer.Exit(1) from e
+
     def _start_shared_service(self, service: str) -> None:
         """`compose up` for one of fm's own shared services (mariadb/postgres), tolerating a
         container-name conflict left by the OTHER half of this exact race.
@@ -257,8 +281,9 @@ class ServicesManager:
         genuinely unrelated container squatting on the name is to ask docker who holds it -- so
         the conflict is resolved by re-checking that container's state, not by ignoring the error.
         """
+        self._pull_missing_images([service])
         try:
-            self.docker_client.compose.up(services=[service], detach=True, pull="missing")
+            self.docker_client.compose.up(services=[service], detach=True, pull="never")
         except DockerException as e:
             conflict_name = _conflicting_container_name(e)
             if conflict_name is None:
@@ -1478,8 +1503,12 @@ class ServicesManager:
         if force_recreate:
             # Same call shape as the proxy recreate in `services ports`: a restart alone never
             # picks up a compose-file change (an edited port, a pulled image under the same tag),
-            # only a recreate does.
-            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, stream=False)
+            # only a recreate does. `pull="never"` after the guarded pull: the tag this recreate
+            # is meant to pick up was already fetched (by whoever pulled it), so this needs no
+            # registry of its own -- and a digest-pinned engine's bytes can be local under that
+            # tag only (`_pull_missing_images`), which a blind `pull="missing"` fails against air-gapped.
+            self._pull_missing_images(services)
+            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, pull="never", stream=False)
         else:
             self.docker_client.compose.restart(services=services)
         # See start_service's own comment: a restart answers no sooner than a fresh start does,

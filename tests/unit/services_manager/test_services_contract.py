@@ -1026,8 +1026,73 @@ def test_restarting_with_recreate_force_recreates_instead_of_restarting_in_place
 
     manager.docker_client.compose.restart.assert_not_called()
     manager.docker_client.compose.up.assert_called_once_with(
-        services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+        services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
     )
+
+
+def test_restart_recreate_pulls_only_a_genuinely_missing_image(tmp_path):
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "nginx-proxy": {
+            "name": "jwilder/nginx-proxy",
+            "tag": "1.11",
+            "digest": "sha256:bbb",
+            "image": "jwilder/nginx-proxy:1.11@sha256:bbb",
+        },
+    }
+    manager.docker_client.image_exists.return_value = False
+
+    manager.restart_service(["nginx-proxy"], force_recreate=True)
+
+    manager.docker_client.compose.pull.assert_called_once_with(services=["nginx-proxy"], stream=False)
+    manager.docker_client.compose.up.assert_called_once_with(
+        services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
+    )
+
+
+def test_restart_recreate_skips_the_pull_when_present_via_its_paired_tag(tmp_path):
+    """`jwilder/nginx-proxy` is digest-pinned too (templates/compose.images.yml); a preloaded
+    air-gapped host carries it under the paired tag only (`docker load` drops RepoDigests)."""
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "nginx-proxy": {
+            "name": "jwilder/nginx-proxy",
+            "tag": "1.11",
+            "digest": "sha256:bbb",
+            "image": "jwilder/nginx-proxy:1.11@sha256:bbb",
+        },
+    }
+    manager.docker_client.image_exists.side_effect = lambda ref: ref == "jwilder/nginx-proxy:1.11"
+
+    manager.restart_service(["nginx-proxy"], force_recreate=True)
+
+    manager.docker_client.compose.pull.assert_not_called()
+
+
+def test_restart_recreate_missing_and_offline_fails_with_the_clear_pull_cause(tmp_path):
+    """Docker's own raw pull refusal must not reach the operator here: the same remedy the
+    first-install prefetch already shows (`pull_failure_cause`) is reused, not reinvented."""
+    manager = make_manager(tmp_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "nginx-proxy": {
+            "name": "jwilder/nginx-proxy",
+            "tag": "1.11",
+            "digest": "sha256:bbb",
+            "image": "jwilder/nginx-proxy:1.11@sha256:bbb",
+        },
+    }
+    manager.docker_client.image_exists.return_value = False
+    line = "dial tcp: lookup registry-1.docker.io: no such host"
+    manager.docker_client.compose.pull.side_effect = DockerException(
+        ["docker", "compose", "pull"],
+        SubprocessOutput(stdout=[], stderr=[line], combined=[line], exit_code=1),
+    )
+
+    with pytest.raises(typer.Exit):
+        manager.restart_service(["nginx-proxy"], force_recreate=True)
+
+    manager.docker_client.compose.up.assert_not_called()
+    assert "could not reach" in manager.output.display_error.call_args.args[0]
 
 def test_restart_service_waits_for_database_readiness_before_returning(tmp_path):
     manager = make_manager(tmp_path)
