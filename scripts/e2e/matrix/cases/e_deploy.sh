@@ -437,11 +437,53 @@ case_F2() {
     expect_http "${bench}.localhost" 200
 }
 
-describe F3 "update's redis flags are per-bench; --no-redis-cache/--no-redis-queue/--no-redis return a side to fmx's own container"
+# _f3_ext_redis_container -- the external redis container's name. Fixed as "ext-redis" by the
+# CI workflow (.github/workflows/e2e-matrix-fork.yml); overridable for a test host that started
+# its own under a different (e.g. scratch-prefixed) name.
+_f3_ext_redis_container() { printf '%s' "${FM_E2E_EXT_REDIS_CONTAINER:-ext-redis}"; }
+
+# _f3_ext_redis <db> <redis-cli args...> -- runs redis-cli against db DB on the EXTERNAL redis
+# container (NOT any fm__<bench>__redis-* one), via `docker exec` -- the container is the
+# redis:7 image, so it carries its own redis-cli; nothing needs installing on the runner.
+_f3_ext_redis() {
+    local db="$1"
+    shift
+    docker exec "$(_f3_ext_redis_container)" redis-cli -n "$db" "$@" 2>/dev/null
+}
+
+# _f3_ext_wip_member <db> -- same shape as u_update_restart.sh's _u_wip_member, scanning the
+# EXTERNAL redis's own DB instead of a fm__<bench>__redis-queue container.
+_f3_ext_wip_member() {
+    local db="$1" container
+    container="$(_f3_ext_redis_container)"
+    docker exec "$container" sh -c \
+        "for k in \$(redis-cli -n $db --scan --pattern 'rq:wip:*'); do redis-cli -n $db zrange \"\$k\" 0 -1; done" \
+        2>/dev/null | tail -1
+}
+
+# _f3_wait_ext_job_started <db> [budget=60] -- blocks until the EXTERNAL redis's own DB shows an
+# in-flight RQ job (same signal as _u_wait_job_started, against the external server instead of
+# a fm__<bench>__redis-queue container), or returns 1 after the budget.
+_f3_wait_ext_job_started() {
+    local db="$1" budget="${2:-60}" waited=0 container started
+    container="$(_f3_ext_redis_container)"
+    while ((waited < budget)); do
+        started="$(docker exec "$container" sh -c \
+            "for k in \$(redis-cli -n $db --scan --pattern 'rq:*'); do case \"\$k\" in *wip*|*started*) redis-cli -n $db zcard \"\$k\";; esac; done" \
+            2>/dev/null | awk '{s+=$1} END {print s+0}')"
+        [[ "${started:-0}" -gt 0 ]] && return 0
+        sleep 2
+        waited=$((waited + 2))
+    done
+    return 1
+}
+
+describe F3 "update's redis flags are per-bench; --no-redis-cache/--no-redis-queue return a side to fmx's own container when already there; --redis-cache/--redis-queue really move cache reads/writes and queue execution onto an external redis; --no-redis-queue --abandon-queued and --no-redis really move them back"
 case_F3() {
-    local bench
+    local bench site
     snapshot_bench mount-dev || return
     bench="$SNAPSHOT_BENCH"
+    site="${bench}.localhost"
 
     fmx update "$bench" --no-redis-cache
     expect_rc 0 "--no-redis-cache is a no-op when the cache is already fmx's own"
@@ -450,16 +492,92 @@ case_F3() {
     fmx update "$bench" --no-redis
 
     if [[ -z "${FM_E2E_EXT_REDIS_URL:-}" ]]; then
-        log "  $(c_dim 'FM_E2E_EXT_REDIS_URL not set; skipping --redis-cache/--redis-queue against a real external redis')"
+        partial_skip "FM_E2E_EXT_REDIS_URL not set -- --redis-cache/--redis-queue against a real external redis"
         return
     fi
+
+    local rcache="fm__${bench}__redis-cache" rqueue="fm__${bench}__redis-queue"
+    local site_config db_name
+    site_config="$(_b_workspace "$bench")/sites/${site}/site_config.json"
+    expect_file "$site_config"
+    db_name="$(json_get 'db_name' <"$site_config")"
+    [[ -n "$db_name" && "$db_name" != "<missing>" && "$db_name" != "<unparseable>" ]] ||
+        fail "could not read this site's own db_name out of $site_config"
 
     fmx update "$bench" --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1" --yes
     expect_rc 0 "point both sides at the external redis"
     grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/${bench}/bench_config.toml" || fail "[redis] table not written"
 
+    # fmx suppresses only the container for the side moved out: both sides moved here, so
+    # neither per-bench redis container should be running (compose_shape.py:BENCH_REDIS_SERVICES).
+    _b_not_running "$rcache"
+    _b_not_running "$rqueue"
+    expect_http "$site" 200
+
+    # Cache effect: with this site's keys ("<db_name>|*", frappe's RedisWrapper.make_key) cleared
+    # from the EXTERNAL db 0, a real request must write them back there. Counting growth alone
+    # fails once the cache is warm: CI measured 98 keys before and after a request.
+    local cache_after
+    docker exec "$(_f3_ext_redis_container)" sh -c \
+        "redis-cli -n 0 --scan --pattern '${db_name}|*' | xargs -r redis-cli -n 0 del" >/dev/null 2>&1
+    curl -s -o /dev/null --max-time 20 -H "Host: $site" "http://127.0.0.1/"
+    cache_after="$(_f3_ext_redis 0 --scan --pattern "${db_name}|*" | wc -l)"
+    ((cache_after > 0)) ||
+        fail "a site request wrote no key under '${db_name}|' to external redis db 0 after it was cleared -- the cache is not really external"
+
+    # Queue effect: an enqueued job must land in the EXTERNAL db 1's RQ structures AND actually
+    # be picked up and finished by the bench's own workers -- proving they consume from the
+    # external queue, not just that the job was written there.
+    _u_enqueue_sleep_job "$bench" 8
+    _f3_wait_ext_job_started 1 60 ||
+        fail "the enqueued job never showed as in-flight on external redis db 1 -- the bench's workers are not consuming the external queue"
+
+    local member jobid status waited=0
+    member="$(_f3_ext_wip_member 1)"
+    jobid="${member%:*}"
+    [[ -n "$jobid" ]] || fail "could not read a job id back off external redis db 1's wip registry"
+    while ((waited < 60)); do
+        status="$(_f3_ext_redis 1 hget "rq:job:$jobid" status | tr -d '[:space:]')"
+        [[ "$status" == "finished" ]] && break
+        sleep 2
+        waited=$((waited + 2))
+    done
+    [[ "$status" == "finished" ]] ||
+        fail "job $jobid never reached status finished on external redis db 1 (last seen '${status:-<gone>}')"
+
     fmx update "$bench" --no-redis-queue --abandon-queued --yes
     expect_rc 0 "--abandon-queued moves the queue back without waiting for the backlog to drain"
+    expect_container_running "$rqueue"
+
+    # A fresh job must now run through the bench's OWN redis-queue container again, and nothing
+    # new should land on the external db 1 -- queue execution genuinely moved back, not just config.
+    local ext_jobs_before ext_jobs_after own_jobid own_status own_waited=0
+    ext_jobs_before="$(_f3_ext_redis 1 --scan --pattern 'rq:job:*' | wc -l)"
+
+    _u_enqueue_sleep_job "$bench" 8
+    _u_wait_job_started "$bench" ||
+        fail "a job enqueued after --no-redis-queue never showed as in-flight on the bench's own redis-queue"
+    own_jobid="$(_u_wip_member "$bench")"
+    own_jobid="${own_jobid%:*}"
+    while ((own_waited < 60)); do
+        own_status="$(_u_job_status "$bench" "$own_jobid" | tr -d '[:space:]')"
+        [[ "$own_status" == "finished" ]] && break
+        sleep 2
+        own_waited=$((own_waited + 2))
+    done
+    [[ "$own_status" == "finished" ]] ||
+        fail "job $own_jobid never reached status finished on the bench's own redis-queue after --no-redis-queue"
+
+    ext_jobs_after="$(_f3_ext_redis 1 --scan --pattern 'rq:job:*' | wc -l)"
+    ((ext_jobs_after == ext_jobs_before)) ||
+        fail "a new job appeared on external redis db 1 after --no-redis-queue moved the queue back (before=$ext_jobs_before after=$ext_jobs_after)"
+
+    # Return the cache side home too, so later cases sharing this snapshot bench are unaffected.
+    fmx update "$bench" --no-redis --yes
+    expect_rc 0 "--no-redis returns both sides to fmx's own redis"
+    expect_container_running "$rcache"
+    expect_container_running "$rqueue"
+    expect_http "$site" 200
 }
 
 # Mirrors scripts/e2e/fmx.sh's InjectFailingMigration/RemoveFailingMigration: a real migration
