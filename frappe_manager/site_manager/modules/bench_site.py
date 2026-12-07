@@ -33,6 +33,12 @@ DEFAULT_REDIS_PORT = 6379
 # is distinguishable from any other provisioning failure. 75 is EX_TEMPFAIL: retry, nothing broke.
 LOCK_UNAVAILABLE_EXIT_CODE = 75
 
+# wait-for-it's own `-t {timeout}` bounds its polling INSIDE the container; it does nothing for
+# the `docker compose exec` that carries it there, which blocks indefinitely against a paused or
+# wedged service container (mariadb, redis) the same way a paused front proxy wedges
+# `proxy_confirm.py`. Margin covers exec dispatch/teardown, never wait-for-it's own budget.
+WAIT_FOR_IT_EXEC_TIMEOUT_MARGIN_SECONDS = 10
+
 
 class BenchSiteManager:
     """
@@ -230,6 +236,7 @@ class BenchSiteManager:
                     timeout=timeout,
                 ),
                 capture_output=True,
+                exec_timeout=timeout + WAIT_FOR_IT_EXEC_TIMEOUT_MARGIN_SECONDS,
             ),
         )
 
@@ -641,6 +648,7 @@ class BenchSiteManager:
         service: str = "frappe",
         use_run: bool = False,
         env: dict[str, str] | None = None,
+        exec_timeout: float | None = None,
     ) -> SubprocessOutput | None:
         """
         Execute a command inside the bench container.
@@ -658,6 +666,10 @@ class BenchSiteManager:
             use_run: If True, use 'docker compose run --rm' instead of 'exec' (default: False)
             env: Extra environment variables for the command, as `--env K=V`. Use `_site_env()`
                 so an external site carries its MYSQL_HOME; empty or None changes nothing.
+            exec_timeout: Kills the `docker compose` CLI call itself after this many seconds,
+                regardless of what the command inside the container is doing -- the only thing
+                that bounds a call against a paused or wedged container. None (default) is
+                unbounded.
 
         Returns:
             SubprocessOutput if capture_output=True, None otherwise
@@ -687,6 +699,7 @@ class BenchSiteManager:
                             stream=False,
                             entrypoint="/exec-entrypoint.sh",
                             env=env_options,
+                            exec_timeout=exec_timeout,
                         ),
                     )
                     return output
@@ -699,6 +712,7 @@ class BenchSiteManager:
                         entrypoint="/exec-entrypoint.sh",
                         env=env_options,
                         stream=True,
+                        exec_timeout=exec_timeout,
                     ),
                 )
                 self.output.live_lines(output, line_filters=DOCKER_LINE_NOISE)
@@ -714,6 +728,7 @@ class BenchSiteManager:
                             workdir=workdir,
                             env=env_options,
                             stream=False,
+                            exec_timeout=exec_timeout,
                         ),
                     )
                     return output
@@ -726,6 +741,7 @@ class BenchSiteManager:
                         user=user,
                         env=env_options,
                         stream=True,
+                        exec_timeout=exec_timeout,
                     ),
                 )
                 self.output.live_lines(output, line_filters=DOCKER_LINE_NOISE)

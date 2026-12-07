@@ -31,11 +31,11 @@ _y_bench_resources() {
 describe Y1 "schema fate on an external-mariadb bench: a real (non-dry-run) delete never drops it, --delete-fm-managed-db or not"
 case_Y1() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     if ! command -v mysql >/dev/null 2>&1; then
-        _b_skip "no mysql client; cannot verify schema fate on $FM_E2E_EXT_MARIADB_HOST"
+        skip_case "no mysql client; cannot verify schema fate on $FM_E2E_EXT_MARIADB_HOST"
         return 0
     fi
 
@@ -73,7 +73,7 @@ case_Y1() {
 describe Y2 "update --reconfigure-workers and --reconfigure-common-site-config really take effect on an image-runtime bench, not only on mount (B48: every config write on image used to fail)"
 case_Y2() {
     local bench common_config
-    snapshot_bench image || return
+    snapshot_bench image-dev || return
     bench="$SNAPSHOT_BENCH"
     common_config="$(_b_workspace "$bench")/sites/common_site_config.json"
     expect_file "$common_config"
@@ -213,7 +213,7 @@ describe Y4 "ssl add --dev issues and renews a certificate nginx actually serves
 case_Y4() {
     local kind bench ca
     ca="$G_CA_DIR/rootCA.pem"
-    for kind in image mount-prod; do
+    for kind in image-dev mount-prod; do
         snapshot_bench "$kind" || continue
         bench="$SNAPSHOT_BENCH"
         expect_http_until "${bench}.localhost" 200
@@ -291,6 +291,10 @@ case_Y5() {
 
 describe Y6 "update, restart and a real delete all work past create on an external-postgres bench, and the schema stays on the server fmx does not own"
 case_Y6() {
+    if ! _b_ext_postgres; then
+        skip_case "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        return 0
+    fi
     local bench
     snapshot_bench mount-ext-postgres || return
     bench="$SNAPSHOT_BENCH"

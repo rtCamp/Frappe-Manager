@@ -13,7 +13,7 @@ describe Z60 "a migrating switch on an image bench recreated at a host uid other
 case_Z60() {
     _ef_ensure_baked_image || return
     local bench=e2ez60
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --environment prod
     expect_rc 0 "create an image bench for the uid-switch case" || return
     cleanup_bench "$bench"
     expect_http_until "${bench}.localhost" 200

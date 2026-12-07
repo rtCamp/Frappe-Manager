@@ -309,7 +309,7 @@ case_J1() {
     expect_absent "$backups_root/s1"
     expect_absent "$backups_root/s2"
 
-    fmx prune e2ej1 --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
+    fmx prune "$bench" --keep-releases 1 --keep-backups 1 --keep-logs 1 --rotate-over 500K --dry-run
     expect_rc 0 "prune with every --keep* flag and --rotate-over, dry-run"
 
     fmx prune "$bench" --only logs --rotate-over 1 --yes

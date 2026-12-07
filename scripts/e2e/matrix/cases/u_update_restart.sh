@@ -97,7 +97,7 @@ _u_enqueue_sleep_job() {
 describe U1 "update --reconfigure-workers PICK-UP: a new custom queue and its process count land on the running bench"
 case_U1() {
     local bench common_config
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     common_config="$(_b_workspace "$bench")/sites/common_site_config.json"
     expect_file "$common_config"
@@ -149,7 +149,7 @@ PYEOF
 describe U2 "update --reconfigure-workers --include-default-workers/--include-custom-workers actually adds and removes the containers they name"
 case_U2() {
     local bench common_config
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     common_config="$(_b_workspace "$bench")/sites/common_site_config.json"
 
@@ -237,7 +237,7 @@ PYEOF
 describe U4 "update --reconfigure-common-site-config PICK-UP: a manually drifted fmx-owned setting is restored and the running frappe process answers with the restored value"
 case_U4() {
     local bench common_config
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     common_config="$(_b_workspace "$bench")/sites/common_site_config.json"
     expect_file "$common_config"
@@ -281,13 +281,19 @@ case_U5() {
     snapshot_bench mount-dev || return
     bench="$SNAPSHOT_BENCH"
 
-    pkg="$("$(_ef_fm_py)" -c '
-import sys, tomlkit
-doc = tomlkit.parse(open(sys.argv[1]).read())
-deps = doc.get("tool", {}).get("bench", {}).get("dev-dependencies", {})
-print(next(iter(deps), ""))
-' "$(_b_workspace "$bench")/apps/frappe/pyproject.toml")"
-    [[ -n "$pkg" ]] || { log "  $(c_dim 'frappe pyproject.toml declares no [tool.bench.dev-dependencies]; skipping')"; return 0; }
+    # Same extraction D7 (c_lifecycle.sh) uses: the first entry under frappe's own
+    # [tool.bench.dev-dependencies], read off the cloned app rather than hardcoded, so this
+    # tracks whatever frappe version this run actually baked in.
+    local pyproject="$(_b_workspace "$bench")/apps/frappe/pyproject.toml"
+    pkg="$(awk '
+        /^\[tool\.bench\.dev-dependencies\]/ { f = 1; next }
+        /^\[/ { f = 0 }
+        f && match($0, /^[A-Za-z0-9_.-]+/) { print substr($0, RSTART, RLENGTH); exit }
+    ' "$pyproject" 2>/dev/null)"
+    if [[ -z "$pkg" ]]; then
+        skip_case "frappe's pinned pyproject.toml declares no [tool.bench.dev-dependencies]; nothing to sync-test"
+        return 0
+    fi
 
     fmx update "$bench" --sync-dev-packages --yes
     expect_rc 0 "sync-dev-packages on a dev bench installs"
@@ -307,7 +313,7 @@ print(next(iter(deps), ""))
 describe U6 "restart's drain gate: a live job survives the default --drain run untouched; --no-drain interrupts it"
 case_U6() {
     local bench cfg baseline_failed
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     cfg="$(_b_bench_root "$bench")/bench_config.toml"
     _ef_toml_set_str "$cfg" workers.drain_timeout "5"
@@ -448,7 +454,7 @@ case_U7() {
 describe U8 "restart --recreate replaces every targeted container's id even though nothing in the bench's own config changed"
 case_U8() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
     local frappe="fm__${bench}__frappe" schedule="fm__${bench}__schedule" nginx="fm__${bench}__nginx"
@@ -476,7 +482,7 @@ case_U8() {
 describe U9 "update --reconfigure-workers's drain gate: a live job survives the default drain untouched and nothing new is created; --no-drain proceeds"
 case_U9() {
     local bench cfg common_config baseline_failed
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     cfg="$(_b_bench_root "$bench")/bench_config.toml"
     _ef_toml_set_str "$cfg" workers.drain_timeout "5"
@@ -586,7 +592,7 @@ case_U11() {
 describe U12 "update <same change> run twice: the second, already-satisfied run recreates nothing"
 case_U12() {
     local bench frappe
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     frappe="fm__${bench}__frappe"
 
@@ -607,7 +613,7 @@ case_U12() {
 describe U13 "restart --recreate run twice: the site comes back the same way each time, no duplicate or drifted containers"
 case_U13() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
     fmx restart "$bench" --recreate
@@ -636,7 +642,7 @@ case_U13() {
 describe U14 "services start run twice: an already-running shared service is left exactly as it is"
 case_U14() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 

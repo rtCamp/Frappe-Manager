@@ -137,19 +137,18 @@ case_K4() {
 
 describe K5 "fmx compose passes its arguments through to docker compose"
 case_K5() {
-    if ! _k_pick_bench; then
-        log "  $(c_dim 'no bench on this host; compose passthrough skipped')"
-        return 0
-    fi
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
     # `ps --services` alone lists only RUNNING containers; J4's `self stop` stops every bench
     # on the host and restarts none, so a bench picked here may be stopped. --all makes this
     # independent of what earlier cases left running.
-    fmx compose "$K_BENCH" ps --services --all
+    fmx compose "$bench" ps --services --all
     expect_rc 0 "compose ps"
     expect_out 'frappe'
 
-    fmx compose "$K_BENCH" config --quiet
+    fmx compose "$bench" config --quiet
     expect_rc 0 "compose config"
 
     # A typo must never reach docker compose as a bench name.

@@ -18,15 +18,22 @@ PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
 PROXY_POLL_INTERVAL = 0.2
 
 
-def proxy_vhost_text() -> str:
+def proxy_vhost_text(timeout: float | None = None) -> str:
     """The front proxy's rendered vhost config, read fresh every call -- the only way to
     know which container IPs it is ACTUALLY routing to, as opposed to which ones a
-    container add/remove was merely supposed to produce by now."""
+    container add/remove was merely supposed to produce by now.
+
+    ``timeout`` bounds the `docker exec` itself, not just the caller's retry loop: a paused,
+    overloaded or wedged `fm_nginx-proxy` makes `docker exec` block indefinitely, and an
+    unbounded call here would never let `_wait_for_proxy_render` reach its own deadline check
+    below. Passing None (the default) leaves it unbounded for any caller that truly wants that;
+    every caller in this module always passes the remaining deadline instead."""
     out = run_command_with_exit_code(
         ["docker", "exec", DEFAULT_PROXY_NAME, "cat", PROXY_VHOST_PATH],
         stream=False,
         capture_output=True,
         expected_failure=True,
+        timeout=timeout,
     )
     return "".join(out.stdout)
 
@@ -45,11 +52,16 @@ def _wait_for_proxy_render(satisfied, deadline: float, poll_interval: float = PR
     ``deadline`` seconds. False means it never confirmed -- callers must fail or warn, not proceed
     as if the proxy had already caught up. A failed read proves nothing (docker-gen mid-render,
     the container briefly gone), so it is treated as not-yet-satisfied rather than failing the
-    wait outright."""
+    wait outright -- the same treatment a read killed for running past its own remaining budget
+    gets below, since a frozen `fm_nginx-proxy` proves nothing either."""
     end = time.monotonic() + deadline
     while True:
+        # Never longer than what is left: an unbounded (or merely long) read here is exactly
+        # what let a paused/wedged proxy hang this loop forever before -- the deadline check
+        # just below it could never run while the read itself was still stuck.
+        remaining = max(end - time.monotonic(), 0.0)
         try:
-            if satisfied(proxy_vhost_text()):
+            if satisfied(proxy_vhost_text(timeout=remaining)):
                 return True
         except Exception:
             pass

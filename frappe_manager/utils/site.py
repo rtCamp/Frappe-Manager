@@ -279,22 +279,40 @@ def get_all_docker_images():
     return images
 
 
+def loaded_image_tag(docker, info: dict) -> str | None:
+    """``info``'s paired tag, when-and-only-when it is the SAME bytes the pin names -- not
+    merely a tag that resolves at all.
+
+    `docker load` drops RepoDigests while keeping RepoTags, so a genuinely loaded image's
+    paired tag carries NO RepoDigests whatsoever: that emptiness is the one signal that the
+    digest half simply cannot be checked here, and is why this falls back to the tag at all.
+    A tag that instead carries RepoDigests not including the wanted one is a DIFFERENT case --
+    a normal pull the registry has since moved past -- and must be refused: those are provably
+    OLDER bytes, not the pinned ones, and accepting them is exactly the M18 defect (a stale
+    `redis:8-alpine` from a prior fmx version read as "present", so the host never pulled the
+    bumped pin and `compose up --pull never` died on first container start).
+    """
+    tag, digest = info.get("tag"), info.get("digest")
+    if not (tag and digest):
+        return None
+    paired = f"{info['name']}:{tag}"
+    if not docker.image_exists(paired):
+        return None
+    local_digests = docker.image_repo_digests(paired)
+    if local_digests and digest not in local_digests:
+        return None
+    return tag
+
+
 def stock_image_present(docker, info: dict) -> bool:
     """True when ``info``'s image already has a local copy, by the daemon's own index.
 
     A reference that pins a digest also carries, in this repo, the tag it was pinned FROM (see
-    templates/compose.images.yml) -- and `docker load` drops RepoDigests while keeping RepoTags,
-    so the digest half of the reference fails `docker image inspect` even when the exact bytes
-    are present right after a load. The paired tag is the same daemon-local evidence `docker
-    image inspect` would have used on a normally-pulled host, so it is accepted here too, rather
-    than treated as a reason to pull again. A digest reference with no paired tag has no such
-    fallback and is asked for directly -- re-pulling it if that fails is wasteful, never wrong:
-    the digest is immutable, so the bytes it names cannot be replaced by a second pull.
+    templates/compose.images.yml). `loaded_image_tag` is the one place that tells a genuinely
+    loaded image (paired tag, no RepoDigests) apart from a paired tag that is simply a stale
+    pull -- only the former counts as presence here.
     """
-    if docker.image_exists(info["image"]):
-        return True
-    tag, digest = info.get("tag"), info.get("digest")
-    return bool(tag and digest) and docker.image_exists(f"{info['name']}:{tag}")
+    return docker.image_exists(info["image"]) or loaded_image_tag(docker, info) is not None
 
 
 def pull_docker_images(images: list[str] | None = None) -> bool:

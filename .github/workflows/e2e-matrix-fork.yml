@@ -29,6 +29,7 @@ on:
           - ay
           - migrations
           - both
+          - seed
 
 permissions:
   contents: read
@@ -45,10 +46,14 @@ env:
   # literal copy-pasted into some call sites and not others desyncs writer and readers and
   # reintroduces 33276e2e's wedge (an entry one site expects that another can never match).
   E2E_DOCKER_IMAGES_CACHE_VERSION: "v3"
-  # Same reasoning as E2E_DOCKER_IMAGES_CACHE_VERSION, for the migrations-fixture cache's
-  # four restore call sites. Its one save site keys off `cache-primary-key` instead of this
-  # literal, so it always tracks whatever this is bumped to without a second edit.
-  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v3"
+  # The migrations-fixture cache's SOLE invalidation signal now that the key no longer hashes
+  # lib.sh/run.sh/m_migrate.sh (see the restore step's own comment): bump by hand whenever the
+  # SHAPE of what gets tarred or restored changes -- _m_snapshot/_m_restore's own tar layout,
+  # _mb_snapshot/_mb_restore's dump format, or the image-save filter below. Nothing catches a
+  # forgotten bump except _m_snapshot_sound's own schema-dump check (a structurally-fine
+  # restore built by code this has since outgrown still passes it) -- see m_migrate.sh's own
+  # top-of-file note, which carries the same obligation where that shape is actually defined.
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v4"
 
 jobs:
   # Computes which of the 29 slices below actually run, from the dispatch's `cases` and
@@ -77,7 +82,7 @@ jobs:
             {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
             {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
             {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
-            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23"},
+            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23 Z24"},
             {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
             {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
             {"slice": "08a-bake-combos-ebake", "cases": "B17 Z60"},
@@ -162,12 +167,16 @@ jobs:
           # `strategy.matrix` at expansion anyway, so failing here instead at least says why.
           # suite=both tolerates one side coming up empty (a plain A-Y case list with the
           # default suite is the common case, and should not have to also pass suite=ay).
-          if suite == "ay" and not slices:
-              sys.exit("suite=ay but none of the given cases match any A-Y slice")
-          if suite == "migrations" and not (m_ms or m_mb or m_disk):
-              sys.exit("suite=migrations but none of the given cases match an M id")
-          if suite == "both" and wanted and not slices and not (m_ms or m_mb or m_disk):
-              sys.exit("none of the given cases match any A-Y slice or M id")
+          # seed intentionally matches neither: it only warms the default branch's own fixture
+          # cache (prepare + prewarm + migrations_fixture_prewarm), runs no A-Y slice or M
+          # case, and is exempted from all three checks rather than tripping them.
+          if suite != "seed":
+              if suite == "ay" and not slices:
+                  sys.exit("suite=ay but none of the given cases match any A-Y slice")
+              if suite == "migrations" and not (m_ms or m_mb or m_disk):
+                  sys.exit("suite=migrations but none of the given cases match an M id")
+              if suite == "both" and wanted and not slices and not (m_ms or m_mb or m_disk):
+                  sys.exit("none of the given cases match any A-Y slice or M id")
 
           with open("/tmp/matrix.json", "w") as f:
               json.dump({"include": slices}, f)
@@ -239,8 +248,12 @@ jobs:
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
         run: uv run bash Docker/build.sh
 
+      # Every branch restores this cache (GitHub falls a miss back to the default branch's own
+      # entry automatically); only the default branch SAVES, so the total footprint is one
+      # entry, not one per branch that has ever dispatched this workflow (measured: ~15
+      # branches had each saved their own copy, most now deleted with the cache still resident).
       - name: Save Docker images
-        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
         run: |
           mkdir -p /tmp/docker-images
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
@@ -583,9 +596,12 @@ jobs:
     # Same routing as migrations_ms below, plus prepare's own run_m: `cases`/`suite` can
     # narrow the M side to nothing even on a matching branch or dispatch. This job's own
     # `run.sh M1 M20` below is never itself filtered by `cases` -- every M job restores it.
+    # suite=seed runs ONLY this job (and prepare/prewarm, which have no suite gate of their
+    # own): it exists purely to warm the default branch's fixture cache without paying for
+    # every M job too, so it is admitted here even though run_m stays false for it.
     if: >-
       github.repository_owner == 'Xieyt' &&
-      needs.prepare.outputs.run_m == 'true'
+      (needs.prepare.outputs.run_m == 'true' || github.event.inputs.suite == 'seed')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -657,10 +673,25 @@ jobs:
           print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
           PY
 
+      # GitHub exports $ImageVersion as a RUNNER-PROCESS env var, which `${{ env.ImageVersion }}`
+      # never sees -- the workflow `env` context only holds vars set via an `env:` block or
+      # written to $GITHUB_ENV/$GITHUB_OUTPUT, so that expression has resolved to the empty
+      # string since d7cb243f added it (confirmed: a saved key read back as
+      # `...v3-Linux--frappe-manager==0.20.0...`, nothing between the two dashes). Captured as
+      # a step output instead, same as old-release above -- neither needs to survive past the
+      # key below.
+      - name: Resolve the runner image version
+        id: runner-image
+        run: echo "version=$ImageVersion" >>"$GITHUB_OUTPUT"
+
       # runner.os ("Linux") never changes on a hosted-image rollout; the runner's own uid and
       # its docker group gid do, and both land baked into this fixture -- numeric ownership in
-      # bench.tgz/home.tgz, `user:` in the restored services compose. env.ImageVersion moves
-      # when those do, so a rollout misses the cache instead of restoring a subtly wrong fixture.
+      # bench.tgz/home.tgz, `user:` in the restored services compose. The runner-image step
+      # above moves when those do, so a rollout misses the cache instead of restoring a subtly
+      # wrong fixture. lib.sh/run.sh/m_migrate.sh are deliberately NOT hashed into this key any
+      # more (E2E_MIGRATIONS_FIXTURE_CACHE_VERSION's own comment carries that reasoning): both
+      # churn on nearly every harness commit that never touches what gets saved, which busted
+      # this cache on almost every run (measured: ~40min rebuilds).
       - name: Restore migration fixture cache
         id: cache-migrations-fixture
         uses: actions/cache/restore@v6
@@ -669,7 +700,7 @@ jobs:
             /tmp/migrations-fixture-images.tar
             /tmp/migrations-fixture-images-manifest.txt
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
       - name: Load cached migration fixture images
         if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
@@ -689,33 +720,65 @@ jobs:
           awk -F'\t' '$1 == "M1" { m1 = $2 } $1 == "M20" { m20 = $2 }
                       END { exit !(m1 == "PASS" && m20 == "PASS") }' "$E2E_RUN_DIR/report.tsv"
 
+      # Only the default branch saves this cache; every other branch restores read-only
+      # (GitHub falls a miss back to the default branch's own entry automatically), so the
+      # total footprint is one entry instead of one per branch that has ever dispatched this
+      # workflow -- same reasoning as prewarm's own Docker-images save gate.
       - name: Save the old release's images
-        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
         run: |
+          # Only images this FIXTURE's own compose files actually reference -- not every
+          # image `docker images` happens to list, which used to sweep up ~3.7GB of this
+          # runner's own unrelated images (gh-aw firewall/mcp sidecars, dependabot's updater)
+          # that have nothing to do with fmx (measured: CI run 47773736130's own `docker
+          # images`). Same grep _m_pull_restored_images uses to decide what a RESTORE needs
+          # to pull, run here to decide what a SAVE needs to keep.
+          mapfile -t referenced < <(grep -rhoE "^[[:space:]]+image:[[:space:]]*['\"]?[^'\"[:space:]]+" "$HOME/frappe" --include='docker-compose*.yml' 2>/dev/null |
+            sed -E "s/^[[:space:]]*image:[[:space:]]*['\"]?//" | sort -u)
           # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
-          # re-pulls at use time, so everything with a usable `{{.Repository}}:{{.Tag}}` is
-          # saved by that reference, excluding the current-version frappe/nginx pair: the
-          # build step above just produced that pair from THIS commit's Docker/, but the
-          # fixture cache key never hashes Docker/**, so a later run would re-load the frozen
-          # pair on top of a fresher one (docker load re-points the tag) and silently undo its
-          # from-source build. Everything else -- the old release's OWN frappe/nginx pull (a
-          # different tag, e.g. v0.20.0) and its stock images (mariadb, redis, nginx-proxy,
-          # ...) -- is what this cache exists to avoid re-pulling, so only that one pair is
-          # excluded by name. A digest-pinned stock image can pull with NO paired tag at all,
-          # listing as `repo:<none>` -- `docker save repo:<none>` errors "invalid reference
-          # format" -- so those are saved by ID instead, via the shared script, which also
-          # records the tag half of each pin for docker-load-verify.sh to restore after load.
+          # re-pulls at use time, so everything saved is saved by its `repo:tag` reference.
+          # Of the referenced set, drop the current-version frappe/nginx pair (the build step
+          # earlier produced that pair from THIS commit's Docker/, but the fixture cache key
+          # never hashes Docker/**, so a later run would re-load the frozen pair on top of a
+          # fresher one and silently undo its from-source build) and every image
+          # compose.images.yml ALSO pins for the CURRENT release (mariadb, postgres, redis,
+          # nginx-proxy, adminer, mailpit) -- `fmx self update-images` already pulled that
+          # exact set into the SEPARATE docker-images cache this job restored above, and
+          # every migrations_* job restores both caches, so saving it again here is pure
+          # duplication (measured: ~1.8GB). What is left is genuinely old-release-only: its
+          # own frappe/nginx pull and whatever OLDER stock pins it carries that the current
+          # release does not (e.g. mariadb:10.6, adminer:4). A digest-pinned stock image can
+          # pull with NO paired tag at all, listing as `repo:<none>` -- `docker save
+          # repo:<none>` errors "invalid reference format" -- so those are saved by ID
+          # instead, via the shared script, which also records the tag half of each pin for
+          # docker-load-verify.sh to restore after load.
           CUR_VERSION="v$(uv run python3 -c "import importlib.metadata; print(importlib.metadata.version('frappe-manager'))")"
+          mapfile -t current_stock < <(grep -E '^[[:space:]]*image:' frappe_manager/templates/compose.images.yml |
+            sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/@sha256:[0-9a-f]+$//')
           digest_ids="$(scripts/e2e/docker-save-digest-manifest.sh /tmp/migrations-fixture-images-manifest.txt)"
-          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' |
-            awk -v cur="$CUR_VERSION" '$0 !~ /<none>/ && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
-            sort -u) $digest_ids >/tmp/migrations-fixture-images.tar
+          to_save=()
+          for img in "${referenced[@]}"; do
+            [[ "$img" == *'<none>'* ]] && continue
+            docker image inspect "$img" >/dev/null 2>&1 || continue
+            [[ "$img" == "ghcr.io/rtcamp/frappe-manager-frappe:$CUR_VERSION" ]] && continue
+            [[ "$img" == "ghcr.io/rtcamp/frappe-manager-nginx:$CUR_VERSION" ]] && continue
+            skip=false
+            for stock in "${current_stock[@]}"; do [[ "$img" == "$stock" ]] && { skip=true; break; }; done
+            $skip || to_save+=("$img")
+          done
+          docker save "${to_save[@]}" $digest_ids >/tmp/migrations-fixture-images.tar
+
+      - name: Report fixture cache size
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
+        run: |
+          echo "migrations-fixture-images.tar: $(du -h /tmp/migrations-fixture-images.tar 2>/dev/null | cut -f1)"
+          echo "fm-migsnap: $(du -sh ~/fm-migsnap 2>/dev/null | cut -f1)"
 
       # Neither save step carries `if: always()`: a failed build or an unproven fixture skips
       # both (GitHub's default per-step success() gate), so a bad run leaves no cache entry at
       # all rather than a partial or broken one for every M job to restore next.
       - name: Save migration fixture cache
-        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
         uses: actions/cache/save@v6
         with:
           path: |
@@ -872,8 +935,12 @@ jobs:
   # host to carry that state between separate case runs the way a long-lived test host does.
   # MB's own cases need the host's services tier already migrated and a per-env bench cache
   # that only a services-tier run builds (m_migrate.sh's _m_seed_bench_cache, a side effect
-  # of M1's/M20's own `_m_source`) -- `run.sh M1 M20 <case>` pays that setup on each MB job's
-  # own runner before its real case, so both outcomes land in that job's own report.tsv.
+  # of M1's/M20's own `_m_source`) -- `run.sh M20 M1 <case>` pays that setup on each MB job's
+  # own runner before its real case, so both outcomes land in that job's own report.tsv. M20
+  # BEFORE M1, not the reverse: `_m_source` restores a whole 0.20 HOME, so whichever of the
+  # two runs LAST is what the case inherits -- M1 last leaves the host migrated, M1 first gets
+  # undone the moment M20 runs its own restore (measured: CI run 47773736130, every MB case
+  # skipping with "the host's services tier is not migrated yet" after a green M1).
   migrations_ms:
     name: e2e migrations MS (${{ matrix.case }})
     # Without this edge, a fixture-key change (lib.sh/run.sh/m_migrate.sh, or a version-pin
@@ -954,8 +1021,8 @@ jobs:
           docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
             docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
 
-      # Must match migrations_fixture_prewarm's own key exactly (same spec/as_of
-      # extraction, same harness-file hash) or a restore here would silently serve a
+      # Must match migrations_fixture_prewarm's own key exactly (same spec/as_of extraction,
+      # same resolved runner-image version) or a restore here would silently serve a
       # different fixture than the one that was proven to serve.
       - name: Read the old release's version pin
         id: old-release
@@ -966,6 +1033,12 @@ jobs:
           print("spec=" + re.search(r"M_OLD_SPEC:-([^}]+)", text).group(1))
           print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
           PY
+
+      # See migrations_fixture_prewarm's own comment on this step: $ImageVersion is a
+      # runner-process env var, never visible through `${{ env.ImageVersion }}`.
+      - name: Resolve the runner image version
+        id: runner-image
+        run: echo "version=$ImageVersion" >>"$GITHUB_OUTPUT"
 
       # M1 is excluded on purpose: it is the control case proving the upgrade path against a
       # bench built from 0.20.0 right now, not a cached one -- restoring here would quietly
@@ -979,7 +1052,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1228,6 +1301,12 @@ jobs:
           print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
           PY
 
+      # See migrations_fixture_prewarm's own comment on this step: $ImageVersion is a
+      # runner-process env var, never visible through `${{ env.ImageVersion }}`.
+      - name: Resolve the runner image version
+        id: runner-image
+        run: echo "version=$ImageVersion" >>"$GITHUB_OUTPUT"
+
       # A miss falls straight through to _m_source's own from-scratch build (unchanged from
       # before this cache existed), so this job works either way.
       - name: Restore migration fixture cache
@@ -1237,7 +1316,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1246,7 +1325,7 @@ jobs:
         run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
 
       - name: Seed the MB fixture cache, then run the case
-        run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
+        run: scripts/e2e/matrix/run.sh M20 M1 ${{ matrix.case }}
 
       # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
       # debug log (fm.log, which records every docker/compose command it ran and that
@@ -1494,6 +1573,12 @@ jobs:
           print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
           PY
 
+      # See migrations_fixture_prewarm's own comment on this step: $ImageVersion is a
+      # runner-process env var, never visible through `${{ env.ImageVersion }}`.
+      - name: Resolve the runner image version
+        id: runner-image
+        run: echo "version=$ImageVersion" >>"$GITHUB_OUTPUT"
+
       # A miss falls straight through to _m_source's own from-scratch build (unchanged from
       # before this cache existed), so this job works either way.
       - name: Restore migration fixture cache
@@ -1503,7 +1588,7 @@ jobs:
           path: |
             /tmp/migrations-fixture-images.tar
             ~/fm-migsnap
-          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1513,7 +1598,7 @@ jobs:
 
       # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
       # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
-      # seeds the same way via its own `run.sh M1 M20 <case>`, this job had no seeding step at
+      # seeds the same way via its own `run.sh M20 M1 <case>`, this job had no seeding step at
       # all and never got past that guard. M1 (an MS "prod"-env case) is what builds it.
       - name: Seed the 0.20.0 prod fixture snapshot disk_tier_host.sh requires
         run: scripts/e2e/matrix/run.sh M1
@@ -1683,6 +1768,8 @@ jobs:
     if: always() && github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download every slice's report
         uses: actions/download-artifact@v8
         with:
@@ -1709,3 +1796,36 @@ jobs:
             done <"$f"
           done
           { echo; echo "**$passed passed, $failed failed, $total total**"; } >>"$GITHUB_STEP_SUMMARY"
+
+      # SKIP_BY_DESIGN (scripts/e2e/matrix/lib.sh) is the one place that list lives -- read
+      # here rather than copy-pasted into this YAML, so a reason or an id added there (or
+      # exempted from run.sh's own explicit-skip-fails rule) shows up in this table with no
+      # second edit to keep in sync. Parsed as text, not sourced: lib.sh also sources
+      # lane.sh, which assumes a real matrix run's HOME/lane state this job never sets up.
+      - name: List skips that are by design
+        run: |
+          python3 - artifacts <<'PY' >>"$GITHUB_STEP_SUMMARY"
+          import glob, re, sys
+
+          lib = open("scripts/e2e/matrix/lib.sh").read()
+          block = re.search(r"declare -A SKIP_BY_DESIGN=\((.*?)\n\)\n", lib, re.S).group(1)
+          reasons = dict(re.findall(r'\[(\w+)\]="((?:[^"\\]|\\.)*)"', block))
+
+          print("### Skipped by design")
+          print("| case | reason |")
+          print("|---|---|")
+          seen = set()
+          for path in glob.glob(f"{sys.argv[1]}/*/report.tsv"):
+              with open(path) as f:
+                  for line in f:
+                      cols = line.rstrip("\n").split("\t")
+                      if not cols or not cols[0] or cols[0] in seen:
+                          continue
+                      reason = reasons.get(cols[0])
+                      if reason is None:
+                          continue
+                      print(f"| {cols[0]} | {reason} |")
+                      seen.add(cols[0])
+          if not seen:
+              print("_none of this run's cases hit a known by-design skip_")
+          PY

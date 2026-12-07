@@ -56,7 +56,7 @@ from frappe_manager.utils.network import (
     pick_proxy_ip,
 )
 from frappe_manager.utils.process_lock import service_lock_scope
-from frappe_manager.utils.site import stock_image_present
+from frappe_manager.utils.site import loaded_image_tag, stock_image_present
 
 # fm's own database servers, by compose service name. Each is switched off while no site uses it.
 DATABASE_SERVICES = ("mariadb", "postgres")
@@ -280,6 +280,10 @@ class ServicesManager:
         can resolve it, then restored on the compose file afterwards so no drift check downstream
         (e.g. `_engine_already_upgraded`) ever sees anything but the pin.
 
+        The substitution itself is decided by `loaded_image_tag`, not a bare `image_exists` on
+        the tag: a paired tag with RepoDigests that disagree with the pin is a STALE pull, not a
+        load, and substituting it would start the container on older bytes with no error (M18).
+
         Mirrors `migrate_1_0_0._up_resolving_loaded_images` -- same bug, but that one hangs off
         `MigrationServicesManager`, a separate class this one cannot share attributes with.
         """
@@ -294,8 +298,9 @@ class ServicesManager:
             info = all_images[service]
             if self.docker_client.image_exists(info["image"]):
                 continue
-            if info.get("tag") and info.get("digest") and self.docker_client.image_exists(f"{info['name']}:{info['tag']}"):
-                substitute[service] = {"name": info["name"], "tag": info["tag"]}
+            tag = loaded_image_tag(self.docker_client, info)
+            if tag is not None:
+                substitute[service] = {"name": info["name"], "tag": tag}
 
         self._pull_missing_images(targets)
 

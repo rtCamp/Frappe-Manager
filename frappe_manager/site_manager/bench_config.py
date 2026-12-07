@@ -1094,9 +1094,20 @@ class InProgressDeploy(BaseModel):
         "switch, recorded the moment that restore is attempted -- before any park, so it survives one. "
         "Distinct from backup_dir: that is fm's OWN insurance backup of the CURRENT database, taken fresh "
         "whenever this switch parks or resumes; this is the older dump the operator actually asked to land, "
-        "found again via `backups_from` on resume. A record written before this field existed has it unset, "
-        "which a resume's --restore-db must refuse rather than fall back to backup_dir (that would silently "
-        "restore the current database onto itself).",
+        "found again via `backups_from` on resume. Set together with restore_db_requested below (True); a "
+        "record from before --restore-db was ever attempted for this park has both unset.",
+    )
+    restore_db_requested: bool | None = Field(
+        None,
+        description="Whether --restore-db was EVER attempted across this park's life -- None means neither "
+        "this fmx nor any prior run of it has recorded an answer, which is the shape of a park written "
+        "before this field existed (an older fmx). Set to False the moment a switch first parks under a "
+        "fmx that understands this field, even when that run never touched --restore-db, so a FUTURE "
+        "resume can tell 'proven no restore was ever requested' (False: --restore-db may now safely fall "
+        "back to backup_dir) apart from 'cannot tell' (None: refuse rather than guess backup_dir is the "
+        "operator's requested dump, which is exactly the bug restore_db_dir was added to fix). Flipped to "
+        "True together with restore_db_dir the moment a restore is attempted, and never reset back by a "
+        "later resume that carries the park forward without requesting one.",
     )
     backup_quiesced: bool = Field(
         default=True,

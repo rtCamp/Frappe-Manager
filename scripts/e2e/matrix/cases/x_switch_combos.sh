@@ -53,7 +53,7 @@ _x_is_gunicorn() {
 describe X1 "switch's pre-migrate dump lands as a real file on an external-mariadb image bench even where LOCK TABLES is denied, and --restore-db really overwrites current data with it"
 case_X1() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     local bench site second=""
@@ -284,7 +284,7 @@ case_X4() {
 describe X5 "fmx jobs pause survives a restart and a switch untouched (B113); only fmx jobs resume lifts it"
 case_X5() {
     local bench second=""
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
@@ -324,7 +324,7 @@ case_X5() {
 describe X6 "restart --rolling on a mount bench leaves it completely untouched -- mount restarts its web tier through supervisor instead, never through an image swap"
 case_X6() {
     local bench before_id after_id
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
@@ -348,13 +348,13 @@ case_X6() {
 describe X7 "switch on an external-postgres image bench leaves the external server's data exactly as its dump captured it"
 case_X7() {
     if ! _b_ext_postgres; then
-        _b_skip "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     _ef_ensure_baked_image || return
     local bench="e2ex7" site="e2ex7.localhost" second=""
     cleanup_bench "$bench"
-    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --db-type postgres \
+    fmx create "$bench" --runtime image --app-image "$EF_APP_IMAGE" --db-type postgres --environment prod \
         --db-host "$FM_E2E_EXT_POSTGRES_HOST" --db-port "$B_POSTGRES_PORT" --db-name "$bench" \
         --db-admin-user "$FM_E2E_EXT_POSTGRES_ADMIN_USER" --db-admin-password "$FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD"
     expect_rc 0 "create image+external-postgres bench" || return

@@ -479,6 +479,7 @@ def test_a_stopped_stack_restarts_without_pulling_an_image_present_via_its_paire
     }
     manager.compose_file_manager.is_service_profile_disabled.return_value = False
     manager.docker_client.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+    manager.docker_client.image_repo_digests.return_value = []
     maria, info = _patch_database_manager()
     with maria, info:
         manager.entrypoint_checks(start=True)
@@ -1138,6 +1139,7 @@ def test_restart_recreate_skips_the_pull_when_present_via_its_paired_tag(tmp_pat
         },
     }
     manager.docker_client.image_exists.side_effect = lambda ref: ref == "jwilder/nginx-proxy:1.11"
+    manager.docker_client.image_repo_digests.return_value = []
 
     manager.restart_service(["nginx-proxy"], force_recreate=True)
 

@@ -119,6 +119,7 @@ FOREIGN = {
     "--build-arg",
     "--label",  # docker/buildx
     "--format",
+    "--signal",  # docker stop
     "--db-instance-identifier",
     "--db-snapshot-identifier",  # aws rds
     "--nocron",

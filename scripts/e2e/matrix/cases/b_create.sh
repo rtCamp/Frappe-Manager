@@ -139,7 +139,7 @@ case_B3() {
 describe B4 "mount + external mariadb + prod: fmx writes nothing into its own mariadb"
 case_B4() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     fmx create e2eb4 --environment prod \
@@ -160,7 +160,7 @@ case_B4() {
 describe B5 "mount + external postgres + dev: database and role created on the server"
 case_B5() {
     if ! _b_ext_postgres; then
-        _b_skip "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     fmx create e2eb5 --db-type postgres \
@@ -177,7 +177,7 @@ case_B5() {
 describe B6 "mount + external mariadb --db-ca --db-no-verify-hostname: CA lands and is used"
 case_B6() {
     if ! _b_ext_mariadb || [[ -z "${FM_E2E_EXT_MARIADB_CA:-}" ]]; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD/_CA not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD/_CA not set"
         return 0
     fi
     fmx create e2eb6 \
@@ -198,7 +198,7 @@ case_B6() {
 describe B7 "--attach-existing-site + --encryption-key: encrypted secrets still decrypt"
 case_B7() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     local pass="E2eB7Secret99x"
@@ -272,7 +272,7 @@ case_B8() {
 describe B9 "image runtime + external mariadb: the db gate runs on the app image itself"
 case_B9() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     _b_app_image frappe-v1 900 frappe || return 0

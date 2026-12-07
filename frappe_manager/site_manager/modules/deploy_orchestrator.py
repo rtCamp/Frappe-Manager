@@ -1134,6 +1134,7 @@ class DeployOrchestrator:
                     "-c",
                     f'curl -s --max-time 5 -o /dev/null -w "%{{http_code}}" -H "Host: {self.site}" http://127.0.0.1/',
                     expected_failure=True,
+                    timeout=EXEC_PROBE_TIMEOUT_SECONDS,
                 )
             except Exception as e:
                 self.logger.debug(f"front-proxy settle probe for {self.site}: {e}")
@@ -2429,7 +2430,9 @@ class DeployOrchestrator:
             ip.worker_pin_set = True
             self._save_in_progress()
 
-    def _begin_in_progress(self, new_image: str, nginx_image: str | None, old_image: str | None) -> None:
+    def _begin_in_progress(
+        self, new_image: str, nginx_image: str | None, old_image: str | None, restore_db_requested: bool = False
+    ) -> None:
         """Write `[deployments.in_progress]` the moment this switch could leave the bench parked:
         right after the compose re-pin, before maintenance/drain/backup/migrate run. A kill from
         here on is recorded; one before it changed nothing on disk to record.
@@ -2440,7 +2443,11 @@ class DeployOrchestrator:
         describe the state BEFORE this run started, and a fresh failure here must not erase them.
         Losing `from_image` strands the rollback target; losing `backup_dir`/`sites` makes a
         still-parked bench look brand new (nothing migrated, no backup) to the next failure's
-        `_schema_moved()`/`_unfinished_switch_message()` read. Only the target-facing fields move.
+        `_schema_moved()`/`_unfinished_switch_message()` read. Only the target-facing fields move:
+        `restore_db_requested` (like `restore_db_dir`) names what the ORIGINAL park's life has
+        seen, not this run alone, so a carried record keeps whatever it already had rather than
+        being reset to this run's own `restore_db_requested` (a finishing/go-back run that itself
+        requests no restore must not erase a TRUE recorded by an earlier attempt in the same park).
         """
         deployments = self.config.deployments or Deployments()
         carried = deployments.in_progress
@@ -2464,6 +2471,10 @@ class DeployOrchestrator:
                 from_image=old_image,
                 started_at=datetime.now(UTC).isoformat(),
                 phase="prepare",
+                # Explicit even when False: this is the FIRST record of this park, written by a
+                # fmx new enough to know the field, so "no restore requested (yet)" is now a
+                # PROVEN fact rather than the unrecorded None an older fmx's park would leave.
+                restore_db_requested=restore_db_requested,
             )
         self.config.deployments = deployments
         self._save_in_progress()
@@ -2500,11 +2511,14 @@ class DeployOrchestrator:
         partway through the loop below still leaves a resume able to find the right dump. Every
         site's dump lands in the same directory (`_backup_all` always writes one bench-wide dir,
         and `current.backups`/a carried `backup_dir` both come from that same call), so the first
-        dump's parent names it.
+        dump's parent names it. `restore_db_requested` flips to True in the same write, even on a
+        record a prior, already-parked attempt first created as False: a go-back resume that is
+        THIS park's first ever --restore-db still proves it from here on.
         """
         ip = self._in_progress()
         if ip is not None and restore_db_dumps:
             ip.restore_db_dir = str(next(iter(restore_db_dumps.values())).parent)
+            ip.restore_db_requested = True
             self._save_in_progress()
 
     def _clear_in_progress(self) -> None:
@@ -2954,7 +2968,7 @@ class DeployOrchestrator:
         # clears this park since no schema moved) or it is mid-way and the try's handler below
         # restores the snapshots, again leaving no schema-moved park behind. See Parking (notes/
         # restarting-and-deploying-a-bench).
-        self._begin_in_progress(new_image, new_nginx_image, old_image)
+        self._begin_in_progress(new_image, new_nginx_image, old_image, bool(restore_db_dumps))
 
         requested = self.switch_config.migrate if migrate_override is None else migrate_override
         migrate = bool(requested)

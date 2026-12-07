@@ -200,7 +200,7 @@ case_C7() {
 describe D1 "stop, start and restart survive a cycle on a mount bench"
 case_D1() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
@@ -220,7 +220,7 @@ case_D1() {
 describe D2 "stop, start and restart survive a cycle on an image bench, with no workspace mount"
 case_D2() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
 
     # ImageShape.binds() (compose_shape.py) drops the workspace bind for CODE -- the image
@@ -258,7 +258,7 @@ case_D2() {
 describe D3 "restart --rolling swaps an image bench's web tier with a minimal drop, and recovers"
 case_D3() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http "${bench}.localhost" 200
 
@@ -296,7 +296,7 @@ case_D3() {
 describe D4 "restart --recreate/--force/--service skip or override the drain"
 case_D4() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
     fmx restart "$bench" --recreate --force --service frappe
@@ -307,7 +307,7 @@ case_D4() {
 describe D6 "update --reconfigure-* rewrites only its own artefact"
 case_D6() {
     local bench
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
     local root="$HOME/frappe/sites/$bench"

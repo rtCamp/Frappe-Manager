@@ -14,11 +14,11 @@
 # Reuses u_update_restart.sh's `_u_enqueue_sleep_job`-style enqueue -- every case file is
 # sourced into one process, so these names are already shared.
 
-describe Z70 "fmx stop --drain racing a job enqueued the instant a bench starts: the job finishes, or never starts until the next fmx start -- never cut off mid-flight by a late-registering worker (mount-dev)"
+describe Z70 "fmx stop --drain racing a job enqueued the instant a bench starts: the job finishes, or never starts until the next fmx start -- never cut off mid-flight by a late-registering worker (mount-prod)"
 case_Z70() {
     local bench jobid status waited=0
 
-    snapshot_bench mount-dev || return
+    snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 

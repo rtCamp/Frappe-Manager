@@ -76,7 +76,7 @@ case_V2() {
 describe V3 "a real (non --dry-run) services prune removes exactly the backup sessions it planned, and a live bench still serves (DESTRUCTIVE: set FM_E2E_DESTRUCTIVE=1)"
 case_V3() {
     if [[ "${FM_E2E_DESTRUCTIVE:-}" != "1" ]]; then
-        log "FM_E2E_DESTRUCTIVE is not 1; V3 would delete real ~/frappe/backups state every lane and services migrate share, skipping"
+        skip_case "FM_E2E_DESTRUCTIVE is not 1; V3 would delete real ~/frappe/backups state every lane and services migrate share"
         return 0
     fi
 

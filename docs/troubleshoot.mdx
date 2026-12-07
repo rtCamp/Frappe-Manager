@@ -25,7 +25,13 @@ Start from what you see, not from a job you wanted to do. Each entry names a sym
 mybench is running, but the proxy is not serving it yet: run `fmx info mybench` to check
 ```
 
-That warning means wait a moment and re-check with `fmx info`, not that step 3 above failed.
+That warning means wait a moment and re-check with `fmx info`, not that step 3 above failed. The same 60 seconds is also the ceiling when the proxy container itself is paused or wedged, not just slow: the wait reads the proxy's config through a `docker exec` bounded by whatever time is left on the clock, so a frozen `fm_nginx-proxy` still ends in the warning above rather than hanging the command forever.
+
+`fmx create` and `fmx start` wait up to 120 seconds (`wait-for-it`, bounded the same way against a frozen container) for the bench's own database and Redis to answer before giving up; a mariadb or redis that never responds fails the command instead of hanging it:
+
+```text
+mybench : Waiting for service mariadb:3306 timed out. 120
+```
 
 ## HTTPS shows a certificate error [#https-shows-a-certificate-error]
 
@@ -73,6 +79,8 @@ fmx create shop/erp.localhost --apps erpnext --remove-on-failure
 | "N interrupted job(s) on BENCH still show as running." | A `--no-drain` stop, restart, update or apps add killed a job mid-run; RQ hasn't caught up yet. | None needed: RQ marks it failed or retries it within about 10 minutes on its own. If BENCH was stopped, that clock only starts once it's running again. |
 
 `fmx info BENCH` lists whichever of these apply under a `leftovers` section, and `fmx list` marks the bench, so you do not have to run a command and get warned to notice. A bench parked mid-switch (below) shows its own warning instead of these, since there the paused jobs and maintenance page are deliberate.
+
+`fmx restart BENCH --recreate` above recreates the whole web and worker tier. Naming one container with `--service` scopes it down: `fmx restart BENCH --recreate --service NAME` replaces exactly that container and nothing else, and it works on every service alike, code or infra (nginx, redis).
 
 ## A deploy or migration stopped halfway [#a-deploy-or-migration-stopped-halfway]
 
@@ -151,7 +159,7 @@ fmx will say it found no schema name to drop. That is the point of the message r
 **Symptom:** a command exits immediately with a line like one of these, instead of doing anything:
 
 ```
-⛔ fmx is busy: bake (pid 4242) is running on this host. Let it finish, then re-run.
+⛔ fmx is busy: bake (pid 4242) is running on this host. Waited 5s for it to finish; let it finish, then re-run.
 ⛔ migration (pid 4242) is in progress on this host; wait for it to finish and retry.
 ⛔ Bench mybench is busy: switch (pid 4242) is running on it. Let it finish, then re-run.
 ```

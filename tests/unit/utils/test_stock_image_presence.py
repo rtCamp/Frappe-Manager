@@ -58,11 +58,26 @@ class TestStockImagePresent:
     def test_a_digest_ref_after_a_load_is_present_via_its_paired_tag(self):
         """`docker load` drops RepoDigests but keeps RepoTags: the full `repo:tag@digest`
         inspect fails even though the bytes are genuinely here, and the paired tag (the same
-        evidence a normally-pulled host would have satisfied) must count as presence instead."""
+        evidence a normally-pulled host would have satisfied) must count as presence instead --
+        but only because RepoDigests on that tag is genuinely EMPTY (the load signature)."""
         docker = MagicMock(name="docker_client")
         docker.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+        docker.image_repo_digests.return_value = []
 
         assert stock_image_present(docker, MARIADB_INFO) is True
+
+    def test_a_digest_ref_with_a_stale_paired_tag_is_absent(self):
+        """CI run 47773736130 (case M18): the paired tag resolves, but it was pulled under an
+        OLDER pin and its RepoDigests say so -- a non-empty RepoDigests that simply does not
+        contain the wanted digest is proof of stale bytes, not of a `docker load`, and must be
+        refused rather than read as present (the old, unconditional fallback shipped exactly
+        this: `redis:8-alpine` resolved by tag while its digest-pinned content never arrived,
+        so the pull that would have fetched it was skipped and `compose up --pull never` died)."""
+        docker = MagicMock(name="docker_client")
+        docker.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+        docker.image_repo_digests.return_value = ["sha256:" + "f" * 64]
+
+        assert stock_image_present(docker, MARIADB_INFO) is False
 
     def test_a_digest_ref_truly_absent_has_no_fallback_to_save_it(self):
         docker = MagicMock(name="docker_client")
@@ -71,9 +86,11 @@ class TestStockImagePresent:
         assert stock_image_present(docker, MARIADB_INFO) is False
 
 
-def _missing_with(images, exists_for: set[str]):
+def _missing_with(images, exists_for: set[str], repo_digests: dict[str, list[str]] | None = None):
     docker = MagicMock(name="docker_client")
     docker.image_exists.side_effect = lambda ref: ref in exists_for
+    # Empty by default: the load case this fallback exists for, not a stale pull's RepoDigests.
+    docker.image_repo_digests.side_effect = lambda ref: (repo_digests or {}).get(ref, [])
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
@@ -84,6 +101,7 @@ def _missing_with(images, exists_for: set[str]):
 def _stock_images_missing_with(images, exists_for: set[str]) -> bool:
     docker = MagicMock(name="docker_client")
     docker.image_exists.side_effect = lambda ref: ref in exists_for
+    docker.image_repo_digests.return_value = []
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
@@ -120,6 +138,19 @@ class TestMissingStockImages:
         missing = _missing_with(images, exists_for={"mariadb:11.8"})
 
         assert missing == [FRAPPE_INFO["image"]]
+
+    def test_a_stale_paired_tag_is_reported_missing(self):
+        """M18: the paired tag resolves (an older pull, not a load), but its RepoDigests
+        disagree with the pin -- that must still queue a pull, not be skipped as present."""
+        images = {"mariadb": MARIADB_INFO}
+
+        missing = _missing_with(
+            images,
+            exists_for={"mariadb:11.8"},
+            repo_digests={"mariadb:11.8": ["sha256:" + "f" * 64]},
+        )
+
+        assert missing == [MARIADB_INFO["image"]]
 
 
 class TestPullDockerImagesIsScopedByCaller:

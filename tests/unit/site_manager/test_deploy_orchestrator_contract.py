@@ -25,6 +25,7 @@ surprising it is pinned as-is, not fixed.
 
 import json
 import shlex
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -59,6 +60,7 @@ from frappe_manager.site_manager.modules.deploy_orchestrator import (
     DEV_WEB_SUPERVISOR_GROUP,
     DEV_WEB_SUPERVISOR_PROGRAM,
     DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS,
+    EXEC_PROBE_TIMEOUT_SECONDS,
     NGINX_QUIT_GRACE,
     PROD_WEB_SUPERVISOR_PROGRAM,
     PROXY_DROP_DEADLINE,
@@ -1370,9 +1372,12 @@ class TestMigrateInterrupt:
         assert "fmx switch mybench --dismiss" in suggestions
 
     def test_a_migrate_only_park_leaves_restore_db_dir_unset(self, rig):
-        """A park caused by a plain migrate failure (no ``--restore-db`` in play at all) must
-        not touch `restore_db_dir` -- that field names only the operator's OWN requested dump,
-        recorded solely where `restore_db_dumps` is non-empty."""
+        """S7's exact shape: a plain migrate failure (no ``--restore-db`` in play at all,
+        i.e. a switch killed outright mid-migrate) must not touch `restore_db_dir` -- that
+        field names only the operator's OWN requested dump, recorded solely where
+        `restore_db_dumps` is non-empty. `restore_db_requested` becomes explicitly False
+        (not left unset), PROVING a later `--previous --restore-db` may fall back to
+        `backup_dir` instead of refusing."""
         error = DockerException(["docker", "compose", "run"], SubprocessOutput(["^C"], [], ["^C"], 130))
         r = self._interrupt_rig(rig, error=error, deployments=_current_state(OLD_TAG))
         with pytest.raises(KeyboardInterrupt):
@@ -1380,6 +1385,8 @@ class TestMigrateInterrupt:
         ip = r.orch.config.deployments.in_progress
         assert ip is not None
         assert ip.restore_db_dir is None
+        assert ip.restore_db_requested is False
+        assert ip.backup_dir is not None
 
     def test_a_sigint_parked_abort_also_pins_workers_back_to_the_old_image(self, rig):
         """The generic pre-swap handler (`except BaseException`) reverts the compose files via
@@ -2268,6 +2275,33 @@ class TestParkCarryOver:
         assert ip.worker_image is None
         assert ip.pinned_image == NEW_TAG  # falls back to this run's OWN target, not the stale revert
 
+    def test_begin_in_progress_never_resets_a_carried_restore_db_requested(self, tmp_path):
+        """Decision 2/3's proof lives on the PARK, not the run: a finish/go-back retry that
+        itself requests no restore must not downgrade an earlier TRUE back to this run's own
+        False, and a retry that still requests none must not "discover" a False a prior
+        ambiguous (pre-fix, ``None``) record never proved."""
+        carried_true = InProgressDeploy(
+            app_image=NEW_TAG, from_image=OLD_TAG, started_at="t0", phase="migrate", restore_db_requested=True
+        )
+        orch = make_orch(tmp_path, deployments=Deployments(in_progress=carried_true))
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch._in_progress().restore_db_requested is True
+
+        carried_unknown = InProgressDeploy(
+            app_image=NEW_TAG, from_image=OLD_TAG, started_at="t0", phase="migrate", restore_db_requested=None
+        )
+        orch2 = make_orch(tmp_path, deployments=Deployments(in_progress=carried_unknown))
+        orch2._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch2._in_progress().restore_db_requested is None
+
+    def test_begin_in_progress_proves_false_on_a_fresh_park_that_never_requests_restore(self, tmp_path):
+        """A brand-new park (no carried record) written by current code always records an
+        explicit answer -- never leaves `restore_db_requested` as the ambiguous `None` an
+        older fmx's park would."""
+        orch = make_orch(tmp_path, deployments=None)
+        orch._begin_in_progress(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, restore_db_requested=False)
+        assert orch._in_progress().restore_db_requested is False
+
     def test_a_finish_run_reuses_the_carried_dumps_instead_of_a_fresh_one(self, rig, tmp_path):
         """The dumps under the carried ``backup_dir`` are the pre-migrate state; a fresh
         ``_backup_all`` now would instead capture whatever this run's already-migrated sites
@@ -2316,6 +2350,9 @@ class TestParkCarryOver:
         # Recorded before the loop touched either site, from the dumps' own shared directory --
         # NOT `backup_dir`, which this run never even takes (no insurance dump with migrate off).
         assert ip.restore_db_dir == str(tmp_path)
+        # Decision 1: this park's life DID attempt --restore-db, proven explicitly so a later
+        # resume reads `restore_db_dir`, never guesses `backup_dir` is the operator's dump.
+        assert ip.restore_db_requested is True
 
     def test_a_go_back_run_keeps_the_original_backup_dir_after_its_own_backup_fails(self, rig, tmp_path):
         """A go-back run (target is `from_image`) still takes its own insurance dump, but that
@@ -3454,6 +3491,45 @@ class TestRollingSwap:
             if c.args[:2] == ("exec", "fm_nginx-proxy") and "curl" in str(c.args)
         ]
         assert len(settle_calls) == 4
+
+    def test_settling_the_proxy_upstream_bounds_each_curl_exec(self, tmp_path):
+        """`curl --max-time 5` only bounds curl itself, once it starts running inside the
+        container -- it does nothing for the `docker exec` dispatching it, which blocks
+        indefinitely against a paused/wedged `fm_nginx-proxy` the same way an unbounded
+        `wait-for-it` exec did (bench_site.py). Each settle call must carry its own kill
+        timeout, not rely on curl's internal one."""
+        orch = self._swap(tmp_path)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        settle_calls = [
+            c
+            for c in orch._raw_docker.call_args_list
+            if c.args[:2] == ("exec", "fm_nginx-proxy") and "curl" in str(c.args)
+        ]
+        assert len(settle_calls) == 4
+        assert all(c.kwargs.get("timeout") == EXEC_PROBE_TIMEOUT_SECONDS for c in settle_calls)
+
+    def test_a_hung_proxy_settle_exec_fails_within_the_bounded_timeout(self, tmp_path, monkeypatch):
+        """Stand-in for `docker exec`ing a paused `fm_nginx-proxy`: the fake sleeps for
+        whatever `timeout` reaches the underlying subprocess call, or 10s if none does at all
+        (what happened before this fix -- measured hanging ~11 minutes on CI). A regression
+        that drops the forwarded timeout makes this test run for seconds instead of finishing
+        well under the 1s asserted below."""
+        import frappe_manager.site_manager.modules.deploy_orchestrator as deploy_orchestrator_module
+
+        monkeypatch.setattr(deploy_orchestrator_module, "EXEC_PROBE_TIMEOUT_SECONDS", 0.05)
+        orch = make_orch(tmp_path)
+
+        def fake_run_command_with_exit_code(full_cmd, *, timeout=None, **kwargs):
+            time.sleep(timeout if timeout is not None else 10.0)
+            raise DockerException(full_cmd, SubprocessOutput([], [], [], -9))
+
+        monkeypatch.setattr(deploy_orchestrator_module, "run_command_with_exit_code", fake_run_command_with_exit_code)
+
+        start = time.monotonic()
+        orch._settle_proxy_upstream(cycle=1)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.0
 
     def test_a_late_proxy_drop_warns_and_the_swap_still_completes(self, tmp_path):
         """Measured clean under load (148,033 requests, 0 failures): once `_retire_old_nginx`

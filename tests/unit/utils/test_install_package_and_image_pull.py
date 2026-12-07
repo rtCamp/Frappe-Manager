@@ -310,6 +310,19 @@ def test_a_pinned_image_loaded_via_docker_load_is_not_reported_missing():
     )
 
 
+def test_a_pinned_image_with_a_stale_paired_tag_is_reported_pinned():
+    """M18: the paired tag resolves, but it carries RepoDigests from an older pull that
+    disagree with the pin -- `--check` must flag this host, not agree with the old fallback
+    that silently matched any resolvable tag regardless of what it actually pointed at."""
+    images = {"db": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"}}
+
+    assert _check_with(
+        images,
+        local={"mariadb:11.8": ["sha256:old"]},
+        exists_for={"mariadb:11.8"},
+    ) == {"mariadb:11.8@sha256:aaa": ("pinned", "sha256:aaa")}
+
+
 def test_a_floating_tag_that_moved_in_the_registry_is_reported_as_moved():
     images = {"web": {"name": "fm/frappe", "tag": "v1", "digest": None, "image": "fm/frappe:v1"}}
 
