@@ -2,8 +2,9 @@
 # Group M, continued -- shapes M1-M7 never cover: more than one bench, more than one site in a
 # bench, a legacy named-volume database, a baked image, a certificate, a second database
 # engine. Reuses every helper m_migrate.sh defines (_m_allowed, _m_source, _m_old_bin,
-# _m_old_run, _m_migrate_tiers, _m_wipe_docker, _m_snapshot, _m_restore, _m_containers_gone,
-# _m_py, _m_migrations_dir, _mb_allowed, _m_expect_no_drift) -- this file never redefines them.
+# _m_old_run, _m_old_create, _m_migrate_tiers, _m_wipe_docker, _m_snapshot, _m_restore,
+# _m_containers_gone, _m_py, _m_migrations_dir, _mb_allowed, _m_expect_no_drift) -- this file
+# never redefines them.
 #
 # Postgres, --db-host, a baked image and a dev-CA certificate all postdate every release this
 # group migrates FROM (0.19.0/0.20.0 ship none of them: no bake.py at all, no --db-type, and
@@ -95,7 +96,7 @@ case_M13() {
     # half can replay both at once -- routing through it would mean two separate env caches
     # (persisted, unlike this scratch pair) and two snapshots instead of one, a different shape
     # rather than a simplification.
-    # Measured (plain host): the two from-scratch `_m_old_run create` calls below take
+    # Measured (plain host): the two from-scratch `_m_old_create` calls below take
     # 1779-1872s (~30-31min) together, with no cache path to ever shorten it -- unlike
     # _m_source's cases, every run of M13 pays this in full. 45min leaves ~14min above the
     # slowest observed run for a colder CI runner plus the two migrate/rollback halves after it.
@@ -104,8 +105,8 @@ case_M13() {
     old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
-    _m_old_run "$old" create "$good" || { setup_error "the old fmx could not create $good"; return 1; }
-    _m_old_run "$old" create "$bad" || { setup_error "the old fmx could not create $bad"; return 1; }
+    _m_old_create "$old" "$good" || { setup_error "the old fmx could not create $good"; return 1; }
+    _m_old_create "$old" "$bad" || { setup_error "the old fmx could not create $bad"; return 1; }
     _m_containers_gone
     _m_snapshot "$snap" || return 1
 
@@ -195,7 +196,7 @@ _ms_wait_bench_quiet() {
 
 _ms_build_voldb_fixture() {
     local old="$1" compose old_source datadir
-    _m_old_run "$old" create "$MS_VOLDB_BENCH" || { setup_error "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
+    _m_old_create "$old" "$MS_VOLDB_BENCH" || { setup_error "the old fmx could not create $MS_VOLDB_BENCH"; return 1; }
 
     # The bench's own workers (scheduler, short/long-worker) keep running after `create`
     # returns -- queued jobs from site install finish asynchronously, not inside that command.
@@ -358,7 +359,7 @@ case_M15() {
     old="$M_OLD_BIN"
     _m_wipe_docker
     rm -rf "$HOME/frappe"
-    _m_old_run "$old" create "$bench" || { setup_error "the old fmx could not create $bench"; return 1; }
+    _m_old_create "$old" "$bench" || { setup_error "the old fmx could not create $bench"; return 1; }
 
     # The old fmx has no multi-site create (`fm create BENCH/SITE` is new); the underlying
     # `bench` tool has always supported several sites per bench, so the second one is added

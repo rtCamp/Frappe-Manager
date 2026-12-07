@@ -145,12 +145,82 @@ _m_old_bin() {
     return 1
 }
 
+# Captures combined stdout+stderr into $M_OLD_RUN_OUTPUT (a global, not local: callers like
+# _m_old_create classify it) as well as appending it to $CURRENT_LOG as before -- a plain
+# `>>` redirect cannot also hand the text back to the caller.
 _m_old_run() {
-    local old="$1" flags=()
+    local old="$1" flags=() rc
     shift
     "$old" --help 2>&1 | grep -q -- '--non-interactive' && flags+=(--non-interactive)
     log "  $(c_dim "\$ $(basename "$old") $*")"
-    "$old" ${flags[@]+"${flags[@]}"} "$@" >>"$CURRENT_LOG" 2>&1
+    M_OLD_RUN_OUTPUT="$("$old" ${flags[@]+"${flags[@]}"} "$@" 2>&1)"
+    rc=$?
+    printf '%s\n' "$M_OLD_RUN_OUTPUT" >>"$CURRENT_LOG"
+    return "$rc"
+}
+
+# Same bound and backoff clone_errors.py's B156 fix uses for its own transient-clone retry --
+# chosen there (and reused here rather than invented fresh) because three tries absorbs one bad
+# connection without paying for a repeat of an answer that will never change.
+_M_PULL_MAX_ATTEMPTS=3
+_M_PULL_RETRY_BACKOFF_SECONDS=2
+
+# Substrings (matched case-insensitively) that mark the old release's OWN registry pull as
+# transient -- worth retrying -- rather than a real answer ghcr.io gave. Deliberately NOT here,
+# so NOT retried: an unknown tag/"manifest unknown", an auth refusal ("unauthorized"/"denied"),
+# or a full disk ("no space left") -- B177's reasoning: retrying a real answer costs the same
+# minutes for the same result every time.
+_M_TRANSIENT_PULL_ERROR_PATTERNS=(
+    'connection reset'
+    'unexpected eof'
+    'early eof'
+    '\beof\b'
+    'i/o timeout'
+    'tls handshake'
+)
+_m_pull_error_is_transient() {
+    local text pattern
+    text="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+    for pattern in "${_M_TRANSIENT_PULL_ERROR_PATTERNS[@]}"; do
+        grep -qE "$pattern" <<<"$text" && return 0
+    done
+    grep -qE '\b5[0-9]{2}\b' <<<"$text"  # a 5xx from the registry itself
+}
+
+# The one line worth showing for a pull failure, out of `fm create`'s own much longer output --
+# same idiom _m_snapshot_sound uses on mariadb-dump's stderr (B167: a failed tool's own last
+# relevant line, not a generic wrapper message), widened to the last matching line here because
+# `fm create` keeps printing well past the point docker gave its real reason.
+_m_pull_error_detail() {
+    local text="$1" line
+    line="$(grep -iE 'error|failed|denied|unauthorized|manifest|timeout|reset|eof|handshake|no space|refused' <<<"$text" | tail -n1)"
+    line="${line:-${text##*$'\n'}}"
+    sed -E 's/^[[:space:]]+//' <<<"$line"
+}
+
+# A cold `fm create` (no fixture restored) has the old release pull its OWN images straight
+# from ghcr.io, inside a pinned pip install and outside fmx's own retry logic entirely -- a
+# single registry blip there used to cost the whole case (measured: CI run 47837773527, M13
+# ERRORED in 8s on "read tcp ...: read: connection reset by peer"). Retried up to
+# _M_PULL_MAX_ATTEMPTS times ONLY when _m_pull_error_is_transient recognises the cause; anything
+# else fails on the first attempt, with the registry's own words via _m_pull_error_detail.
+_m_old_create() {
+    local old="$1" attempt
+    shift
+    for ((attempt = 1; attempt <= _M_PULL_MAX_ATTEMPTS; attempt++)); do
+        _m_old_run "$old" create "$@" && return 0
+        if ! _m_pull_error_is_transient "$M_OLD_RUN_OUTPUT"; then
+            log "  $(c_dim "old fm create failed: $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT")")"
+            return 1
+        fi
+        if [[ "$attempt" -eq "$_M_PULL_MAX_ATTEMPTS" ]]; then
+            log "  $(c_dim "old fm create still hitting a transient registry error after $_M_PULL_MAX_ATTEMPTS attempts: $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT")")"
+            return 1
+        fi
+        log "  $(c_dim "old fm create hit a transient registry error (attempt $attempt/$_M_PULL_MAX_ATTEMPTS): $(_m_pull_error_detail "$M_OLD_RUN_OUTPUT") -- retrying in ${_M_PULL_RETRY_BACKOFF_SECONDS}s")"
+        sleep "$_M_PULL_RETRY_BACKOFF_SECONDS"
+    done
+    return 1
 }
 
 # The old fmx's own `fm start` can lose a race baked into 0.20.0's compose: bench nginx
@@ -541,9 +611,9 @@ _m_source() {
     _m_wipe_docker
     rm -rf "$HOME/frappe"
     if [[ "$env_name" == dev ]]; then
-        _m_old_run "$old" create "$bench" --environment dev
+        _m_old_create "$old" "$bench" --environment dev
     else
-        _m_old_run "$old" create "$bench"
+        _m_old_create "$old" "$bench"
     fi || {
         setup_error "the old fmx could not create $bench"
         return 1
@@ -689,7 +759,7 @@ _mb_db_service() {
 # here: loud and immediate, never a partial bench left for a later step to trip over.
 _mb_restore() {
     local old_bench="$1" dir="$2" new_bench="$3" ms_dir="$4"
-    local pw site name user pass new_site new_name new_user suffix sql ping i db_service ms_bench
+    local pw site name user pass new_site new_name new_user suffix sql ping i db_service ms_bench ms_prefix
     if [[ ! -f "$ms_dir/home.tgz" ]]; then
         log "  $(c_dim "no MS snapshot at $ms_dir/home.tgz -- $old_bench needs its matching MS snap built first (run MS)")"
         return 3
@@ -699,6 +769,14 @@ _mb_restore() {
         log "  $(c_dim "$ms_dir carries no bench_name sidecar -- the MS snapshot predates this cache shape or is corrupt")"
         return 3
     fi
+    # sites.tsv rows are bare (lane prefix stripped at capture, see _mb_snapshot); the tree just
+    # extracted instead carries whatever prefix MS used when IT built home.tgz. Stripping
+    # old_bench off the back of ms_bench recovers that prefix, so each site's rename target below
+    # is matched against what the files actually say -- never a bare substring of it, which
+    # doubles the prefix the instant MS's lane and this lane happen to agree (ms_prefix ==
+    # LANE_PREFIX, the normal case under CI's one fixed lane): _mb_rename_site's own old==new
+    # no-op guard only fires when it is handed the name that is really there.
+    ms_prefix="${ms_bench%"$old_bench"}"
     rm -rf "$HOME/frappe/sites/$new_bench"
     mkdir -p "$HOME/frappe/sites/$new_bench"
     # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
@@ -761,7 +839,7 @@ _mb_restore() {
         else
             new_site="${LANE_PREFIX:-}${site}"
         fi
-        _mb_rename_site "$HOME/frappe/sites/$new_bench" "$site" "$new_site"
+        _mb_rename_site "$HOME/frappe/sites/$new_bench" "${ms_prefix}${site}" "$new_site"
         new_name="${name}_l${suffix}"
         new_user="${user}_l${suffix}"
         _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
@@ -791,6 +869,74 @@ FLUSH PRIVILEGES;"
             return 1
         fi
     done <"$dir/sites.tsv"
+    _mb_restore_names_sound "$new_bench" "$old_bench" "$dir" "$ms_prefix" || return 1
+}
+
+# The exact invariant the prefix rewrite above exists to establish, checked rather than assumed:
+# every compose/config file under the restored bench must name ONLY this lane's own bench, never
+# MS's build lane and never a doubled prefix. Both incidents that shipped today (9d8743a2,
+# d1ccf96) surfaced three steps later as `fmx start` waiting on a container that could never
+# exist; this catches the same class here, before any case runs. Glob matches _mb_rename_site's
+# own fileset -- app code, site assets, fm-web-server.sh's own NewRelic error-hint text are never
+# an identity and are never scanned.
+_mb_restore_names_sound() {
+    local new_bench="$1" old_bench="$2" dir="$3" ms_prefix="$4"
+    local root="$HOME/frappe/sites/$new_bench"
+    local f files=() site name user pass new_site stale stale_u new_site_u hit_files remaining
+    while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$root" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.json' -o -name '*.conf' \) -print0)
+    [[ ${#files[@]} -gt 0 ]] || {
+        log "  $(c_dim "restored $new_bench: no compose/config file found to verify its own names")"
+        return 1
+    }
+    # Doubled prefix first, unconditionally: the shape BOTH incidents actually took (a name
+    # otherwise correct, prefixed a second time) and the one pattern that can never occur in a
+    # genuine name -- no bench is ever named for its own lane twice.
+    if [[ -n "${LANE_PREFIX:-}" ]]; then
+        mapfile -t hit_files < <(grep -lF -- "${LANE_PREFIX}${LANE_PREFIX}" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            log "  $(c_dim "restored $new_bench carries a doubled lane prefix (${LANE_PREFIX}${LANE_PREFIX}...) in ${hit_files[*]} -- a naming mismatch from an incomplete rename, not a container health problem")"
+            return 1
+        fi
+    fi
+    # Per site: the name _mb_rename_site was actually asked to replace (ms_prefix+site, what the
+    # extracted tree really carries) must leave no trace once every CORRECT occurrence of the
+    # renamed name is stripped first -- new_site always CONTAINS the bare site name as its own
+    # tail (LANE_PREFIX + site), so grepping for the bare name directly would fail on every
+    # healthy restore, not just a broken one.
+    while IFS=$'\t' read -r site name user pass; do
+        [[ -n "$name" ]] || continue
+        if [[ "$site" == "$old_bench" ]]; then
+            new_site="$new_bench"
+        else
+            new_site="${LANE_PREFIX:-}${site}"
+        fi
+        stale="${ms_prefix}${site}"
+        [[ "$stale" == "$new_site" ]] && continue
+        stale_u="${stale//./_}"
+        new_site_u="${new_site//./_}"
+
+        mapfile -t hit_files < <(grep -lF -- "$stale" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            remaining="$(grep -hF -- "$stale" "${hit_files[@]}" | sed "s/${new_site//./\\.}//g" | grep -F -- "$stale")"
+            if [[ -n "$remaining" ]]; then
+                log "  $(c_dim "restored $new_bench: '$stale' still appears in ${hit_files[*]} where '$new_site' was expected -- a naming mismatch from an incomplete rename, not a container health problem")"
+                return 1
+            fi
+        fi
+
+        mapfile -t hit_files < <(grep -lF -- "$stale_u" "${files[@]}" 2>/dev/null)
+        if [[ ${#hit_files[@]} -gt 0 ]]; then
+            remaining="$(grep -hF -- "$stale_u" "${hit_files[@]}" | sed "s/${new_site_u}//g" | grep -F -- "$stale_u")"
+            if [[ -n "$remaining" ]]; then
+                log "  $(c_dim "restored $new_bench: '$stale_u' still appears in ${hit_files[*]} where '$new_site_u' was expected -- a naming mismatch from an incomplete rename, not a container health problem")"
+                return 1
+            fi
+        fi
+    done <"$dir/sites.tsv"
+    [[ -d "$root/workspace/frappe-bench/sites/$new_bench" ]] || {
+        log "  $(c_dim "restored $new_bench: no sites/$new_bench directory after rename -- a naming mismatch, not a container health problem")"
+        return 1
+    }
 }
 
 # The bench directory was captured (inside MS's own home.tgz) on whatever runner built the

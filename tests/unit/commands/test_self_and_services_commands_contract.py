@@ -1213,6 +1213,35 @@ def test_services_migrate_distrusts_a_ledger_that_disagrees_with_the_compose_fil
     assert any("global-db" in t for t in texts(out.warning))
 
 
+def test_services_migrate_stays_quiet_on_an_ordinary_upgrade_from_before_the_rename(out):
+    """The boundary: on a plain 0.20.0 to 1.0.0 upgrade the compose legitimately still says
+    `global-db` and the ledger is telling the truth about it, so the contradiction warning must
+    not fire. Every upgrading operator sees this path, and a false alarm there says fmx found
+    something wrong on a host where nothing is."""
+    r = _run_services_migrate(
+        system_version="0.20.0", current_version="1.0.0", service_names=("global-db", "nginx-proxy")
+    )
+
+    assert r.exit is None
+    assert r.executor_cls.call_args.kwargs["rerun"] is False
+    assert not any("global-db" in t for t in texts(out.warning))
+
+
+def test_services_migrate_distrusts_a_prerelease_ledger_at_the_rename(out):
+    """The other side of the boundary: a dev build of the release that did the rename counts as
+    at-or-past it, so a ledger stamped `1.0.0.dev0` beside a `global-db` compose is the same
+    contradiction as a `1.0.0` one. The dev stamp is what `_baseline_a_new_host` actually wrote."""
+    r = _run_services_migrate(
+        system_version="1.0.0.dev0",
+        current_version="1.0.0.dev0",
+        service_names=("global-db", "nginx-proxy"),
+    )
+
+    assert r.exit is None
+    assert r.executor_cls.call_args.kwargs["rerun"] is True
+    assert any("global-db" in t for t in texts(out.warning))
+
+
 def test_services_migrate_noop_check_trusts_an_already_renamed_compose(out):
     """Control: a host actually current (mariadb present, global-db gone) still gets the
     cheap noop exit -- the compose check above must not force a migration on every run."""
