@@ -3,14 +3,16 @@ create`/`fmx start` can confirm the SHARED front proxy (`fm_nginx-proxy`) withou
 whole deploy pipeline. Docker is never reached here: `proxy_vhost_text` is monkeypatched.
 """
 
+import time
 from unittest.mock import MagicMock
 
+from frappe_manager.docker import DockerException, SubprocessOutput
 from frappe_manager.site_manager.modules import proxy_confirm
 
 
 def test_wait_returns_true_once_the_ip_is_present(monkeypatch):
     """The common case: the proxy already lists the IP by the first poll."""
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "upstream x { server 10.1.0.9:80; }")
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "upstream x { server 10.1.0.9:80; }")
 
     assert proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=5.0) is True
 
@@ -23,7 +25,7 @@ def test_wait_returns_true_once_the_ip_is_dropped():
 def test_wait_returns_false_on_timeout_without_raising(monkeypatch):
     """A proxy that never confirms must hand back False, not an exception: callers decide
     whether that is a warning or a hard failure."""
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "nothing relevant here")
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "nothing relevant here")
 
     result = proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=0.05, poll_interval=0.01)
 
@@ -63,14 +65,14 @@ def test_container_network_ip_is_none_on_an_inspect_failure():
 
 
 def test_wait_for_proxy_text_returns_true_once_a_single_marker_is_present(monkeypatch):
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "# www.example.com/\nupstream www.example.com { }")
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "# www.example.com/\nupstream www.example.com { }")
 
     assert proxy_confirm.wait_for_proxy_text("# www.example.com/", deadline=5.0) is True
 
 
 def test_wait_for_proxy_text_requires_every_marker_in_a_list(monkeypatch):
     """`domain add` can add several aliases in one call: all of them must show up, not just one."""
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "# www.example.com/")
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "# www.example.com/")
 
     result = proxy_confirm.wait_for_proxy_text(
         ["# www.example.com/", "# api.example.com/"], deadline=0.05, poll_interval=0.01
@@ -80,7 +82,7 @@ def test_wait_for_proxy_text_requires_every_marker_in_a_list(monkeypatch):
 
 
 def test_wait_for_proxy_text_returns_false_on_timeout_without_raising(monkeypatch):
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: "nothing relevant here")
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: "nothing relevant here")
 
     result = proxy_confirm.wait_for_proxy_text(
         "ssl_certificate /etc/nginx/certs/x.com.crt;", deadline=0.05, poll_interval=0.01
@@ -121,7 +123,7 @@ def test_wait_for_proxy_upstream_live_returns_true_once_every_domain_has_a_membe
         "upstream www.example.com {\n    server 10.1.0.9:80;\n}\n"
         "upstream api.example.com {\n    server 10.1.0.9:80;\n}\n"
     )
-    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda: rendered)
+    monkeypatch.setattr(proxy_confirm, "proxy_vhost_text", lambda timeout=None: rendered)
 
     result = proxy_confirm.wait_for_proxy_upstream_live(
         ["www.example.com", "api.example.com"], deadline=5.0
@@ -132,7 +134,7 @@ def test_wait_for_proxy_upstream_live_returns_true_once_every_domain_has_a_membe
 
 def test_wait_for_proxy_upstream_live_returns_false_while_the_upstream_is_still_empty(monkeypatch):
     monkeypatch.setattr(
-        proxy_confirm, "proxy_vhost_text", lambda: "upstream www.example.com {\n    keepalive 2;\n}\n"
+        proxy_confirm, "proxy_vhost_text", lambda timeout=None: "upstream www.example.com {\n    keepalive 2;\n}\n"
     )
 
     result = proxy_confirm.wait_for_proxy_upstream_live("www.example.com", deadline=0.05, poll_interval=0.01)
@@ -146,3 +148,41 @@ def test_wait_for_proxy_upstream_live_treats_a_read_failure_as_absent_and_keeps_
     result = proxy_confirm.wait_for_proxy_upstream_live("www.example.com", deadline=0.05, poll_interval=0.01)
 
     assert result is False
+
+
+def test_proxy_vhost_text_leaves_a_normal_read_unbounded_by_default(monkeypatch):
+    """No ``timeout`` given, none reaches the exec: a normal read is byte-identical to before
+    this fix. Given one, it is forwarded, not swallowed."""
+    captured = {}
+
+    def fake_run_command_with_exit_code(full_cmd, **kwargs):
+        captured.update(kwargs)
+        return SubprocessOutput(["upstream x { server 10.1.0.9:80; }"], [], [], 0)
+
+    monkeypatch.setattr(proxy_confirm, "run_command_with_exit_code", fake_run_command_with_exit_code)
+
+    assert proxy_confirm.proxy_vhost_text() == "upstream x { server 10.1.0.9:80; }"
+    assert captured["timeout"] is None
+
+    proxy_confirm.proxy_vhost_text(timeout=3.0)
+    assert captured["timeout"] == 3.0
+
+
+def test_a_hung_exec_returns_not_served_within_the_deadline(monkeypatch):
+    """The real bug: `docker exec`ing a paused `fm_nginx-proxy` blocks far longer than any
+    deadline. This fake stands in for that -- it sleeps for whatever `timeout` reaches it, or
+    10s if none does at all -- so a regression that drops the forwarded timeout makes this test
+    run for seconds instead of finishing well under the 1s asserted below against a 0.2s deadline."""
+
+    def fake_run_command_with_exit_code(full_cmd, *, timeout=None, **kwargs):
+        time.sleep(timeout if timeout is not None else 10.0)
+        raise DockerException(full_cmd, SubprocessOutput([], [], [], -9))
+
+    monkeypatch.setattr(proxy_confirm, "run_command_with_exit_code", fake_run_command_with_exit_code)
+
+    start = time.monotonic()
+    result = proxy_confirm.wait_for_proxy_ip("10.1.0.9", present=True, deadline=0.2, poll_interval=0.01)
+    elapsed = time.monotonic() - start
+
+    assert result is False
+    assert elapsed < 1.0

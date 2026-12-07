@@ -25,6 +25,7 @@ surprising it is pinned as-is, not fixed.
 
 import json
 import shlex
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -59,6 +60,7 @@ from frappe_manager.site_manager.modules.deploy_orchestrator import (
     DEV_WEB_SUPERVISOR_GROUP,
     DEV_WEB_SUPERVISOR_PROGRAM,
     DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS,
+    EXEC_PROBE_TIMEOUT_SECONDS,
     NGINX_QUIT_GRACE,
     PROD_WEB_SUPERVISOR_PROGRAM,
     PROXY_DROP_DEADLINE,
@@ -3489,6 +3491,45 @@ class TestRollingSwap:
             if c.args[:2] == ("exec", "fm_nginx-proxy") and "curl" in str(c.args)
         ]
         assert len(settle_calls) == 4
+
+    def test_settling_the_proxy_upstream_bounds_each_curl_exec(self, tmp_path):
+        """`curl --max-time 5` only bounds curl itself, once it starts running inside the
+        container -- it does nothing for the `docker exec` dispatching it, which blocks
+        indefinitely against a paused/wedged `fm_nginx-proxy` the same way an unbounded
+        `wait-for-it` exec did (bench_site.py). Each settle call must carry its own kill
+        timeout, not rely on curl's internal one."""
+        orch = self._swap(tmp_path)
+        orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {})
+        settle_calls = [
+            c
+            for c in orch._raw_docker.call_args_list
+            if c.args[:2] == ("exec", "fm_nginx-proxy") and "curl" in str(c.args)
+        ]
+        assert len(settle_calls) == 4
+        assert all(c.kwargs.get("timeout") == EXEC_PROBE_TIMEOUT_SECONDS for c in settle_calls)
+
+    def test_a_hung_proxy_settle_exec_fails_within_the_bounded_timeout(self, tmp_path, monkeypatch):
+        """Stand-in for `docker exec`ing a paused `fm_nginx-proxy`: the fake sleeps for
+        whatever `timeout` reaches the underlying subprocess call, or 10s if none does at all
+        (what happened before this fix -- measured hanging ~11 minutes on CI). A regression
+        that drops the forwarded timeout makes this test run for seconds instead of finishing
+        well under the 1s asserted below."""
+        import frappe_manager.site_manager.modules.deploy_orchestrator as deploy_orchestrator_module
+
+        monkeypatch.setattr(deploy_orchestrator_module, "EXEC_PROBE_TIMEOUT_SECONDS", 0.05)
+        orch = make_orch(tmp_path)
+
+        def fake_run_command_with_exit_code(full_cmd, *, timeout=None, **kwargs):
+            time.sleep(timeout if timeout is not None else 10.0)
+            raise DockerException(full_cmd, SubprocessOutput([], [], [], -9))
+
+        monkeypatch.setattr(deploy_orchestrator_module, "run_command_with_exit_code", fake_run_command_with_exit_code)
+
+        start = time.monotonic()
+        orch._settle_proxy_upstream(cycle=1)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.0
 
     def test_a_late_proxy_drop_warns_and_the_swap_still_completes(self, tmp_path):
         """Measured clean under load (148,033 requests, 0 failures): once `_retire_old_nginx`

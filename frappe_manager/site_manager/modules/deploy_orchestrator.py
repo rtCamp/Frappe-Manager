@@ -1134,6 +1134,7 @@ class DeployOrchestrator:
                     "-c",
                     f'curl -s --max-time 5 -o /dev/null -w "%{{http_code}}" -H "Host: {self.site}" http://127.0.0.1/',
                     expected_failure=True,
+                    timeout=EXEC_PROBE_TIMEOUT_SECONDS,
                 )
             except Exception as e:
                 self.logger.debug(f"front-proxy settle probe for {self.site}: {e}")
