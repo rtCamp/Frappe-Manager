@@ -1033,6 +1033,9 @@ class BenchInfo:
             backup_dir = getattr(in_progress, "backup_dir", None)
             if backup_dir:
                 card.fact("backups", backup_dir)
+            restore_db_dir = getattr(in_progress, "restore_db_dir", None)
+            if restore_db_dir:
+                card.fact("restore-db source", restore_db_dir)
 
         deployments = config.deployments if config.runtime == BenchRuntime.image else None
         if deployments and deployments.history:
