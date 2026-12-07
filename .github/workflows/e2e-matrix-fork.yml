@@ -54,6 +54,20 @@ env:
   # restore built by code this has since outgrown still passes it) -- see m_migrate.sh's own
   # top-of-file note, which carries the same obligation where that shape is actually defined.
   E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v6"
+  # Single source of truth for the migrations-fixture cache's `path:` list: actions/cache
+  # hashes the path list itself into an internal "version" alongside the key, and a restore
+  # whose path list differs from the save's -- even by one entry, even under a
+  # character-identical key -- gets a different version and MISSES every time, which looks
+  # exactly like a flaky backend and is not (measured: run 47849225751, migrations_ms M5 and
+  # migrations_mb M2 both missed this key on their very first restore, right after
+  # migrations_fixture_prewarm HIT the same key in the same run; the three consumer restores
+  # below had each dropped migrations-fixture-images-manifest.txt from the save's/prewarm's
+  # own 3-path list). Every save and restore call site references this var instead of its
+  # own copy, so the five can never drift apart again.
+  E2E_MIGRATIONS_FIXTURE_CACHE_PATHS: |
+    /tmp/migrations-fixture-images.tar
+    /tmp/migrations-fixture-images-manifest.txt
+    ~/fm-migsnap
 
 jobs:
   # Computes which of the 29 slices below actually run, from the dispatch's `cases` and
@@ -696,10 +710,7 @@ jobs:
         id: cache-migrations-fixture
         uses: actions/cache/restore@v6
         with:
-          path: |
-            /tmp/migrations-fixture-images.tar
-            /tmp/migrations-fixture-images-manifest.txt
-            ~/fm-migsnap
+          path: ${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_PATHS }}
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
       - name: Load cached migration fixture images
@@ -781,10 +792,7 @@ jobs:
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
         uses: actions/cache/save@v6
         with:
-          path: |
-            /tmp/migrations-fixture-images.tar
-            /tmp/migrations-fixture-images-manifest.txt
-            ~/fm-migsnap
+          path: ${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_PATHS }}
           key: ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }}
 
       - name: Collect debug bundle
@@ -1049,21 +1057,23 @@ jobs:
         if: matrix.case != 'M1'
         uses: actions/cache/restore@v6
         with:
-          path: |
-            /tmp/migrations-fixture-images.tar
-            ~/fm-migsnap
+          path: ${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_PATHS }}
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
-      # Today's own incident (M13, run 47837773527): the restore reported a miss for a key
-      # migrations_fixture_prewarm had HIT 27 minutes earlier in this same run, with the cache
-      # entry still live -- a GH Actions cache-backend false negative, not an actual miss. A
-      # miss here is survivable on its own (falls through to _m_source's own from-scratch
-      # build) and must stay a WARNING, not a failure: a genuine first run on a new key
-      # legitimately misses, and failing here would block the very run that creates the entry.
+      # Today's own incident (M13, run 47837773527) looked like a GH Actions cache-backend
+      # false negative -- the restore missed a key migrations_fixture_prewarm had HIT 27
+      # minutes earlier in the same run, entry still live -- but reproduced on demand (run
+      # 47849225751, no concurrent restore in flight) and traced to this restore's own `path:`
+      # list dropping migrations-fixture-images-manifest.txt, which the save (and prewarm's
+      # own restore) both list: actions/cache hashes the path list into an internal `version`
+      # alongside the key, so a differing list misses even on an identical key. Fixed by
+      # E2E_MIGRATIONS_FIXTURE_CACHE_PATHS above. Kept as a WARNING rather than a failure: a
+      # genuine first run on a new key legitimately misses, and failing here would block the
+      # very run that creates the entry.
       - name: Warn on a migration fixture cache miss
         if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
-          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). A genuine first run on a new key legitimately misses; anything else means E2E_MIGRATIONS_FIXTURE_CACHE_PATHS has drifted from the save's own path list again."
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1324,19 +1334,17 @@ jobs:
         id: cache-migrations-fixture
         uses: actions/cache/restore@v6
         with:
-          path: |
-            /tmp/migrations-fixture-images.tar
-            ~/fm-migsnap
+          path: ${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_PATHS }}
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
-      # See migrations_ms's own comment on this step: a miss here can be a GH Actions
-      # cache-backend false negative rather than a real one, and must surface as a loud
-      # warning rather than only a log line nobody opens -- without failing, since a genuine
-      # first run on a new key legitimately misses.
+      # See migrations_ms's own comment on this step: a miss here was traced to this
+      # restore's `path:` list drifting from the save's (not a backend fault), now fixed via
+      # E2E_MIGRATIONS_FIXTURE_CACHE_PATHS -- kept as a warning rather than a failure since a
+      # genuine first run on a new key legitimately misses.
       - name: Warn on a migration fixture cache miss
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
-          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). A genuine first run on a new key legitimately misses; anything else means E2E_MIGRATIONS_FIXTURE_CACHE_PATHS has drifted from the save's own path list again."
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
@@ -1605,19 +1613,17 @@ jobs:
         id: cache-migrations-fixture
         uses: actions/cache/restore@v6
         with:
-          path: |
-            /tmp/migrations-fixture-images.tar
-            ~/fm-migsnap
+          path: ${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_PATHS }}
           key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ steps.runner-image.outputs.version }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}
 
-      # See migrations_ms's own comment on this step: a miss here can be a GH Actions
-      # cache-backend false negative rather than a real one, and must surface as a loud
-      # warning rather than only a log line nobody opens -- without failing, since a genuine
-      # first run on a new key legitimately misses.
+      # See migrations_ms's own comment on this step: a miss here was traced to this
+      # restore's `path:` list drifting from the save's (not a backend fault), now fixed via
+      # E2E_MIGRATIONS_FIXTURE_CACHE_PATHS -- kept as a warning rather than a failure since a
+      # genuine first run on a new key legitimately misses.
       - name: Warn on a migration fixture cache miss
         if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
         run: |
-          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). If migrations_fixture_prewarm reported a HIT on this same key earlier in this run, this is a cache-backend false negative, not a real miss."
+          echo "::warning title=migration fixture cache miss::${{ matrix.case }} did not restore ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }} -- falling back to a cold build (adds ~20-40min). A genuine first run on a new key legitimately misses; anything else means E2E_MIGRATIONS_FIXTURE_CACHE_PATHS has drifted from the save's own path list again."
 
       # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
       # falls straight through to _m_source's own from-scratch build, same as a real miss.
