@@ -83,6 +83,15 @@ _u_wip_score() {
     done
 }
 
+# _u_job_status <bench> <job_id> -- JOB_ID's own `status` field (started/finished/failed/...),
+# or empty once the job's hash has expired (result_ttl/failure_ttl). job_id is a wip MEMBER
+# with its trailing `:<execution_id>` stripped off -- RQ's StartedJobRegistry member is
+# `{job_id}:{execution_id}`, and our own enqueue's job ids never contain a colon themselves
+# (`<site>.localhost||<uuid4>`).
+_u_job_status() {
+    docker exec "fm__${1}__redis-queue" redis-cli hget "rq:job:$2" status 2>/dev/null
+}
+
 _u_enqueue_sleep_job() {
     local bench="$1" seconds="$2"
     # Not "frappe.db.sql": frappe.enqueue resolves `method` by importing everything before the
@@ -343,12 +352,25 @@ case_U6() {
         fail "a job 5s into a 30s run was killed by the default --drain restart (failed $baseline_failed -> $failed_after_drain)"
     expect_http_until "${bench}.localhost" 200
 
-    local job_member
-    _u_enqueue_sleep_job "$bench" 30
-    _u_wait_job_started "$bench" || { fail "the second 30s job never showed as in-flight on redis-queue"; return; }
+    local job_member job_id job_seconds=120
+    _u_enqueue_sleep_job "$bench" "$job_seconds"
+    _u_wait_job_started "$bench" || { fail "the ${job_seconds}s job never showed as in-flight on redis-queue"; return; }
     job_member="$(_u_wip_member "$bench")"
+    job_id="${job_member%:*}"
 
     fmx restart "$bench" --no-drain
+
+    # Proven live (CI runs 47837773527, 47852476696, 47870673827): a job this short can finish
+    # on its own before --no-drain's restart ladder (web, socketio, schedule, long-worker, THEN
+    # short-worker, each its own real SIGINT/cold-shutdown round) ever reaches the worker
+    # holding it, especially on a loaded host -- indistinguishable, from the failed-registry
+    # count alone, from RQ refusing to fail an interrupted job. ${job_seconds}s gives the
+    # restart's own overhead real margin; asserting here, rather than only via the failed count
+    # several steps later, says which half actually broke.
+    local status_after_interrupt
+    status_after_interrupt="$(_u_job_status "$bench" "$job_id")"
+    [[ "$status_after_interrupt" != "finished" ]] ||
+        fail "the ${job_seconds}s job finished on its own before --no-drain's restart ever reached the worker holding it -- raise its length or speed up the ladder, not a cleanup/registry bug"
 
     # fmx's kill ladder only signals the worker (SIGINT, then a second SIGINT, then a
     # supervisor stop); it does not fail the job itself. RQ's OWN periodic cleanup does that,

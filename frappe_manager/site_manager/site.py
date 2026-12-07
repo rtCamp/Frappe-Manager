@@ -816,18 +816,33 @@ class Bench:
         """
         Stop the site by stopping the containers.
 
+        Workers stop BEFORE bench services, not after: a worker is resumed (un-suspended) by
+        the drain gate before this runs (`rq_suspended`'s flag must clear before containers
+        stop, see `commands/stop.py`), so it is a live process still polling redis-queue for
+        its next job. Killing redis-queue (one of the bench services) out from under that
+        still-running worker, instead of SIGTERM-ing the worker's OWN container first, makes it
+        crash on the lost connection rather than shut down gracefully -- and a worker that
+        crashes instead of exiting cleanly never reaches RQ's own `rq:worker:<name>` deregistration,
+        leaving a stale "busy" registration that outlives the process. The NEXT drain this bench
+        runs (e.g. the very next `fmx restart`) then counts that ghost as still busy forever,
+        since nothing will ever update it, and times out after the full `drain_timeout` every
+        time until the registration's own TTL finally expires. Stopping workers first lets each
+        one see its own SIGTERM while redis-queue is still up, so it deregisters and exits 0
+        before its broker ever goes away -- the same dependency order `start_bench` already
+        uses, just reversed.
+
         Returns:
             bool: True if the site is successfully stopped, False otherwise.
         """
         extra = {"operation": "bench_stop", "bench_name": self.name}
         self.logger.debug(f"Stopping bench: {self.name}", extra_fields=extra)
         try:
-            self.docker_ops.stop(timeout=10)
-
             if self.workers.compose_file_manager.exists():
                 self.output.change_head("Stopping bench workers services")
                 self.workers.docker_client.compose.stop(services=[], timeout=10)
                 self.output.effect("Stopped bench workers services")
+
+            self.docker_ops.stop(timeout=10)
 
             if self.admin_tools.compose_file_manager.exists():
                 self.output.change_head("Stopping bench admin tools services")

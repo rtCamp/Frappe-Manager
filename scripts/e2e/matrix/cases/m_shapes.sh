@@ -484,6 +484,8 @@ case_M18() {
     # FROM, so a host can never arrive at the real v1.0.0 upgrade with postgres already
     # enabled -- the closest real gap is this: migrate first (the services tier adds postgres
     # switched off), enable it with a bench, then migrate again.
+    # A cold-fixture run took 1260s, past the 20min default case deadline.
+    _case_extend_hang 20
     local bench pg
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"

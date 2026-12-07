@@ -96,7 +96,9 @@ class TestKillProcess(unittest.TestCase):
 
             _kill_process(api, 'svc', 'long-worker', timeout=42, poll_interval=6.0)
 
-        mock_wait.assert_called_once_with(api, 'long-worker', timeout=42, poll_interval=6.0)
+        mock_wait.assert_called_once_with(
+            api, 'long-worker', timeout=42, poll_interval=6.0, original_pid=None
+        )
 
     def test_default_timeout_is_15_not_10(self):
         """Verify default timeout is 15 (not the old hardcoded 10)."""
@@ -154,6 +156,69 @@ class TestKillProcess(unittest.TestCase):
 
         self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
         api.stopProcess.assert_called_once_with('long-worker', True)
+        self.assertTrue(result)
+
+    def test_respawned_worker_is_not_resignalled(self):
+        """The core regression: a worker whose warm shutdown finishes and gets
+        auto-restarted (new pid) between polls must be treated as stopped --
+        NOT re-signalled, which would interrupt a fresh, job-free worker
+        instead of the one we actually meant to stop."""
+        api = MagicMock()
+        call_count = [0]
+
+        def get_info(name):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                return {'state': RUNNING, 'pid': 1234}
+            # autorestart already replaced it with a new pid, still RUNNING
+            return {'state': RUNNING, 'pid': 9999}
+
+        api.getProcessInfo.side_effect = get_info
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _kill_process(api, 'svc', 'short-worker', timeout=15, poll_interval=3.0)
+
+        self.assertTrue(result)
+        api.signalProcess.assert_called_once_with('short-worker', 'INT')
+        api.stopProcess.assert_not_called()
+
+
+class TestWaitForProcessStopRespawn(unittest.TestCase):
+    def test_pid_change_counts_as_stopped(self):
+        """autorestart=true can respawn a RUNNING process under the same name
+        before the next poll; a different pid for a still-RUNNING process
+        means the ORIGINAL process is gone, same as STOPPED_STATES."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 5555}
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _wait_for_process_stop(
+                api, 'short-worker', timeout=15, poll_interval=3.0, original_pid=1234
+            )
+
+        self.assertTrue(result)
+
+    def test_same_pid_still_running_times_out(self):
+        """A RUNNING process with the SAME pid as original is genuinely still
+        busy, not a respawn -- must keep waiting, not short-circuit."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 1234}
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _wait_for_process_stop(
+                api, 'short-worker', timeout=2, poll_interval=1.0, original_pid=1234
+            )
+
+        self.assertFalse(result)
+
+    def test_no_original_pid_falls_back_to_state_only(self):
+        """original_pid=None (caller didn't know the pid) must not crash and
+        must behave exactly like the old state-only check."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': STOPPED, 'pid': 9999}
+
+        result = _wait_for_process_stop(api, 'short-worker', timeout=15, poll_interval=3.0)
+
         self.assertTrue(result)
 
 

@@ -601,7 +601,14 @@ class TestLifecycleSequencing:
         bench.admin_tools.compose_file_manager.exists.return_value = admin
         return bench
 
-    def test_stop_takes_the_bench_down_before_workers_and_admin_tools(self, harness):
+    def test_stop_takes_workers_down_before_bench_services_and_admin_tools(self, harness):
+        """Workers lose their own container's SIGTERM before their broker (redis-queue, one of
+        'bench services') disappears out from under them: a worker that is resumed (per the
+        drain gate's un-suspend-before-containers-stop rule) and still polling redis when ITS
+        queue dies crashes instead of shutting down cleanly, leaving a stale `rq:worker:*`
+        registration the next drain counts as busy forever. Stopping workers first lets each one
+        exit 0 while its broker is still up -- the same dependency order `start_bench` already
+        uses, just reversed."""
         bench = self._stoppable(harness)
         order = []
         bench.docker_ops.stop.side_effect = lambda **kw: order.append("bench")
@@ -610,7 +617,7 @@ class TestLifecycleSequencing:
 
         bench.stop()
 
-        assert order == ["bench", "workers", "admin"]
+        assert order == ["workers", "bench", "admin"]
         bench.docker_ops.stop.assert_called_once_with(timeout=10)
         bench.workers.docker_client.compose.stop.assert_called_once_with(services=[], timeout=10)
         bench.admin_tools.stop.assert_called_once_with()
@@ -627,13 +634,22 @@ class TestLifecycleSequencing:
         bench.admin_tools.stop.assert_not_called()
         bench.workers.docker_client.compose.stop.assert_called_once()
 
-    def test_stop_aborts_when_the_bench_itself_will_not_stop(self, harness):
+    def test_stop_aborts_before_the_bench_itself_when_workers_will_not_stop(self, harness):
+        bench = self._stoppable(harness)
+        bench.workers.docker_client.compose.stop.side_effect = RuntimeError("stuck")
+        with pytest.raises(RuntimeError, match="stuck"):
+            bench.stop()
+        # Bench services and admin tools are never stopped behind workers that failed to stop.
+        bench.docker_ops.stop.assert_not_called()
+        bench.admin_tools.stop.assert_not_called()
+
+    def test_stop_aborts_before_admin_tools_when_bench_services_will_not_stop(self, harness):
         bench = self._stoppable(harness)
         bench.docker_ops.stop.side_effect = RuntimeError("stuck")
         with pytest.raises(RuntimeError, match="stuck"):
             bench.stop()
-        # Workers are never stopped behind a bench that failed to stop.
-        bench.workers.docker_client.compose.stop.assert_not_called()
+        # Workers already stopped (they go first); admin tools never reached.
+        bench.workers.docker_client.compose.stop.assert_called_once()
         bench.admin_tools.stop.assert_not_called()
 
 

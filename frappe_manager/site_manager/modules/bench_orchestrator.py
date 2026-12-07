@@ -42,8 +42,8 @@ from frappe_manager.site_manager.exceptions import BenchException, BenchOperatio
 from frappe_manager.site_manager.modules import db_probe, db_probe_postgres, db_tls
 from frappe_manager.site_manager.modules.proxy_confirm import (
     container_network_ip,
-    wait_for_proxy_ip,
     wait_for_proxy_text,
+    wait_for_proxy_upstream_ip,
     wait_for_proxy_upstream_live,
 )
 from frappe_manager.site_manager.provisioner import provision
@@ -743,11 +743,16 @@ class BenchOrchestrator:
         curl INSIDE the bench's own containers, so a docker-gen render still catching up on the
         bench's own nginx IP (the same debounce `deploy_orchestrator._wait_for_proxy_ip` polls
         for during a rolling swap) was invisible: the bench reported served while nothing from
-        outside reached it yet. The bench IS up either way, so a slow render warns, not fails."""
+        outside reached it yet. The bench IS up either way, so a slow render warns, not fails.
+        Scoped to `bench.site_name`'s OWN upstream block, not a whole-file search: the proxy is
+        SHARED across every bench it fronts, so an unscoped ``ip in config_text`` can be
+        satisfied by an entirely different bench's live address."""
         bench = self.bench
         nginx_container = bench.compose_file_manager.get_container_names().get("nginx")
         ip = container_network_ip(bench.docker_client, nginx_container) if nginx_container else None
-        if not ip or not wait_for_proxy_ip(ip, present=True, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+        if not ip or not wait_for_proxy_upstream_ip(
+            bench.site_name, ip, present=True, deadline=PROXY_SERVE_CONFIRM_DEADLINE
+        ):
             self._warn_proxy_not_serving()
 
     def confirm_proxy_serving_domains(self, domains: list[str]) -> None:

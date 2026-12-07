@@ -16,6 +16,7 @@ from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestr
 def _bench(*, nginx_container: str | None = "fm__x__nginx"):
     bench = MagicMock()
     bench.name = "x.localhost"
+    bench.site_name = "x.localhost"
     bench.compose_file_manager.get_container_names.return_value = (
         {"nginx": nginx_container} if nginx_container else {}
     )
@@ -25,7 +26,7 @@ def _bench(*, nginx_container: str | None = "fm__x__nginx"):
 def test_confirms_silently_once_the_proxy_lists_the_bench_nginx(monkeypatch):
     bench = _bench()
     monkeypatch.setattr(bench_orchestrator, "container_network_ip", lambda *a, **k: "10.1.0.9")
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_ip", lambda *a, **k: True)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_ip", lambda *a, **k: True)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving()
@@ -36,7 +37,7 @@ def test_confirms_silently_once_the_proxy_lists_the_bench_nginx(monkeypatch):
 def test_warns_but_does_not_raise_when_the_proxy_never_confirms(monkeypatch):
     bench = _bench()
     monkeypatch.setattr(bench_orchestrator, "container_network_ip", lambda *a, **k: "10.1.0.9")
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_ip", lambda *a, **k: False)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_ip", lambda *a, **k: False)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving()  # must not raise
@@ -46,21 +47,26 @@ def test_warns_but_does_not_raise_when_the_proxy_never_confirms(monkeypatch):
     )
 
 
-def test_the_wait_uses_the_sixty_second_serve_deadline(monkeypatch):
+def test_the_wait_is_scoped_to_the_benchs_own_site_at_the_sixty_second_serve_deadline(monkeypatch):
     bench = _bench()
     monkeypatch.setattr(bench_orchestrator, "container_network_ip", lambda *a, **k: "10.1.0.9")
     waited = {}
 
-    def _wait(ip, present, deadline):
-        waited.update(ip=ip, present=present, deadline=deadline)
+    def _wait(domain, ip, present, deadline):
+        waited.update(domain=domain, ip=ip, present=present, deadline=deadline)
         return True
 
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_ip", _wait)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_ip", _wait)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving()
 
-    assert waited == {"ip": "10.1.0.9", "present": True, "deadline": bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE}
+    assert waited == {
+        "domain": "x.localhost",
+        "ip": "10.1.0.9",
+        "present": True,
+        "deadline": bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE,
+    }
     assert bench_orchestrator.PROXY_SERVE_CONFIRM_DEADLINE == 60.0
 
 
@@ -68,7 +74,7 @@ def test_warns_without_waiting_when_the_bench_has_no_nginx_container(monkeypatch
     """No container to look up an IP for at all -- warn directly rather than waiting on `None`."""
     bench = _bench(nginx_container=None)
     waited = MagicMock()
-    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_ip", waited)
+    monkeypatch.setattr(bench_orchestrator, "wait_for_proxy_upstream_ip", waited)
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
 
     orchestrator.confirm_proxy_serving()
