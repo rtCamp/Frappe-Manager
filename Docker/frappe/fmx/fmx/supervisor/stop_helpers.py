@@ -17,7 +17,13 @@ def make_supervisor_api_name(group_name: Optional[str], process_name: str) -> st
     return process_name
 
 
-def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll_interval: float = 3.0) -> bool:
+def _wait_for_process_stop(
+    supervisor_api,
+    process_name: str,
+    timeout: int,
+    poll_interval: float = 3.0,
+    original_pid: Optional[int] = None,
+) -> bool:
     logger.info(f"Waiting up to {timeout}s for graceful stop of {process_name} (poll every {poll_interval}s)")
     start_time = time.monotonic()
     while time.monotonic() - start_time < timeout:
@@ -25,6 +31,17 @@ def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll
             info = supervisor_api.getProcessInfo(process_name)
             if info['state'] in STOPPED_STATES:
                 logger.info(f"Process {process_name} stopped gracefully")
+                return True
+            if original_pid and info.get('pid') and info['pid'] != original_pid:
+                # autorestart=true already replaced the process we signalled with a fresh,
+                # job-free one under the same name -- the original pid is gone, which is all
+                # "stopped" ever meant here. Signalling again would hit this new process
+                # instead, interrupting a job it was never holding and racing the same check
+                # against its own next respawn.
+                logger.info(
+                    f"Process {process_name} respawned (pid {original_pid} -> {info['pid']}); "
+                    "original process is gone, treating as stopped"
+                )
                 return True
         except Fault as e:
             if "BAD_NAME" in e.faultString:
@@ -56,11 +73,14 @@ def _kill_process(
         if info['state'] in STOPPED_STATES:
             logger.info(f"Process {process_name} already stopped")
             return True
+        original_pid = info.get('pid')
 
         supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
-        logger.info(f"Sent SIGINT (RQ's warm shutdown) to {process_name}")
+        logger.info(f"Sent SIGINT (RQ's warm shutdown) to {process_name} (pid {original_pid})")
 
-        stopped = _wait_for_process_stop(supervisor_api, process_name, timeout=timeout, poll_interval=poll_interval)
+        stopped = _wait_for_process_stop(
+            supervisor_api, process_name, timeout=timeout, poll_interval=poll_interval, original_pid=original_pid
+        )
         if stopped:
             return True
 
@@ -68,7 +88,11 @@ def _kill_process(
         logger.warning(f"Sending a second SIGINT (RQ's cold shutdown) to {process_name}")
         supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
         stopped = _wait_for_process_stop(
-            supervisor_api, process_name, timeout=poll_interval * 2, poll_interval=poll_interval
+            supervisor_api,
+            process_name,
+            timeout=poll_interval * 2,
+            poll_interval=poll_interval,
+            original_pid=original_pid,
         )
         if stopped:
             return True
