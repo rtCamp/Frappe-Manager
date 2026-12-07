@@ -339,3 +339,31 @@ case_V10() {
     fmx services trusted-proxies clear
     expect_rc 0 "restore: clear trusted proxies"
 }
+
+describe V11 "update BENCH --dry-run on a host whose shared stack is STOPPED must not restart it (app_callback's entrypoint_checks runs before --dry-run is even parsed -- Click has not read the subcommand's own flags when the group callback fires -- so pre-fix it restarts mariadb/nginx-proxy before update's own plan/no-op check ever runs)"
+case_V11() {
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+
+    fmx services stop all
+    expect_rc 0 "services stop all (known starting state)"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
+        fail "fm_mariadb still running after services stop all"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "fm_nginx-proxy still running after services stop all"
+
+    fmx update "$bench" --dry-run
+    expect_rc 0 "update --dry-run on a stopped host"
+
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
+        fail "update --dry-run restarted fm_mariadb on a stopped host"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "update --dry-run restarted fm_nginx-proxy on a stopped host"
+
+    fmx services start all
+    expect_rc 0 "restore: services start all for whatever runs after this case"
+    expect_container_running fm_mariadb
+    expect_container_running fm_nginx-proxy
+}
+
