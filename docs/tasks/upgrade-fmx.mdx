@@ -44,7 +44,7 @@ Run them in this order, every time. After all three, the installed CLI, the shar
 
 ### A migration step itself fails [#a-migration-step-itself-fails]
 
-Before deciding what happens next, fmx has already restored that bench's config and compose files to their pre-migration state. The database is not part of that: the per-site SQL dump a migration takes is written straight to disk and never auto-imported. Restore it by hand: [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand).
+Before deciding what happens next, fmx has already restored that bench's config and compose files to their pre-migration state. That is the whole rollback, not half of one: a bench migration rewrites config, compose and containers and never writes to a site's data, so there is no split where the config goes back and the data stays migrated. The per-site SQL dump taken beside it is a precaution against something else going wrong, never a step fmx skipped; it is written straight to disk and never auto-imported, and you can [restore it by hand](/lookup/backups#restoring-a-migration-backup-by-hand) if you need it.
 
 `--on-failure` picks what happens next:
 
