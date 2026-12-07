@@ -83,14 +83,16 @@ def test_other_services_environments_survive_the_injection(bench):
     assert "VIRTUAL_HOST" in published["environment"]["nginx"]
 
 
-def test_nginx_is_recreated_not_restarted(bench):
+def test_nginx_and_schedule_are_recreated_not_restarted(bench):
     """The map arrives as an environment variable, and a container keeps the environment it was
     created with. A restart re-ran the OLD `SITE_MAPPINGS`, so an added site answered 503 from its
-    own bench's nginx while fm reported it published."""
+    own bench's nginx while fm reported it published. `schedule` carries the same `extra_hosts`
+    change as `frappe`/`socketio` but has no `depends_on` link to nginx, so it is named
+    explicitly rather than left to the depends_on cascade."""
     bench.republish_site_map()
 
     kwargs = bench.docker_client.compose.up.call_args.kwargs
-    assert kwargs["services"] == ["nginx"]
+    assert kwargs["services"] == ["nginx", "schedule"]
     assert kwargs["force_recreate"] is True
     # And the real `Bench.restart_nginx_service` is never reached, which is the bug this replaces.
     bench.docker_client.compose.restart.assert_not_called()

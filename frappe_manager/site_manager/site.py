@@ -1536,10 +1536,14 @@ class Bench:
         )
 
     def republish_site_map(self) -> None:
-        """Re-render compose from the recorded sites and RECREATE nginx so it picks the map up.
+        """Re-render compose from the recorded sites and RECREATE nginx + schedule so they both
+        pick the map up.
 
         `export_to_compose_inputs` builds `VIRTUAL_HOST` and `SITE_MAPPINGS` from `[sites]`, so this
-        is the step that makes an added site reachable and a removed one unreachable.
+        is the step that makes an added site reachable and a removed one unreachable. The SAME
+        regen also rewrites `extra_hosts` on `frappe`, `socketio` AND `schedule` (every domain the
+        bench now serves, pointed at the global proxy -- see `generate_compose`), so a site added
+        after the first one changes schedule's own compose entry too, not just nginx's.
 
         Recreated, not restarted or reloaded. Both of those keep the container, and a container keeps
         the environment it was created with: a restart re-ran the old `SITE_MAPPINGS` and the added
@@ -1549,6 +1553,12 @@ class Bench:
 
         The entrypoint re-renders `conf.d/default.conf` on every boot, so recreating is also what
         makes nginx read the new map: the generated file is output, never state.
+
+        `schedule` is named explicitly, alongside `nginx`: it carries the same `extra_hosts` change
+        as `frappe`/`socketio` but has no `depends_on` link to nginx, so `--force-recreate`'s cascade
+        never reaches it on its own -- left out, a site added to a running bench would leave schedule's
+        background jobs resolving every OTHER site's domain but the new one, undetected until the
+        next bench-mutating command's leftover check named it for an operator to apply by hand.
 
         Callers save the config first: this reads it, it does not write it.
         """
@@ -1560,7 +1570,7 @@ class Bench:
 
         self.output.change_head("Publishing the site map to nginx")
         output = self.docker_client.compose.up(
-            services=["nginx"], detach=True, pull="never", force_recreate=True, stream=True
+            services=["nginx", "schedule"], detach=True, pull="never", force_recreate=True, stream=True
         )
         self.output.live_lines(
             cast("Iterator[tuple[str, bytes]]", output), padding=(0, 0, 0, 2), line_filters=DOCKER_LINE_NOISE
@@ -1569,7 +1579,8 @@ class Bench:
         # `nginx` depends_on frappe + socketio, so `--force-recreate` above recreated all three,
         # not just nginx -- the same reach `fm restart` has, verified the same way it does: ask
         # gunicorn directly, then ask through the just-recreated nginx, which is the one that can
-        # see an upstream still pointed at an address nothing answers on anymore.
+        # see an upstream still pointed at an address nothing answers on anymore. `schedule` is
+        # named on the same `up` call rather than left to a cascade it is not part of.
         self.orchestrator.verify_bench_server_responding()
         self.orchestrator.verify_site_reachable_through_nginx()
 

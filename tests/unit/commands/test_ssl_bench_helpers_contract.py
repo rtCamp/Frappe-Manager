@@ -106,6 +106,9 @@ class SSLHarness:
 
         self.Bench = stack.enter_context(patch(f"{SSL_MODULE}.Bench"))
         self.bench = self.Bench.get_object.return_value
+        # Running by default: most tests care about the restart-vs-start hint, not the
+        # not-yet-started detour (see TestApplyBenchComposeRegen below).
+        self.bench.running = True
         # Aliases live on the site now, so the harness records them the way a bench does: this
         # bench's single site is named after the bench (DOMAIN), and ALIAS is an alias OF that
         # site. `bench_config.domains` -- what all three helpers read -- is site name then aliases.
@@ -533,8 +536,8 @@ def test_host_name_carries_no_published_port(h, monkeypatch):
     assert h.effects() == [f"SSL certificate added for {DOMAIN}"]
     assert h.effect_emojis() == [":white_check_mark:"]
     assert h.prints() == [
-        f"Run 'fmx start {BENCH}' to apply it (recreates only the services whose definition "
-        "changed; running jobs are undisturbed until then).",
+        f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
+        "running jobs are undisturbed until then).",
     ]
     assert h.print_emojis() == [":information:"]
 
@@ -686,6 +689,56 @@ def test_remove_regen_failure_warns_but_does_not_abort(h):
     assert f"SSL certificate removed for {DOMAIN}" in h.effects()
 
 
+class TestApplyBenchComposeRegen:
+    """`_apply_bench_compose_regen` only names the command that converges a certificate
+    add/remove's compose write now -- it never recreates a container itself. `fmx restart
+    BENCH --recreate` is that command: it recreates whatever drifted (`restart`'s `web` and
+    `workers` groups are both on by default, covering `frappe`/`socketio`/`schedule`/the worker
+    tier) and drains the worker tier first unless told not to. `fmx start BENCH`, the old hint,
+    never recreates a drifted container, not even on an already-running bench, which is why it
+    is only named here for a bench that is not running yet (`--recreate` refuses outright there).
+    """
+
+    @pytest.mark.timeout(15)
+    def test_a_running_bench_is_told_to_restart_recreate(self, h):
+        _add(h, test_ca=False)
+
+        assert h.prints() == [
+            f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
+            "running jobs are undisturbed until then).",
+        ]
+        assert h.print_emojis() == [":information:"]
+
+    @pytest.mark.timeout(15)
+    def test_a_bench_that_is_not_running_yet_is_told_to_start_it_instead(self, h):
+        """`fmx restart --recreate` refuses outright on a stopped bench ("restart only bounces
+        what is running"); `fmx start` is what brings it up, and starting it picks up this
+        compose change along with everything else."""
+        h.bench.running = False
+
+        _add(h, test_ca=False)
+
+        assert h.prints() == [f"Run 'fmx start {BENCH}' once it is started, to pick up the compose change."]
+        assert h.print_emojis() == [":information:"]
+
+    @pytest.mark.timeout(15)
+    def test_remove_gets_the_same_hint(self, h):
+        _remove(h)
+
+        assert h.prints() == [
+            f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
+            "running jobs are undisturbed until then).",
+        ]
+
+    @pytest.mark.timeout(15)
+    def test_a_regen_failure_prints_no_hint(self, h):
+        h.bench.generate_compose.side_effect = RuntimeError("disk full")
+
+        _add(h, test_ca=False)  # must not raise
+
+        assert h.prints() == []
+
+
 @pytest.mark.timeout(15)
 def test_add_warns_when_the_site_address_cannot_be_updated(h):
     """B30: a failed host_name write is not fatal, but it is said, with the command that sets it."""
@@ -776,8 +829,8 @@ def test_remove_reverts_host_name_to_http_and_confirms(h):
     assert h.site_config_writes() == [(DOMAIN, {"host_name": f"http://{DOMAIN}"})]
     assert h.effects() == [f"SSL certificate removed for {DOMAIN}"]
     assert h.prints() == [
-        f"Run 'fmx start {BENCH}' to apply it (recreates only the services whose definition "
-        "changed; running jobs are undisturbed until then).",
+        f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
+        "running jobs are undisturbed until then).",
     ]
     assert h.spinner_texts() == [f"Removing SSL certificate for {DOMAIN}"]
 
