@@ -89,6 +89,17 @@ case_M13() {
     snap="$M_STATE/scratch-m13-multibench"
     rm -rf "$snap"
 
+    # Builds the SAME cold two-bench shape _m_source builds for one bench, inline: _m_source
+    # caches per env_name under a fixed `mig$env.localhost` name and snapshots ONE bench, but
+    # this case needs a GOOD+BAD pair snapshotted TOGETHER under custom names so the rollback
+    # half can replay both at once -- routing through it would mean two separate env caches
+    # (persisted, unlike this scratch pair) and two snapshots instead of one, a different shape
+    # rather than a simplification.
+    # Measured (plain host): the two from-scratch `_m_old_run create` calls below take
+    # 1779-1872s (~30-31min) together, with no cache path to ever shorten it -- unlike
+    # _m_source's cases, every run of M13 pays this in full. 45min leaves ~14min above the
+    # slowest observed run for a colder CI runner plus the two migrate/rollback halves after it.
+    _case_extend_hang 45
     _m_old_bin || return 1
     old="$M_OLD_BIN"
     _m_wipe_docker
@@ -252,6 +263,15 @@ case_M14() {
     snap="$M_STATE/scratch-m14-voldb"
     rm -rf "$snap"
 
+    # `_ms_build_voldb_fixture` below is NOT `_m_source` wearing a volume conversion: _m_source
+    # snapshots a bench at rest, nothing more, while this fixture's whole point is rewriting the
+    # services compose and moving a live datadir into a named volume before snapshotting --
+    # genuinely different work, not a copy that could call the shared helper instead.
+    # Measured (plain host): the from-scratch create plus volume surgery inside it takes
+    # 1127-1158s (~19-19.3min) -- already 94-97% of the flat 20min default before the migrate
+    # and rollback-drill halves that follow even start. 35min leaves ~16min above the slowest
+    # observed run for a colder CI runner plus that remaining work.
+    _case_extend_hang 35
     _m_old_bin || return 1
     old="$M_OLD_BIN"
     _m_wipe_docker
@@ -385,6 +405,13 @@ case_M16() {
     # SECOND, scoped bench-tier pass (--rerun) leaves it untouched.
     local img="${LANE_PREFIX:-}msimage.localhost"
     local tag="localhost/fm-e2e-shapes/msimage:$(date +%s)"
+    # `fmx_t 600` already caps the bake command itself at 10min; the minutes below cover
+    # build-slot contention ahead of it and the create/--rerun/start work that follows, not the
+    # bake overrunning its own timeout.
+    # Measured (plain host): the bake-dominated run takes 653-711s (~11-12min) end to end.
+    # 25min leaves ~13min above the slowest observed run for a colder CI runner or slot wait --
+    # less than M13/M14 get since this is the lightest cold build of the three.
+    _case_extend_hang 25
     fmx_t 600 bake --apps frappe --app-image "$tag"
     expect_rc 0 "bake a plain frappe fixture image on the migrated host" || return 1
 

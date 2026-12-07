@@ -364,6 +364,7 @@ class TestSharedServiceStartOffline:
     def test_present_only_via_its_paired_tag_starts_without_any_pull(self, tmp_path):
         manager = self._manager(tmp_path)
         manager.docker_client.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+        manager.docker_client.image_repo_digests.return_value = []
 
         manager.reconcile_database_services({"mariadb"})
 

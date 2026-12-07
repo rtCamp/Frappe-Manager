@@ -168,7 +168,7 @@ from frappe_manager.utils.datadir_park import clear_marker, write_marker
 from frappe_manager.utils.docker import run_command_with_exit_code
 from frappe_manager.utils.helpers import ImageRef, get_container_name_prefix, get_template_path, upstream_images
 from frappe_manager.utils.prune import dir_size, format_size
-from frappe_manager.utils.site import host_bench_dir, stock_image_present
+from frappe_manager.utils.site import host_bench_dir, loaded_image_tag, stock_image_present
 
 
 # fm depends on ruamel-yaml, not PyYAML: a PyYAML dependency here would make this whole module
@@ -3702,6 +3702,13 @@ class MigrationV100(MigrationBase):
         back at their pinned reference once `up` returns (or raises): the compose file's own
         declared state must never drift from the pin, or `_engine_already_upgraded`'s exact
         string compare (and every drift check that reads this file) stops matching reality.
+
+        `loaded_image_tag` decides which services are "loaded-not-pulled": a paired tag with
+        RepoDigests that disagree with the pin is a STALE pull, not a load, and goes to the
+        pull branch below instead of the substitution one (M18 -- substituting it would start
+        the container on older bytes with no error). Mirrors
+        `ServicesManager._up_resolving_loaded_images` -- same bug, but that class cannot share
+        attributes with this one.
         """
         compose_file_manager = self.services_manager.compose_file_manager
         docker = self.services_manager.docker
@@ -3722,8 +3729,9 @@ class MigrationV100(MigrationBase):
             info = all_images[service]
             if docker.image_exists(info["image"]):
                 continue
-            if info.get("tag") and info.get("digest") and docker.image_exists(f"{info['name']}:{info['tag']}"):
-                substitute[service] = {"name": info["name"], "tag": info["tag"]}
+            tag = loaded_image_tag(docker, info)
+            if tag is not None:
+                substitute[service] = {"name": info["name"], "tag": tag}
             else:
                 missing.append(service)
 

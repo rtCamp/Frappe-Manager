@@ -106,6 +106,7 @@ class TestAirgappedEngineImagePresence:
         paired_tag = target_image.split("@", 1)[0]
         step.services_manager = MagicMock()
         step.services_manager.docker.image_exists.side_effect = self._only_present_by(paired_tag)
+        step.services_manager.docker.image_repo_digests.return_value = []
 
         assert step._image_present_locally(target_image) is True
 
@@ -129,6 +130,7 @@ class TestAirgappedEngineImagePresence:
         monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
         monkeypatch.setattr(step, "_innodb_log_file_size_bytes", lambda *_a: 256 * 1024 * 1024)
         step.services_manager.docker.image_exists.side_effect = docker_image_exists
+        step.services_manager.docker.image_repo_digests.return_value = []
         return step._engine_plan_facts(), target_image
 
     def test_a_loaded_not_pulled_image_is_not_claimed_as_a_pull_and_reserves_no_bytes(
