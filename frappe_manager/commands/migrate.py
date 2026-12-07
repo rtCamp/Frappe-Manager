@@ -18,6 +18,7 @@ from frappe_manager.migration_manager.migration_guard import migration_guard
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, resolve_bench_targets
+from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.helpers import get_current_fm_version
 
 
@@ -157,7 +158,35 @@ def migrate(
     # over stale global services is migrated into a world that does not exist yet, and the
     # cutovers that tier performs (v1.0.0 renames the addresses benches dial) are exactly
     # the ones that must be an explicit operator decision.
+    #
+    # `services migrate` self-corrects a ledger that disagrees with the compose file --
+    # fixing the services tier is that command's whole job. This gate runs the opposite way:
+    # it has no backstop below it, so a ledger that fools it here runs straight into
+    # `_rewrite_db_hosts` (migrate_1_0_0.py), rewriting `db_host: global-db -> mariadb` in
+    # every targeted bench's site_config.json against a daemon where the shared service is
+    # still literally named `global-db`. So disk is corroborated here too, but only to
+    # REFUSE, never to proceed: a parked rename marker means mid-rename, not cleanly old or
+    # new, and a legacy compose outranks a ledger that claims current either way.
+    services_manager = ctx.obj["services"]
     global_services_version = fm_config_manager.get_system_migration_version()
+
+    parked_marker = read_marker(services_manager.path)
+    if parked_marker is not None:
+        output.display_error(
+            f"The {parked_marker.engine} datadir is parked mid-rollback at {parked_marker.parked_to}. "
+            "Resolve that rollback (or restore the parked directory by hand) before migrating benches."
+        )
+        raise typer.Exit(1)
+
+    service_names = services_manager.compose_file_manager.get_services_list()
+    if "global-db" in service_names and "mariadb" not in service_names:
+        output.display_error(
+            "fmx's global services & configuration are still on the old shape (the compose file "
+            f"has 'global-db', not 'mariadb') whatever v{global_services_version} claims. Run "
+            "'fmx services migrate' first."
+        )
+        raise typer.Exit(1)
+
     if global_services_version < current_version:
         output.display_error(
             f"fmx's global services & configuration are behind (v{global_services_version} < v{current_version}). "

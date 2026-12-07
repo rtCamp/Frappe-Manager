@@ -62,6 +62,7 @@ from frappe_manager.commands.shell import (
     _handle_bench_console,
     shell,
 )
+from frappe_manager.docker.compose_file import ComposeFile
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler, railcard
 from frappe_manager.services_manager.proxy_dropins import INCLUDE_BEGIN, INCLUDE_END, ProxyDropins
@@ -69,6 +70,7 @@ from frappe_manager.site_manager.bench_config import AuthConfig, BenchRuntime, S
 from frappe_manager.site_manager.exceptions import BenchNotFoundError
 from frappe_manager.site_manager.modules.realip import PROXY_CONF_FILENAME, build_proxy_realip_conf
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
+from frappe_manager.utils.datadir_park import write_marker
 
 # `frappe_manager.commands` re-exports the `migrate`/`shell` command FUNCTIONS under the module
 # names, shadowing the submodule attributes, so import_module is the only way to reach those two
@@ -871,14 +873,24 @@ def _run_migrate(
     migrate_benches=None,
     discovered=(),
     execute_result=True,
+    services_manager=None,
     **kwargs,
 ):
     """Call the real `migrate` body with the executor and the benches directory
-    mocked out. Returns the executor class mock plus what was raised."""
+    mocked out. Returns the executor class mock plus what was raised.
+
+    ``services_manager`` defaults to a stub that always reports a renamed compose (mariadb,
+    no global-db) so the prerequisite gate's disk check passes for every test that is not
+    about that gate itself; pass a real one in to drive the gate against real disk state.
+    """
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version(system_version)
+    if services_manager is None:
+        services_manager = MagicMock()
+        services_manager.path = benches_dir
+        services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
     ctx = MagicMock()
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     params = {
         "address": None,
@@ -946,6 +958,9 @@ def _migrate_cli(argv, benches_dir, monkeypatch, *, system_version="0.18.0", cur
 
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version(system_version)
+    services_manager = MagicMock()
+    services_manager.path = benches_dir
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
 
     app = typer.Typer()
     app.command()(migrate)
@@ -959,9 +974,10 @@ def _migrate_cli(argv, benches_dir, monkeypatch, *, system_version="0.18.0", cur
         executor_cls.return_value.execute.return_value = True
         executor_cls.return_value.migrate_benches = {}
         executor_cls.return_value.locked_out_benches = {}
-        result = CliRunner().invoke(app, argv, obj={"fm_config_manager": fm_config_manager})
+        result = CliRunner().invoke(
+            app, argv, obj={"fm_config_manager": fm_config_manager, "services": services_manager}
+        )
     return result, executor_cls
-
 
 @pytest.mark.usefixtures("out")
 def test_all_is_accepted_in_the_benchname_slot_so_no_conflict_can_be_expressed(tmp_path, monkeypatch):
@@ -1089,6 +1105,80 @@ def test_a_stale_services_tier_is_refused_naming_the_command_that_fixes_it(out, 
     r = _run_migrate(tmp_path, address="a.localhost", system_version="0.18.0", current_version="0.19.0")
     assert r.exit.exit_code == 1
     assert "Run 'fmx services migrate' first" in joined(out.display_error)
+    r.executor_cls.assert_not_called()
+
+
+def _real_services_manager(tmp_path, *, legacy: bool) -> SimpleNamespace:
+    """A real `ComposeFile` reading an actual compose file on disk, paired with the real
+    directory `read_marker`/`write_marker` use -- the gate's own disk checks, not a mock of
+    them. `legacy=True` writes the pre-rename service name, `False` the renamed one."""
+    services_dir = tmp_path / "services"
+    services_dir.mkdir(exist_ok=True)
+    service_name = "global-db" if legacy else "mariadb"
+    compose_path = services_dir / "docker-compose.yml"
+    compose_path.write_text(f"services:\n  {service_name}:\n    image: mariadb:10.6\n")
+    return SimpleNamespace(path=services_dir, compose_file_manager=ComposeFile(compose_path))
+
+
+def test_a_poisoned_ledger_claiming_current_is_still_refused_against_a_legacy_compose(out, tmp_path):
+    """The shape `_baseline_a_new_host`'s old bug produced: the ledger says current, but the
+    compose file was never renamed. Unlike `services migrate`, this gate has no self-correction
+    below it -- a bench migration fooled here runs straight into `_rewrite_db_hosts`, rewriting
+    `db_host: global-db -> mariadb` against a daemon where the service is still `global-db`. So
+    the ledger saying current must not be enough; the legacy compose outranks it."""
+    _bench_dir(tmp_path, "a.localhost")
+    services_manager = _real_services_manager(tmp_path, legacy=True)
+    r = _run_migrate(
+        tmp_path,
+        address="a.localhost",
+        system_version="1.0.0",
+        current_version="1.0.0",
+        services_manager=services_manager,
+    )
+    assert r.exit.exit_code == 1
+    message = joined(out.display_error)
+    assert "still on the old shape" in message
+    assert "global-db" in message
+    assert "fmx services migrate" in message
+    r.executor_cls.assert_not_called()
+
+
+def test_a_genuinely_current_host_with_a_renamed_compose_proceeds(tmp_path):
+    """Control: mariadb already on disk, ledger current, nothing parked -- the new disk check
+    must let the real up-to-date case through rather than refusing on every run."""
+    _bench_dir(tmp_path, "a.localhost")
+    services_manager = _real_services_manager(tmp_path, legacy=False)
+    r = _run_migrate(
+        tmp_path,
+        address="a.localhost",
+        system_version="1.0.0",
+        current_version="1.0.0",
+        services_manager=services_manager,
+    )
+    assert r.exit is None
+    r.executor_cls.assert_called_once()
+
+
+def test_a_host_mid_rename_refuses_with_the_markers_own_reason(out, tmp_path):
+    """A parked datadir marker means the rename crashed mid-way -- neither cleanly old nor new.
+    That must refuse with the marker's own reason (the parked path, "resolve that rollback"),
+    not the generic legacy-compose or behind-version text, since re-driving a halted rename is
+    not what either of those messages tells an operator to do."""
+    _bench_dir(tmp_path, "a.localhost")
+    services_manager = _real_services_manager(tmp_path, legacy=True)
+    write_marker(services_manager.path, engine="mariadb", parked_to=tmp_path / "parked-datadir")
+    r = _run_migrate(
+        tmp_path,
+        address="a.localhost",
+        system_version="1.0.0",
+        current_version="1.0.0",
+        services_manager=services_manager,
+    )
+    assert r.exit.exit_code == 1
+    message = joined(out.display_error)
+    assert "parked mid-rollback" in message
+    assert str(tmp_path / "parked-datadir") in message
+    assert "still on the old shape" not in message
     r.executor_cls.assert_not_called()
 
 

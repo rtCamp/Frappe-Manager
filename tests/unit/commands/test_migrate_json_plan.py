@@ -44,16 +44,21 @@ def services_migrate_cli():
     return app
 
 
-def test_migrate_with_no_target_benches_reports_an_empty_plan(migrate_cli):
+def test_migrate_with_no_target_benches_reports_an_empty_plan(migrate_cli, tmp_path):
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version("1.0.0")
+    services_manager = MagicMock()
+    services_manager.path = tmp_path
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
 
     with (
         patch.object(migrate_mod, "get_current_fm_version", return_value="1.0.0"),
         patch.object(migrate_mod, "resolve_bench_targets", return_value=[]),
     ):
         result = runner.invoke(
-            migrate_cli, ["all", "--dry-run", "--json"], obj={"fm_config_manager": fm_config_manager}
+            migrate_cli,
+            ["all", "--dry-run", "--json"],
+            obj={"fm_config_manager": fm_config_manager, "services": services_manager},
         )
 
     assert result.exit_code == 0, result.output

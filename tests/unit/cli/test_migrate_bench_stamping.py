@@ -91,12 +91,15 @@ def benches_dir(tmp_path):
 
 
 @pytest.fixture
-def ctx():
+def ctx(tmp_path):
     """Typer context whose services tier is already current, so the prerequisite gate passes."""
     context = MagicMock(spec=typer.Context)
     fm_config_manager = Mock()
     fm_config_manager.get_system_migration_version.return_value = Version(RUNNING_FM_VERSION)
-    context.obj = {"fm_config_manager": fm_config_manager}
+    services_manager = MagicMock()
+    services_manager.path = tmp_path
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
+    context.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
     return context
 
 
