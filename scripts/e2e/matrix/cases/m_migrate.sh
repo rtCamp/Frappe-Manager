@@ -1405,3 +1405,72 @@ case_M7() {
     expect_http_until "$bench" 200
     _m_expect_no_drift "$bench"
 }
+
+describe M21 "a parked mariadb datadir refuses services start/restart --recreate/migrate, but a sibling service and a restored host still work"
+# Parks the datadir the way a real rollback leaves it -- utils/datadir_park.py's own
+# write_marker, plus the bind mount genuinely moved aside -- instead of timing a SIGINT into a
+# live migration the way M12/M19 do: this case is about the three refusal FUNNELS
+# (start_service/restart_service, and the path services-migrate shares with them), not about
+# the rollback that normally writes the marker. `--rerun` is what makes `services migrate`
+# reach that funnel at all: the ledger is already current after _m_migrate_tiers, so without it
+# the command would short-circuit to "already at vX" before ever trying to start mariadb.
+# `--no-drain --no-maintenance` keep migration_guard a true no-op (its own early
+# `if not (drain or maintenance): yield`), so a stopped, parked mariadb is never asked to drain
+# the fixture bench's RQ queue through it.
+case_M21() {
+    _m_allowed || return 0
+    local bench services_dir datadir park_dir marker
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+    _m_migrate_tiers
+    fmx start "$bench"
+    expect_rc 0 "fmx start before parking the datadir"
+    expect_http_until "$bench" 200
+
+    services_dir="$HOME/frappe/services"
+    datadir="$services_dir/mariadb/data"
+    park_dir="$HOME/frappe/backups/e2e-M21-park/mariadb-datadir-upgraded"
+    marker="$services_dir/mariadb-datadir-parked.json"
+
+    (cd "$services_dir" && docker compose stop mariadb) >>"$CURRENT_LOG" 2>&1
+    mkdir -p "$(dirname "$park_dir")"
+    _m_py - "$park_dir" <<'PYEOF' >>"$CURRENT_LOG" 2>&1 || { setup_error "could not write M21's own park marker"; return 1; }
+import sys
+from pathlib import Path
+from frappe_manager import CLI_SERVICES_DIRECTORY
+from frappe_manager.utils.datadir_park import write_marker
+
+write_marker(CLI_SERVICES_DIRECTORY, engine="mariadb", parked_to=Path(sys.argv[1]))
+PYEOF
+    mv "$datadir" "$park_dir"
+
+    fmx services start mariadb
+    expect_rc 1 "services start mariadb over a parked datadir"
+    expect_out 'parked mid-rollback'
+    [[ ! -e "$datadir" ]] || fail "services start mariadb created a fresh datadir over the parked gap"
+
+    fmx services restart mariadb --recreate
+    expect_rc 1 "services restart mariadb --recreate over a parked datadir"
+    expect_out 'parked mid-rollback'
+    [[ ! -e "$datadir" ]] || fail "services restart --recreate created a fresh datadir over the parked gap"
+
+    fmx services migrate --yes --rerun --no-drain --no-maintenance
+    expect_rc 1 "services migrate over a parked datadir"
+    expect_out 'parked mid-rollback'
+    [[ ! -e "$datadir" ]] || fail "services migrate created a fresh datadir over the parked gap"
+
+    [[ -f "$marker" ]] || fail "the park marker did not survive all three refusals"
+    [[ -d "$park_dir" && -n "$(ls -A "$park_dir" 2>/dev/null)" ]] || fail "the parked datadir lost its contents"
+
+    # Scoping proof, not just the refusals: starting a sibling service must stay possible, since
+    # a host mid-rollback is exactly where an operator needs the rest of the stack back.
+    (cd "$services_dir" && docker compose stop nginx-proxy) >>"$CURRENT_LOG" 2>&1
+    fmx services start nginx-proxy
+    expect_rc 0 "services start nginx-proxy, scoped past the parked mariadb engine"
+
+    mv "$park_dir" "$datadir"
+    rm -f "$marker"
+    fmx services start mariadb
+    expect_rc 0 "services start mariadb after restoring the parked datadir"
+    expect_http_until "$bench" 200
+}
