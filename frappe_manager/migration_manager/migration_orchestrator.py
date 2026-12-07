@@ -8,6 +8,8 @@ and service management during migrations.
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import typer
+
 from frappe_manager.logger import bind, get_logger
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.utils.helpers import capture_and_format_exception
@@ -168,6 +170,16 @@ class MigrationOrchestrator:
         continue). Programming errors (AttributeError, TypeError, ImportError, KeyError,
         ...) propagate instead of being misreported as "could not verify/start global
         services", which would hide a real bug behind a "fm services start" suggestion.
+        `DatabaseServiceStartTimeout` propagates too (B243): every step that actually
+        touches the engine later in this same run -- `_upgrade_global_db_engine`,
+        `_apply_services_compose_drift`, the first bench's own basic_backup -- already
+        hard-fails un-caught on that exact exception, each with its own rollback. Warning
+        past it here only delayed the SAME failure into one of those, deeper in the run
+        and after fm had already started acting (stopping the old engine, beginning a
+        dump), instead of before anything was touched. Now that `wait_till_db_start`'s own
+        bound extends while InnoDB crash recovery reports real progress, a timeout here
+        is no longer a guess that might fire on a merely slow start -- it means the engine
+        genuinely never answered, which is not something to proceed past.
         """
         from ruamel.yaml import YAMLError
 
@@ -182,6 +194,7 @@ class MigrationOrchestrator:
         from frappe_manager.services_manager.services import ServicesManager
         from frappe_manager.services_manager.services_exceptions import (
             DatabaseServiceException,
+            DatabaseServiceStartTimeout,
             ServicesComposeNotExist,
             ServicesException,
         )
@@ -190,9 +203,10 @@ class MigrationOrchestrator:
             DockerException,  # every compose call (pull/up/ps): daemon down, image missing, port clash
             ServicesException,  # base of ServicesNotCreated, raised by entrypoint_checks/create
             ServicesComposeNotExist,  # services dir present but its docker-compose.yml is gone
-            DatabaseServiceException,  # DatabaseServicePasswordNotFound wiring MariaDBManager, or
-            # DatabaseServiceStartTimeout from wait_for_database_services() below: a server that
-            # never answers is still "may fail if services are not running" territory, not a bug.
+            DatabaseServiceException,  # DatabaseServicePasswordNotFound wiring MariaDBManager -- a
+            # compose misconfiguration, not a readiness race. DatabaseServiceStartTimeout (a
+            # DatabaseServiceException subclass) is caught separately below, since THAT one
+            # means the engine never answered and must not be waved through.
             ComposeFileException,  # services compose is empty or has no services: section
             ComposeServiceNotFound,  # compose file lacks nginx-proxy (init -> ProxyStoragePaths)
             ComposeSecretNotFoundError,  # db_root_password secret entry absent from the compose file
@@ -200,6 +214,7 @@ class MigrationOrchestrator:
             OSError,  # permissions, missing dirs, unreadable template, unwritable fm_headers.conf
         )
 
+        services_manager = None
         try:
             services_manager = ServicesManager(output_handler=SilentOutputHandler())
 
@@ -236,6 +251,28 @@ class MigrationOrchestrator:
                     # here rather than let that query race the server's own startup.
                     services_manager.wait_for_database_services()
                     self.executor.output.effect("Global services started", emoji_code=":white_check_mark:")
+        except typer.Exit:
+            # A funnel refusal (`ServicesManager._refuse_if_datadir_parked`, reached here via
+            # entrypoint_checks/start_service against the SilentOutputHandler instance above)
+            # already recorded its message to fm.log but never printed it -- re-displayed here
+            # through the REAL output handler so the operator sees why the migration stopped
+            # instead of a bare exit 1. Re-reads the marker rather than threading the message
+            # through the exception: nothing cleared it between the refusal and here.
+            from frappe_manager.utils.datadir_park import read_marker
+
+            marker = read_marker(services_manager.path) if services_manager is not None else None
+            if marker is not None:
+                self.executor.output.display_error(
+                    f"The {marker.engine} datadir is parked mid-rollback at {marker.parked_to}. "
+                    "Starting the engine now would create an empty database over the gap. Resolve "
+                    "the rollback (or restore the parked directory by hand) before starting services."
+                )
+            raise
+        except DatabaseServiceStartTimeout:
+            # See this method's own docstring: every step past this point that actually
+            # touches the engine fails un-caught on the same exception, so proceeding past
+            # a timeout here only moves the same failure deeper into the run.
+            raise
         except tolerated_service_failures as e:
             self.logger.error(f"Failed to ensure global services are running: {e}\n{capture_and_format_exception()}")
             with temporary_stop(self.executor.output):
