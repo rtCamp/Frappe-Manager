@@ -588,7 +588,8 @@ _mb_key() { printf '%s-%s-%s' "$M_OLD_SPEC" "$M_OLD_AS_OF" "$1" | tr -c 'A-Za-z0
 # already-migrated engine, a datadir tar only onto the exact MariaDB version that wrote it
 # (_m_restore's own invariant, applied here at one schema instead of the whole engine).
 _mb_snapshot() {
-    local bench="$1" dir="$2" site creds name user pass pw ping i
+    local bench="$1" dir="$2" bare site bare_site creds name user pass pw ping i scratch
+    bare="${bench#"${LANE_PREFIX:-}"}"
     rm -rf "$dir"
     mkdir -p "$dir/db"
     # Only caller is `_m_seed_bench_cache`, which is explicitly best-effort (a failure here
@@ -601,6 +602,32 @@ _mb_snapshot() {
             -C /d . >>"$CURRENT_LOG" 2>&1; then
         log "  $(c_dim "could not snapshot the bench directory for $bench")"
         return 1
+    fi
+    # _mb_key carries no $LANE, so this fixture is read back by whichever lane happens to
+    # restore it later, not necessarily the one that built it. _mb_restore's own old==new_bench
+    # check compares against a BARE name, so a prefix baked in here would double it the moment
+    # a different lane (or the same lane, in CI, see _mb_source) restores this fixture --
+    # measured as mailpit probed under "l1-l1-migdev_localhost". Strip it before anything is
+    # persisted; a bench captured with no prefix at all (lane.sh exclusive) makes this a no-op.
+    if [[ "$bare" != "$bench" ]]; then
+        scratch="$dir/.rename-scratch"
+        rm -rf "$scratch"
+        mkdir -p "$scratch"
+        if ! docker run --rm -v "$dir:/snap:ro" -v "$scratch:/d" busybox:latest \
+            tar -xzf /snap/bench.tgz -C /d >>"$CURRENT_LOG" 2>&1; then
+            log "  $(c_dim "could not unpack $bench's own snapshot to strip its lane prefix")"
+            rm -rf "$scratch"
+            return 1
+        fi
+        _mb_rename_site "$scratch" "$bench" "$bare"
+        if ! docker run --rm -v "$scratch:/d:ro" -v "$dir:/snap" busybox:latest \
+            tar -czf /snap/bench.tgz --exclude='*/__pycache__' --exclude='*/logs/*' \
+                -C /d . >>"$CURRENT_LOG" 2>&1; then
+            log "  $(c_dim "could not repack $bench's own snapshot after stripping its lane prefix")"
+            rm -rf "$scratch"
+            return 1
+        fi
+        rm -rf "$scratch"
     fi
     pw="$(cat "$HOME/frappe/services/secrets/db_root_password.txt" 2>/dev/null)"
     [[ -n "$pw" ]] || { log "  $(c_dim "no mariadb root secret to dump $bench's own database")"; return 1; }
@@ -616,6 +643,7 @@ _mb_snapshot() {
     : >"$dir/sites.tsv"
     while read -r site; do
         [[ -n "$site" ]] || continue
+        bare_site="${site#"${LANE_PREFIX:-}"}"
         creds="$(_mb_site_creds "$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")" ||
             { log "  $(c_dim "could not read $site's db credentials")"; return 1; }
         name="$(sed -n 1p <<<"$creds")"
@@ -623,12 +651,12 @@ _mb_snapshot() {
         pass="$(sed -n 3p <<<"$creds")"
         if ! (cd "$HOME/frappe/services" && docker compose exec -T global-db \
             mariadb-dump -uroot -p"$pw" --single-transaction --quick --routines --events --triggers "$name") \
-            >"$dir/db/$site.sql" 2>>"$CURRENT_LOG"; then
+            >"$dir/db/$bare_site.sql" 2>>"$CURRENT_LOG"; then
             log "  $(c_dim "could not dump $site's database ($name)")"
             return 1
         fi
-        [[ -s "$dir/db/$site.sql" ]] || { log "  $(c_dim "the dump of $site's database is empty")"; return 1; }
-        printf '%s\t%s\t%s\t%s\n' "$site" "$name" "$user" "$pass" >>"$dir/sites.tsv"
+        [[ -s "$dir/db/$bare_site.sql" ]] || { log "  $(c_dim "the dump of $site's database is empty")"; return 1; }
+        printf '%s\t%s\t%s\t%s\n' "$bare_site" "$name" "$user" "$pass" >>"$dir/sites.tsv"
     done < <(_mb_bench_sites "$bench")
     [[ -s "$dir/sites.tsv" ]] || { log "  $(c_dim "$bench carries no site to dump")"; return 1; }
 }
