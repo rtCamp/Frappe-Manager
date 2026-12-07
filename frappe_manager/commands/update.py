@@ -730,6 +730,22 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
             if removed:
                 output.print(f"Removed {', '.join(removed)}")
 
+    if plan.reconfigure_supervisor:
+        output.change_head("Regenerating supervisord config")
+        bench.supervisor.setup_supervisor(bench.path, force=True)
+        output.effect("Regenerated supervisord config")
+
+    if plan.reconfigure_common_site_config:
+        _apply_common_site_config_reconfigure(bench, output)
+
+    if plan.reconfigure_workers:
+        output.change_head("Regenerating the workers compose")
+        bench.sync_workers_compose(
+            force_recreate=True,
+            include_default_workers=plan.workers_include_default_workers,
+            include_custom_workers=plan.workers_include_custom_workers,
+        )
+
     if plan.recreate_everything:
         output.change_head("Recreating containers")
         bench.docker_client.compose.up(detach=True, force_recreate=True)
@@ -767,22 +783,6 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
 
             pin_workers_to_current_deployment(bench.workers)
             bench.workers.docker_client.compose.up(services=[], detach=True, pull="never", force_recreate=False)
-
-    if plan.reconfigure_supervisor:
-        output.change_head("Regenerating supervisord config")
-        bench.supervisor.setup_supervisor(bench.path, force=True)
-        output.effect("Regenerated supervisord config")
-
-    if plan.reconfigure_common_site_config:
-        _apply_common_site_config_reconfigure(bench, output)
-
-    if plan.reconfigure_workers:
-        output.change_head("Regenerating the workers compose")
-        bench.sync_workers_compose(
-            force_recreate=True,
-            include_default_workers=plan.workers_include_default_workers,
-            include_custom_workers=plan.workers_include_custom_workers,
-        )
 
     if plan.sync_dev_packages:
         output.change_head("Syncing dev packages")
