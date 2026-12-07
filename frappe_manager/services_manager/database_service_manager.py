@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import time
 import uuid
@@ -71,6 +72,91 @@ DB_SHORT_QUERY_TIMEOUT_SECONDS = 60
 # which schema it touched -- a second bench's own migration tripping it while a different bench
 # is dumped is the expected false-positive shape on fmx's one-engine-many-benches layout.
 DDL_STATEMENT_COUNTERS = ("Com_alter_table", "Com_create_table", "Com_drop_table", "Com_rename_table", "Com_truncate")
+
+# `wait_till_db_start`'s base interval*timeout budget (150s by default) is cold-start patience:
+# InnoDB crash recovery / MARIADB_AUTO_UPGRADE on a large database can legitimately take minutes.
+# Once that budget is spent with no sign of a crash loop, THIS is what earns more attempts:
+# InnoDB's recovery runs in two phases, each with its own external progress line, and only ONE
+# is active at a time -- see `_recovery_progress_marker` for which. The SCAN phase can itself be
+# the slow part on a large redo backlog (measured live, test-host-2, throttled disk: "Read redo
+# log up to LSN=45719" then "...LSN=16822755" then "...LSN=33599457", climbing roughly every
+# 16s, for well over 150s before the scan even finished) and prints no page count at all while
+# it runs -- a version of this bound that only watched the LATER "To recover: N pages" apply-
+# phase line (quoted below) earned zero extension for the entire scan, reproducing the exact
+# spurious timeout this exists to close. A climbing scan LSN is the same shape of evidence in
+# the other direction: real, external proof of forward progress through a finite (if not yet
+# fully known) backlog, inside the SAME container.
+#
+# The apply phase's own line -- "To recover: 51753 pages" (single batch) or "To recover: LSN
+# 4088885278/4361842160; 106137 pages" (multi-batch), both quoted verbatim from a real SIGKILL +
+# restart -- SHRINKS batch over batch (measured: 106137 then 17811 pages, 3.38s apart) once the
+# scan finishes and this phase starts. Either direction of movement from the last reading is
+# real, external proof of forward progress; the same reading, no reading, or a reading that
+# moved the WRONG way is not, and earns no further patience.
+#
+# MARIADB_AUTO_UPGRADE does NOT scale with user data and needed no bound of its own here --
+# measured on a cross-version restart with 10 populated user databases: `--upgrade-system-tables`
+# touches only the ~26 fixed `mysql.*` tables, in ~30ms, and explicitly skips user tables ("Phase
+# 6/8: ... Skipped"). An earlier version of this comment claimed otherwise; it was wrong.
+#
+# `docker logs` is also the ONLY externally-visible readiness channel before a connection
+# succeeds: the image ships no Dockerfile HEALTHCHECK, and its own healthcheck.sh needs a live
+# SQL connection, the same thing `is_db_running` is already polling for.
+DB_RECOVERY_LOG_TAIL_LINES = 20
+
+# Bounds the `docker logs` read itself, same shape as DB_PING_PROBE_TIMEOUT_SECONDS above: a
+# wedged daemon must not turn "is it still recovering" into a second hang stacked on the wait
+# it is trying to extend.
+DB_RECOVERY_LOG_EXEC_TIMEOUT_SECONDS = 15
+
+# Independent backstop on the TOTAL extension granted past the base budget. Each extra attempt
+# below requires FRESH evidence -- the scan LSN strictly bigger, or the page count strictly
+# smaller, than the last read -- so a genuinely recovering engine is bounded by its own real,
+# finite backlog, never by this number. This only guards the pathological case the size-based
+# formula it replaced could not rule out either: a parsing bug (or a compromised container)
+# feeding an endless manufactured sequence of "progress". An hour covers every real recovery
+# measured many times over.
+DB_RECOVERY_EXTENSION_CAP_SECONDS = 3600
+
+# The scan phase's own progress line, printed repeatedly (roughly every 16s, measured) and
+# independently of the "Starting crash recovery from checkpoint" line -- a poll never needs that
+# anchor, just the last climbing LSN. Only active BEFORE the apply phase's "To recover" line
+# starts appearing; the two never progress at once, so `_recovery_progress_marker` below reads
+# whichever is the LAST match of either kind.
+_RECOVERY_SCAN_LSN_RE = re.compile(r"Read redo log up to LSN=(\d+)")
+
+# The apply phase's own progress line -- see this file's top-of-section comment for real quoted
+# examples; `.*?` skips the optional "LSN A/B; " prefix without needing to parse it.
+_RECOVERY_PAGES_REMAINING_RE = re.compile(r"To recover:.*?(\d+) pages")
+
+
+def _recovery_progress_marker(docker_client: DockerClient, service: str) -> tuple[str, int] | None:
+    """The LAST recovery-progress line in `service`'s recent log, read chronologically: either
+    `("scan", X)` from the redo-log scan phase (X GROWS toward an end-of-log LSN not yet known
+    to the caller) or `("pages", N)` from the later apply phase (N SHRINKS toward zero). None
+    when neither line is present -- not mid-recovery, or the log itself could not be read -- and
+    a caller must treat "can't tell" exactly like "no progress visible", never guess a value.
+    """
+    try:
+        output = docker_client.compose.logs(
+            services=[service],
+            tail=DB_RECOVERY_LOG_TAIL_LINES,
+            stream=False,
+            exec_timeout=DB_RECOVERY_LOG_EXEC_TIMEOUT_SECONDS,
+        )
+        marker: tuple[str, int] | None = None
+        for line in output.stdout:
+            pages_match = _RECOVERY_PAGES_REMAINING_RE.search(line)
+            if pages_match:
+                marker = ("pages", int(pages_match.group(1)))
+                continue
+            scan_match = _RECOVERY_SCAN_LSN_RE.search(line)
+            if scan_match:
+                marker = ("scan", int(scan_match.group(1)))
+    except Exception:
+        return None
+    else:
+        return marker
 
 
 def _service_restart_count(docker_client: DockerClient, compose_file_manager: ComposeFile, service: str) -> int | None:
@@ -421,8 +507,24 @@ class MariaDBManager(DatabaseServiceManager):
         # container fm writes carries it unconditionally) recreates it, over and over, which a
         # climbing RestartCount can see directly -- no need to guess a shorter number and risk
         # cutting off exactly the slow-but-healthy start this budget exists for.
+        #
+        # Exhausting `timeout` attempts with RestartCount still flat is not "give up" either: it
+        # is the SAME evidence that rules out a dead engine, so every attempt past that point
+        # reads `docker logs` for InnoDB's own recovery-progress marker (see
+        # `_recovery_progress_marker`'s own comment for the two shapes it reads) and earns ONE
+        # more attempt whenever that marker moved in the progress direction since the last read
+        # -- real, external proof the engine is still working through a finite backlog, not a
+        # second guessed number. No progress (same reading, no reading, or a reading of a
+        # DIFFERENT kind than last time, which is itself a phase transition and so progress by
+        # definition) still earns nothing when the kind is unchanged and the value did not move
+        # the right way: a crash loop is still checked every attempt below, extended or not, and
+        # DB_RECOVERY_EXTENSION_CAP_SECONDS backstops the extension itself against a run of
+        # fabricated progress.
         last_restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
-        for i in range(timeout):
+        last_marker: tuple[str, int] | None = None
+        attempts = timeout
+        i = 0
+        while i < attempts:
             if self.is_db_running():
                 return True
             restart_count = _service_restart_count(self.docker_client, self.compose_file_manager, self.run_on_compose_service)
@@ -439,8 +541,24 @@ class MariaDBManager(DatabaseServiceManager):
                 )
             if restart_count is not None:
                 last_restart_count = restart_count
+            i += 1
+            if i >= timeout and (attempts - timeout) * interval < DB_RECOVERY_EXTENSION_CAP_SECONDS:
+                marker = _recovery_progress_marker(self.docker_client, self.run_on_compose_service)
+                progressed = False
+                if marker is not None:
+                    kind, value = marker
+                    if last_marker is None or last_marker[0] != kind:
+                        progressed = True
+                    elif kind == "pages":
+                        progressed = value < last_marker[1]
+                    else:
+                        progressed = value > last_marker[1]
+                if progressed:
+                    attempts += 1
+                if marker is not None:
+                    last_marker = marker
             time.sleep(interval)
-        total_timeout = interval * timeout
+        total_timeout = interval * attempts
         raise DatabaseServiceStartTimeout(total_timeout, self.run_on_compose_service)
 
     def is_db_running(self) -> bool:

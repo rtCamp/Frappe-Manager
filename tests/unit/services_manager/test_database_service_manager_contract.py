@@ -663,6 +663,316 @@ def test_a_restart_count_that_stays_flat_does_not_fail_a_slow_but_healthy_start(
     assert sleep.call_count == 2
 
 
+# --- MariaDBManager: recovery-extension bound (B243) ---
+
+
+def recovery_log(pages: int | None = None, *, multi_batch: bool = False, scan_lsn: int | None = None) -> SubprocessOutput:
+    """A `docker logs` tail carrying InnoDB's own recovery-progress line(s) -- the scan phase's
+    (`scan_lsn`), the apply phase's (`pages`), neither, or -- a transitional tail -- both, oldest
+    first, the same order a real `docker logs` would print them in. Every line is quoted
+    verbatim (format, not content) from a real SIGKILL + restart on mariadb:11.8."""
+    lines = []
+    if scan_lsn is not None:
+        lines.append(f"2026-12-07 21:29:13 0 [Note] InnoDB: Read redo log up to LSN={scan_lsn}")
+    if pages is not None:
+        line = (
+            f"2026-12-07 19:53:40 0 [Note] InnoDB: To recover: LSN 4088885278/4361842160; {pages} pages"
+            if multi_batch
+            else f"2026-12-07 19:53:40 0 [Note] InnoDB: To recover: {pages} pages"
+        )
+        lines.append(line)
+    if not lines:
+        lines.append("2026-12-07 19:53:39 0 [Note] InnoDB: Starting crash recovery")
+    return make_output(lines)
+
+
+def test_the_page_count_regex_reads_both_single_and_multi_batch_log_shapes():
+    from frappe_manager.services_manager.database_service_manager import _recovery_progress_marker
+
+    manager = make_manager()
+    manager.docker_client.compose.logs.return_value = recovery_log(pages=51753)
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("pages", 51753)
+
+    manager.docker_client.compose.logs.return_value = recovery_log(pages=106137, multi_batch=True)
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("pages", 106137)
+
+
+def test_the_scan_lsn_regex_reads_the_real_quoted_line():
+    """"Read redo log up to LSN=134259708" -- quoted verbatim, test-host-2, a throttled real
+    SIGKILL + restart whose scan phase alone ran past the old fixed 150s budget."""
+    from frappe_manager.services_manager.database_service_manager import _recovery_progress_marker
+
+    manager = make_manager()
+    manager.docker_client.compose.logs.return_value = make_output(
+        ["2026-12-07 21:31:05 0 [Note] InnoDB: Read redo log up to LSN=134259708"]
+    )
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("scan", 134259708)
+
+
+def test_the_marker_is_the_last_match_when_a_tail_holds_more_than_one_reading():
+    from frappe_manager.services_manager.database_service_manager import _recovery_progress_marker
+
+    manager = make_manager()
+    manager.docker_client.compose.logs.return_value = make_output(
+        [
+            "2026-12-07 21:30:49 0 [Note] InnoDB: Read redo log up to LSN=117482996",
+            "2026-12-07 21:31:05 0 [Note] InnoDB: Read redo log up to LSN=134259708",
+        ]
+    )
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("scan", 134259708)
+
+    manager.docker_client.compose.logs.return_value = make_output(
+        [
+            "2026-12-07 20:01:57 0 [Note] InnoDB: To recover: LSN 4088885278/4361842160; 106137 pages",
+            "2026-12-07 20:02:01 0 [Note] InnoDB: To recover: 17811 pages",
+        ]
+    )
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("pages", 17811)
+
+
+def test_a_transitional_tail_reads_the_apply_phase_once_it_starts():
+    """The scan's last line and the apply phase's first can share one tail; the apply line is
+    the current state and must win, not the scan line that merely happens to sort first."""
+    from frappe_manager.services_manager.database_service_manager import _recovery_progress_marker
+
+    manager = make_manager()
+    manager.docker_client.compose.logs.return_value = make_output(
+        [
+            "2026-12-07 21:31:05 0 [Note] InnoDB: Read redo log up to LSN=545000000",
+            "2026-12-07 21:31:06 0 [Note] InnoDB: End of log at LSN=545000001",
+            "2026-12-07 21:31:06 0 [Note] InnoDB: To recover: 9000 pages",
+        ]
+    )
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") == ("pages", 9000)
+
+
+def test_no_recovery_line_or_an_unreadable_log_reads_as_no_signal():
+    from frappe_manager.services_manager.database_service_manager import _recovery_progress_marker
+
+    manager = make_manager()
+    manager.docker_client.compose.logs.return_value = recovery_log()
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") is None
+
+    manager.docker_client.compose.logs.side_effect = DockerException(["docker", "compose", "logs"], make_output())
+    assert _recovery_progress_marker(manager.docker_client, "mariadb") is None
+
+
+@pytest.mark.timeout(15)
+def test_a_log_with_no_recovery_signal_earns_no_extension_past_the_base_budget():
+    """No `_recovery_progress_marker` reading means no proof of progress: the wait must give up
+    at exactly interval * timeout, same as before this existed."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.return_value = recovery_log()
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=2, timeout=4)
+    assert ping.call_count == 4
+    assert "8" in str(excinfo.value)
+
+
+@pytest.mark.timeout(15)
+def test_a_shrinking_recovery_page_count_earns_one_more_attempt_per_reading():
+    """Each strictly-smaller reading is fresh, external proof of forward progress and earns
+    exactly one more attempt; the engine answers on an attempt the old fixed budget never
+    reached."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = [
+        recovery_log(pages=300),  # None -> 300: progress, +1 attempt (5 total)
+        recovery_log(pages=150),  # 300 -> 150: progress, +1 attempt (6 total)
+        recovery_log(pages=50),  # 150 -> 50: progress, +1 attempt (7 total)
+    ]
+    # 4 base attempts all fail, then the 3 extended ones; the server answers on the 7th.
+    answers = [False] * 6 + [True]
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", side_effect=answers) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+    ):
+        assert manager.wait_till_db_start(interval=2, timeout=4) is True
+    assert ping.call_count == 7
+
+
+@pytest.mark.timeout(15)
+def test_a_climbing_scan_lsn_earns_one_more_attempt_per_reading():
+    """B243 (live-measurement follow-up): the scan phase can itself run past the base budget on
+    a large redo backlog, printing no page count at all while it does -- a bound that only
+    watched the apply phase's "To recover" line earned ZERO extension for the whole scan,
+    reproducing the exact spurious timeout this exists to close (measured live, test-host-2: a
+    throttled restart sat in the scan phase alone past 150s). A climbing scan LSN is the same
+    shape of evidence in the other direction and must earn patience the same way."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = [
+        recovery_log(scan_lsn=16822755),  # None -> climbing: progress, +1 attempt (5 total)
+        recovery_log(scan_lsn=33599457),  # bigger: progress, +1 attempt (6 total)
+        recovery_log(scan_lsn=50376171),  # bigger: progress, +1 attempt (7 total)
+    ]
+    answers = [False] * 6 + [True]
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", side_effect=answers) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+    ):
+        assert manager.wait_till_db_start(interval=2, timeout=4) is True
+    assert ping.call_count == 7
+
+
+@pytest.mark.timeout(15)
+def test_a_bigger_backlog_yields_more_patience_than_a_smaller_one():
+    """Pins the derivation directly: more DISTINCT shrinking readings (a bigger real backlog)
+    earns strictly more extra attempts than fewer readings (a smaller one) -- size is read from
+    the engine's own progress, not guessed from a fixed number."""
+
+    def attempts_granted(page_counts: list[int]) -> int:
+        manager = make_manager()
+        manager.docker_client.container_inspect.return_value = 0
+        manager.docker_client.compose.logs.side_effect = [recovery_log(pages=p) for p in page_counts]
+        answers = [False] * (4 + len(page_counts) - 1) + [True]
+        with (
+            mock.patch.object(MariaDBManager, "is_db_running", side_effect=answers),
+            mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+        ):
+            assert manager.wait_till_db_start(interval=2, timeout=4) is True
+        return len(page_counts)
+
+    small = attempts_granted([300, 150])
+    big = attempts_granted([3000, 1500, 750, 375, 180])
+    assert big > small
+
+
+@pytest.mark.timeout(15)
+def test_a_flat_recovery_page_count_earns_no_further_extension():
+    """Two readings of the SAME count is not progress -- recovery finishing one batch and then
+    going quiet (or truly stalling) must not be read as "keep waiting forever"."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = [
+        recovery_log(pages=300),  # None -> 300: progress, +1 attempt (5 total)
+        recovery_log(pages=300),  # 300 -> 300: no progress, no further attempt
+    ]
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=2, timeout=4)
+    assert ping.call_count == 5
+    assert "10" in str(excinfo.value)  # interval=2 * 5 attempts, not an unbounded wait
+
+
+@pytest.mark.timeout(15)
+def test_a_flat_scan_lsn_earns_no_further_extension():
+    """The symmetric case for the scan phase: the SAME LSN twice (a poll landing between two
+    ~16s-apart log lines) is not progress either."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = [
+        recovery_log(scan_lsn=16822755),  # None -> climbing: progress, +1 attempt (5 total)
+        recovery_log(scan_lsn=16822755),  # same: no progress, no further attempt
+    ]
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=2, timeout=4)
+    assert ping.call_count == 5
+    assert "10" in str(excinfo.value)
+
+
+@pytest.mark.timeout(15)
+def test_a_phase_transition_from_scan_to_apply_counts_as_progress():
+    """Finishing the scan and starting the apply phase is real progress even though the two
+    readings share no comparable value -- the kind changing at all is the signal, not a number
+    moving within one kind."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = [
+        recovery_log(scan_lsn=134259708),  # None -> scan: progress, +1 attempt (5 total)
+        recovery_log(pages=9000),  # scan -> pages: a phase transition, progress, +1 (6 total)
+    ]
+    answers = [False] * 5 + [True]
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", side_effect=answers) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+    ):
+        assert manager.wait_till_db_start(interval=2, timeout=4) is True
+    assert ping.call_count == 6
+
+
+@pytest.mark.timeout(15)
+def test_a_crash_loop_fails_fast_even_while_logs_report_shrinking_recovery_progress():
+    """A climbing RestartCount means the container was recreated -- proof the recovery this log
+    line describes never actually finished in THAT container. It must win over a shrinking page
+    count, not be second-guessed by it."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.side_effect = [0, 1]  # baseline, then climbed
+    manager.docker_client.compose.logs.return_value = recovery_log(pages=300)
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=5, timeout=30)
+    assert ping.call_count == 1
+    sleep.assert_not_called()
+    assert "crash-looping" in str(excinfo.value)
+    manager.docker_client.compose.logs.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_a_crash_loop_fails_fast_even_while_logs_report_a_climbing_scan_lsn():
+    """Symmetric to the apply-phase case above: a crash loop during the SCAN phase must not be
+    masked by a log that looks like real progress either."""
+    manager = make_manager()
+    manager.docker_client.container_inspect.side_effect = [0, 1]  # baseline, then climbed
+    manager.docker_client.compose.logs.return_value = recovery_log(scan_lsn=16822755)
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep") as sleep,
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=5, timeout=30)
+    assert ping.call_count == 1
+    sleep.assert_not_called()
+    assert "crash-looping" in str(excinfo.value)
+    manager.docker_client.compose.logs.assert_not_called()
+
+
+@pytest.mark.timeout(15)
+def test_the_extension_is_capped_even_against_an_endless_run_of_fabricated_progress():
+    from frappe_manager.services_manager.database_service_manager import DB_RECOVERY_EXTENSION_CAP_SECONDS
+
+    manager = make_manager()
+    manager.docker_client.container_inspect.return_value = 0
+    manager.docker_client.compose.logs.side_effect = (recovery_log(pages=p) for p in range(10**9, 0, -1))
+    with (
+        mock.patch.object(MariaDBManager, "is_db_running", return_value=False) as ping,
+        mock.patch("frappe_manager.services_manager.database_service_manager.time.sleep"),
+        pytest.raises(DatabaseServiceStartTimeout) as excinfo,
+    ):
+        manager.wait_till_db_start(interval=5, timeout=4)
+    total_timeout = 4 * 5 + DB_RECOVERY_EXTENSION_CAP_SECONDS
+    assert str(total_timeout) in str(excinfo.value)
+    assert ping.call_count == total_timeout // 5
+
+
+def test_the_disproven_data_scaling_premise_is_not_reintroduced():
+    """B243: `MARIADB_AUTO_UPGRADE` does not scale with user data (measured: a cross-version
+    restart with 10 populated user databases ran `--upgrade-system-tables` over the ~26 fixed
+    `mysql.*` tables in ~30ms, skipping every user table). A datadir-size-proportional bound was
+    built on the opposite (false) premise and dropped; this guards against it quietly coming
+    back once nobody remembers why it was wrong."""
+    import frappe_manager.services_manager.database_service_manager as dbm
+
+    assert not hasattr(dbm, "DB_RECOVERY_EXTENSION_SECONDS_PER_GIB")
+    assert not hasattr(dbm, "_mariadb_datadir_bytes")
+    assert not hasattr(dbm, "_recovery_extension_attempts")
+    assert not hasattr(dbm, "_recovery_pages_remaining")  # renamed to _recovery_progress_marker
+
 
 # --- MariaDBManager: users ---
 
