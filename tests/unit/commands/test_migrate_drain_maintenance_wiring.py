@@ -147,8 +147,10 @@ def test_bench_tier_dry_run_spinner_never_announces_a_start():
 def _run_migrate_services(benches_dir, *, guard, **kwargs):
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version("0.19.0")
+    services_manager = MagicMock()
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
     ctx = MagicMock()
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     params = {
         "yes": False,
