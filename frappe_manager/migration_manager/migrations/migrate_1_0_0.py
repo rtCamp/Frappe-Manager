@@ -3764,12 +3764,21 @@ class MigrationV100(MigrationBase):
     def _restore_headroom_inputs(self, target_image: str) -> tuple[bool, int]:
         """The two restore-headroom inputs the disk-tier decision alone cannot answer: whether
         `target_image` still needs pulling, and how large the engine's own redo log is
-        actually configured to grow. Either can legitimately fail (the engine may not answer,
-        a malformed reference refuses `inspect` outright); callers degrade the whole estimate
-        to "could not be measured" rather than show a figure built on half of it.
+        actually configured to grow. The second needs the CURRENT engine up to ask it -- checked
+        explicitly rather than let a doomed query discover it: a stopped global-db has no running
+        replica to resolve its own compose DNS name, so `docker compose run`'s fallback (the path
+        `_compose_exec_or_run` takes for a service `_is_service_running` already says is down)
+        fails on "Unknown server host", a confusing proxy for the real, nameable cause. Either
+        input can still legitimately fail for other reasons (a malformed reference refuses
+        `inspect` outright); callers degrade the whole estimate to a named reason rather than
+        show a figure built on half of it.
         """
         image_missing = not self._image_present_locally(target_image)
         compose_file_manager = self.services_manager.compose_file_manager
+        if not self.services_manager.docker.compose.is_service_running("global-db"):
+            raise FrappeManagerException(
+                "global-db is not running right now, so the redo log size a restart would need cannot be read"
+            )
         database_manager = MariaDBManager(
             DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
             compose_file_manager,
@@ -3791,11 +3800,17 @@ class MigrationV100(MigrationBase):
         """
         free_bytes = decision["free_bytes"]
         if headroom is None:
+            # `str(error)` only, never a Hint with `action=None`: that renders in `document()`
+            # (the --json envelope) but `Hint.render()` returns None whenever `action` is falsy,
+            # so the card -- what every non-JSON caller, including a plain `--yes` run, prints --
+            # showed bare "could not be measured" with the actual reason visible nowhere an
+            # operator would see it. The first line only: `_restore_headroom_inputs`'s own
+            # checks raise a single short sentence, but an unanticipated exception type could
+            # still be a multi-line `DockerException` dump, which would wreck the card's layout.
             return [
                 Fact(
                     "restore headroom",
-                    "could not be measured",
-                    hints=(Hint(achieves="a safe rollback estimate", cost=str(error), action=None),),
+                    f"could not be measured: {str(error).splitlines()[0]}",
                 )
             ]
 
@@ -3937,6 +3952,10 @@ class MigrationV100(MigrationBase):
         except Exception as e:
             headroom_inputs = None
             headroom_error = e
+            # The card shows only `str(e)`'s first line (see `_restore_headroom_facts`); the
+            # full traceback still lands in fm.log, for an unanticipated exception type the
+            # first line alone doesn't explain.
+            self.logger.exception("restore headroom could not be measured")
 
         headroom: dict | None = None
         if headroom_inputs is not None:
