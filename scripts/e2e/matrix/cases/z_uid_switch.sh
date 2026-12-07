@@ -46,7 +46,7 @@ case_Z60() {
     # `docker exec` alone would run as the image's configured user, not whatever PID 1 dropped
     # to -- only `docker top` reads the real, host-visible uid of a running process.
     local container="fm__${bench}__frappe" uids
-    uids="$(docker top "$container" -o uid | awk 'NR>1{print $1}' | sort -u | tr '\n' ' ')"
+    uids="$(docker top "$container" -o pid,uid | awk 'NR>1{print $2}' | sort -u | tr '\n' ' ')"
     [[ "$uids" == *1001* ]] || fail "no process in $container runs as uid 1001 after the recreate (saw: $uids)"
 
     # A real schema change (not just a retag), so the migrate this case exists to prove runs
