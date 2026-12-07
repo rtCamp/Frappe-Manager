@@ -33,8 +33,11 @@ def _bench_dir(root, name: str):
 def _run_migrate(benches_dir, *, guard, **kwargs):
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version("0.19.0")
+    services_manager = MagicMock()
+    services_manager.path = benches_dir
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
     ctx = MagicMock()
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     params = {
         "address": "a.localhost",
@@ -106,8 +109,10 @@ def test_bench_tier_dry_run_spinner_never_announces_a_start():
     migration..." -- wording an operator reading the log could mistake for a real run."""
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version("0.19.0")
+    services_manager = MagicMock()
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
     ctx = MagicMock()
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     params = {
         "address": "a.localhost",
@@ -125,6 +130,7 @@ def test_bench_tier_dry_run_spinner_never_announces_a_start():
 
     with _patched_tmp_benches() as benches_dir:
         _bench_dir(benches_dir, "a.localhost")
+        services_manager.path = benches_dir
         with (
             patch.object(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir),
             patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", benches_dir),
@@ -147,8 +153,10 @@ def test_bench_tier_dry_run_spinner_never_announces_a_start():
 def _run_migrate_services(benches_dir, *, guard, **kwargs):
     fm_config_manager = MagicMock()
     fm_config_manager.get_system_migration_version.return_value = Version("0.19.0")
+    services_manager = MagicMock()
+    services_manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
     ctx = MagicMock()
-    ctx.obj = {"fm_config_manager": fm_config_manager}
+    ctx.obj = {"fm_config_manager": fm_config_manager, "services": services_manager}
 
     params = {
         "yes": False,

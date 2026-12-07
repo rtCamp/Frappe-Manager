@@ -31,6 +31,7 @@ from frappe_manager import MARIADB_IMAGE
 from frappe_manager.docker import ComposeServiceNotFound
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
+from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.services_manager.services import ServicesManager
 from frappe_manager.services_manager.services_exceptions import (
@@ -691,6 +692,44 @@ def test_the_exempt_command_families_do_not_auto_start_the_stack(tmp_path, famil
 
     manager.docker_client.compose.up.assert_not_called()
     manager.docker_client.compose.get_all_services_status.assert_not_called()
+
+
+def test_services_family_entrypoint_checks_never_writes_a_real_fm_config_toml(tmp_path):
+    """V9 (`fmx services migrate --dry-run` on an up-to-date host): `app_callback` calls
+    `entrypoint_checks(start=True)` for EVERY command before the command body ever sees
+    `--dry-run` -- the flag lives on the command, not the callback, so a self-heal or network
+    seed wired outside the family exemption above would fire on a dry run too. Every other test
+    in this file proves the exemption by asserting a MOCKED collaborator was not called; a mock
+    standing in for `FMConfigManager` would keep passing even if a write slipped through some
+    other caller of the real class. This drives the real `FMConfigManager` against a real file
+    on disk and checks its bytes, catching that regardless of which call would have done it.
+    """
+    fm_config_path = tmp_path / "fm_config.toml"
+    fm_config_path.write_text('[schema]\nversion = "1.0.0"\n[network]\nsubnet_cidr = "10.5.0.0/24"\n')
+    before = fm_config_path.read_bytes()
+
+    real_import_from_toml = FMConfigManager.import_from_toml.__func__
+
+    def _import_from_the_tmp_file(cls, path=fm_config_path):
+        return real_import_from_toml(cls, path)
+
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb", "nginx-proxy": "fm-nginx-proxy"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited", "nginx-proxy": "exited"}),
+        invoked_subcommand="services migrate",
+    )
+    maria, info = _patch_database_manager()
+    with (
+        maria,
+        info,
+        mock.patch.object(FMConfigManager, "import_from_toml", classmethod(_import_from_the_tmp_file)),
+    ):
+        manager.entrypoint_checks(start=True)
+
+    assert fm_config_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("family", ["start", "create", None])

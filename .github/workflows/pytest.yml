@@ -75,6 +75,12 @@ jobs:
       - name: Check every commit has a changelog entry
         run: |
           uv run python scripts/changelog_check.py
+
+      # Three cases were defined and wired into no slice on one day, so they ran nowhere while
+      # looking finished. The matrix only runs what a slice names; nothing else notices the gap.
+      - name: Check every e2e case is wired into a slice
+        run: |
+          uv run python scripts/e2e/matrix/check_case_coverage.py
       
       - name: Upload coverage to Codecov
         if: matrix.python-ver == '3.13'

@@ -344,3 +344,92 @@ case_V10() {
     fmx services trusted-proxies clear
     expect_rc 0 "restore: clear trusted proxies"
 }
+
+describe V11 "update BENCH --dry-run on a host whose shared stack is STOPPED must not restart it (app_callback's entrypoint_checks runs before --dry-run is even parsed -- Click has not read the subcommand's own flags when the group callback fires -- so pre-fix it restarts mariadb/nginx-proxy before update's own plan/no-op check ever runs)"
+case_V11() {
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+
+    fmx services stop all
+    expect_rc 0 "services stop all (known starting state)"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
+        fail "fm_mariadb still running after services stop all"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "fm_nginx-proxy still running after services stop all"
+
+    fmx update "$bench" --dry-run
+    expect_rc 0 "update --dry-run on a stopped host"
+
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_mariadb 2>/dev/null)" == "false" ]] ||
+        fail "update --dry-run restarted fm_mariadb on a stopped host"
+    [[ "$(docker inspect -f '{{.State.Running}}' fm_nginx-proxy 2>/dev/null)" == "false" ]] ||
+        fail "update --dry-run restarted fm_nginx-proxy on a stopped host"
+
+    fmx services start all
+    expect_rc 0 "restore: services start all for whatever runs after this case"
+    expect_container_running fm_mariadb
+    expect_container_running fm_nginx-proxy
+}
+
+describe V12 "services migrate --dry-run on a host with NO services installed yet creates nothing (measured in CI run 47822560513: V9 landed first on a fresh runner and hit this -- pre-fix it provisions the real stack, mints db root secrets, and seeds fm_config.toml's [validation]/[logs]/[prune]/[network] sections despite --dry-run)"
+# Deliberately does NOT manufacture its own fresh host with a scratch FRAPPE_MANAGER_HOME:
+# lane.sh's own `run` refuses one outright ("a home of its own does not isolate anything --
+# the shared database and proxy keep their fixed container names"), because container_name in
+# the rendered services compose is hard-coded, not scoped per FRAPPE_MANAGER_HOME (its own
+# filed bug) -- a scratch home that actually reached `compose up` would recreate THIS host's
+# real fm_nginx-proxy/fm_mariadb under scratch mounts. It also never wipes $services_dir itself
+# to fake the precondition: that directory is the shared stack every OTHER lane's benches
+# depend on, and this file (unlike m_migrate.sh's M group) carries no volume snapshot/restore
+# to put it back. So this case only ever OBSERVES a host that is already, genuinely, without
+# services -- never creates that state and never undoes it.
+# That makes a real run two-sided: on a disposable CI runner, before any other case has
+# touched $services_dir, it is a real proof (see the measured run above, where V9's own
+# before/after config check happened to land in exactly that spot). On a shared host it is a
+# loud refusal instead of a quiet skip past a real bug: it requires the same exclusive hold
+# m_migrate.sh's MS/M20 require (lane.sh exclusive, checked the identical way), because even
+# with $services_dir absent a concurrent lane could be mid-`fmx create`, and it refuses outright
+# if $services_dir already exists, because nothing short of lane.sh exclusive's own M-group
+# machinery can make wiping that safe.
+case_V12() {
+    local home="${FRAPPE_MANAGER_HOME:-$HOME/frappe}"
+    local services_dir="$home/services"
+    local cfg="$home/fm_config.toml"
+
+    if [[ -e "$services_dir" ]]; then
+        skip_case "this host already has $services_dir; V12 only means something before fmx has ever provisioned services -- a fresh CI runner, or an operator-reset host held with lane.sh exclusive"
+        return 1
+    fi
+    # Same gate m_migrate.sh's _m_allowed uses: E2E_CI sets E2E_ALLOW_NO_LANE=1 (a disposable
+    # runner stands in for an exclusive hold), so this passes there unconditionally; on a
+    # shared host it passes only once an operator actually holds lane.sh exclusive.
+    if [[ -z "${E2E_ALLOW_NO_LANE:-}" && ! -f "${LANE_ROOT:-$HOME/fm-lanes}/exclusive" ]]; then
+        skip_case "the host is not held exclusively; a fresh-host measurement needs lane.sh exclusive even with $services_dir absent, since a concurrent lane could be mid-create -- lane.sh exclusive 'fresh host' -- ./run.sh V12"
+        return 1
+    fi
+
+    local cfg_before running_before networks_before
+    cfg_before="$(cat "$cfg" 2>/dev/null)"
+    running_before="$(docker ps -q --filter 'name=^fm_' | sort)"
+    networks_before="$(docker network ls --format '{{.Name}}' | grep -E '^fm-' | sort || true)"
+
+    fmx services migrate --dry-run
+    expect_rc 0 "services migrate --dry-run on a host with no services installed"
+
+    expect_absent "$services_dir"
+    expect_absent "$services_dir/secrets/db_root_password.txt"
+
+    local cfg_after
+    cfg_after="$(cat "$cfg" 2>/dev/null)"
+    [[ "$cfg_after" == "$cfg_before" ]] ||
+        fail "services migrate --dry-run wrote or changed $cfg on a fresh host (before: ${#cfg_before} bytes, after: ${#cfg_after} bytes)"
+
+    local running_after networks_after
+    running_after="$(docker ps -q --filter 'name=^fm_' | sort)"
+    [[ "$running_after" == "$running_before" ]] ||
+        fail "services migrate --dry-run started fmx containers on a host that had none running before"
+
+    networks_after="$(docker network ls --format '{{.Name}}' | grep -E '^fm-' | sort || true)"
+    [[ "$networks_after" == "$networks_before" ]] ||
+        fail "services migrate --dry-run left a docker network behind ($networks_after) though no container was ever meant to start"
+}

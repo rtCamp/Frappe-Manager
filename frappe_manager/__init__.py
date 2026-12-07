@@ -92,6 +92,27 @@ OBSERVE_ONLY_COMMANDS: frozenset[str] = frozenset(
     {"list", "info", "logs", "services info", "ssl list", "apps list", "domain list", "tools status"}
 )
 
+# Commands whose `--dry-run` must skip `entrypoint_checks` and the stock-image prefetch:
+# `entrypoint_checks` CREATES the shared stack (mariadb, postgres, nginx-proxy) on a
+# never-installed host, and STARTS it on a stopped one, regardless of any flag it is passed --
+# measured live, `fmx prune nope --dry-run` minted real DB secrets and left `fm_nginx-proxy`
+# running before dying on "bench not found". `services migrate`/`services prune` carry the same
+# bug for a sharper reason: at the root group, `ctx.invoked_subcommand` is "services" either way,
+# never "migrate" -- so `entrypoint_checks(start=invoked_command != "migrate")` always resolves
+# `start=True` for both of them, and a never-installed host was measured minting secrets and a
+# subnet before either command's own (already-correct) dry-run body ever ran. Keyed by full
+# command path, matching OBSERVE_ONLY_COMMANDS above. `delete` deliberately stays off this set:
+# its `--dry-run` was already correct (`BrokenHostCommand` skips `entrypoint_checks` outright),
+# so adding it here would change nothing but invite someone to "complete the set". `ssl ca remove`
+# is included for the same reason it is named in the design that approved this set, even though
+# it is ALSO already exempt today, by the same `tolerates_broken_host` route as `delete`
+# (`ca_command` is a `BrokenHostGroup` -- see commands/ssl/ca/__init__.py): membership here is
+# then a no-op, not a behaviour change, and keeps the set naming every command the bug report
+# called out.
+DRY_RUN_PLAN_COMMANDS: frozenset[str] = frozenset(
+    {"create", "prune", "update", "migrate", "ssl ca remove", "services migrate", "services prune"}
+)
+
 # Commands that must run BEFORE a host has any services, because they configure what creating
 # them will do. Exempt from the stock-image prefetch and from `entrypoint_checks`: `fm services
 # ports` exists for the host whose first install cannot get past a busy port, and creating the

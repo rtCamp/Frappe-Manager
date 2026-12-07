@@ -113,6 +113,7 @@ def migrate_services(
     Every running bench on the host is drained first (in-flight RQ jobs waited for, same as fmx restart) and gets fmx's own maintenance page while the run is in progress; the page comes down once the bench answers again, or stays up with a notice if the run stops with the bench down. --no-drain and --no-maintenance opt out of each.
     """
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
+    services_manager = ctx.obj["services"]
     output = get_global_output_handler()
     if json_result:
         output.set_json_results()
@@ -120,6 +121,20 @@ def migrate_services(
 
     current_version = Version(get_current_fm_version())
     global_services_version = fm_config_manager.get_system_migration_version()
+
+    # The ledger can claim current while the compose file still carries the pre-rename
+    # service names -- a config recreated after the real one was lost, or a stamp written
+    # before the rename itself ever ran (`_baseline_a_new_host`'s old new-host guard did not
+    # look at `services/` at all). Legacy names outrank the ledger: a version string that
+    # disagrees with what is actually on disk is how a host gets stuck claiming current
+    # forever, with nothing left that would ever run the rename again.
+    service_names = services_manager.compose_file_manager.get_services_list()
+    if "global-db" in service_names and "mariadb" not in service_names and not rerun:
+        output.warning(
+            f"The ledger says v{global_services_version}, but the compose file still has "
+            "'global-db', not 'mariadb': migrating anyway to cut this install over."
+        )
+        rerun = True
 
     if not rerun and not global_services_version < current_version:
         if output.wants_structured_data:
