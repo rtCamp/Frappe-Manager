@@ -269,6 +269,46 @@ class ServicesManager:
             )
             raise typer.Exit(1) from e
 
+    def _up_resolving_loaded_images(self, services: list[str] | None = None, **up_kwargs) -> None:
+        """`compose up` for a caller whose `up` can RECREATE a container -- `_pull_missing_images`
+        + `pull="never"` is not enough there, because recreating is what makes compose resolve a
+        service's image BY REFERENCE, and that resolution has the same RepoDigests gap
+        `stock_image_present` works around: `pull="missing"` silently re-pulls a digest-pinned
+        image `docker load` only loaded, and `pull="never"` refuses it outright with "No such
+        image", even though the bytes are local under the paired tag. Each declared image is
+        pointed at that tag for the duration of this one `up` when that is the only way docker
+        can resolve it, then restored on the compose file afterwards so no drift check downstream
+        (e.g. `_engine_already_upgraded`) ever sees anything but the pin.
+
+        Mirrors `migrate_1_0_0._up_resolving_loaded_images` -- same bug, but that one hangs off
+        `MigrationServicesManager`, a separate class this one cannot share attributes with.
+        """
+        compose_file_manager = self.compose_file_manager
+        all_images = compose_file_manager.get_all_images()
+        targets = services if services else [
+            name for name in all_images if not compose_file_manager.is_service_profile_disabled(name)
+        ]
+
+        substitute: dict[str, dict] = {}
+        for service in targets:
+            info = all_images[service]
+            if self.docker_client.image_exists(info["image"]):
+                continue
+            if info.get("tag") and info.get("digest") and self.docker_client.image_exists(f"{info['name']}:{info['tag']}"):
+                substitute[service] = {"name": info["name"], "tag": info["tag"]}
+
+        self._pull_missing_images(targets)
+
+        if substitute:
+            compose_file_manager.set_all_images(substitute)
+            compose_file_manager.write_to_file()
+        try:
+            self.docker_client.compose.up(services=services or [], pull="never", **up_kwargs)
+        finally:
+            if substitute:
+                compose_file_manager.set_all_images({service: all_images[service] for service in substitute})
+                compose_file_manager.write_to_file()
+
     def _start_shared_service(self, service: str) -> None:
         """`compose up` for one of fm's own shared services (mariadb/postgres), tolerating a
         container-name conflict left by the OTHER half of this exact race.
@@ -782,7 +822,12 @@ class ServicesManager:
                     stopped = [s for s in services if running_statuses.get(s) != "running"]
                     displaced = self.free_pinned_proxy_address()
                     try:
-                        self.docker_client.compose.up(services=[], detach=True, pull="missing")
+                        # Not `_pull_missing_images` + `pull="never"`: the gid-sync rewrite just
+                        # above this can leave a stopped/absent nginx-proxy with a compose file
+                        # that no longer matches any existing container, and a changed service
+                        # definition is exactly what makes compose RECREATE rather than just start
+                        # -- which is what makes it resolve an image by reference at all.
+                        self._up_resolving_loaded_images(services=[], detach=True)
                     except Exception as e:
                         # Docker's own text is a bare "Address already in use" that names neither
                         # the address nor what holds it, while every site on the host is down.

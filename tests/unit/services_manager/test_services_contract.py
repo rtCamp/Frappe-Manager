@@ -443,7 +443,7 @@ def test_a_partly_stopped_stack_is_brought_up_pulling_only_what_is_missing(tmp_p
     with maria, info:
         manager.entrypoint_checks(start=True)
 
-    manager.docker_client.compose.up.assert_called_once_with(services=[], detach=True, pull="missing")
+    manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
 
 
 def test_a_service_with_no_container_row_at_all_counts_as_not_running(tmp_path):
@@ -459,7 +459,82 @@ def test_a_service_with_no_container_row_at_all_counts_as_not_running(tmp_path):
     with maria, info:
         manager.entrypoint_checks(start=True)
 
-    manager.docker_client.compose.up.assert_called_once_with(services=[], detach=True, pull="missing")
+    manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
+
+
+def test_a_stopped_stack_restarts_without_pulling_an_image_present_via_its_paired_tag(tmp_path):
+    """mariadb is digest-pinned (templates/compose.images.yml); a preloaded air-gapped host
+    carries it, after a `docker load`, under the paired tag only -- the same gap
+    `test_restart_recreate_skips_the_pull_when_present_via_its_paired_tag` covers for a targeted
+    recreate, here for the whole-stack restart this branch runs on a reboot."""
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb", "nginx-proxy": "fm-nginx-proxy"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited", "nginx-proxy": "running"}),
+    )
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"},
+    }
+    manager.compose_file_manager.is_service_profile_disabled.return_value = False
+    manager.docker_client.image_exists.side_effect = lambda ref: ref == "mariadb:11.8"
+    maria, info = _patch_database_manager()
+    with maria, info:
+        manager.entrypoint_checks(start=True)
+
+    manager.docker_client.compose.pull.assert_not_called()
+    manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
+
+
+def test_a_stopped_stack_restart_pulls_a_genuinely_missing_image(tmp_path):
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb", "nginx-proxy": "fm-nginx-proxy"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited", "nginx-proxy": "running"}),
+    )
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"},
+    }
+    manager.compose_file_manager.is_service_profile_disabled.return_value = False
+    manager.docker_client.image_exists.return_value = False
+    maria, info = _patch_database_manager()
+    with maria, info:
+        manager.entrypoint_checks(start=True)
+
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+    manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
+
+
+def test_a_stopped_stack_restart_missing_and_offline_fails_with_the_clear_pull_cause(tmp_path):
+    """Docker's own raw pull refusal must not reach the operator here -- the same remedy the
+    first-install prefetch and the recreate-restart path already show is reused, not reinvented."""
+    write_compose(tmp_path)
+    containers = {"mariadb": "fm-mariadb", "nginx-proxy": "fm-nginx-proxy"}
+    manager = make_manager(
+        tmp_path,
+        containers=containers,
+        statuses=running_statuses(containers, {"mariadb": "exited", "nginx-proxy": "running"}),
+    )
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"},
+    }
+    manager.compose_file_manager.is_service_profile_disabled.return_value = False
+    manager.docker_client.image_exists.return_value = False
+    line = "dial tcp: lookup registry-1.docker.io: no such host"
+    manager.docker_client.compose.pull.side_effect = DockerException(
+        ["docker", "compose", "pull"],
+        SubprocessOutput(stdout=[], stderr=[line], combined=[line], exit_code=1),
+    )
+    maria, info = _patch_database_manager()
+
+    with maria, info, pytest.raises(typer.Exit):
+        manager.entrypoint_checks(start=True)
+
+    manager.docker_client.compose.up.assert_not_called()
+    assert "could not reach" in manager.output.display_error.call_args.args[0]
 
 
 def test_status_rows_for_foreign_containers_are_ignored(tmp_path):
@@ -517,7 +592,7 @@ def test_a_stopped_proxys_stale_gid_needs_no_separate_recreate(tmp_path):
 
     manager.compose_file_manager.set_user.assert_called_once_with("nginx-proxy", "1001", 112)
     assert manager.docker_client.compose.up.call_args_list == [
-        mock.call(services=[], detach=True, pull="missing"),
+        mock.call(services=[], pull="never", detach=True),
     ]
 
 
@@ -632,7 +707,7 @@ def test_every_other_command_still_gets_the_stack_started(tmp_path, family):
     with maria, info:
         manager.entrypoint_checks(start=True)
 
-    manager.docker_client.compose.up.assert_called_once_with(services=[], detach=True, pull="missing")
+    manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
 
 
 # --- entrypoint_checks: database readiness before "started" ---
