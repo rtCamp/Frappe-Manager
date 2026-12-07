@@ -272,13 +272,55 @@ def _patch_database_manager():
 def test_a_missing_services_directory_triggers_a_clean_creation_and_an_image_pull(tmp_path):
     services_path = tmp_path / "services"
     manager = make_manager(services_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": None, "image": "mariadb:11.8"},
+    }
+    manager.docker_client.image_exists.return_value = False
     maria, info = _patch_database_manager()
     with maria, info, mock.patch.object(ServicesManager, "create") as create:
         create.side_effect = lambda **_: write_compose(services_path)
         manager.entrypoint_checks()
 
     create.assert_called_once_with(clean_install=True)
-    manager.docker_client.compose.pull.assert_called_once_with(stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+
+
+def test_a_host_preloaded_with_every_image_pulls_nothing_on_first_create(tmp_path):
+    """An air-gapped or preloaded host has every stock image already on disk; a blind pull would
+    fail outright with no registry to reach even though nothing is actually missing."""
+    services_path = tmp_path / "services"
+    manager = make_manager(services_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": None, "image": "mariadb:11.8"},
+    }
+    manager.docker_client.image_exists.return_value = True
+    maria, info = _patch_database_manager()
+    with maria, info, mock.patch.object(ServicesManager, "create") as create:
+        create.side_effect = lambda **_: write_compose(services_path)
+        manager.entrypoint_checks()
+
+    manager.docker_client.compose.pull.assert_not_called()
+
+
+def test_only_the_genuinely_missing_image_is_pulled_on_first_create(tmp_path):
+    services_path = tmp_path / "services"
+    manager = make_manager(services_path)
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": None, "image": "mariadb:11.8"},
+        "nginx-proxy": {
+            "name": "nginxproxy/nginx-proxy",
+            "tag": "1.6",
+            "digest": None,
+            "image": "nginxproxy/nginx-proxy:1.6",
+        },
+    }
+    manager.docker_client.image_exists.side_effect = lambda ref: ref == "nginxproxy/nginx-proxy:1.6"
+    maria, info = _patch_database_manager()
+    with maria, info, mock.patch.object(ServicesManager, "create") as create:
+        create.side_effect = lambda **_: write_compose(services_path)
+        manager.entrypoint_checks()
+
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
 
 
 def test_a_services_directory_with_no_compose_file_is_provisioned_rather_than_refused(tmp_path):

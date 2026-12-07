@@ -370,9 +370,9 @@ def stock_images_missing() -> bool:
 
 def check_docker_images() -> dict[str, tuple[str, str]]:
     """``{reference: (kind, digest)}`` for every stock image whose local copy is not the one this
-    fm asks for. ``kind`` is ``"pinned"`` (the reference names a digest and the daemon does not
-    have it) or ``"moved"`` (a floating tag now points somewhere else in the registry). Empty
-    when everything matches or nothing can be reached.
+    fm asks for. ``kind`` is ``"pinned"`` (the reference names a digest and no local copy can be
+    found for it, by digest or by its paired tag) or ``"moved"`` (a floating tag now points
+    somewhere else in the registry). Empty when everything matches or nothing can be reached.
 
     A pinned image is NEVER compared against its tag in the registry: the tag keeps moving and
     the pin does not, so that comparison would report every host behind forever and the warning
@@ -390,9 +390,12 @@ def check_docker_images() -> dict[str, tuple[str, str]]:
             continue
         pinned = info["digest"]
         if pinned:
-            # Absent counts: a pinned reference always comes from a registry, so "no local copy"
-            # and "a different copy" are the same answer -- pull it.
-            if pinned not in docker.image_repo_digests(reference):
+            # `docker load` drops RepoDigests but keeps RepoTags, so a loaded image fails a
+            # straight digest lookup even though the exact bytes are present -- `stock_image_present`
+            # accepts the paired tag as the same evidence a normal pull would have left (see its own
+            # docstring), so this agrees with the prefetch/migration pull-skip instead of telling an
+            # operator to pull something those already treat as present.
+            if not stock_image_present(docker, info):
                 behind[reference] = ("pinned", pinned)
             continue
         published = docker.registry_digest(reference)

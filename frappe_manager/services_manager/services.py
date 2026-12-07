@@ -55,6 +55,7 @@ from frappe_manager.utils.network import (
     pick_proxy_ip,
 )
 from frappe_manager.utils.process_lock import service_lock_scope
+from frappe_manager.utils.site import stock_image_present
 
 # fm's own database servers, by compose service name. Each is switched off while no site uses it.
 DATABASE_SERVICES = ("mariadb", "postgres")
@@ -661,7 +662,13 @@ class ServicesManager:
             self._created_this_run = True
             try:
                 self.create(clean_install=True)
-                self.docker_client.compose.pull(stream=False)
+                missing = [
+                    service
+                    for service, info in self.compose_file_manager.get_all_images().items()
+                    if not stock_image_present(self.docker_client, info)
+                ]
+                if missing:
+                    self.docker_client.compose.pull(services=missing, stream=False)
                 self.output.effect(
                     f"Created global services [blue]{', '.join(self.compose_file_manager.get_services_list())}[/blue]",
                 )
