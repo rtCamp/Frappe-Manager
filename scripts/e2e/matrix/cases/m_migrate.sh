@@ -759,7 +759,7 @@ _mb_db_service() {
 # here: loud and immediate, never a partial bench left for a later step to trip over.
 _mb_restore() {
     local old_bench="$1" dir="$2" new_bench="$3" ms_dir="$4"
-    local pw site name user pass new_site new_name new_user suffix sql ping i db_service ms_bench
+    local pw site name user pass new_site new_name new_user suffix sql ping i db_service ms_bench ms_prefix
     if [[ ! -f "$ms_dir/home.tgz" ]]; then
         log "  $(c_dim "no MS snapshot at $ms_dir/home.tgz -- $old_bench needs its matching MS snap built first (run MS)")"
         return 3
@@ -769,6 +769,14 @@ _mb_restore() {
         log "  $(c_dim "$ms_dir carries no bench_name sidecar -- the MS snapshot predates this cache shape or is corrupt")"
         return 3
     fi
+    # sites.tsv rows are bare (lane prefix stripped at capture, see _mb_snapshot); the tree just
+    # extracted instead carries whatever prefix MS used when IT built home.tgz. Stripping
+    # old_bench off the back of ms_bench recovers that prefix, so each site's rename target below
+    # is matched against what the files actually say -- never a bare substring of it, which
+    # doubles the prefix the instant MS's lane and this lane happen to agree (ms_prefix ==
+    # LANE_PREFIX, the normal case under CI's one fixed lane): _mb_rename_site's own old==new
+    # no-op guard only fires when it is handed the name that is really there.
+    ms_prefix="${ms_bench%"$old_bench"}"
     rm -rf "$HOME/frappe/sites/$new_bench"
     mkdir -p "$HOME/frappe/sites/$new_bench"
     # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
@@ -831,7 +839,7 @@ _mb_restore() {
         else
             new_site="${LANE_PREFIX:-}${site}"
         fi
-        _mb_rename_site "$HOME/frappe/sites/$new_bench" "$site" "$new_site"
+        _mb_rename_site "$HOME/frappe/sites/$new_bench" "${ms_prefix}${site}" "$new_site"
         new_name="${name}_l${suffix}"
         new_user="${user}_l${suffix}"
         _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
