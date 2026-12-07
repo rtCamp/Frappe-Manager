@@ -127,7 +127,7 @@ case_E3() {
         docker image inspect "$naive_derived" >/dev/null 2>&1 &&
             fail "the naively-derived companion $naive_derived exists locally; it would mask a derivation bug"
 
-        fmx create e2ee3 --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+        fmx create e2ee3 --runtime image --app-image "$EF_APP_IMAGE" --environment prod
         cleanup_bench e2ee3
         expect_rc 0 "create an image bench to switch from"
         if [[ $FM_RC -eq 0 ]]; then
@@ -152,7 +152,7 @@ case_E4() {
     expect_out 'image runtime'
 
     local img_bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     img_bench="$SNAPSHOT_BENCH"
 
     second="${EF_APP_IMAGE%:*}:e4-$(date +%s)"
@@ -171,7 +171,7 @@ case_E4() {
 describe E5 "switch --previous rolls back by reading the state table, and --keep N trims history"
 case_E5() {
     local bench img_b="" img_c=""
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
 
     img_b="${EF_APP_IMAGE%:*}:e5b-$(date +%s)"
@@ -205,7 +205,7 @@ case_E5() {
 describe E6 "switch --restore-db needs --yes to proceed unattended; --no-migrate still skips the bench migrate"
 case_E6() {
     local bench second=""
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
 
     second="${EF_APP_IMAGE%:*}:e6-$(date +%s)"
@@ -242,7 +242,7 @@ case_E6() {
 describe E7 "switch --rolling minimises dropped requests through the swap and recovers; --no-rolling recreates and makes no such claim"
 case_E7() {
     local bench img_b="" img_c=""
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
 
     expect_http "${bench}.localhost" 200

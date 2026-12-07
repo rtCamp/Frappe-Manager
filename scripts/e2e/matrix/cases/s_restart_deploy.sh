@@ -159,7 +159,7 @@ _s_signal_gunicorn() {
 describe S1 "a switch stops cleanly before the schema moves"
 case_S1() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -220,10 +220,20 @@ case_S1() {
     # (g) drain times out: a worker is still busy when the drain budget runs out, so the deploy
     # aborts before backup/migrate/swap rather than dump a database mid-write.
     _ef_toml_set_str "$cfg" workers.drain_timeout "5"
-    fmx shell "$bench" --bench-console -c 'import frappe; frappe.enqueue("frappe.db.sql", query="select sleep(180)", queue="default", timeout=600)'
+    # frappe.enqueue resolves `method` by importing everything before the last dot as a
+    # MODULE, so the target must be a real importable path -- `frappe.db.sql` fails that
+    # (frappe.db is a runtime attribute, not a module) and crashes with ModuleNotFoundError
+    # the instant the worker dequeues it, instead of actually sleeping 180s (same trap
+    # z_drain_race.sh's own comment documents; test_job is frappe's dummy job for exactly
+    # this). Measured: the broken call left the job "started" for under a second, so the
+    # 5s-interval poll below missed it for the whole 600s budget on this run.
+    fmx shell "$bench" --bench-console -c 'import frappe; frappe.enqueue("frappe.utils.background_jobs.test_job", s=180, queue="default", timeout=600)'
     expect_rc 0 "enqueue a 180s job ahead of the drain"
-    # An image worker container chowns the whole baked workspace before supervisor starts, which
-    # takes minutes on a small host; until a worker has the job, there is nothing to drain. The
+    # An image worker container's own entrypoint (launch_supervisor_service.sh) waits for its
+    # supervisor conf file before even starting supervisord, and the group-share marker's fix
+    # for update_uid_gid's old per-file chown walk still leaves real, measured startup cost on
+    # image runtime (Docker/frappe/helper-function.sh: 12.4s quiet / 20.5s under 8-core load at
+    # a host uid other than 1000) -- until a worker has the job, there is nothing to drain. The
     # loop below budgets a full 600s for that, which on its own eats more than the 20-minute
     # default case deadline once the fresh-build steps ahead of it (create, tag, failed-hook
     # switch) have already run -- extend explicitly rather than let the hang guard race it.
@@ -259,7 +269,7 @@ case_S1() {
 describe S2 "nginx follows the web containers' new addresses"
 case_S2() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -295,7 +305,7 @@ case_S2() {
 describe S3 "a switch that would migrate takes its backup or refuses"
 case_S3() {
     local bench second="" third=""
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -359,7 +369,7 @@ case_S3() {
 describe S4 "fmx start checks the site"
 case_S4() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -388,7 +398,7 @@ case_S4() {
 describe S5 "Ctrl-C during the migrate exits 130 and parks the bench; --dismiss releases it"
 case_S5() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -504,7 +514,7 @@ DOCKERFILE
 describe S6 "a switch that fails after a schema moved parks the bench and records it"
 case_S6() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -588,7 +598,7 @@ case_S6() {
 describe S7 "fmx killed outright mid-migrate leaves a record the next command reports"
 case_S7() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -725,7 +735,7 @@ _s8_assert_clean_bench() {
 describe S8 "a rolling swap that fails late leaves a normal bench"
 case_S8() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -770,12 +780,19 @@ case_S8() {
     local switch_pid_a=$!
     bg_slot_wait_ready "$slotmark"
     rm -f "$slotmark"
-    if ! _mr_wait_for "$combined_a" 'waiting for the front proxy to add' 20; then
+    # 20s was dev-sized: dev's single werkzeug process answers the health probe almost as soon
+    # as supervisor forks it. On a prod image bench the new replica runs gunicorn, which forks
+    # `background_workers` processes before any of them answers /api/method/ping, stacked on
+    # top of the image runtime's own documented per-replica startup cost (S1's comment above:
+    # 12.4s quiet / 20.5s under load) -- measured on CI: this window ran empty on a prod bench
+    # where it always fired well under 20s on dev. 90s stays comfortably inside the 300s
+    # [switch].startup_timeout the health gate itself budgets for the new replica.
+    if ! _mr_wait_for "$combined_a" 'waiting for the front proxy to add' 90; then
         kill -9 "$switch_pid_a" 2>/dev/null
         wait "$switch_pid_a" 2>/dev/null
         rm -f "$combined_a"
         docker rmi -f "$retag_a" >/dev/null 2>&1 || true
-        setup_error "never saw 'waiting for the front proxy to add' within 20s; the proxy was never paused, so this run tested nothing"
+        setup_error "never saw 'waiting for the front proxy to add' within 90s; the proxy was never paused, so this run tested nothing"
         return 1
     fi
     docker pause fm_nginx-proxy
@@ -822,7 +839,7 @@ case_S8() {
     bg_slot_wait_ready "$slotmark"
     rm -f "$slotmark"
     local landed=""
-    if _mr_wait_for "$combined_b" 'retiring old nginx replica' 20; then
+    if _mr_wait_for "$combined_b" 'retiring old nginx replica' 90; then
         docker pause fm_nginx-proxy
         landed=1
     fi
@@ -854,7 +871,7 @@ case_S8() {
         if [[ -n "$landed" ]]; then
             setup_error "the proxy paused but fmx's output matched neither known clean-state message (rc=$FM_RC) -- part (b) landed in neither window"
         else
-            setup_error "never saw 'retiring old nginx replica' within 20s; the proxy pause never fired -- part (b) tested nothing"
+            setup_error "never saw 'retiring old nginx replica' within 90s; the proxy pause never fired -- part (b) tested nothing"
         fi
         return 1
     fi
@@ -869,7 +886,7 @@ case_S9() {
     # image before this hook runs, so a failing hook is surfaced but the outcome is still
     # success: the image stays, the failure is noted on the deploy record, nothing parks.
     local bench_a
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench_a="$SNAPSHOT_BENCH"
     expect_http_until "${bench_a}.localhost" 200
 
@@ -895,7 +912,7 @@ case_S9() {
     # install -- running after the new image is already live and every site has migrated --
     # fails and the bench parks instead of resuming into a half-finished finalize.
     local bench_b=e2es9b
-    fmx create "$bench_b" --runtime image --app-image "$EF_APP_IMAGE" --environment dev
+    fmx create "$bench_b" --runtime image --app-image "$EF_APP_IMAGE" --environment prod
     cleanup_bench "$bench_b"
     expect_rc 0 "create an image bench for the finishing-phase failure" || return
     expect_http_until "${bench_b}.localhost" 200
@@ -929,7 +946,7 @@ case_S9() {
 describe S10 "fmx restart --rolling killed between the new replica going healthy and the old one retiring leaves a bench fmx can still read, and fmx start repairs it"
 case_S10() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -954,10 +971,10 @@ case_S10() {
     _s8_assert_clean_bench "$bench" "after fmx start repaired a killed rolling restart"
 }
 
-describe S11 "a switch killed mid-migrate pins the workers compose, the deploy record and the running worker containers to the exact same image"
+describe S11 "a switch killed mid-migrate pins the workers compose and the deploy record to its target; going back repins the workers compose and the running worker/schedule containers to the image the bench serves"
 case_S11() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -995,22 +1012,37 @@ case_S11() {
     _s_wait_for_no_oneoff_migrate "$bench" 120 ||
         log "  $(c_dim "the orphaned migrate one-shot was still running after 120s; continuing anyway")"
 
-
+    # ruamel's round-trip dumper only PRESERVES a scalar's original quoting; once
+    # `_pin_workers`/`generate_compose` assign a freshly-computed image string the quotes are
+    # gone (a plain docker reference has no character that forces one), so the image: line
+    # reads `image: repo:tag`, not `image: "repo:tag"` -- the quoted-only pattern this used to
+    # be matched nothing and silently read as "" instead of failing loudly on a mismatch.
     local workers_compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.workers.yml"
     local file_images
-    file_images="$(sed -nE 's/^[[:space:]]*image: "(.*)"/\1/p' "$workers_compose" | sort -u)"
+    file_images="$(sed -nE 's/^[[:space:]]*image: *"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$workers_compose" | sort -u)"
     [[ "$file_images" == "$img" ]] ||
         fail "docker-compose.workers.yml pins workers to: $file_images, wanted only $img"
-
-    local sched_image longw_image
-    sched_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__schedule" 2>/dev/null)"
-    longw_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__long-worker" 2>/dev/null)"
-    [[ "$sched_image" == "$img" ]] || fail "the running schedule container is on '$sched_image', wanted $img"
-    [[ "$longw_image" == "$img" ]] || fail "the running long-worker container is on '$longw_image', wanted $img"
 
     fmx switch "$bench" --previous --restore-db --yes
     expect_rc 0 "--previous --restore-db resolves the kill -9 park"
     expect_http_until "${bench}.localhost" 200 / 120
+
+    # The web/worker/schedule tiers stay on the OLD image until an actual swap runs -- by
+    # design, see --no-drain's own `restart_workers_containers_services(recreate=False, ...)`
+    # a few lines above the migrate call -- so the real-container half of "one writer for
+    # worker pins" (400ba160) is provable only once the recovery swap above has actually run,
+    # not mid-migrate. Check it here, against what the bench serves again: EF_APP_IMAGE.
+    file_images="$(sed -nE 's/^[[:space:]]*image: *"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$workers_compose" | sort -u)"
+    [[ "$file_images" == "$EF_APP_IMAGE" ]] ||
+        fail "after the rollback, docker-compose.workers.yml pins workers to: $file_images, wanted only $EF_APP_IMAGE"
+
+    local sched_image longw_image
+    sched_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__schedule" 2>/dev/null)"
+    longw_image="$(docker inspect -f '{{.Config.Image}}' "fm__${bench}__long-worker" 2>/dev/null)"
+    [[ "$sched_image" == "$EF_APP_IMAGE" ]] ||
+        fail "after the rollback, the running schedule container is on '$sched_image', wanted $EF_APP_IMAGE"
+    [[ "$longw_image" == "$EF_APP_IMAGE" ]] ||
+        fail "after the rollback, the running long-worker container is on '$longw_image', wanted $EF_APP_IMAGE"
 
     docker rmi -f "$img" >/dev/null 2>&1 || true
 }

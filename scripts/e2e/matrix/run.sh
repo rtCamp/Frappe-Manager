@@ -217,10 +217,22 @@ skipped=$E2E_SKIPPED
 # SKIPPED tested nothing it was asked to -- the same "ran nothing, read green" shape the
 # nothing-passed rule below exists for, except here OTHER selected cases did pass, so that
 # rule alone never fires (measured: CI run 47773736130, `run.sh M1 M20 <case>` reporting
-# success on M1/M20 while <case> itself skipped its own headline assertion).
+# success on M1/M20 while <case> itself skipped its own headline assertion). Exempts
+# SKIP_BY_DESIGN ids (lib.sh): a proof run naming e.g. "G6 H11" is not failed by the exact
+# skip it expects -- those reasons are permanent, not a request that tested nothing.
 explicit_skips=()
 for id in "${selected[@]}"; do
-    [[ -n "${EXPLICIT_CASES[$id]:-}" && "${CASE_STATUS[$id]:-}" == SKIP ]] && explicit_skips+=("$id")
+    [[ -n "${EXPLICIT_CASES[$id]:-}" && "${CASE_STATUS[$id]:-}" == SKIP && -z "${SKIP_BY_DESIGN[$id]:-}" ]] &&
+        explicit_skips+=("$id")
+done
+
+# designed_skips: this selection's own SKIPs that SKIP_BY_DESIGN (lib.sh) names -- unlike
+# explicit_skips above, not gated on EXPLICIT_CASES: "success needs one PASS" below must not
+# punish a dispatch naming ONLY a by-design skip (`cases="G6"` alone) -- that case tested
+# exactly the designed gap it was asked to, the same as a sibling PASS would have proven.
+designed_skips=()
+for id in "${selected[@]}"; do
+    [[ "${CASE_STATUS[$id]:-}" == SKIP && -n "${SKIP_BY_DESIGN[$id]:-}" ]] && designed_skips+=("$id")
 done
 
 printf '\n%s\n' "────────────────────────────────────────────" >&2
@@ -252,15 +264,15 @@ if [[ ${#explicit_skips[@]} -gt 0 ]]; then
     done
     printf '\nlogs: %s\n' "$E2E_RUN_DIR/logs" >&2
 fi
-if [[ $failed -eq 0 && $errored -eq 0 && $passed -eq 0 ]]; then
+if [[ $failed -eq 0 && $errored -eq 0 && $passed -eq 0 && ${#designed_skips[@]} -eq 0 ]]; then
     # A run that skipped everything it was asked to do has not passed -- this is
     # the exact false green `run.sh M` produced with no lane held: 0 passed, 0 failed, 19
-    # skipped, exit 0. Policy: success requires at least one PASS, full stop. A lone
-    # explicitly-named optional case that skips for a declared reason (no LE domain, no
-    # Cloudflare token) now reports non-zero too if run by itself -- an acceptable cost, since
-    # that invocation is a deliberate manual check, not a CI gate, and the reason is printed
-    # either way.
+    # skipped, exit 0. Policy: success requires at least one PASS or at least one SKIP that
+    # SKIP_BY_DESIGN names (that case tested its designed gap, not nothing). A lone
+    # explicitly-named case that skips for an UNDOCUMENTED reason still reports non-zero if
+    # run by itself -- an acceptable cost, since that invocation is a deliberate manual
+    # check, not a CI gate, and the reason is printed either way.
     printf '\nnothing passed: every selected case failed, errored, or skipped.\n' >&2
 fi
 printf 'report: %s\n' "$E2E_REPORT" >&2
-[[ $failed -eq 0 && $passed -gt 0 && ${#explicit_skips[@]} -eq 0 ]]
+[[ $failed -eq 0 && ${#explicit_skips[@]} -eq 0 && ( $passed -gt 0 || ${#designed_skips[@]} -gt 0 ) ]]

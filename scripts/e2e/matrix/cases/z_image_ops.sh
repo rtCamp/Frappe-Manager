@@ -227,7 +227,7 @@ case_Z47() {
 
     fmx auth enable "$bench" --web --insecure --user u --password p
     expect_rc 0 "auth enable --web --insecure" || return
-    expect_http "${bench}.localhost" 401
+    expect_http_until "${bench}.localhost" 401
 
     fmx auth disable "$bench"
     expect_rc 0 "auth disable" || return

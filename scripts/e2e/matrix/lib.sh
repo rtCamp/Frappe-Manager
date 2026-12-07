@@ -57,6 +57,7 @@ declare -a E2E_FAILED_LIST=()  # "id<TAB>description", for run.sh's failed: list
 declare -a E2E_ERRORED_LIST=()  # same shape, for run.sh's errored: listing
 CURRENT_LOG=""
 CASE_FAILURES=0
+CASE_ASSERTIONS=0
 
 c_red() { printf '\033[31m%s\033[0m' "$*"; }
 c_green() { printf '\033[32m%s\033[0m' "$*"; }
@@ -74,6 +75,7 @@ log() { printf '%(%H:%M:%S)T %s\n' -1 "$*" | tee -a "$CURRENT_LOG" >&2; }
 _CASE_FIRST_FAIL=""
 fail() {
     CASE_FAILURES=$((CASE_FAILURES + 1))
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ -n "$_CASE_FIRST_FAIL" ]] || _CASE_FIRST_FAIL="$*"
     log "  $(c_red FAIL) $*"
     return 1
@@ -113,7 +115,7 @@ _snap_cmd() {
     return $rc
 }
 
-pass() { log "  $(c_green ok) $*"; }
+pass() { CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1)); log "  $(c_green ok) $*"; }
 
 # Everything fmx does in a case goes through here. The streams are kept APART: a `--json`
 # answer must be alone on stdout, while the spinner and every status line go to stderr, so a
@@ -287,16 +289,19 @@ sys.exit(os.waitstatus_to_exitcode(rc) or 0)
 
 expect_rc() {
     local want="$1" what="${2:-last command}"
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ $FM_RC -eq $want ]] || fail "$what: exit $FM_RC, wanted $want"
 }
 
 expect_out() {
     local pattern="$1"
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     grep -Eq -- "$pattern" <<<"$FM_OUT" || fail "output does not match /$pattern/"
 }
 
 expect_not_out() {
     local pattern="$1"
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     grep -Eq -- "$pattern" <<<"$FM_OUT" && fail "output unexpectedly matches /$pattern/"
     return 0
 }
@@ -335,11 +340,13 @@ else:
 json_valid() { python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; }
 
 expect_json() {
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     json_valid <<<"$FM_STDOUT" || fail "stdout is not one parseable JSON document"
 }
 
 expect_jv() {
     local path="$1" want="$2" got
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     got="$(json_get "$path" <<<"$FM_STDOUT")"
     [[ "$got" == "$want" ]] || fail "$path: got '$got', wanted '$want'"
 }
@@ -350,19 +357,23 @@ json_res() { json_get "result${1:+.$1}" <<<"$FM_STDOUT"; }
 
 expect_res() {
     local path="$1" want="$2" got
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     got="$(json_res "$path")"
     [[ "$got" == "$want" ]] || fail "result.$path: got '$got', wanted '$want'"
 }
 
 expect_file() {
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ -f "$1" ]] || fail "$1 is not a regular file"
 }
 
 expect_dir() {
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ -d "$1" ]] || fail "$1 is not a directory"
 }
 
 expect_absent() {
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ -e "$1" ]] && fail "$1 still exists"
     return 0
 }
@@ -370,6 +381,7 @@ expect_absent() {
 # expect_http <host-header> <expected-code> [path]
 expect_http() {
     local host="$1" want="$2" path="${3:-/}" code
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     code="$(_http_code "$host" "$path")"
     [[ "$code" == "$want" ]] || { [[ "$code" == "000" ]] && _diag_000 "$host"; fail "http://$host$path returned $code, wanted $want"; }
 }
@@ -412,6 +424,7 @@ _diag_000() {
 # fired the instant fmx says "reloaded" can still be answered by the old workers.
 expect_http_until() {
     local host="$1" want="$2" path="${3:-/}" deadline="${4:-30}" code="" waited=0
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     while ((waited < deadline)); do
         code="$(_http_code "$host" "$path")"
         [[ "$code" == "$want" ]] && return 0
@@ -432,6 +445,7 @@ expect_served_by() {
     local host="$1" bench="$2" site="$3"
     local root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites/$bench/workspace/frappe-bench/sites/$site"
     local marker="$root/public/files/fm-e2e-whoami.txt" body
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     mkdir -p "$(dirname "$marker")" 2>/dev/null
     printf '%s' "$site" >"$marker" 2>/dev/null || {
         fail "could not write the site marker at $marker"
@@ -444,6 +458,7 @@ expect_served_by() {
 
 expect_container_running() {
     local name="$1"
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" == "true" ]] ||
         fail "container $name is not running"
 }
@@ -457,17 +472,22 @@ cleanup_bench() {
     [[ -n "${E2E_RUN_DIR:-}" ]] && printf '%s\n' "$1" >>"$E2E_RUN_DIR/benches"
 }
 
-# The frappe-only fixture every image-bench case and the "image" snapshot kind build from.
+# The frappe-only fixture every image-bench case and the "image-dev"/"image-prod" snapshot
+# kinds build from.
 # Relocated here from e_deploy.sh (which first needed it) now that s_restart_deploy.sh,
 # b_create.sh and snapshot_bench all reach for the same tag -- every case file is sourced
 # into one process, so the names were already shared; only the definition's home moves.
 # Kept on the daemon on purpose: a bake costs 5-10 minutes, so a later case or run is free.
-# ${LANE_PREFIX:-}: two lanes racing _ef_ensure_baked_image's cache miss both `fmx create`d
-# the SAME "e2eebake" name -- the first lane's case-end cleanup then `fmx delete`d it out from
-# under the second lane's still-running `fmx bake`. Lane-prefixed like every other case-owned
-# bench, so two lanes building at once collide on neither the bench name nor (via the flock
-# below) the build itself.
-EF_BAKE_BENCH="${LANE_PREFIX:-}e2eebake"
+# Baked standalone (--apps, no bench): a transient bench existed only to give the old
+# `--source workspace` bake something to snapshot, and bought nothing over baking the same
+# apps straight from GitHub -- that path (`fmx bake` with no bench) is already covered on its
+# own by E2. frappe:version-16 matches STABLE_APP_BRANCH_MAPPING_LIST, the same ref `fmx
+# create`'s own default-apps fallback pins to, so this is the exact app `fmx create ... bake
+# --source workspace` used to produce; python/node are left undetected, same as that path, so
+# the provisioner picks them off frappe's own pyproject.toml/package.json. Measured SLOWER
+# on CI than the bench-sourced path it replaces (~7m vs ~5.5m: cloning and installing apps
+# fresh costs more than snapshotting a workspace that already has them built), so the hang
+# extension below stays.
 EF_APP_IMAGE=""
 EF_NGINX_IMAGE=""
 _ef_ensure_baked_image() {
@@ -516,10 +536,7 @@ _ef_ensure_baked_image() {
     fi
 
     _case_extend_hang 30
-    fmx create "$EF_BAKE_BENCH" --environment dev
-    cleanup_bench "$EF_BAKE_BENCH"
-    expect_rc 0 "create the bench the shared bake sources from" || { exec 9>&-; return 1; }
-    fmx bake "$EF_BAKE_BENCH" --app-image "$app_tag" --source workspace
+    fmx bake --apps frappe:version-16 --app-image "$app_tag"
     expect_rc 0 "bake the shared e2e image" || { exec 9>&-; return 1; }
     docker tag "$app_tag" "$app_keeper"
     docker tag "$nginx_tag" "$nginx_keeper"
@@ -534,9 +551,9 @@ _ef_ensure_baked_image() {
 # cleanup_bench would. Restores the kind's snapshot if the lane already holds one; otherwise
 # creates one and saves it, so only the FIRST case needing a given kind in a run pays fmx
 # create's (or bake's) cost. Kinds:
-#   mount-dev / mount-prod / image   -- the original three (fmx's own mariadb, one site)
+#   mount-dev / mount-prod           -- the original two (fmx's own mariadb, one site)
+#   image-dev / image-prod           -- image runtime, dev and prod environment
 #   mount-postgres                   -- mount runtime, fmx's own postgres
-#   image-prod                       -- image runtime, prod environment
 #   image-two-site                   -- image runtime, dev, a second site added before saving
 #   image-ext-mariadb / mount-ext-postgres -- the external-DB fixtures (fm-e2e-ext/README)
 # Returns 0 with SNAPSHOT_BENCH set, 1 on a real failure (already `fail`ed), or 2 when an
@@ -557,7 +574,7 @@ snapshot_bench() {
         mount-dev) create_args=(--environment dev) ;;
         mount-prod) create_args=(--environment prod) ;;
         mount-postgres) create_args=(--db-type postgres) ;;
-        image)
+        image-dev)
             _ef_ensure_baked_image || return 1
             create_args=(--runtime image --app-image "$EF_APP_IMAGE" --environment dev)
             ;;
@@ -583,7 +600,7 @@ snapshot_bench() {
             ;;
         mount-ext-postgres)
             if ! _snap_ext_postgres_ready; then
-                log "  $(c_yellow skip:) FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+                skip_case "FM_E2E_EXT_POSTGRES_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
                 return 2
             fi
             create_args=(--db-type postgres
@@ -730,6 +747,43 @@ _case_bench_collision() {
     return 1
 }
 
+# CI_REQUIRED_CASES -- ids whose external fixture (a real external MariaDB/Postgres, or
+# FM_E2E_DESTRUCTIVE) is ALWAYS configured on the GitHub-hosted CI runner (e2e-matrix-fork.yml
+# sets it for every slice these ids live in), so a SKIP of one of these on CI is never the
+# ordinary "no server configured" shrug -- it is the runner's own setup broken, and must fail
+# the job the same as a real assertion failure. Off CI (a human's own host, which may genuinely
+# lack an external server) the SKIP stays a SKIP. Checked purely by id, not by whether the id
+# was named explicitly or picked up by a bare group letter -- unlike SKIP_BY_DESIGN below, a
+# required case must fail either way.
+declare -A CI_REQUIRED_CASES=(
+    [B4]=1 [B5]=1 [B6]=1 [B7]=1 [B9]=1
+    [X1]=1 [X7]=1 [Z1]=1 [Y1]=1 [Y6]=1 [V3]=1
+    [M2]=1 [M4]=1 [M6]=1 [M16]=1 [M17]=1
+)
+
+# SKIP_BY_DESIGN -- ids whose SKIP is a known, permanent shape of this matrix, never a
+# regression: no credential/fixture this fork can supply will ever make them run. Consumed
+# two ways: the e2e-matrix-fork.yml summary job lists these by name with their reason instead
+# of burying them in an undifferentiated SKIP count, and run.sh's explicit-skip rule (an id
+# NAMED on the command line that SKIPs normally fails that run) exempts exactly these ids, so
+# a proof run naming e.g. "G6 H11" is not failed by the very skip it expects. F3/B16/H11 are
+# PARTIAL skips -- the case itself still reports PASS; they are listed here only so the
+# summary names the untested half, not because their row is ever SKIP.
+declare -A SKIP_BY_DESIGN=(
+    [A1]="FM_E2E_DESTRUCTIVE is not 1 -- A1 would wipe this host's fmx install"
+    [J5]="FM_E2E_DESTRUCTIVE is not 1 -- J5 would tear this host's fmx install apart tier by tier"
+    [A2]="host already has an fmx install; A2 needs a bare host"
+    [A3]="host already has an fmx install; A3 needs a bare host"
+    [A4]="host already has an fmx install; A4 needs a bare host"
+    [F3]="FM_E2E_EXT_REDIS_URL not set -- partial: --redis-cache/--redis-queue against a real external redis not exercised (case still passes)"
+    [B16]="FM_E2E_EXT_REDIS_URL not set -- partial: created without external redis, the redis-suppression assertions do not run (case still passes)"
+    [H11]="FM_E2E_NGROK_TOKEN not set -- partial: the ngrok tunnel itself is not exercised (case still passes)"
+    [G6]="FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set -- dns01 issuance needs a real Cloudflare zone this fork has no credential for"
+    [M8]="fmx's home is not the small filesystem this case needs; only disk_tier_host.sh's loopback mount builds it"
+    [M9]="fmx's home is not the small filesystem this case needs; only disk_tier_host.sh's loopback mount builds it"
+    [U5]="frappe's pinned pyproject.toml declares no [tool.bench.dev-dependencies]; nothing to sync-test"
+)
+
 skip_case() {
     CASE_SKIP="$1"
     log "skipping: $1"
@@ -802,9 +856,20 @@ _on_case_hang() {
 # timestamp instead, so the known-slow one-time builders below can push it out before they
 # start; a watcher polls it rather than sleeping once, so extending it after the watcher is
 # already running takes effect immediately.
+#
+# The watcher runs via `&`, i.e. in a forked subshell: anything _case_extend_hang does to a
+# plain variable after that fork is invisible to it (bash gives the child its own copy of the
+# parent's variables at fork time, not a shared one). W2 measured this the hard way (190.log):
+# three _case_extend_hang calls that should have pushed the deadline to 1702s did nothing to
+# the already-running watcher, which killed the case at the original flat 20m. The deadline
+# therefore also lives in a small file both sides touch -- the watcher rereads it every poll
+# instead of trusting a copy it took once at fork time.
 _CASE_HANG_DEADLINE=0
+_CASE_HANG_FILE=""
 _case_arm_hang() {
     _CASE_HANG_DEADLINE=$(( $(date +%s) + ${CASE_HANG_MIN:-20} * 60 ))
+    _CASE_HANG_FILE="$(mktemp)"
+    printf '%s\n' "$_CASE_HANG_DEADLINE" >"$_CASE_HANG_FILE"
 }
 # Pushes the deadline at least <min> minutes past NOW -- never backwards, so a slow builder
 # started with plenty of the normal budget left does not shorten what remains.
@@ -812,11 +877,14 @@ _case_extend_hang() {
     [[ -n "${E2E_CI:-}" ]] || return 0
     local want=$(( $(date +%s) + "${1:-30}" * 60 ))
     (( want > _CASE_HANG_DEADLINE )) && _CASE_HANG_DEADLINE=$want
+    [[ -n "$_CASE_HANG_FILE" ]] && printf '%s\n' "$_CASE_HANG_DEADLINE" >"$_CASE_HANG_FILE"
 }
 _case_hang_watcher() {
+    local pid="$1" file="$2" deadline
     while :; do
         sleep 10
-        (( $(date +%s) >= _CASE_HANG_DEADLINE )) && { kill -ALRM "$1" 2>/dev/null; return; }
+        deadline="$(<"$file")"
+        (( $(date +%s) >= deadline )) && { kill -ALRM "$pid" 2>/dev/null; return; }
     done
 }
 
@@ -846,6 +914,7 @@ run_case() {
     fi
     CURRENT_LOG="$E2E_RUN_DIR/logs/$id.log"
     CASE_FAILURES=0
+    CASE_ASSERTIONS=0
     CASE_SKIP=""
     CASE_SETUP_ERROR=""
     CASE_CLEANUP=()
@@ -864,7 +933,7 @@ run_case() {
         _CASE_HANG_ID="$id"
         _CASE_HANG_START="$start"
         _case_arm_hang
-        _case_hang_watcher $$ &
+        _case_hang_watcher $$ "$_CASE_HANG_FILE" &
         local alarm_pid=$!
         trap _on_case_hang ALRM
         "case_$id"
@@ -872,6 +941,7 @@ run_case() {
         trap - ALRM
         kill "$alarm_pid" 2>/dev/null
         wait "$alarm_pid" 2>/dev/null
+        rm -f "$_CASE_HANG_FILE"
     else
         "case_$id"
         rc=$?
@@ -887,6 +957,15 @@ run_case() {
     if [[ $rc -ne 0 && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" && -z "$CASE_SETUP_ERROR" ]]; then
         CASE_FAILURES=1
         log "  $(c_red FAIL) case_$id returned $rc with no assertion recorded"
+    elif [[ -n "${E2E_CI:-}" && $CASE_FAILURES -eq 0 && -z "$CASE_SKIP" && -z "$CASE_SETUP_ERROR" && $CASE_ASSERTIONS -eq 0 ]]; then
+        # CI-only: a case that returned 0 having called NEITHER an expect_*/fail/pass NOR
+        # skip_case/setup_error is the exact false green this rule exists to catch (a
+        # `_b_skip`-style helper that only logs, or a bare `log "..."; return 0`) -- it looks
+        # identical to a real PASS in every count except this one. Left as a plain SKIP off
+        # CI (a human iterating on one case locally is not asking for the hard stop); call
+        # skip_case instead of returning quietly to report the skip honestly.
+        CASE_FAILURES=1
+        log "  $(c_red FAIL) case_$id reported success but recorded zero assertions -- call skip_case if nothing applies here"
     fi
     end=$(date +%s)
     secs=$((end - start))
@@ -928,6 +1007,18 @@ run_case() {
             ann="${ann//$'\n'/%0A}"
             printf '::warning title=%s::%s\n' "$id" "$ann"
         fi
+    elif [[ -n "$CASE_SKIP" && -n "${E2E_CI:-}" && -n "${CI_REQUIRED_CASES[$id]:-}" ]]; then
+        # See CI_REQUIRED_CASES's own comment for why this promotes to FAIL.
+        status=FAIL
+        E2E_FAILED=$((E2E_FAILED + 1))
+        E2E_FAILED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
+        local ci_msg="$id is required on CI and skipped ($CASE_SKIP) -- its external fixture is always configured here, so this is misconfiguration, not an expected skip"
+        printf '%s %s -- %s\n' "$(c_red '  FAIL')" "$id" "$ci_msg" >&2
+        printf 'FAIL %s %ss (required on CI, skipped: %s)\n' "$id" "$secs" "$CASE_SKIP"
+        local ann="${ci_msg//%/%25}"
+        ann="${ann//$'\r'/%0D}"
+        ann="${ann//$'\n'/%0A}"
+        printf '::error title=%s::%s\n' "$id" "$ann"
     elif [[ -n "$CASE_SKIP" ]]; then
         status=SKIP
         E2E_SKIPPED=$((E2E_SKIPPED + 1))

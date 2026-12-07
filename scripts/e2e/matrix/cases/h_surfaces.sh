@@ -53,7 +53,7 @@ case_H1() {
 describe H2 "apps list reports the installed section on both an image bench and a mount bench"
 case_H2() {
     local img_bench
-    snapshot_bench image || return
+    snapshot_bench image-dev || return
     img_bench="$SNAPSHOT_BENCH"
 
     fmx apps list "$img_bench" --json

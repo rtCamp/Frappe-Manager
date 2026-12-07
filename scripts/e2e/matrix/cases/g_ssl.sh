@@ -384,8 +384,8 @@ case_G9() {
     fi
 
     if [[ ! -x "$acmesh_bin" ]]; then
-        skip_case "acme.sh could not be installed on this host (no internet reachable from here?)"
-        return 0
+        setup_error "acme.sh could not be installed on this host (no internet reachable from here?)"
+        return 1
     fi
 
     fmx ssl acme-sh --list

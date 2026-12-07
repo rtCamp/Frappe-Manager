@@ -60,7 +60,7 @@ _z_drop_mariadb_schema() {
 describe Z1 "the exact operator scenario: prod + two sites + external MariaDB, switch --migrate --rolling with no dropped requests, then switch --previous --restore-db --yes brings both sites' code and data back"
 case_Z1() {
     if ! _b_ext_mariadb; then
-        _b_skip "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
+        skip_case "FM_E2E_EXT_MARIADB_HOST/_ADMIN_USER/_ADMIN_PASSWORD not set"
         return 0
     fi
     _ef_ensure_baked_image || { fail "could not bake the shared e2e image"; return; }
@@ -185,7 +185,7 @@ case_Z1() {
 describe Z2 "a health-check failure after switch: the bench rolls back automatically when nothing migrated or every migrated site's DB was restored, else it parks exactly as deploy_orchestrator.py documents"
 case_Z2() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -284,7 +284,7 @@ case_Z2() {
 describe Z3 "--maintenance migrate pages during the schema step; --maintenance never never pages and still runs a rolling, migrating switch"
 case_Z3() {
     local bench site
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     site="${bench}.localhost"
     expect_http_until "$site" 200
@@ -348,7 +348,7 @@ case_Z3() {
 describe Z4 "--previous --migrate on a schema-ahead bench refuses non-interactively without --allow-backward-migrate, and runs the older migration with it"
 case_Z4() {
     local bench site
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     site="${bench}.localhost"
     expect_http_until "$site" 200
@@ -388,7 +388,7 @@ case_Z4() {
 describe Z5 "switch --no-drain cuts a live RQ job instead of waiting for it, and the switch proceeds"
 case_Z5() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
@@ -442,7 +442,7 @@ case_Z5() {
 describe Z6 "switch --nginx-image pins the bench's nginx container to exactly the given image"
 case_Z6() {
     local bench
-    snapshot_bench image || return
+    snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 

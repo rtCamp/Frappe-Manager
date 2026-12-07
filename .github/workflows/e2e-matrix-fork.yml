@@ -1768,6 +1768,8 @@ jobs:
     if: always() && github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download every slice's report
         uses: actions/download-artifact@v8
         with:
@@ -1794,3 +1796,36 @@ jobs:
             done <"$f"
           done
           { echo; echo "**$passed passed, $failed failed, $total total**"; } >>"$GITHUB_STEP_SUMMARY"
+
+      # SKIP_BY_DESIGN (scripts/e2e/matrix/lib.sh) is the one place that list lives -- read
+      # here rather than copy-pasted into this YAML, so a reason or an id added there (or
+      # exempted from run.sh's own explicit-skip-fails rule) shows up in this table with no
+      # second edit to keep in sync. Parsed as text, not sourced: lib.sh also sources
+      # lane.sh, which assumes a real matrix run's HOME/lane state this job never sets up.
+      - name: List skips that are by design
+        run: |
+          python3 - artifacts <<'PY' >>"$GITHUB_STEP_SUMMARY"
+          import glob, re, sys
+
+          lib = open("scripts/e2e/matrix/lib.sh").read()
+          block = re.search(r"declare -A SKIP_BY_DESIGN=\((.*?)\n\)\n", lib, re.S).group(1)
+          reasons = dict(re.findall(r'\[(\w+)\]="((?:[^"\\]|\\.)*)"', block))
+
+          print("### Skipped by design")
+          print("| case | reason |")
+          print("|---|---|")
+          seen = set()
+          for path in glob.glob(f"{sys.argv[1]}/*/report.tsv"):
+              with open(path) as f:
+                  for line in f:
+                      cols = line.rstrip("\n").split("\t")
+                      if not cols or not cols[0] or cols[0] in seen:
+                          continue
+                      reason = reasons.get(cols[0])
+                      if reason is None:
+                          continue
+                      print(f"| {cols[0]} | {reason} |")
+                      seen.add(cols[0])
+          if not seen:
+              print("_none of this run's cases hit a known by-design skip_")
+          PY
