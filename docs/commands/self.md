@@ -49,6 +49,8 @@ fmx self upgrade --yes
 
 Pull the docker images fmx's stack runs on.
 
+Replaces your local fmx images with the published ones, including any you built or loaded yourself.
+
 Running containers keep the image they started with until they are recreated.
 
 Which tags get pulled is fixed by the installed fmx version, so a newer stack starts with fmx self upgrade.
