@@ -34,7 +34,7 @@ FM_VERSION = "0.99.0"
 
 APPROVED_LINE = (
     "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on this host; "
-    "a real run would create them first."
+    "a real run would create them first"
 )
 
 

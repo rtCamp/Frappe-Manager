@@ -789,7 +789,7 @@ def app_callback(
                     if not services_manager.path.exists() or not services_manager.compose_path.exists():
                         output.print(
                             "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on "
-                            "this host; a real run would create them first.",
+                            "this host; a real run would create them first",
                             emoji_code="",
                         )
                         raise typer.Exit(0)
