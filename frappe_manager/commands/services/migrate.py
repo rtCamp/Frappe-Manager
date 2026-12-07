@@ -132,7 +132,7 @@ def migrate_services(
     if "global-db" in service_names and "mariadb" not in service_names and not rerun:
         output.warning(
             f"The ledger says v{global_services_version}, but the compose file still has "
-            "'global-db', not 'mariadb' -- migrating anyway to cut this install over."
+            "'global-db', not 'mariadb': migrating anyway to cut this install over."
         )
         rerun = True
 
