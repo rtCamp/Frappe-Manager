@@ -47,6 +47,10 @@ def migration(tmp_path, monkeypatch):
     cfm = MagicMock()
     cfm.compose_path = compose_path
     cfm.yml = {"services": {"global-db": {"image": "mariadb:10.6"}}}
+    cfm.get_all_images.return_value = {
+        "global-db": {"name": "mariadb", "tag": "10.6", "digest": None, "image": "mariadb:10.6"}
+    }
+    cfm.is_service_profile_disabled.return_value = False
     m.services_manager = MagicMock()
     m.services_manager.compose_file_manager = cfm
     m.benches_manager = MagicMock()
@@ -109,7 +113,7 @@ def test_an_exhausted_engine_ladder_still_lets_the_full_stack_start_run(migratio
         migration.undo_services_migrate()
 
     migration.services_manager.compose.up.assert_called_once_with(
-        services=[], detach=True, pull="missing", stream=False
+        services=[], detach=True, pull="never", stream=False
     )
     assert exc_info.value.messages == ["Nothing destroyed: recover the engine by hand."]
 

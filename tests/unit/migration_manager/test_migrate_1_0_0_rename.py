@@ -455,6 +455,9 @@ class TestRollbackPath:
         compose_path = tmp_path / "docker-compose.yml"
         compose_path.write_text(compose_text)
         m.services_manager.compose_file_manager.compose_path = compose_path
+        # No stock images declared by default: tests that exercise an `up()` through
+        # `_up_resolving_loaded_images` and care about image resolution override this.
+        m.services_manager.compose_file_manager.get_all_images.return_value = {}
         return m, compose_path
 
     def test_the_services_compose_is_restored_explicitly_after_the_renamed_stack_is_torn_down(self, tmp_path):
@@ -543,8 +546,10 @@ class TestRollbackPath:
 
         m._start_restored_global_stack()
 
+        # `_up_resolving_loaded_images` always ups with pull="never": nothing was declared
+        # present in this fixture's (empty) `get_all_images`, so there is nothing to resolve.
         m.services_manager.compose.up.assert_called_once_with(
-            services=[], detach=True, pull="missing", stream=False
+            services=[], detach=True, pull="never", stream=False
         )
         m._start_bench.assert_called_once()
         m._reload_proxy.assert_called_once()
