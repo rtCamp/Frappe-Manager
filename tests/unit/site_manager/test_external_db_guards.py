@@ -732,3 +732,30 @@ def test_cleanup_that_fails_warns_and_still_finishes_the_removal(tmp_path):
     assert "b.example.com" not in bench.bench_config.sites
     warned = "\n".join(str(c.args[0]) for c in bench.output.warning.call_args_list if c.args)
     assert "permission denied" in warned
+
+
+def test_removing_the_named_site_clears_its_unfinished_create_marker(tmp_path):
+    """B24: `fmx delete BENCH/SITE` is the one way out of an unfinished create -- removing the
+    site it names must also close `[site_creation]`, or a rerun of `fmx create` stays refused for
+    a site that no longer exists."""
+    from frappe_manager.site_manager.bench_config import SiteCreationRecord
+
+    bench = _removable(tmp_path, {"shop.localhost": "s1", "b.example.com": "s2"})
+    bench.bench_config.site_creation = SiteCreationRecord(site="b.example.com", started_at="2026-01-01T00:00:00+00:00")
+
+    bench.remove_site("b.example.com", delete_fm_managed_db=True)
+
+    assert bench.bench_config.site_creation is None
+
+
+def test_removing_a_different_site_leaves_the_marker_alone(tmp_path):
+    """The marker names ONE site; removing another must not clear it out from under it."""
+    from frappe_manager.site_manager.bench_config import SiteCreationRecord
+
+    bench = _removable(tmp_path, {"shop.localhost": "s1", "b.example.com": "s2"})
+    marker = SiteCreationRecord(site="shop.localhost", started_at="2026-01-01T00:00:00+00:00")
+    bench.bench_config.site_creation = marker
+
+    bench.remove_site("b.example.com", delete_fm_managed_db=True)
+
+    assert bench.bench_config.site_creation is marker

@@ -31,6 +31,8 @@ Because a paused scheduler silently stops all of that, fmx treats it as somethin
 
 How many RQ processes run inside a worker container is read once, at container startup, by the process supervisor managing it. That's why changing it needs the worker containers recreated, not merely restarted: a plain restart only restarts the process inside the same container, and the container was already told how many processes to run when it was created.
 
+`fmx update --reconfigure-workers` regenerates `docker-compose.workers.yml` from the bench config every time it runs, whether or not any setting actually changed; only the queue containers whose own supervisor config actually moved get recreated.
+
 ## See also [#see-also]
 
 - [Draining and pausing jobs](/understand/draining-and-pausing-jobs): what happens to a job already running when you stop, restart or deploy

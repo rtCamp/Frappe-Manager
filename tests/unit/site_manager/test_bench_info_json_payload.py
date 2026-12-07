@@ -16,6 +16,7 @@ from frappe_manager.site_manager.bench_config import (
     BenchConfig,
     BenchRuntime,
     FMBenchEnvType,
+    SSLOperationRecord,
     resolve_primary_site,
 )
 from frappe_manager.site_manager.modules.bench_info import BenchInfo
@@ -114,6 +115,46 @@ def test_service_state_is_the_raw_string_not_a_rendered_dot(tmp_path):
     """The card renders `status_dot(state)` (a glyph); the payload must carry the bare state."""
     data = _info(tmp_path).build_bench_info_data()
     assert data["services"] == {"bench": {"nginx": "running"}, "workers": {}, "tools": {}}
+
+
+def test_a_sites_own_engine_is_reported_even_when_it_differs_from_mariadb(tmp_path):
+    """B3/B5: `external_database: null` alone cannot tell mariadb from fm's own postgres --
+    `database` is the one field that carries the engine `--db-type` set at create."""
+    info = _info(
+        tmp_path,
+        bench_config=_config(get_database=lambda site=None: SimpleNamespace(type=SimpleNamespace(value="postgres"))),
+    )
+    data = info.build_bench_info_data()
+    assert data["sites"][0]["database"] == "postgres"
+
+
+def test_an_external_database_reports_its_host_and_port(tmp_path):
+    """B4/B5/B9: a site on an external server carries that server's address, never fm's own
+    mariadb container, regardless of which engine it is."""
+    info = _info(
+        tmp_path,
+        bench_config=_config(
+            sites={SITE: SimpleNamespace(host="db.example.com", resolved_port=5432)},
+            get_database=lambda site=None: SimpleNamespace(type=SimpleNamespace(value="postgres")),
+        ),
+    )
+    data = info.build_bench_info_data()
+    assert data["sites"][0]["external_database"] == {"host": "db.example.com", "port": 5432}
+
+
+def test_fms_own_server_reports_no_external_database(tmp_path):
+    """Negative control: a site with no recorded external endpoint reports `None`, not fm's own
+    container's address -- `external_database` answers "whose server", not "which address"."""
+    data = _info(tmp_path).build_bench_info_data()
+    assert data["sites"][0]["external_database"] is None
+
+
+def test_a_bench_only_bench_reports_no_sites_and_no_url(tmp_path):
+    """B13: `--bench-only` records no site at all; the payload must not invent one -- `sites` is
+    empty and `url` is `None`, not a guess at what the bench would serve."""
+    data = _info(tmp_path, bench_config=_config(sites={})).build_bench_info_data()
+    assert data["sites"] == []
+    assert data["url"] is None
 
 
 def test_admin_and_database_credentials_are_plain_fields_per_site(tmp_path):
@@ -301,9 +342,11 @@ def test_leftovers_payload_reports_paused_jobs_maintenance_scheduler_and_drifted
     assert data["leftovers"] == {
         "jobs_paused_untracked": True,
         "maintenance_on": True,
+        "maintenance_abandoned": False,
         "scheduler_paused": True,
         "mismatched_containers": ["long-worker"],
         "python_split": None,
+        "stale_started_jobs": 0,
     }
 
 
@@ -316,9 +359,11 @@ def test_leftovers_payload_is_clean_on_a_bench_with_nothing_abandoned(tmp_path, 
     assert data["leftovers"] == {
         "jobs_paused_untracked": False,
         "maintenance_on": False,
+        "maintenance_abandoned": False,
         "scheduler_paused": False,
         "mismatched_containers": [],
         "python_split": None,
+        "stale_started_jobs": 0,
     }
 
 
@@ -327,6 +372,19 @@ def test_jobs_paused_at_is_absent_by_default_and_carries_the_record_when_set(tmp
 
     info = _info(tmp_path, bench_config=_config(jobs=SimpleNamespace(paused_at="2026-12-01T22:10:00+00:00")))
     assert info.build_bench_info_data()["jobs_paused_at"] == "2026-12-01T22:10:00+00:00"
+
+
+def test_unfinished_ssl_is_absent_by_default_and_carries_pending_records_when_set(tmp_path):
+    """P2: `fmx info --json` must carry `[ssl.pending]` the same way it already carries
+    `[site_creation]` as `unfinished_create` -- a scripted check reading the payload had no way
+    to see an interrupted `fmx ssl add`/`remove` otherwise."""
+    assert _info(tmp_path).build_bench_info_data()["unfinished_ssl"] is None
+
+    record = SSLOperationRecord(
+        domain="shop.example.com", action="add", ssl_type="letsencrypt", started_at="2026-01-01T00:00:00+00:00"
+    )
+    info = _info(tmp_path, bench_config=_config(ssl_pending={"shop.example.com": record}))
+    assert info.build_bench_info_data()["unfinished_ssl"] == {"shop.example.com": record.model_dump()}
 
 
 def test_newer_carries_the_published_digest_when_it_differs_from_the_running_one(tmp_path):

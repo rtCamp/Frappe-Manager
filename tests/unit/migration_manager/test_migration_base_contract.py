@@ -27,9 +27,10 @@ from ruamel.yaml import YAML
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.migration_base import MigrationBase
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     ADMINER_VOLUMES,
+    ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
     MigrationV100,
     _EngineUpgradeRollbackState,
     _major_minor,
@@ -129,6 +130,37 @@ class _LifecycleMigration(MigrationBase):
 
     def undo_bench_migrate(self, bench):
         self.calls.append(("undo_bench_migrate", bench.name))
+
+
+class _PartialRollbackMigration(_LifecycleMigration):
+    """`undo_services_migrate` reports whatever outcome a test wants, to exercise `down()`'s
+    honest summary without any real restore machinery."""
+
+    def __init__(self, output_handler, calls, incomplete=(), reverted=()):
+        super().__init__(output_handler=output_handler, calls=calls)
+        self._incomplete = list(incomplete)
+        self._reverted = list(reverted)
+
+    def undo_services_migrate(self):
+        self.calls.append("undo_services_migrate")
+        self.rollback_incomplete.extend(self._incomplete)
+        self.rollback_reverted.extend(self._reverted)
+
+
+class _TerminalRollbackMigration(_LifecycleMigration):
+    """`undo_services_migrate` mirrors a real ladder's own contract: it appends to
+    `rollback_incomplete` (what the generic report below reads) and THEN raises
+    `TerminalRollbackFailure`, same as a real exhausted rung never getting to call
+    `display_error` itself."""
+
+    def __init__(self, output_handler, calls, incomplete=()):
+        super().__init__(output_handler=output_handler, calls=calls)
+        self._incomplete = list(incomplete)
+
+    def undo_services_migrate(self):
+        self.calls.append("undo_services_migrate")
+        self.rollback_incomplete.extend(self._incomplete)
+        raise TerminalRollbackFailure("Nothing destroyed: recover by hand.")
 
 
 class _BenchLoopMigration(MigrationBase):
@@ -384,6 +416,75 @@ def test_down_restores_every_backup_forcefully_then_cleans_up_and_undoes_service
     assert order == [("restore", first, True), ("restore", second, True), ("cleanup",)]
     # Services are unwound only after the files are back on disk.
     assert calls == ["undo_services_migrate"]
+
+
+def test_down_reports_success_plainly_when_nothing_is_incomplete(output, calls):
+    migration = _LifecycleMigration(output_handler=output, calls=calls)
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    output.effect.assert_called_once_with(f"[bold]v{migration.version!s}[/bold] rollback successful")
+    output.display_error.assert_not_called()
+
+
+def test_down_names_what_did_not_revert_when_something_else_did(output, calls):
+    """M11: the database warned its way through without being restored, but the config and
+    compose DID come back -- the closing line must say "incomplete", not "successful", and
+    must name the database specifically."""
+    migration = _PartialRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database (no pre-upgrade backup kept)"],
+        reverted=["the services compose file"],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "incomplete" in message
+    assert "the global database (no pre-upgrade backup kept)" in message
+    output.effect.assert_not_called()
+
+
+def test_down_reports_failure_when_nothing_could_be_reverted(output, calls):
+    migration = _PartialRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database (no pre-upgrade backup kept)"],
+        reverted=[],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "failed" in message
+    assert "nothing could be restored" in message
+
+
+def test_down_prints_its_own_report_then_reraises_a_terminal_ladder_failure(output, calls):
+    """A ladder that exhausts every rung raises `TerminalRollbackFailure` -- correctly -- but
+    this migration's own success/incomplete/failed line is still owed to the operator and must
+    not be skipped by the exception escaping first; the raise itself still propagates after."""
+    migration = _TerminalRollbackMigration(
+        output_handler=output,
+        calls=calls,
+        incomplete=["the global database engine (ladder exhausted, see below)"],
+    )
+    migration.migration_executor = _executor(migrate_benches={})
+    migration.backup_manager = MagicMock(backups=[])
+
+    with pytest.raises(TerminalRollbackFailure):
+        migration.down()
+
+    message = output.display_error.call_args.args[0]
+    assert "failed" in message
+    assert "the global database engine (ladder exhausted, see below)" in message
 
 
 def test_missing_services_compose_refuses_the_service_migration(output, tmp_path):
@@ -711,6 +812,98 @@ def test_a_failed_restart_is_reported_but_does_not_fail_an_otherwise_successful_
     assert any("did not restart" in str(c.args) for c in output.warning.call_args_list)
 
 
+# --- maintenance_abandoned: a retry clears its OWN stranded page, never an operator's ---
+
+
+def test_a_retried_migration_clears_its_own_abandoned_maintenance_page(bench_loop, output):
+    """The marker's mere PRESENCE before THIS attempt touches the bench is the retry signal
+    (`_maintenance_abandoned`'s join, second clause): a prior, never-finished attempt left it,
+    and this run finding the bench healthy again is proof the page outlived its purpose."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
+    built = []
+
+    def _failing_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_failing_attempt), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    retry = bench_loop(["alpha"], target_benches=["alpha"])
+    retried = []
+
+    def _retry_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True  # the retry's own migrate_bench already brought it back
+        retried.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_retry_attempt),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        retry.migrate_benches()
+
+    clear.assert_called_once_with("alpha", output)
+
+
+def test_a_normal_first_time_migration_never_touches_the_maintenance_page(bench_loop):
+    """No marker existed before THIS attempt wrote one, so this is not a retry of anything --
+    `migration_guard`'s own closing step still owns lowering the page here, unchanged."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"])
+    built = []
+
+    def _bench(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_bench),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        migration.migrate_benches()
+
+    clear.assert_not_called()
+
+
+def test_a_retried_migration_leaves_the_page_up_if_the_bench_is_still_down(bench_loop):
+    """A retry that succeeds but cannot bring the bench back (e.g. a failed restart) must not
+    clear the page either: it is still protecting a bench that cannot answer -- the same
+    bench-is-back gate `_maintenance_abandoned` applies from the read side."""
+    migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
+    built = []
+
+    def _failing_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = True
+        built.append(bench)
+        return bench
+
+    with patch(f"{BASE}.MigrationBench", side_effect=_failing_attempt), pytest.raises(MigrationExceptionInBench):
+        migration.migrate_benches()
+
+    retry = bench_loop(["alpha"], target_benches=["alpha"])
+    retried = []
+
+    def _retry_attempt(name, path, output=None):
+        bench = _FakeBench(name, path, output)
+        bench.running = False  # the restart below fails to bring it back up
+        retried.append(bench)
+        return bench
+
+    with (
+        patch(f"{BASE}.MigrationBench", side_effect=_retry_attempt),
+        patch("frappe_manager.site_manager.modules.leftovers.clear_abandoned_maintenance_page") as clear,
+    ):
+        retry.migrate_benches()
+
+    clear.assert_not_called()
+
+
 def test_a_docker_failure_while_cleaning_up_does_not_mask_the_migration_error(bench_loop):
     migration = bench_loop(["alpha"], target_benches=["alpha"], fail_for=["alpha"])
 
@@ -888,6 +1081,41 @@ def test_a_pre_decoupling_bench_still_backs_up_exactly_one_site(backup_migration
     assert [c.kwargs["site"] for c in db_backup.call_args_list] == ["alpha"]
 
 
+@pytest.fixture
+def pre_decoupling_two_site_bench(tmp_path):
+    """A bench from before 1.0.0: `bench_config.toml` has no `[sites]` table at all, so
+    `site_names` falls back to the bench's own name -- but a plain `bench new-site`, the only way
+    to add a site before this release, already left a second site directory behind that no config
+    key anywhere names.
+    """
+    bench_path = tmp_path / "sites" / "alpha"
+    sites = bench_path / "workspace" / "frappe-bench" / "sites"
+    for site, schema in (("alpha", "alpha_db"), ("second.localhost", "second_db")):
+        (sites / site).mkdir(parents=True)
+        (sites / site / "site_config.json").write_text(
+            json.dumps({"db_name": schema, "db_password": "secret", "db_host": "global-db"}),
+        )
+    (bench_path / "bench_config.toml").write_text('db_name = "alpha_db"\n')  # no [sites] table
+    (bench_path / "docker-compose.yml").write_text("services: {}\n")
+    (sites / "common_site_config.json").write_text(json.dumps({"db_host": "global-db"}))
+    return _FakeBench("alpha", bench_path)  # sites=None: site_names falls back to ["alpha"] alone
+
+
+def test_a_site_bench_new_site_added_before_any_sites_table_existed_still_gets_dumped(
+    backup_migration, pre_decoupling_two_site_bench
+):
+    """M15: the backup runs before `_write_sites_table`, so a bench migrated from before 1.0.0 has
+    no `[sites]` table yet and `site_names` alone would see only its own name. Without
+    `read_sites_on_disk` the second site's dump is skipped here and never recoverable, regardless
+    of what the rest of the migration goes on to record."""
+    with patch.object(backup_migration, "bench_db_backup") as db_backup:
+        backup_migration.bench_basic_backup(pre_decoupling_two_site_bench)
+
+    assert [c.kwargs["site"] for c in db_backup.call_args_list] == ["alpha", "second.localhost"]
+    assert [c.kwargs["db_info"].name for c in db_backup.call_args_list] == ["alpha_db", "second_db"]
+
+
+
 def _db_info(name=None):
     return DatabaseServerServiceInfo(host="global-db", user="u", port=3306, password="p", name=name)
 
@@ -1046,6 +1274,101 @@ def test_the_dump_client_runs_in_the_frappe_service_with_the_benchs_tls_home(bac
     assert kwargs == {"run_on_compose_service": "frappe", "mysql_home": "/workspace/frappe-bench/config/tls/alpha"}
 
 
+def test_a_postgres_site_backs_up_through_postgres_manager_not_mariadb(backup_migration, backed_up_bench):
+    """Pins the bug: `bench_db_backup` instantiated `MariaDBManager` unconditionally, so a site
+    on an external Postgres server (the only kind a pre-1.0.0 bench could record; fm's own
+    postgres server is new this release) failed with "Failed to get list of all databases"."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls, patch(f"{BASE}.MariaDBManager") as maria_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    maria_cls.assert_not_called()
+    pg_cls.return_value.db_export.assert_called_once()
+
+
+def test_a_postgres_site_is_still_recognised_under_the_sites_table_shape(backup_migration, backed_up_bench):
+    """Dual-shape read, same reason `_resolve_mysql_home` has one: a migration re-run after
+    `_write_sites_table` already moved `[database."<site>"]` under `[sites."<site>".database]`
+    must still dispatch to Postgres, not silently fall back to mariadb."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[sites.alpha]\n[sites.alpha.database]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls, patch(f"{BASE}.MariaDBManager") as maria_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    maria_cls.assert_not_called()
+    pg_cls.return_value.db_export.assert_called_once()
+
+
+def test_a_postgres_sites_ca_becomes_sslrootcert_only_when_one_was_installed(backup_migration, backed_up_bench):
+    """`PostgresManager.__init__` forces `PGSSLMODE=verify-full` whenever `sslrootcert` is
+    non-None, so passing it unconditionally would refuse a plaintext external server that
+    never had a CA installed in the first place."""
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\nca = "/host/ca.pem"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    assert pg_cls.call_args.kwargs["sslrootcert"] == "/workspace/frappe-bench/config/tls/alpha/db-ca.pem"
+
+
+def test_a_postgres_site_with_no_ca_gets_no_sslrootcert(backup_migration, backed_up_bench):
+    (backed_up_bench.path / "bench_config.toml").write_text(
+        '[database]\n[database.alpha]\ntype = "postgres"\nhost = "pg.example"\n'
+    )
+    cache_dir = backed_up_bench.path / "workspace" / "frappe-bench" / "logs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (backed_up_bench.path / backup_migration.backup_manager.bench_backup_dir / "0.9.0").mkdir(parents=True)
+
+    with patch(f"{BASE}.PostgresManager") as pg_cls:
+        pg_cls.return_value.db_export.side_effect = lambda name, path: (cache_dir / Path(path).name).write_text("x")
+        backup_migration.bench_db_backup(
+            bench=backed_up_bench,
+            db_info=_db_info("alpha_db"),
+            bench_docker=backed_up_bench.docker,
+            bench_compose_file=backed_up_bench.compose_file_manager,
+            backup_manager=backup_migration.backup_manager,
+        )
+
+    assert pg_cls.call_args.kwargs["sslrootcert"] is None
+
+
 def test_a_missing_migration_backup_dir_makes_the_db_backup_fail(backup_migration, backed_up_bench):
     # SUSPICION, pinned not fixed: bench_db_backup never creates the directory it
     # gzips into, so it only works because bench_basic_backup's file backups made it
@@ -1138,6 +1461,10 @@ def v100(output, tmp_path):
         backup_dir=tmp_path / "backups",
     )
     migration.migration_executor = _executor()
+    # `init()` (which would normally set this) never runs in these tests: the fixture
+    # builds backup_manager by hand instead, so this needs the same bypass.
+    migration.benches_manager = MagicMock()
+    migration.benches_manager.get_all_benches.return_value = {}
     return migration
 
 
@@ -1530,10 +1857,13 @@ def test_a_halted_half_migration_still_gets_backed_up(v100, services, tmp_path):
     (datadir / "ibdata1").write_bytes(b"x" * 1024)
     _dump_lands_on_host(services)
 
-    with patch(f"{V100}.MariaDBManager"), patch(f"{V100}.DatabaseServerServiceInfo"):
+    with patch(f"{V100}.MariaDBManager") as manager_cls, patch(f"{V100}.DatabaseServerServiceInfo"):
+        manager_cls.return_value._is_service_running.return_value = False
         v100._admin_tools_and_config_services()
 
-    services.compose.stop.assert_called_once_with(services=["global-db"], timeout=120)
+    services.compose.stop.assert_called_once_with(
+        services=["global-db"], timeout=120, exec_timeout=ENGINE_STOP_EXEC_TIMEOUT_SECONDS
+    )
     services.compose_file_manager.write_to_file.assert_called_once()
     copied = v100.backup_manager.backup_dir / "mariadb-datadir" / "ibdata1"
     assert copied.read_bytes() == b"x" * 1024
@@ -1564,7 +1894,11 @@ def test_the_engine_is_dumped_before_it_is_stopped_rewritten_and_restarted(v100,
         "wait",
     ]
     stop_kwargs = next(step[1] for step in order if not isinstance(step, str) and step[0] == "stop")
-    assert stop_kwargs == {"services": ["global-db"], "timeout": 120}
+    assert stop_kwargs == {
+        "services": ["global-db"],
+        "timeout": 120,
+        "exec_timeout": ENGINE_STOP_EXEC_TIMEOUT_SECONDS,
+    }
     up_kwargs = next(step[1] for step in order if not isinstance(step, str) and step[0] == "up")
     assert up_kwargs == {"services": ["global-db"], "force_recreate": True, "detach": True, "pull": "missing"}
 
@@ -1628,6 +1962,7 @@ def test_undoing_a_skip_db_backup_run_warns_instead_of_rolling_back(v100, servic
         pre_upgrade_record=None,
         dump_path=None,
         old_image="mariadb:10.6",
+        new_image_started=True,
     )
 
     v100._undo_admin_tools_and_config_services()

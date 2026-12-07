@@ -8,6 +8,7 @@ from typing import ClassVar
 from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_DIR
 from frappe_manager.logger import get_logger
 from frappe_manager.migration_manager.migration_constants import TIMESTAMP_COLLISION_RETRY_DELAY_SECONDS
+from frappe_manager.migration_manager.restore_manifest import RestoreManifest
 
 
 @dataclass
@@ -95,9 +96,25 @@ class BackupManager:
         self.backups = []
         self.new_files = []
         self.logger = get_logger(component="migration")
+        # One RestoreManifest per directory a backup actually lands in (the global session
+        # dir, and one per bench whose files this session has touched) -- created lazily
+        # alongside the directory itself, same reasoning as the session dir below.
+        self._manifests: dict[Path, RestoreManifest] = {}
         # Session directory is created LAZILY, by the first actual backup (backup() mkdirs its
         # dest parent): constructing a manager is not a promise anything gets backed up, and an
         # eager mkdir here would litter real installs with thousands of empty timestamp dirs.
+
+    def manifest_for(self, directory: Path) -> RestoreManifest:
+        manifest = self._manifests.get(directory)
+        if manifest is None:
+            manifest = self._manifests[directory] = RestoreManifest(directory)
+        return manifest
+
+    @property
+    def restore_manifest(self) -> RestoreManifest:
+        """The manifest for this manager's own session dir -- what a migration's datadir/
+        volume/dump calls (outside `backup()`/`park_directory()`) record into directly."""
+        return self.manifest_for(self.backup_dir)
 
     def _generate_unique_session_timestamp(self) -> str:
         timestamp = datetime.now().strftime("%d-%b-%y--%H-%M-%S")
@@ -154,10 +171,11 @@ class BackupManager:
             shutil.copy2(backup_data.src, backup_data.real_dest)
 
         self.backups.append(backup_data)
+        self._record_file_backup(backup_data)
 
         return backup_data
 
-    def park_directory(self, src: Path, dest: Path, allow_restore: bool = True):
+    def park_directory(self, src: Path, dest: Path, allow_restore: bool = True, what: str | None = None):
         """
         Move (not copy) a directory into this backup session: for a datadir-sized tree,
         copying it just to have a pristine original is the slow half of the upgrade, and the
@@ -165,6 +183,10 @@ class BackupManager:
         way and upgrading what is left at `src` is both the backup and the room for the
         upgrade to run in. Restored by moving it straight back (see `restore_by_move` on
         `BackupData`), which is what makes that rollback instant.
+
+        `what` overrides the restore-manifest entry's description for callers that know more
+        than "a directory was parked" (the rollback ladder's own parked-upgraded and
+        parked-mismatch dirs); left at the generic default otherwise.
         """
         if not src.exists():
             return None
@@ -188,8 +210,36 @@ class BackupManager:
         shutil.move(str(backup_data.src), str(backup_data.real_dest))
 
         self.backups.append(backup_data)
+        self._record_parked_directory(backup_data, what)
 
         return backup_data
+
+    def _record_file_backup(self, backup_data: "BackupData") -> None:
+        kind = "directory" if backup_data.src.is_dir() else "file"
+        self.manifest_for(backup_data.real_dest.parent).record(
+            name=backup_data.real_dest.name,
+            what=f"Pre-migration copy of {backup_data.src.name} ({kind}), taken before this migration changed it.",
+            location=backup_data.real_dest,
+            restore=(
+                f"Stop anything currently reading {backup_data.src}, if it is running.",
+                f"Copy {backup_data.real_dest} back to {backup_data.src}, replacing what is there now.",
+            ),
+            verify=(f"{backup_data.src} matches this backup, and whatever reads it starts normally.",),
+        )
+
+    def _record_parked_directory(self, backup_data: "BackupData", what: str | None) -> None:
+        self.manifest_for(backup_data.real_dest.parent).record(
+            name=backup_data.real_dest.name,
+            what=what
+            or f"Directory moved aside during rollback; holds what was at {backup_data.src} the moment it was parked here.",
+            location=backup_data.real_dest,
+            restore=(
+                f"Stop whatever uses {backup_data.src}.",
+                f"Remove or rename whatever now occupies {backup_data.src}.",
+                f"Move it back: mv {backup_data.real_dest} {backup_data.src}",
+            ),
+            verify=(f"{backup_data.src} holds what you expect, and the service that owns it starts normally.",),
+        )
 
     def restore(self, backup_data, force=False):
         """
@@ -225,6 +275,9 @@ class BackupManager:
             # possible -- the only way a multi-GB datadir rollback is instant rather than a
             # second multi-GB copy.
             dest = shutil.move(str(backup_data.real_dest), str(backup_data.src))
+            # The parked copy no longer exists at real_dest after the move: an entry still
+            # naming it would claim a restored artifact is present when it is not.
+            self.manifest_for(backup_data.real_dest.parent).forget(backup_data.real_dest.name)
         elif backup_data.real_dest.is_dir():
             dest = shutil.copytree(backup_data.real_dest, backup_data.src, dirs_exist_ok=True)
         else:
@@ -244,6 +297,7 @@ class BackupManager:
         shutil.rmtree(backup_data.real_dest)
 
         self.backups.remove(backup_data)
+        self.manifest_for(backup_data.real_dest.parent).forget(backup_data.real_dest.name)
 
     def track_new_file(self, filepath: Path):
         """

@@ -20,7 +20,7 @@ $ fmx services COMMAND [ARGS]...
 | [`fmx services restart`](#fmx-services-restart) | Restart the global services shared by every bench. |
 | [`fmx services shell`](#fmx-services-shell) | Open a bash shell in one of the global service containers. |
 | [`fmx services ports`](#fmx-services-ports) | Publish the global proxy on different host ports, so fmx can share a machine with another web server. |
-| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs. |
+| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers. |
 | [`fmx services trusted-proxies`](#fmx-services-trusted-proxies) | Which proxies in front of fmx may speak for the client. |
 
 ## `fmx services info` [#fmx-services-info]
@@ -195,12 +195,12 @@ fmx services stop all
 ### Usage [#usage_5]
 
 ```console
-$ fmx services restart SERVICE_NAME
+$ fmx services restart SERVICE_NAME [OPTIONS]
 ```
 
 Restart the global services shared by every bench.
 
-Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. The containers are restarted in place and never recreated, so a newly pulled image or an edited compose file is not picked up.
+Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. In place by default: the container is restarted, never recreated, so a newly pulled image or an edited compose file is not picked up -- pass --recreate for that.
 
 ### Examples [#examples_4]
 
@@ -220,11 +220,25 @@ Benches are unreachable until the proxy is back up.
 fmx services restart all
 ```
 
+#### Apply a port moved by fmx services ports [#apply-a-port-moved-by-fmx-services-ports]
+
+A plain restart bounces the process inside the same container, which keeps the OLD published port; recreating is what picks up a port, image or compose-file change already saved to disk.
+
+```bash
+fmx services restart nginx-proxy --recreate
+```
+
 ### Arguments [#arguments_2]
 
 <ArgList>
 <Arg name="SERVICE_NAME" required />
 </ArgList>
+
+### Options [#options_2]
+
+<OptionList>
+<Option flag="--recreate" default="false">Replace the container (compose up --force-recreate) instead of restarting the process inside it: the one way a change already written to disk -- a port moved by 'fmx services ports', a pulled image, an edited compose file -- actually takes effect.</Option>
+</OptionList>
 
 ## `fmx services shell` [#fmx-services-shell]
 
@@ -260,7 +274,7 @@ fmx services shell nginx-proxy
 <Arg name="SERVICE_NAME" required>One service; all is not accepted here.</Arg>
 </ArgList>
 
-### Options [#options_2]
+### Options [#options_3]
 
 <OptionList>
 <Option flag="--user" placeholder="TEXT">Run the shell as this user instead of the container's default.</Option>
@@ -306,7 +320,7 @@ fmx services ports --http 8080 --https 8443 --bind 127.0.0.1
 fmx services ports --http 80 --https 443
 ```
 
-### Options [#options_3]
+### Options [#options_4]
 
 <OptionList>
 <Option flag="--http" placeholder="PORT">Host port published to the proxy's :80.</Option>
@@ -325,9 +339,9 @@ fmx services ports --http 80 --https 443
 $ fmx services prune [OPTIONS]
 ```
 
-Reclaim the host tier's disk: fmx's own backup sessions and the shared services' logs.
+Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers.
 
-Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_&lt;date> wholesale backups) and the shared services' log files. Retention comes from the \[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. The bench tier has its own command, fmx prune BENCH.
+Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_&lt;date> wholesale backups), engine-upgrade rollback-ladder volumes, the shared services' log files, and `docker compose run` containers a killed CLI left running under the services directory. Retention comes from the \[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. A live engine-upgrade rollback marker protects its own session and volumes from this sweep. The bench tier has its own command, fmx prune BENCH.
 
 ### Examples [#examples_7]
 
@@ -345,16 +359,16 @@ Shows the full plan (every path) first, then asks. A bare Enter aborts; type y t
 fmx services prune
 ```
 
-#### Only rotate the shared services' logs [#only-rotate-the-shared-services-logs]
+#### Only sweep leaked run containers [#only-sweep-leaked-run-containers]
 
 ```bash
-fmx services prune --only logs
+fmx services prune --only containers
 ```
 
-### Options [#options_4]
+### Options [#options_5]
 
 <OptionList>
-<Option flag="--only" placeholder="TEXT">Run only this category: backups or logs. Default: both.</Option>
+<Option flag="--only" placeholder="TEXT">Run only this category: backups, logs, or containers. Default: all three.</Option>
 <Option flag="--keep-backups" placeholder="N">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
 <Option flag="--keep-logs" placeholder="N">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
 <Option flag="--rotate-over" placeholder="SIZE">Rotate log files larger than this instead of \[prune].rotate_logs_over.</Option>
@@ -408,7 +422,7 @@ This is not a logging setting: whether a range is trusted here decides whether g
 fmx services trusted-proxies status --json
 ```
 
-#### Options [#options_5]
+#### Options [#options_6]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
@@ -463,7 +477,7 @@ Prose only logs a range count; `--local` resolves a gateway address that differs
 fmx services trusted-proxies set --local --json
 ```
 
-#### Options [#options_6]
+#### Options [#options_7]
 
 <OptionList>
 <Option flag="--cdn" placeholder="TEXT">Trust a CDN's published ranges. Supported: cloudflare.</Option>
@@ -496,7 +510,7 @@ Run it the moment a CDN or load balancer is retired: its range stays trusted unt
 fmx services trusted-proxies clear
 ```
 
-#### Options [#options_7]
+#### Options [#options_8]
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>

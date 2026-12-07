@@ -40,6 +40,11 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_probe_postgres, db_tls
+from frappe_manager.site_manager.modules.proxy_confirm import (
+    container_network_ip,
+    wait_for_proxy_ip,
+    wait_for_proxy_text,
+)
 from frappe_manager.site_manager.provisioner import provision
 from frappe_manager.utils.site import host_bench_dir
 
@@ -51,6 +56,11 @@ if TYPE_CHECKING:
 # default interpreter and carries no database driver at all, so the probe exec puts the venv
 # first on PATH and a bare `python` becomes the interpreter the site itself runs.
 BENCH_VENV_BIN = f"{CONTAINER_BENCH_DIR}/env/bin"
+
+# curl's own `--max-time 5` in the probe command bounds curl itself (a server that accepts
+# and never answers is a failure, not a hang); this bounds the docker exec call CARRYING
+# curl, since dispatch/startup overhead on top of curl's own timer is not covered by it.
+BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS = 10
 
 # `compose run --rm` narrates the throwaway container's lifecycle on the same stream as the
 # command's own output (" Container <name> Creating", "... Created", and so on). The probe parses
@@ -73,6 +83,13 @@ def _strip_compose_noise(lines: list[str]) -> str:
 # (websockets). schedule and the workers compose are not part of this -- a worker outage degrades
 # background jobs, not the site itself.
 WEB_CONTAINER_SERVICES: tuple[str, ...] = ("frappe", "nginx", "socketio")
+
+# `create`/`start` wait this long for the SHARED front proxy to list the bench's own nginx
+# container before warning instead of failing: unlike a rolling swap's ADD side
+# (`PROXY_CONFIRM_DEADLINE` in deploy_orchestrator, 15s), there is no live OLD replica here to
+# fall back on, so aborting on a slow render would fail a bench that IS up; matches the 60s a
+# loaded host was measured needing for docker-gen's debounce to catch up (`PROXY_DROP_DEADLINE`).
+PROXY_SERVE_CONFIRM_DEADLINE = 60.0
 
 
 def missing_web_containers(bench) -> list[str]:
@@ -262,6 +279,15 @@ class BenchOrchestrator:
                 self._report_bench_only_created()
                 return None
 
+            # `bench_config.sites`/`site_creation` were set in memory by `commands/create.py`
+            # before this pipeline ever started; saved to disk HERE, before `new-site` runs, so a
+            # kill or a caught failure after this point leaves fmx's own record behind instead of
+            # nothing -- the first write of bench_config.toml for a fresh bench used to be phase
+            # 5's, below, which is AFTER the site already exists. The window this opens is also
+            # closed against `fmx switch`: `DeployOrchestrator._check_sites_before_deploy` refuses
+            # outright while `site_creation` is set, rather than migrating a site fmx itself does
+            # not yet consider done.
+            bench.save_bench_config(print_message=False)
             self._phase4_create_site()
             self._phase5_finalize()
 
@@ -411,6 +437,9 @@ class BenchOrchestrator:
 
         apps_installed: bool | None = None
         if not bench_only:
+            # Same early save as the mount-runtime pipeline's `_run_creation`: before `new-site`,
+            # not after, so a kill leaves fmx's own `[sites]`/`[site_creation]` record behind.
+            bench.save_bench_config(print_message=False)
             self._phase4_create_site()
             apps_installed = self._skip_phase6_for_attach() if self._attaching else self._phase6_install_apps()
 
@@ -544,6 +573,10 @@ class BenchOrchestrator:
                     skip_clone=True,
                     use_run=True,
                 )
+                # Same obligation `fm update` meets after a rebuild: the seeded image's own
+                # venv is only stashed as `env.bak` to survive `install_apps` failing, not to
+                # leak forever once apps are proven in the new one.
+                bench.app_manager.commit_venv_backup(use_run=True)
 
         self.output.change_head("Configuring common_site_config.json")
         common_site_config_data = bench.bench_config.get_commmon_site_config_data()
@@ -624,6 +657,7 @@ class BenchOrchestrator:
                     user="frappe",
                     stream=False,
                     expected_failure=True,
+                    exec_timeout=BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS,
                 )
                 status_code = "".join(result.stdout).strip()
 
@@ -701,6 +735,46 @@ class BenchOrchestrator:
         if check_bench_server:
             self.verify_bench_server_responding()
         self.verify_site_reachable_through_nginx()
+
+    def confirm_proxy_serving(self) -> None:
+        """Warn (never raise) unless the SHARED front proxy (`fm_nginx-proxy`) already lists the
+        bench's own nginx container -- `verify_site_serving`/`is_bench_created` above only ever
+        curl INSIDE the bench's own containers, so a docker-gen render still catching up on the
+        bench's own nginx IP (the same debounce `deploy_orchestrator._wait_for_proxy_ip` polls
+        for during a rolling swap) was invisible: the bench reported served while nothing from
+        outside reached it yet. The bench IS up either way, so a slow render warns, not fails."""
+        bench = self.bench
+        nginx_container = bench.compose_file_manager.get_container_names().get("nginx")
+        ip = container_network_ip(bench.docker_client, nginx_container) if nginx_container else None
+        if not ip or not wait_for_proxy_ip(ip, present=True, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self._warn_proxy_not_serving()
+
+    def confirm_proxy_serving_domains(self, domains: list[str]) -> None:
+        """Warn (never raise) unless the SHARED front proxy's rendered config already carries
+        every one of ``domains`` -- the upstream comment docker-gen writes just above a
+        container's `upstream <domain> {` block (`# <domain>/`, the same marker
+        `proxy_backend_domains` parses). `domain add` never replaces the bench's own nginx
+        container, so `confirm_proxy_serving`'s IP check proves nothing about whether a BRAND NEW
+        alias is actually routable yet; this confirms the thing that actually changed instead."""
+        markers = [f"# {domain}/" for domain in domains]
+        if not wait_for_proxy_text(markers, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self._warn_proxy_not_serving()
+
+    def confirm_proxy_serving_certificate(self, domain: str) -> None:
+        """Warn (never raise) unless the SHARED front proxy's rendered config already serves
+        HTTPS for ``domain`` -- `ssl add` places the certificate on disk and HUPs docker-gen to
+        re-render (`NginxController.reload`), but never replaces the bench's own nginx container,
+        so `confirm_proxy_serving`'s IP check proves nothing about whether the NEW certificate is
+        actually live yet."""
+        marker = f"ssl_certificate /etc/nginx/certs/{domain}.crt;"
+        if not wait_for_proxy_text(marker, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
+            self._warn_proxy_not_serving()
+
+    def _warn_proxy_not_serving(self) -> None:
+        self.output.warning(
+            f"{self.bench.name} is running, but the proxy is not serving it yet: "
+            f"run `fmx info {self.bench.name}` to check"
+        )
 
     def _phase4_create_site(self) -> None:
         """Phase 4: Create empty site (no apps installed yet)
@@ -1358,6 +1432,9 @@ class BenchOrchestrator:
                 last_migration_date=last_migration_date,
             )
 
+        # The site (if any) now exists and is recorded: the kill window `[site_creation]` exists
+        # for is closed, whether or not apps (phase 6, after this) finish installing.
+        bench.bench_config.site_creation = None
         bench.save_bench_config()
 
         self.output.change_head("Verifying bench infrastructure")
@@ -1369,6 +1446,13 @@ class BenchOrchestrator:
         # has.
         if not bench_only and not bench.is_bench_created():
             raise Exception("Bench site is inactive or unresponsive.")
+
+        # `is_bench_created`/phase 3's probe only ever curl INSIDE the bench's own containers, so
+        # neither sees a SHARED front proxy (`fm_nginx-proxy`) that has not re-rendered its vhost
+        # config onto the bench's own nginx IP yet -- `create` used to report success while the
+        # site was unreachable from outside until that render caught up.
+        if not bench_only:
+            self.confirm_proxy_serving()
 
         self.logger.info(f"{bench.name}: bench infrastructure verified and ready")
 
@@ -1561,6 +1645,26 @@ class BenchOrchestrator:
             # forever, waiting on a start that never heals it.
             elif compose_image and compose_nginx_image and _rolling_render_stuck(bench.compose_file_manager):
                 bench.docker_ops.render_image_compose(compose_image, compose_nginx_image)
+                # Re-rendering the FILE back to canonical shape only fixes what `compose up`
+                # reads; it says nothing about which of the two now-live containers survives.
+                # A killed `--rolling` leaves BOTH replicas running, and the plain `up` below
+                # reconciles scale 2 -> 1 by keeping container-number 1 (the pre-swap replica)
+                # and removing number 2 (the one the swap had just brought up) -- confirmed
+                # against real `docker compose`, not inferred. But number 2 was the LAST WRITER
+                # of the shared state both services key their liveness check off: frappe's
+                # entrypoint `rm -rf`s and rebinds `/fm-sockets/frappe.sock` on every start
+                # (last-writer-wins, see `render_image_compose`'s rolling comment), so once
+                # removed, the path left behind is number 2's abandoned socket -- number 1 is
+                # still running but its OWN bind to that path was unlinked out from under it,
+                # so `supervisorctl` against it hangs until `verify`'s 600s give up ("Supervisord
+                # did not start"). nginx has no such rebind: its pidfile at the host-bound
+                # `/var/run/nginx.pid` is simply whichever replica wrote it last (number 2), so
+                # once number 2 is gone a reload against number 1 signals a pid that no longer
+                # exists anywhere ("kill(<pid>,1) failed: No such process"). Force-recreating the
+                # two scaled services here, before the general start below, makes whichever
+                # container the scale-down keeps re-run ITS OWN entrypoint -- reclaiming the
+                # socket and writing a pidfile that actually matches what is running.
+                bench.docker_ops.start(services=["frappe", "nginx"], force_recreate=True, pull="never")
 
         self.output.change_head("Starting bench services")
         bench.docker_ops.start(services=[], force_recreate=False, pull="never")
@@ -1733,6 +1837,7 @@ class BenchOrchestrator:
             bench.save_bench_config()
 
             if added_domains:
+                self.confirm_proxy_serving_domains(added_domains)
                 self.output.print("To add SSL certificates for new alias domains, use:", emoji_code="")
                 for domain in added_domains:
                     self.output.print(f"  fmx ssl add {bench.name}/{domain}", emoji_code="")

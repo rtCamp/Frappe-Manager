@@ -395,3 +395,64 @@ services:
             "-f",
             str(temp_compose_file.absolute()),
         ]
+
+
+class TestRunTimeoutContainerCleanup:
+    """`docker compose run`'s own `--rm` is CLIENT-side: the CLI calls the remove API itself
+    after its container exits. SIGKILLing that CLI for an `exec_timeout` kills only the CLI,
+    so the decorator must reach the container directly, by name, instead -- see
+    `_compose_run_timeout_cleanup`.
+    """
+
+    @pytest.fixture
+    def wrapper(self, tmp_path):
+        compose_file = tmp_path / "docker-compose.yml"
+        compose_file.write_text("services: {}\n")
+        return DockerComposeWrapper(path=compose_file)
+
+    @pytest.mark.timeout(15)
+    def test_run_with_exec_timeout_passes_an_on_timeout_that_rm_dash_fs_the_named_container(self, wrapper):
+        with patch("frappe_manager.docker.docker_compose.run_command_with_exit_code") as mock_run:
+            mock_run.return_value = SubprocessOutput(["mysqld is alive"], [], [], 0)
+            wrapper.run("global-db", entrypoint="mariadb-admin ping", name="fm-db-probe-abc", exec_timeout=15, rm=True)
+
+            on_timeout = mock_run.call_args.kwargs["on_timeout"]
+            assert on_timeout is not None
+            mock_run.reset_mock()
+
+            on_timeout()
+
+            assert mock_run.call_args.args[0] == ["docker", "rm", "-f", "fm-db-probe-abc"]
+
+    @pytest.mark.timeout(15)
+    def test_run_with_exec_timeout_and_no_name_refuses_outright(self, wrapper):
+        """Silently degrading here is how the leak comes back: with no name there is nothing
+        left to `docker rm -f` once the CLI is dead, so this must fail BEFORE the command ever
+        runs rather than leak quietly later."""
+        with (
+            patch("frappe_manager.docker.docker_compose.run_command_with_exit_code") as mock_run,
+            pytest.raises(ValueError, match="needs name="),
+        ):
+            wrapper.run("global-db", entrypoint="mariadb-admin ping", exec_timeout=15)
+
+        mock_run.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_run_with_no_exec_timeout_builds_no_cleanup_even_with_a_name(self, wrapper):
+        """An unbounded run (db_export/db_import) can legitimately outlive the probe case; it
+        must not pay for a cleanup it was never at risk of needing."""
+        with patch("frappe_manager.docker.docker_compose.run_command_with_exit_code") as mock_run:
+            mock_run.return_value = SubprocessOutput([], [], [], 0)
+            wrapper.run("global-db", entrypoint="mariadb-dump", name="fm-db-export-abc", rm=True)
+
+        assert mock_run.call_args.kwargs["on_timeout"] is None
+
+    @pytest.mark.timeout(15)
+    def test_exec_with_exec_timeout_builds_no_cleanup(self, wrapper):
+        """`exec` targets a container that already exists and is not the thing that might be
+        leaked; only `run`'s own throwaway container needs a name to clean up by."""
+        with patch("frappe_manager.docker.docker_compose.run_command_with_exit_code") as mock_run:
+            mock_run.return_value = SubprocessOutput(["mysqld is alive"], [], [], 0)
+            wrapper.exec("global-db", command="mariadb-admin ping", exec_timeout=15)
+
+        assert mock_run.call_args.kwargs["on_timeout"] is None

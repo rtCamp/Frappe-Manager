@@ -8,11 +8,12 @@ LABEL org.opencontainers.image.source=https://github.com/rtcamp/Frappe-Manager
 
 # PGDG rather than Debian's own postgresql-client: trixie ships 17 today, and `pg_dump` REFUSES a
 # server whose major is newer than its own ("aborting because of server version mismatch" --
-# measured against a PostgreSQL 17 server from this very image). `psql` connects fine in that
-# pairing, so the skew shows up only when a backup is taken, which is the worst moment to discover
-# it. The client major shipped here is a statement about which servers fm can back up, and it has
-# to lead the servers people run, not trail them; PGDG is what keeps that bump a one-line change
-# instead of a wait for the next Debian release.
+# measured live: fm's own bundled postgres is pinned to major 18 in compose.images.yml, and a
+# 17 client refused to back it up on first contact with a real daemon). `psql` connects fine in
+# that pairing, so the skew shows up only when a backup is taken, which is the worst moment to
+# discover it. The client major shipped here is a statement about which servers fm can back up,
+# and it has to lead the servers people run, not trail them -- fm's OWN server included; PGDG is
+# what keeps that bump a one-line change instead of a wait for the next Debian release.
 RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked \
     echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y curl ca-certificates gnupg \
@@ -21,7 +22,7 @@ RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
     git \
     mariadb-client \
-    postgresql-client-17 \
+    postgresql-client-18 \
     gettext-base \
     wget \
     xfonts-75dpi \

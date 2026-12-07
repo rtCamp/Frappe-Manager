@@ -31,6 +31,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from frappe_manager import CONTAINER_BENCH_DIR
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.exceptions import NonInteractiveError
@@ -40,9 +41,11 @@ from frappe_manager.site_manager.bench_config import (
     DatabaseEngine,
     Deployment,
     Deployments,
+    FMBenchEnvType,
     InProgressDeploy,
     JobsConfig,
     RedisConfig,
+    SiteCreationRecord,
     SiteMigration,
     SwitchConfig,
     SwitchHooks,
@@ -53,8 +56,15 @@ from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import REDIS_IDENTITY_MARKER
 from frappe_manager.site_manager.modules.deploy_orchestrator import (
     BENCH_BIN,
+    DEV_WEB_SUPERVISOR_GROUP,
+    DEV_WEB_SUPERVISOR_PROGRAM,
+    DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS,
     NGINX_QUIT_GRACE,
+    PROD_WEB_SUPERVISOR_PROGRAM,
     PROXY_DROP_DEADLINE,
+    RELOAD_SUPERVISORD_READY_INTERVAL,
+    RELOAD_SUPERVISORD_READY_RETRIES,
+    SUPERVISORD_CONF,
     BackgroundTierSwapError,
     DeployError,
     DeployOrchestrator,
@@ -129,6 +139,10 @@ class FakeConfig:
         # None (the default) is an un-paused bench: `fmx jobs pause` is the only writer, and its
         # `paused_at` is what `resume_workers` checks before lifting any suspend THIS pipeline made.
         self.jobs = jobs
+        # Only `_reload_frappe_web`'s own tests below set this to `.dev`; every other pipeline
+        # test never calls it (`set_maintenance_mode` is fully mocked in `SPIED`), so prod is a
+        # safe, unexercised default here.
+        self.environment_type = FMBenchEnvType.prod
         self.export_to_toml = MagicMock()
 
     def get_database_config(self, site):
@@ -185,6 +199,33 @@ def docker_error(msg="boom", stdout=None, stderr=None, exit_code=1):
     return DockerException(
         ["docker", "compose", "run"], SubprocessOutput(stdout or [msg], stderr or [], [msg], exit_code)
     )
+
+
+# ----------------------------------------------------- _check_sites_before_deploy: half-made site
+
+
+def test_a_switch_is_refused_while_a_site_creation_is_unfinished(tmp_path):
+    """B24: a kill or a caught failure during `fmx create` can leave `new-site` run but the
+    bench's own record of it unfinished (`[site_creation]`). Switching such a bench would migrate
+    a site fmx itself does not yet consider done, so it is refused outright, before anything is
+    fetched or stopped, naming the same repair a second `fmx create` is refused for."""
+    orch = make_orch(tmp_path)
+    orch.config.site_creation = SiteCreationRecord(site=SITE, started_at="2026-01-01T00:00:00+00:00")
+
+    with pytest.raises(DeployError) as excinfo:
+        orch._check_sites_before_deploy()
+
+    message = str(excinfo.value)
+    assert "was interrupted, so the site is half made" in message
+    assert f"fmx delete {orch.bench.name}/{SITE}" in message
+
+
+def test_a_switch_proceeds_once_the_site_creation_marker_is_absent(tmp_path):
+    """The common case -- no unfinished create -- must not be caught by the new guard."""
+    orch = make_orch(tmp_path)
+    orch.config.site_creation = None
+
+    orch._check_sites_before_deploy()
 
 
 # --------------------------------------------------------------- deploy rig
@@ -439,6 +480,17 @@ class TestDrainWorkers:
         # exit 3 is the timeout signal the wrapper turns into a False return.
         assert "else 3" in command
 
+    @pytest.mark.parametrize("drain_timeout", [120, 900])
+    def test_the_outer_exec_timeout_exceeds_and_tracks_the_configured_drain_timeout(self, tmp_path, drain_timeout):
+        """The outer docker-exec bound must outlive the inner `wait_for_rq_workers_suspended`
+        wait, or a healthy slow drain gets killed by the wrapper meant to be its safety net --
+        and it must move WITH `drain_timeout` rather than being a fixed number beside it."""
+        orch = self._drainable(tmp_path, drain_timeout=drain_timeout)
+        assert orch.drain_workers() is True
+        _, kwargs = orch._exec_frappe.call_args
+        assert kwargs["exec_timeout"] == drain_timeout + DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS
+        assert kwargs["exec_timeout"] > drain_timeout
+
     def test_the_wait_giving_up_with_exit_3_is_the_timeout_and_returns_false(self, tmp_path):
         orch = self._drainable(tmp_path)
         orch._exec_frappe = MagicMock(side_effect=docker_error("exit 3", exit_code=3))
@@ -502,6 +554,44 @@ class TestDrainWorkers:
 
         assert "--no-drain" in str(exc.value)
         assert "\\[workers].drain = false" in str(exc.value)
+
+    def _worker_containers(self, orch, running: list[str]) -> None:
+        """Wires `orch.bench.workers` so `_running_worker_container_count` sees `running`
+        containers as `docker compose ps` would report them -- the same
+        container-names-then-statuses shape `bench_info.py`'s services card reads."""
+        names = {name: name for name in running}
+        orch.bench.workers.compose_file_manager.get_container_names.return_value = names
+        orch.bench.workers.docker_client.compose.get_all_services_status.return_value = [
+            {"Name": name, "State": "running"} for name in running
+        ]
+
+    def test_drain_message_names_no_still_starting_note_when_fully_registered(self, tmp_path):
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["2"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with("Drained 2 RQ worker(s)")
+
+    def test_drain_message_names_still_starting_containers_plural(self, tmp_path):
+        """A container can be `Up` with its `rq worker` process still importing frappe and
+        connecting to redis before `get_rq_worker_status()` ever sees it -- draining 0 jobs
+        moments after `fmx start` must not read like an empty queue."""
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["0"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with(
+            "Drained 0 RQ worker(s) (2 worker containers still starting, not yet registered)"
+        )
+
+    def test_drain_message_still_starting_note_uses_singular_grammar_for_one(self, tmp_path):
+        orch = self._drainable(tmp_path)
+        orch._exec_frappe = MagicMock(return_value=SimpleNamespace(stdout=["1"]))
+        self._worker_containers(orch, ["w1", "w2"])
+        assert orch.drain_workers() is True
+        orch.output.print.assert_called_once_with(
+            "Drained 1 RQ worker(s) (1 worker container still starting, not yet registered)"
+        )
 
     def test_resume_is_a_noop_when_drain_is_disabled(self, tmp_path):
         orch = self._drainable(tmp_path, drain=False)
@@ -1023,7 +1113,7 @@ class TestSwitchNoDrain:
         assert order.index("restart_workers_containers_services") < order.index("_migrate")
         warning = r.orch.output.warning.call_args[0][0]
         assert "before migration starts" in warning
-        assert "SIGUSR1" in warning
+        assert "SIGINT" in warning
 
     def test_no_drain_is_a_noop_when_the_config_disables_drain_entirely(self, rig):
         r = rig(workers=WorkersConfig(drain=False))
@@ -1271,7 +1361,7 @@ class TestMigrateInterrupt:
         assert "parked: maintenance page on, workers stopped, jobs wait in redis" in errors
         assert "Interrupted while migrating" not in errors
         r.orch._restore_compose.assert_called_once()
-        r.orch.set_maintenance_mode.assert_called_once_with(1)
+        r.orch.set_maintenance_mode.assert_called_once_with(1, enable_confirm_required=True)
         r.orch.resume_workers.assert_not_called()
         suggestions = " ".join(str(c.args) for c in r.orch.output.print.call_args_list)
         assert f"fmx switch mybench {NEW_TAG}" in suggestions
@@ -1659,7 +1749,7 @@ class TestBackgroundTierSwapFailure:
         r = rig(deployments=_current_state(OLD_TAG), _rolling_swap={"side_effect": self._failure()})
         with pytest.raises(DeployError, match=f"socketio failed to come up.*rolled back to {OLD_TAG}"):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None, quiesced=True)
         assert r.orch._deploy_outcome == "rolled_back"
         assert r.orch._rollback_reason == "background_tier_failed"
 
@@ -1805,7 +1895,7 @@ class TestHealthGate:
         pattern = rf"failed health check \(last answer: no answer\); rolled back to {OLD_TAG}"
         with pytest.raises(DeployError, match=pattern):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=None, quiesced=True)
 
     def test_rollback_db_hands_the_dump_to_the_rollback(self, rig):
         r = rig(
@@ -1815,14 +1905,27 @@ class TestHealthGate:
         )
         with pytest.raises(DeployError):
             r.orch.deploy(NEW_TAG)
-        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups, quiesced=True)
+
+    def test_maintenance_never_hands_the_rollback_an_unquiesced_dump(self, rig):
+        """The backup taken under `[switch].maintenance = never` kept the site writing straight
+        through it; the rollback this health-gate failure triggers must say so, not claim the
+        same guarantee a page-protected dump gets."""
+        r = rig(
+            switch=SwitchConfig(backup_db=True, rollback_db=True, maintenance="never"),
+            deployments=_current_state(OLD_TAG),
+            _health_check=False,
+        )
+        with pytest.raises(DeployError):
+            r.orch.deploy(NEW_TAG)
+        r.orch.rollback.assert_called_once_with(OLD_TAG, OLD_NGINX_TAG, restore_db_dumps=r.backups, quiesced=False)
 
     def test_no_previous_image_halts_the_bench_in_maintenance(self, rig):
         r = rig(_health_check=False)
         with pytest.raises(DeployError, match="halted in maintenance mode"):
             r.orch.deploy(NEW_TAG)
         r.orch.rollback.assert_not_called()
-        r.orch.set_maintenance_mode.assert_called_once_with(1)
+        r.orch.set_maintenance_mode.assert_called_once_with(1, enable_confirm_required=True)
 
     def test_rollback_image_disabled_halts_rather_than_reverting(self, rig):
         r = rig(
@@ -1989,6 +2092,33 @@ class TestFinalizeAndRecord:
             r.orch.deploy(NEW_TAG)
         assert r.orch.config.deployments.in_progress is None
         r.orch.resume_workers.assert_called_once()
+
+    def test_a_migrating_finalize_failure_parks_instead_of_resuming(self, rig):
+        """B31: the other half of the non-migrating sibling above -- THIS run's own migrate
+        moved a site's schema, so the same finishing-phase failure (`bench install-app`
+        against an app the image carries with nothing real behind it) must park rather than
+        clear the record and resume workers into a half-finished finalize. The park names the
+        phase it stopped in (`finalize`, not `migrate`) and every site as migrated, since none
+        were left untouched."""
+
+        def _migrate_marks_moved(image):
+            r.orch._mark_site(SITE, "started", image)
+            r.orch._mark_site(SITE, "done", image)
+            return True
+
+        r = rig(
+            switch=SwitchConfig(migrate=True, install_apps=True),
+            _install_new_apps={"side_effect": DeployError("Failed to install new app 'fakeapp'")},
+        )
+        r.orch._migrate.side_effect = _migrate_marks_moved
+
+        with pytest.raises(DeployError, match="Failed to install new app 'fakeapp'") as exc:
+            r.orch.deploy(NEW_TAG)
+
+        assert "stopped after migrating every site" in str(exc.value)
+        assert r.orch.config.deployments.in_progress is not None
+        assert r.orch.config.deployments.in_progress.phase == "finalize"
+        r.orch.resume_workers.assert_not_called()
 
 
 class TestParkedMessage:
@@ -2216,6 +2346,65 @@ class TestParkCarryOver:
         r.orch.deploy(NEW_TAG, migrate_override=False)
 
         assert [a[0] for a, _k in r.calls("set_maintenance_mode")] == [0]
+
+
+class TestHealthGateParkRecovery:
+    """A park recorded at `phase="health"` means the live containers right now are the ones
+    THIS SAME park's own health gate already found unresponsive: `set_maintenance_mode`'s HTTP
+    confirm can never pass against them, and the documented way out
+    (`fmx switch --previous --restore-db --yes`, or a plain finish) must not be blocked by a
+    confirm checking a container already known dead. Every other park shape -- stopped before
+    its own health gate ever ran, or no park at all -- still requires the confirm exactly as
+    before."""
+
+    def _dead_health_gate_park(self, target):
+        return Deployments(
+            in_progress=InProgressDeploy(
+                app_image=target,
+                from_image=OLD_TAG,
+                started_at="t0",
+                phase="health",
+                sites={SITE: SiteMigration(status="done", image=target)},
+            )
+        )
+
+    def test_going_back_from_a_dead_health_gate_park_skips_the_confirm(self, rig):
+        r = rig(deployments=self._dead_health_gate_park(NEW_TAG))
+        r.orch.deploy(OLD_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1]["enable_confirm_required"] is False
+
+    def test_finishing_a_dead_health_gate_park_also_skips_the_confirm(self, rig):
+        r = rig(deployments=self._dead_health_gate_park(NEW_TAG))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1]["enable_confirm_required"] is False
+
+    def test_a_park_stopped_before_its_own_health_gate_still_requires_the_confirm(self, rig):
+        """`phase="migrate"` means the switch parked before it ever reached its health gate --
+        the live containers are still the OLD ones, which this park never found broken -- so a
+        retry must not relax a confirm it never actually failed."""
+        carried = InProgressDeploy(
+            app_image=NEW_TAG,
+            from_image=OLD_TAG,
+            started_at="t0",
+            phase="migrate",
+            sites={SITE: SiteMigration(status="done", image=NEW_TAG)},
+        )
+        r = rig(deployments=Deployments(in_progress=carried))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1].get("enable_confirm_required", True) is True
+
+    def test_a_normal_switch_with_no_park_still_requires_the_confirm(self, rig):
+        r = rig(deployments=_current_state(OLD_TAG))
+        r.orch.deploy(NEW_TAG)
+        enable_calls = [(a, k) for a, k in r.calls("set_maintenance_mode") if a[0] == 1]
+        assert enable_calls
+        assert enable_calls[0][1].get("enable_confirm_required", True) is True
 
 
 class TestWorkerPinOrdering:
@@ -2462,6 +2651,19 @@ class TestRollback:
         names = [n for n, _a, _k in manager.mock_calls]
         orch._restore_db.assert_called_once_with(SITE, dump)
         assert names.index("_restore_db") < names.index("compose_up")
+
+    def test_rollback_warns_before_importing_a_dump_that_was_not_quiesced(self, tmp_path):
+        orch, _ = self._rollback_rig(tmp_path)
+        dump = tmp_path / "db.sql"
+        orch.rollback(OLD_TAG, restore_db_dumps={SITE: dump}, quiesced=False)
+        assert any("maintenance = never" in str(c.args) for c in orch.output.warning.call_args_list)
+
+    def test_rollback_with_no_dumps_to_restore_warns_about_nothing(self, tmp_path):
+        """``quiesced=False`` with no dumps to restore (``restore_db_dumps`` empty/None) is not a
+        reason to warn -- there is nothing the warning would be about."""
+        orch, _ = self._rollback_rig(tmp_path)
+        orch.rollback(OLD_TAG, quiesced=False)
+        assert not orch.output.warning.called
 
     def test_a_declined_dump_import_still_rolls_the_image_back(self, tmp_path):
         orch, _ = self._rollback_rig(tmp_path)
@@ -2874,6 +3076,95 @@ class TestConfigMerges:
         orch.bench.set_common_bench_config.assert_called_once_with({"a": 1})
 
 
+# ================================================== _reload_frappe_web readiness wait
+
+
+@pytest.mark.usefixtures("no_sleep")
+class TestReloadFrappeWebSupervisordReadiness:
+    """A container just (re)created has not bound `/fm-sockets/frappe.sock` yet: the former
+    one-shot `supervisorctl` call landed on that gap and silently no-op'd. `_reload_frappe_web`
+    now polls `_wait_for_reload_supervisord_ready` first, on both the dev restart and the prod
+    HUP branch."""
+
+    _STATUS_CMD = f"supervisorctl -c {SUPERVISORD_CONF} status all"
+    _DEV_RELOAD_CMD = f"supervisorctl -c {SUPERVISORD_CONF} restart {DEV_WEB_SUPERVISOR_GROUP}:{DEV_WEB_SUPERVISOR_PROGRAM}"
+    _PROD_RELOAD_CMD = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
+    _NOT_READY = docker_error("OCI runtime exec failed: no such file or directory", exit_code=4)
+
+    def test_dev_restart_runs_once_the_socket_answers_after_n_polls(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY, self._NOT_READY, None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        calls = [c.args[0] for c in orch._exec_frappe.call_args_list]
+        assert calls == [self._STATUS_CMD, self._STATUS_CMD, self._STATUS_CMD, self._DEV_RELOAD_CMD]
+        orch.output.warning.assert_not_called()
+
+    def test_a_failed_status_naming_a_real_program_counts_as_ready(self, tmp_path):
+        """`status all` can exit non-zero (a program not RUNNING) against a daemon that is
+        genuinely up -- told apart from "socket missing" by whether the output names a program,
+        same signal `BenchSupervisor.is_supervisord_running` already uses."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        answered = docker_error("frappe-bench-frappe-dev         FATAL     needs restart", exit_code=3)
+        orch._exec_frappe = MagicMock(side_effect=[answered, None])
+
+        assert orch._reload_frappe_web() is True
+        assert [c.args[0] for c in orch._exec_frappe.call_args_list] == [self._STATUS_CMD, self._DEV_RELOAD_CMD]
+
+    def test_gives_up_and_warns_after_the_bound_without_ever_reloading(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY] * RELOAD_SUPERVISORD_READY_RETRIES)
+
+        assert orch._reload_frappe_web() is False
+
+        # Only the readiness poll ran -- the restart itself was never attempted once the bound
+        # was hit, matching the no-op this closes (a reload that never really happened must not
+        # masquerade as one that did).
+        assert orch._exec_frappe.call_args_list == [call(self._STATUS_CMD)] * RELOAD_SUPERVISORD_READY_RETRIES
+        bound = int(RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL)
+        warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert f"{bound}s" in warned
+        assert "skipped the web process reload" in warned
+
+    def test_prod_hup_path_is_unaffected_when_already_ready(self, tmp_path):
+        """The common case -- supervisord already up, which is every prod reload today -- must
+        keep behaving exactly as before: one quick status check, then the graceful HUP."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.prod
+        orch._exec_frappe = MagicMock(side_effect=[None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        assert [c.args[0] for c in orch._exec_frappe.call_args_list] == [self._STATUS_CMD, self._PROD_RELOAD_CMD]
+        orch.output.warning.assert_not_called()
+
+    def test_prod_hup_path_also_waits_out_a_just_recreated_container(self, tmp_path):
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.prod
+        orch._exec_frappe = MagicMock(side_effect=[self._NOT_READY, self._NOT_READY, None, None])
+
+        assert orch._reload_frappe_web() is True
+
+        calls = [c.args[0] for c in orch._exec_frappe.call_args_list]
+        assert calls == [self._STATUS_CMD, self._STATUS_CMD, self._STATUS_CMD, self._PROD_RELOAD_CMD]
+
+    def test_a_reload_command_failure_after_readiness_still_warns_as_before(self, tmp_path):
+        """Readiness is a separate gate from the reload command itself succeeding -- a ready
+        daemon that then rejects the actual restart/HUP must still warn with the ORIGINAL
+        message, not the readiness one."""
+        orch = make_orch(tmp_path)
+        orch.config.environment_type = FMBenchEnvType.dev
+        orch._exec_frappe = MagicMock(side_effect=[None, docker_error("no such process")])
+
+        assert orch._reload_frappe_web() is False
+        warned = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert "Could not reload the web process" in warned
+
+
 # ============================================================ the rolling swap
 
 
@@ -3119,6 +3410,18 @@ class TestRollingSwap:
             orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
         assert orch.config.deployments.current.app_image == NEW_TAG
         assert orch.config.deployments.current.nginx_image == NEW_NGINX_TAG
+
+    def test_an_old_already_retired_failure_warns_it_is_keeping_the_new_image(self, tmp_path):
+        """The other half of S8's clean-exit pair: once old has already been told to retire it
+        cannot resume, so a late failure must say it landed FORWARD, not that it kept the old
+        one -- the operator-facing text, not just the record, has to tell the two outcomes
+        apart."""
+        orch = self._swap(tmp_path)
+        orch.docker_ops.render_image_compose = MagicMock(side_effect=[None, RuntimeError("render failed"), None])
+        with pytest.raises(RuntimeError, match="render failed"):
+            orch._rolling_swap(NEW_TAG, NEW_NGINX_TAG, OLD_TAG, OLD_NGINX_TAG, {"p": b"old"})
+        warnings = " ".join(str(c.args) for c in orch.output.warning.call_args_list)
+        assert f"Rolling: swap failed after old left; keeping new, bench is now on {NEW_TAG}" in warnings
 
     def test_a_schema_moved_finish_forward_does_not_overwrite_the_park(self, tmp_path):
         """When a migrate already moved a site's schema, parking's own contract keeps
@@ -3387,15 +3690,19 @@ class TestMigrateStep:
 
     def test_migrate_runs_a_one_shot_removed_container_with_the_default_command(self, tmp_path):
         """The default 300s ``migrate_timeout`` wraps the command in the container's own
-        ``timeout``, so the argv is ``timeout <budget> <bench> <command>``; before the budget
-        was wired the entrypoint was bench itself."""
+        ``timeout``, so the full invocation is ``timeout <budget> <bench> <command>``, run
+        through the image's own ``/exec-entrypoint.sh`` so its uid/gid remap still happens --
+        a raw ``--entrypoint`` override used to skip that remap and force a name-based
+        ``--user frappe``, which resolves to the image's baked uid 1000 regardless of the
+        host's own USERID/USERGROUP."""
         orch = self._migrator(tmp_path)
         assert orch._migrate(NEW_TAG) is True
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == "timeout"
-        assert kwargs["command"] == f"300 {BENCH_BIN} --site {SITE} migrate"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"timeout 300 {BENCH_BIN} --site {SITE} migrate"
+        assert kwargs["workdir"] == CONTAINER_BENCH_DIR
         assert kwargs["rm"] is True
-        assert kwargs["user"] == "frappe"
+        assert "user" not in kwargs
 
     def test_a_configured_migrate_command_replaces_the_default(self, tmp_path):
         orch = self._migrator(
@@ -3404,8 +3711,8 @@ class TestMigrateStep:
         )
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == BENCH_BIN
-        assert kwargs["command"] == "--site x migrate --skip-failing"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"{BENCH_BIN} --site x migrate --skip-failing"
 
     def test_the_configured_timeout_is_the_budget_handed_to_the_container(self, tmp_path):
         """``[switch].migrate_timeout`` was advertised (and documented) but never read: a
@@ -3413,15 +3720,15 @@ class TestMigrateStep:
         orch = self._migrator(tmp_path, switch=SwitchConfig(migrate_timeout=42))
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == "timeout"
-        assert shlex.split(kwargs["command"])[:2] == ["42", BENCH_BIN]
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert shlex.split(kwargs["command"])[:3] == ["timeout", "42", BENCH_BIN]
 
     def test_timeout_zero_disables_the_budget_and_runs_bench_directly(self, tmp_path):
         orch = self._migrator(tmp_path, switch=SwitchConfig(migrate_timeout=0))
         orch._migrate(NEW_TAG)
         kwargs = orch.docker.compose.run.call_args.kwargs
-        assert kwargs["entrypoint"] == BENCH_BIN
-        assert kwargs["command"] == f"--site {SITE} migrate"
+        assert kwargs["entrypoint"] == "/exec-entrypoint.sh"
+        assert kwargs["command"] == f"{BENCH_BIN} --site {SITE} migrate"
 
     def test_a_killed_migrate_names_the_budget_that_killed_it(self, tmp_path):
         """``timeout`` reports the kill as exit 124; anything else stays a DockerException so
@@ -3502,8 +3809,8 @@ class TestMigrateStep:
         orch = self._migrator(tmp_path, site_names=[SITE, SITE2])
         assert orch._migrate(NEW_TAG) is True
         assert [c.kwargs["command"] for c in orch.docker.compose.run.call_args_list] == [
-            f"300 {BENCH_BIN} --site {SITE} migrate",
-            f"300 {BENCH_BIN} --site {SITE2} migrate",
+            f"timeout 300 {BENCH_BIN} --site {SITE} migrate",
+            f"timeout 300 {BENCH_BIN} --site {SITE2} migrate",
         ]
 
     def test_the_migrate_loop_stops_at_the_first_failing_site(self, tmp_path):
@@ -3515,7 +3822,7 @@ class TestMigrateStep:
         with pytest.raises(DockerException):
             orch._migrate(NEW_TAG)
         commands = [c.kwargs["command"] for c in orch.docker.compose.run.call_args_list]
-        assert commands == [f"300 {BENCH_BIN} --site {SITE} migrate"]
+        assert commands == [f"timeout 300 {BENCH_BIN} --site {SITE} migrate"]
         assert SITE2 not in orch._migrate_log_host.read_text()
 
     def test_a_custom_migrate_command_runs_once_not_once_per_site(self, tmp_path):
@@ -3528,7 +3835,7 @@ class TestMigrateStep:
         )
         orch._migrate(NEW_TAG)
         orch.docker.compose.run.assert_called_once()
-        assert orch.docker.compose.run.call_args.kwargs["command"] == "--site x migrate --skip-failing"
+        assert orch.docker.compose.run.call_args.kwargs["command"] == f"{BENCH_BIN} --site x migrate --skip-failing"
 
     def test_one_log_carries_every_site_behind_its_own_separator(self, tmp_path):
         """The hook contract is a single MIGRATE_LOG_FILE, so the sites share one file and the
@@ -3613,9 +3920,40 @@ class TestPruneReleases:
         orch.docker.rmi.assert_not_called()
 
     def test_the_apps_from_is_protected_too(self, tmp_path):
+        """``apps_from`` protects the APP image only: a mount bench it seeds runs the stock fm
+        nginx image (`MountShape`), never a baked companion, so the pruned row's own nginx
+        companion has no reason to survive just because its app image happens to be the seed."""
         orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
         orch.config.apps_from = "repo:a"
-        assert orch.prune_releases()["images"] == []
+        assert orch.prune_releases()["images"] == ["repo-nginx:a"]
+
+    def test_an_image_another_benchs_current_uses_survives(self, tmp_path):
+        """The B106-equivalent gap for prune: a nginx companion a NEIGHBOUR bench's current
+        deployment still runs must survive this bench's own prune, even though nothing of
+        THIS bench's kept history references it any more."""
+        orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
+        (tmp_path / "neighbour").mkdir()
+        (tmp_path / "neighbour" / "bench_config.toml").write_text(
+            'name = "neighbour"\n\n[deployments.current]\napp_image = "other:z"\nnginx_image = "repo-nginx:a"\n'
+        )
+        summary = orch.prune_releases()
+        assert summary["images"] == ["repo:a"]  # the shared companion stays; the app image goes
+        orch.docker.rmi.assert_called_once_with("repo:a", stream=False)
+
+    def test_a_neighbour_whose_config_cannot_be_read_stops_every_removal(self, tmp_path):
+        """Same rule `fmx delete --delete-baked-images` uses: an unreadable neighbour must not
+        shrink the in-use set, so prune removes no images this run rather than guess which one
+        was safe. The row still prunes out of history -- only image removal is held back."""
+        orch = self._pruner(tmp_path, ["repo:a", "repo:b"], keep_releases=1)
+        (tmp_path / "broken").mkdir()
+        (tmp_path / "broken" / "bench_config.toml").write_text("name = [this is not toml\n")
+
+        summary = orch.prune_releases()
+
+        assert summary["entries"] == 1
+        assert summary["images"] == []
+        orch.docker.rmi.assert_not_called()
+        orch.config.export_to_toml.assert_called_once()
 
     def test_a_recorded_backup_dir_is_reported_and_deleted(self, tmp_path):
         backup_dir = tmp_path / "bench" / "backups" / "deploy-20240101000000"

@@ -120,6 +120,42 @@ class TestKillProcess(unittest.TestCase):
 
         api.stopProcess.assert_called_once_with('long-worker', True)
 
+    def test_sends_sigint_not_sigusr1(self):
+        """Warm shutdown must use RQ's own signal, not the old SIGUSR1."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
+
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=True):
+            _kill_process(api, 'svc', 'long-worker')
+
+        api.signalProcess.assert_called_once_with('long-worker', 'INT')
+
+    def test_second_signal_sent_immediately_after_warm_shutdown_timeout(self):
+        """After the warm shutdown timeout expires, escalate straight to a
+        second signal (RQ's cold shutdown) before ever touching supervisor's
+        own stopProcess."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
+
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, True]):
+            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
+
+        self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
+        api.stopProcess.assert_not_called()
+        self.assertTrue(result)
+
+    def test_stopprocess_is_the_last_resort_not_the_first_force_step(self):
+        """stopProcess only fires once everything RQ-native has been tried."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
+
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=False):
+            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
+
+        self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
+        api.stopProcess.assert_called_once_with('long-worker', True)
+        self.assertTrue(result)
+
 
 class TestStopSingleProcess(unittest.TestCase):
     def test_worker_gets_kill_process_with_custom_params(self):

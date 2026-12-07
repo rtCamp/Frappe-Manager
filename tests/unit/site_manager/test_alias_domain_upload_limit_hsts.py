@@ -72,8 +72,10 @@ def _bench(tmp_path: Path, config: BenchConfig) -> Bench:
 def _orchestrator(bench: Bench) -> BenchOrchestrator:
     orchestrator = BenchOrchestrator(bench, output_handler=MagicMock())
     # The docker/compose half of adding an alias is pinned by test_bench_orchestrator_phases.py;
-    # stubbed here so these tests isolate the upload-limit/HSTS wiring this fix adds.
+    # stubbed here so these tests isolate the upload-limit/HSTS wiring this fix adds. Likewise the
+    # shared-proxy confirmation: a real wait would shell out to `docker exec` for up to 60s.
     orchestrator._update_alias_domains_lightweight = MagicMock()
+    orchestrator.confirm_proxy_serving_domains = MagicMock()
     return orchestrator
 
 

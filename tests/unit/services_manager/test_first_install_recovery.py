@@ -23,7 +23,16 @@ def make_manager(path: Path) -> ServicesManager:
     manager = ServicesManager(path=path, output_handler=mock.MagicMock())
     manager.compose_file_manager = mock.MagicMock()
     manager.compose_file_manager.get_services_list.return_value = ["mariadb", "nginx-proxy"]
+    # entrypoint_checks' start branch now also runs sync_proxy_gid(); keep it a no-op here,
+    # this file pins the create/rollback transaction, not the gid self-heal.
+    manager.compose_file_manager.get_user.return_value = None
+    # One image, reported as not-yet-pulled: a first install is exactly the case where nothing
+    # is on disk, so entrypoint_checks' pull has something to do and these tests still exercise it.
+    manager.compose_file_manager.get_all_images.return_value = {
+        "mariadb": {"name": "mariadb", "tag": "11.8", "digest": None, "image": "mariadb:11.8"}
+    }
     manager.docker_client = mock.MagicMock()
+    manager.docker_client.image_exists.return_value = False
     manager.docker_client.network_ls.return_value = ["bridge"]
     return manager
 

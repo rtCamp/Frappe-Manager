@@ -20,7 +20,16 @@ from frappe_manager.utils.uninstall import (
 class FakeDocker:
     """Realistic-shaped stand-in for DockerClient: no MagicMock auto-attributes."""
 
-    def __init__(self, containers=(), networks=(), images=(), volumes=(), container_images=None, network_containers=None):
+    def __init__(
+        self,
+        containers=(),
+        networks=(),
+        images=(),
+        volumes=(),
+        container_images=None,
+        network_containers=None,
+        compose_working_dirs=None,
+    ):
         self._containers = list(containers)
         self._networks = list(networks)
         self._images = list(images)
@@ -29,6 +38,10 @@ class FakeDocker:
         # {network name: [attached container names]}; a network absent here has nothing plugged
         # into it, matching a fresh `docker network inspect` on an unused network.
         self._network_containers = dict(network_containers or {})
+        # {container name: compose project working_dir}, mirroring `docker ps`'s own
+        # `com.docker.compose.project.working_dir` label -- independent of `_containers` above,
+        # since a real leaked `run` container is one `docker ps` never names by prefix.
+        self._compose_working_dirs = dict(compose_working_dirs or {})
 
     def container_names(self, name_prefix: str) -> list[str]:
         return [name for name in self._containers if name.startswith(name_prefix)]
@@ -55,6 +68,10 @@ class FakeDocker:
             names = self._network_containers.get(network_name, [])
             return {f"id-{i}": {"Name": name} for i, name in enumerate(names)}
         return []
+
+    def containers_by_compose_working_dir(self, working_dirs: list[str]) -> list[str]:
+        wanted = set(working_dirs)
+        return sorted(name for name, wd in self._compose_working_dirs.items() if wd in wanted)
 
 
 def make_bench(base, name, complete=True):
@@ -237,6 +254,148 @@ class TestScopeFiltering:
         assert plan.networks == ["fm-frontend-network"]
         assert plan.networks_in_use == []
 
+
+@pytest.mark.unit
+class TestLeakedRunContainers:
+    """`docker compose run --rm`'s cleanup is client-side (see docker_compose.py); a killed CLI
+    leaves the container both running and unremoved, under fm's own naming nowhere."""
+
+    def test_services_scope_plans_a_leaked_compose_run_container(self, tmp_path):
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            containers=["fm_mariadb"],
+            compose_working_dirs={
+                "fm_mariadb": str(services_dir),
+                "services-mariadb-run-1": str(services_dir),
+            },
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert "services-mariadb-run-1" in plan.containers
+        # fm's own named container is found once by the prefix/whitelist scan; the label scan
+        # must not add a second copy of it, or its removal would be double-counted.
+        assert plan.containers.count("fm_mariadb") == 1
+
+    def test_a_container_under_an_unrelated_working_dir_is_left_alone(self, tmp_path):
+        """Same label key compose sets on every container it manages, but a directory nothing in
+        fm ever wrote a compose file into must never match -- the one thing that makes this scan
+        safe to point at a container fm did not start."""
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            compose_working_dirs={"someones-project-app-run-1": "/home/someone/unrelated-project"},
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(
+                docker, {Scope.services, Scope.benches}, keep_backups=False, include_images=False
+            )
+        assert "someones-project-app-run-1" not in plan.containers
+
+    def test_benches_scope_plans_a_leaked_run_container_for_a_known_bench(self, tmp_path):
+        benches_dir = tmp_path / "sites"
+        benches_dir.mkdir()
+        make_bench(benches_dir, "erp", complete=True)
+        bench_dir = benches_dir / "erp"
+        docker = FakeDocker(
+            containers=["fm__erp__frappe"],
+            compose_working_dirs={
+                "fm__erp__frappe": str(bench_dir),
+                "erp-frappe-run-7": str(bench_dir),
+            },
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", benches_dir),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", tmp_path / "services"),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.benches}, keep_backups=False, include_images=False)
+        assert "erp-frappe-run-7" in plan.containers
+
+    def test_a_leaked_container_for_a_bench_whose_directory_is_already_gone_is_still_found(self, tmp_path):
+        """The bench directory can vanish before its docker state does; the working dir to match
+        against is rebuilt from the surviving fm__ container name, same as the existing prefix
+        scan for this bench's network/volumes."""
+        benches_dir = tmp_path / "sites"
+        benches_dir.mkdir()
+        gone_bench_dir = benches_dir / "ghost"
+        docker = FakeDocker(
+            containers=["fm__ghost__frappe"],
+            compose_working_dirs={"ghost-frappe-run-3": str(gone_bench_dir)},
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", benches_dir),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", tmp_path / "services"),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.benches}, keep_backups=False, include_images=False)
+        assert "ghost-frappe-run-3" in plan.containers
+
+
+@pytest.mark.unit
+class TestRollbackAndLegacyVolumes:
+    def test_services_scope_plans_engine_upgrade_rollback_volumes_apart_from_the_data_volumes(self, tmp_path):
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            volumes=[
+                "fm-mariadb-data",
+                "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+                "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+            ],
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert plan.volumes == ["fm-mariadb-data"]
+        assert set(plan.rollback_volumes) == {
+            "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00",
+            "fm-mariadb-data-upgraded-04-Dec-26--12-00-00",
+        }
+
+    def test_services_scope_plans_the_legacy_pre_1_0_0_volume_when_present(self, tmp_path):
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(volumes=["services_fm-global-db-data"])
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert plan.legacy_volumes == ["services_fm-global-db-data"]
+        assert not plan.is_empty()
+
+    def test_services_scope_plans_the_pre_rename_global_db_container_and_networks(self, tmp_path):
+        """A host still on 0.19.0/0.20.0 compose, or one a migration's rollback put back, names
+        its containers and networks `global-db`/`global-nginx-proxy` and the matching
+        `global-frontend-network`/`global-backend-network` -- not `mariadb`/`nginx-proxy`. A plan
+        built only from the post-rename names left them running and reported the host clean."""
+        services_dir = tmp_path / "services"
+        services_dir.mkdir()
+        docker = FakeDocker(
+            containers=["fm_global-db", "fm_global-nginx-proxy"],
+            networks=["fm-global-frontend-network", "fm-global-backend-network"],
+        )
+        with (
+            patch("frappe_manager.utils.uninstall.CLI_BENCHES_DIRECTORY", tmp_path / "sites"),
+            patch("frappe_manager.utils.uninstall.CLI_SERVICES_DIRECTORY", services_dir),
+            patch("frappe_manager.utils.uninstall.CLI_DIR", tmp_path),
+        ):
+            plan = plan_teardown(docker, {Scope.services}, keep_backups=False, include_images=False)
+        assert set(plan.containers) == {"fm_global-db", "fm_global-nginx-proxy"}
+        assert set(plan.networks) == {"fm-global-frontend-network", "fm-global-backend-network"}
 
 @pytest.mark.unit
 class TestKeepBackups:

@@ -6,8 +6,9 @@ to update.
 
 Vocabulary is fixed to five kinds on purpose: a plan needing a sixth has not decided what it is
 saying, and every caller gets the same five choices instead of inventing a shape per command.
-Lives beside `railcard` rather than in `migration_manager`: it renders through `Card` the same way
-every other view does, and the two migration commands are its only callers, not its home.
+Lives beside `railcard` rather than in `migration_manager`: the migration commands render it
+through `Card`; `fmx update` takes only `document()`, since its own card predates this module
+and keeps its own hand-formatted lines. Three callers now, still not this module's home.
 """
 
 from dataclasses import dataclass, field
@@ -15,6 +16,10 @@ from dataclasses import dataclass, field
 from frappe_manager.output_manager import railcard
 
 _UNITS = ("B", "KB", "MB", "GB", "TB", "PB")
+# `Fact.before` must tell "this fact tracks no change" apart from "the recorded prior value IS
+# None" (redis had no override before either) -- a plain `None` default cannot carry both, so
+# it stays this sentinel instead.
+_NO_BEFORE = object()
 
 
 def format_bytes(size: int) -> str:
@@ -98,18 +103,46 @@ class Sentence:
 
 @dataclass(frozen=True)
 class Fact:
-    """vocabulary: `fact` -- a label and a value, inside a named section."""
+    """vocabulary: `fact` -- a label and a value, inside a named section.
+
+    `before` is set only when this fact is itself a change: the value the run started from.
+    Left at `_NO_BEFORE` the fact has no notion of change at all (container work, a warning
+    line) -- a different state from "unchanged", which is `before == value` and is what
+    `changed` names rather than a second field a caller could set inconsistently with the two
+    values.
+    """
 
     label: str
     value: "str | Size | File"
     hints: tuple[Hint, ...] = ()
+    before: object = _NO_BEFORE
+    # Rendered as a gutter glyph OUTSIDE the label column, so marked rows scan down the left
+    # edge without breaking label alignment, and carried as a field in the document so a reader
+    # filters on it instead of pattern-matching prose.
+    level: str = "fact"
 
     def rendered_value(self) -> str:
         return self.value.render() if isinstance(self.value, (Size, File)) else self.value
 
+    @property
+    def changed(self) -> bool:
+        return self.before is not _NO_BEFORE and self.before != self.rendered_value()
+
+    def render(self) -> str:
+        value = self.rendered_value()
+        if self.before is _NO_BEFORE:
+            return value
+        return f"{self.before} -> {value}" if self.changed else f"already {value}"
+
     def document(self) -> dict:
         value = self.value.document() if isinstance(self.value, (Size, File)) else self.value
-        return {"label": self.label, "value": value, "hints": [hint.document() for hint in self.hints]}
+        doc = {"label": self.label, "value": value, "hints": [hint.document() for hint in self.hints]}
+        if self.level != "fact":
+            doc["level"] = self.level
+        if self.before is not _NO_BEFORE:
+            doc["before"] = self.before
+            doc["changed"] = self.changed
+        return doc
 
 
 @dataclass(frozen=True)
@@ -137,9 +170,26 @@ class Section:
     facts: list[Fact] = field(default_factory=list)
     sentence: Sentence | None = None
 
-    def fact(self, label: str, value: "str | Size | File", hints: "list[Hint] | None" = None) -> "Section":
-        self.facts.append(Fact(label, value, tuple(hints or ())))
+    def fact(
+        self,
+        label: str,
+        value: "str | Size | File",
+        hints: "list[Hint] | None" = None,
+        before: object = _NO_BEFORE,
+        level: str = "fact",
+    ) -> "Section":
+        self.facts.append(Fact(label, value, tuple(hints or ()), before, level))
         return self
+
+    def warn(
+        self,
+        label: str,
+        value: "str | Size | File",
+        hints: "list[Hint] | None" = None,
+    ) -> "Section":
+        """A fact an operator must not miss INSIDE the block it belongs to, rather than in a
+        `warning` section away from the rows that explain it."""
+        return self.fact(label, value, hints, level="warning")
 
     def say(self, text: str) -> "Section":
         assert self.sentence is None, "at most one sentence per section"
@@ -186,13 +236,17 @@ class Plan:
                 continue
             card.section(section.name)
             for fact in section.facts:
-                card.fact(fact.label, fact.rendered_value())
+                # The glyph sits in a fixed two-column gutter every row carries, marked or not:
+                # rich markup inside a label would be counted by the card's own label-width
+                # measurement and push every value right by the length of the tags.
+                gutter = "⚠ " if fact.level == "warning" else "  "
+                card.fact(f"{gutter}{fact.label}", fact.render())
                 for hint in fact.hints:
                     line = hint.render()
                     if line is not None:
-                        card.fact("", line)
+                        card.fact("  ", line)
             if section.sentence is not None:
-                card.fact("", section.sentence.text)
+                card.fact("  ", section.sentence.text)
         if self.steps:
             card.section("steps")
             for index, step in enumerate(self.steps, start=1):

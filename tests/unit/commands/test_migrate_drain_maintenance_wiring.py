@@ -63,6 +63,7 @@ def _run_migrate(benches_dir, *, guard, **kwargs):
         executor_cls.return_value.execute.return_value = True
         executor_cls.return_value.migrate_benches = {}
         executor_cls.return_value.migrations = []
+        executor_cls.return_value.locked_out_benches = {}
         with suppress(typer.Exit):
             migrate(ctx, **params)
     return executor_cls
@@ -98,6 +99,49 @@ def test_bench_tier_skips_the_guard_entirely_on_a_dry_run():
         _run_migrate(benches_dir, guard=guard, address="a.localhost", dry_run=True)
 
     guard.assert_not_called()
+
+
+def test_bench_tier_dry_run_spinner_never_announces_a_start():
+    """`--dry-run` changes nothing; the spinner wrapping it must say so, never "Starting
+    migration..." -- wording an operator reading the log could mistake for a real run."""
+    fm_config_manager = MagicMock()
+    fm_config_manager.get_system_migration_version.return_value = Version("0.19.0")
+    ctx = MagicMock()
+    ctx.obj = {"fm_config_manager": fm_config_manager}
+
+    params = {
+        "address": "a.localhost",
+        "skip_backup": False,
+        "skip_config_backup": False,
+        "skip_db_backup": False,
+        "exclude_bench": [],
+        "yes": False,
+        "dry_run": True,
+        "rerun": False,
+        "on_failure": None,
+        "drain": True,
+        "maintenance": True,
+    }
+
+    with _patched_tmp_benches() as benches_dir:
+        _bench_dir(benches_dir, "a.localhost")
+        with (
+            patch.object(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir),
+            patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", benches_dir),
+            patch.object(migrate_mod, "get_current_fm_version", return_value="0.19.0"),
+            patch.object(migrate_mod, "MigrationExecutor") as executor_cls,
+            patch.object(migrate_mod, "set_bench_migration_version"),
+            patch.object(migrate_mod, "spinner") as spinner_mock,
+        ):
+            executor_cls.return_value.execute.return_value = True
+            executor_cls.return_value.migrate_benches = {}
+            executor_cls.return_value.migrations = []
+            executor_cls.return_value.locked_out_benches = {}
+            with suppress(typer.Exit):
+                migrate(ctx, **params)
+
+    message = spinner_mock.call_args.args[1]
+    assert "Starting migration" not in message
 
 
 def _run_migrate_services(benches_dir, *, guard, **kwargs):

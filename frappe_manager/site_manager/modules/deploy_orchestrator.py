@@ -6,7 +6,8 @@ Implements the decomposed image deploy (recreate-swap) that ``fmx restart
     fetch -> pre-flight -> render image compose(new image) -> resolve migrate
     -> maintenance ('drain': before the drain gate; 'migrate': after it,
     before backup, while the site still served the drain; 'never': no page
-    at all) -> drain(old) -> backup (at the quiesced point) -> migrate
+    at all) -> drain(old) -> backup (quiesced only when a page went up or
+    frappe was not running; 'never' takes it live) -> migrate
     (one-shot, new image) -> swap (rolling when the overlap is safe, else
     recreate) -> finalize(resume + site DB ops + maintenance off) -> record
     deployments
@@ -56,11 +57,15 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.site_manager.hooks import hook_env, hook_script
 from frappe_manager.site_manager.modules import db_probe, db_tls
 from frappe_manager.site_manager.modules.compose_shape import (
+    REDIS_IDENTITY_TIMEOUT_SECONDS,
     RedisIdentity,
     container_transit_path,
     redis_server_identity,
 )
+from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
+from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
+from frappe_manager.utils.helpers import pluralise
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
 from frappe_manager.utils.site import host_bench_dir
 
@@ -82,7 +87,6 @@ FMX_PYTHON = "/opt/uv-tools/fmx/bin/python"
 # 100ms:500ms`). 15s is generous headroom for exec/subprocess overhead on a loaded host; a
 # miss past it means the proxy genuinely never saw the change, not that it was merely slow.
 PROXY_CONFIRM_DEADLINE = 15.0
-PROXY_POLL_INTERVAL = 0.2
 # How long to wait for the front proxy to drop the OLD nginx replica's IP before giving up and
 # warning instead of aborting the swap. Measured under continuous load (148,033 requests, 0
 # failures): once `_retire_old_nginx` has actually stopped the container, a request still routed
@@ -104,9 +108,6 @@ PROXY_DROP_DEADLINE = 60.0
 # the restart policy immediately revives it -- measured serving again for this whole grace a
 # second time before `docker stop` (which never triggers the restart policy) finally landed.
 NGINX_QUIT_GRACE = 8.0
-# Where jwilder/nginx-proxy (container `fm_nginx-proxy`) writes its rendered vhost config --
-# the only ground truth for which container IPs it is actually routing to right now.
-PROXY_VHOST_PATH = "/etc/nginx/conf.d/default.conf"
 # Frappe 16 caches the merged common/site config per web worker process for 60s (frappe/config.py
 # site_cache), so a `set-config` write is invisible to a request landing in the wrong worker until
 # either the reload below lands or the cache ages out -- and the same release made GETs survive
@@ -120,6 +121,31 @@ MAINTENANCE_PAGE_MARKER = "The system is being updated"
 # 15 * 2s = 30s, matching the bounded poll the operator decided on for the maintenance toggle.
 MAINTENANCE_POLL_RETRIES = 15
 MAINTENANCE_POLL_INTERVAL = 2
+# A container just (re)created by a rolling switch, `--previous`, or `fmx restart --recreate`
+# has not had its entrypoint write and bind /fm-sockets/frappe.sock yet by the time
+# `_reload_frappe_web` needs it -- every OTHER supervisorctl path in fmx waits for exactly this
+# (`BenchSupervisor.is_supervisord_running`, scaled to 600s on a cold `fm start`); this one,
+# reached seconds after a switch's own swap, had no wait at all, so its one-shot restart/HUP
+# silently no-op'd (exit 4, caught below as a warning only) while the maintenance poll above
+# raced the new process's own unassisted 60s config pickup instead. 20 * 1s keeps the common
+# already-ready case to one quick status check while still closing the gap that mattered.
+RELOAD_SUPERVISORD_READY_RETRIES = 20
+RELOAD_SUPERVISORD_READY_INTERVAL = 1.0
+# curl's own `--max-time 5` (or wget's `-T 5`) bounds the probe command itself in both
+# `_health_check` and `_curl_maintenance_probe`; this bounds the docker exec call CARRYING
+# it, since dispatch/startup overhead on a loaded host is not covered by curl's own timer.
+EXEC_PROBE_TIMEOUT_SECONDS = 10
+# Both scripts `container_command_runner` runs (the redis identity probe and
+# `redis_queue_depth_command`, compose_shape.py) bound their OWN redis socket I/O at
+# `REDIS_IDENTITY_TIMEOUT_SECONDS`; this margin covers everything outside that socket call.
+CONTAINER_COMMAND_RUNNER_EXEC_MARGIN_SECONDS = 10
+# The worker-drain exec's OWN timeout must outlive `[workers].drain_timeout`, which is enforced
+# INSIDE the exec'd python (see `drain_workers`) -- or a healthy slow drain that finishes right
+# at `drain_timeout` gets killed by the wrapper meant to be ITS safety net. Margin covers
+# interpreter startup, `control_rq_workers`, and the final status read around the bounded wait,
+# not the wait itself; added to the configured value rather than hardcoded beside it so it
+# tracks `drain_timeout` if that setting changes.
+DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS = 30
 SUPERVISORD_CONF = "/opt/user/supervisord.conf"
 # Literal, not bench-derived: BenchSupervisor.generate_supervisor_config renders `bench_name`
 # as the fixed string "frappe-bench" regardless of this fm bench's own name.
@@ -324,19 +350,46 @@ def plan_release_prune(history: list, keep: int) -> tuple[list, list]:
 def plan_artifact_removal(kept: list, pruned: list, protected_images: set[str]) -> tuple[list[str], list[str]]:
     """``(backup_paths, images)`` safe to delete for the pruned rows.
 
-    A backup survives while ANY kept row references it; an image survives
-    while any kept row OR the protected set (current / previous / target)
-    references it -- pruning must never orphan an image the bench could still
-    switch back to.
+    A backup survives while ANY kept row references it. An image -- a pruned row's
+    ``app_image`` OR its ``nginx_image`` companion -- survives while that SAME reference
+    is also a kept row's ``app_image``/``nginx_image``, or is in the protected set
+    (current/previous app + nginx, apps_from, base_image): pruning must never orphan an
+    image the bench could still switch back to.
 
-    A row records one dump per SITE, so the sets are flattened across every
+    The two images on one pruned row are refcounted INDEPENDENTLY, not as a pair: an old
+    release's app image is routinely unique to it while its nginx companion is the one
+    stock image every release -- and every OTHER bench -- shares, so the companion must
+    stay even when the app image it arrived with goes, and goes even when the app image
+    it arrived with stays protected for an unrelated reason (``apps_from``/``base_image``
+    never deploy a baked nginx companion, so protecting the app image there is not a
+    reason to protect its pair too).
+
+    ``images`` keeps each pruned row's own (app, nginx) order, oldest row first, rather
+    than a plain alphabetical sort: that is the order `fmx prune --dry-run` prints them
+    in, and a row's own companion belongs right after its app image.
+
+    A row records one dump per SITE, so the backup sets are flattened across every
     site: a multi-site row whose dumps are all still referenced by a kept row
     must lose none of them, and one whose dumps are not must lose all of them.
+
+    Neighbour benches are NOT considered here: that scan reads disk and belongs to the
+    caller (``DeployOrchestrator.prune_releases``), which also decides what an unreadable
+    neighbour means for the run.
     """
     kept_backups = {path for entry in kept for path in entry.backups.values()}
     backups = sorted({path for entry in pruned for path in entry.backups.values()} - kept_backups)
-    kept_images = {entry.app_image for entry in kept} | protected_images
-    images = sorted({entry.app_image for entry in pruned} - kept_images)
+
+    kept_images = {entry.app_image for entry in kept} | {entry.nginx_image for entry in kept if entry.nginx_image}
+    kept_images |= protected_images
+
+    images: list[str] = []
+    seen: set[str] = set()
+    for entry in pruned:
+        for image in (entry.app_image, entry.nginx_image):
+            if image and image not in kept_images and image not in seen:
+                seen.add(image)
+                images.append(image)
+
     return backups, images
 
 
@@ -442,13 +495,17 @@ class DeployOrchestrator:
 
         return rolling_render_stuck(self.compose)
 
-    def _exec_frappe(self, command: str, user: str = "frappe"):
+    def _exec_frappe(self, command: str, user: str = "frappe", exec_timeout: float | None = None):
+        # No default here: most callers (installs, config writes, app lists) legitimately run
+        # long or are already covered elsewhere -- only a caller that has reasoned about its
+        # own bound passes one.
         return self.docker.compose.exec(
             service=FRAPPE_SERVICE,
             command=command,
             user=user,
             workdir=CONTAINER_BENCH_DIR,
             stream=False,
+            exec_timeout=exec_timeout,
         )
 
     def _refuse_redis_identity_collision(self) -> None:
@@ -490,14 +547,23 @@ class DeployOrchestrator:
 
         def run(command: str) -> str:
             try:
-                output = self._exec_frappe(command)
+                # Both scripts this runner executes -- the redis identity probe and
+                # `redis_queue_depth_command` -- bound their OWN redis socket I/O at
+                # `REDIS_IDENTITY_TIMEOUT_SECONDS`; this margin covers everything OUTSIDE that
+                # socket call (interpreter/import startup, docker exec dispatch) so the exec
+                # itself can never outlast a wedged daemon. Without it a hung exec freezes
+                # `_wait_for_empty_queue`'s "N job(s) left" counter solid -- indistinguishable
+                # from a merely slow drain -- instead of reporting "unreadable" and moving on.
+                output = self._exec_frappe(
+                    command, exec_timeout=REDIS_IDENTITY_TIMEOUT_SECONDS + CONTAINER_COMMAND_RUNNER_EXEC_MARGIN_SECONDS
+                )
             except DockerException as e:
                 return "\n".join(e.output.combined) if e.output else str(e)
             return "\n".join(output.combined) if output else ""
 
         return run
 
-    def set_maintenance_mode(self, value: int) -> None:
+    def set_maintenance_mode(self, value: int, *, enable_confirm_required: bool = True) -> None:
         """Frappe's own `maintenance_mode`, not fm's nginx page.
 
         Public because `fm update`'s redis-queue cutover needs it: this is the flag that makes
@@ -513,10 +579,15 @@ class DeployOrchestrator:
         it, the belt `set_scheduler_paused` describes: a switch's OWN maintenance window needs
         that same protection against an operator clearing `maintenance_mode` by hand mid-migrate.
         Every non-switch caller (restart/update/apps add/stop) already gets that from
-        `worker_drain.frappe_maintenance_mode`, which would otherwise pause it a second time. A
-        bounded poll then confirms the site actually answers the maintenance page before this
+        `worker_drain.frappe_maintenance_mode`, which would otherwise pause it a second time.
+        A bounded poll then confirms the site actually answers the maintenance page before this
         returns; failing that raises, so a caller mid-switch aborts before anything schema-level
-        runs instead of trusting a page that was never really up.
+        runs instead of trusting a page that was never really up. ``enable_confirm_required=False``
+        (set only when resuming a park whose OWN earlier health gate already found these exact
+        live containers unresponsive -- see ``_deploy_impl``'s ``resolving_dead_health_gate_park``)
+        turns that abort into a warning instead: the container being polled is already known dead,
+        so nobody is being served an unprotected site while the schema step runs, which is the one
+        thing the confirm exists to catch.
 
         What this call finds BEFORE touching anything -- `allow_reads_during_maintenance`'s prior
         value (or its absence), and whether `maintenance_mode`/`pause_scheduler` were already on --
@@ -564,10 +635,17 @@ class DeployOrchestrator:
                     if not reloaded
                     else ""
                 )
-                raise DeployError(
+                message = (
                     f"{self.site} never answered the maintenance page within "
                     f"{MAINTENANCE_POLL_RETRIES * MAINTENANCE_POLL_INTERVAL}s of enabling maintenance "
-                    f"mode{reload_blame}; aborting before anything schema-level runs."
+                    f"mode{reload_blame}"
+                )
+                if enable_confirm_required:
+                    raise DeployError(f"{message}; aborting before anything schema-level runs.")
+                self.output.warning(
+                    f"{message}; proceeding anyway -- recovering a park whose live containers "
+                    "already failed their own health check, so there is no live, unprotected site "
+                    "left for this confirm to protect."
                 )
         else:
             restore_maintenance = True
@@ -615,6 +693,30 @@ class DeployOrchestrator:
         """
         return bool(self.bench.get_common_bench_config().get("pause_scheduler"))
 
+    def _wait_for_reload_supervisord_ready(self) -> bool:
+        """Whether the frappe container's supervisord is up and answering `supervisorctl`,
+        polled up to `RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL`
+        seconds. Same signal `BenchSupervisor.is_supervisord_running` uses for every OTHER
+        supervisorctl path: a `status all` that answers AT ALL -- even a non-zero exit naming
+        real programs -- means `/fm-sockets/frappe.sock` exists and the daemon is listening,
+        which is everything `_reload_frappe_web`'s own one-shot restart/HUP need. A container
+        just (re)created has not bound that socket yet, so `status all` instead fails with
+        "no such file" (or "connection refused"), which names no program and is told apart from
+        a real status failure by that absence.
+        """
+        status_command = f"supervisorctl -c {SUPERVISORD_CONF} status all"
+        for attempt in range(RELOAD_SUPERVISORD_READY_RETRIES):
+            try:
+                self._exec_frappe(status_command)
+            except DockerException as e:
+                if any("frappe-bench" in line for line in (e.output.combined if e.output else [])):
+                    return True
+            else:
+                return True
+            if attempt + 1 < RELOAD_SUPERVISORD_READY_RETRIES:
+                time.sleep(RELOAD_SUPERVISORD_READY_INTERVAL)
+        return False
+
     def _reload_frappe_web(self) -> bool:
         """Make the running web process see the config write just made, instead of waiting out
         Frappe's 60s per-worker cache. Prod's gunicorn master (program
@@ -632,6 +734,16 @@ class DeployOrchestrator:
         Dev's program sits inside a supervisor group, prod's does not (fmx strips groups when it
         writes the prod configs), so the two are addressed differently; a wrong name makes
         `supervisorctl` exit non-zero and the write never reaches the running worker.
+
+        Reached seconds after a rolling swap or recreate, on EITHER branch: the container's
+        entrypoint may not have bound `/fm-sockets/frappe.sock` yet, which makes a one-shot
+        `supervisorctl` silently no-op (exit 4) instead of actually reloading, so
+        `_wait_for_reload_supervisord_ready` closes that gap first. Sharing the same outer
+        `try` as the reload command itself: anything that escapes the readiness wait (today,
+        only a `DockerException` it does not recognise as "answered" ever reaches it, since its
+        own loop retries those) is blamed here exactly like a failed reload command would be,
+        never left to crash the switch instead of producing the warning `set_maintenance_mode`
+        is built to carry forward.
         """
         if self.config.environment_type == FMBenchEnvType.dev:
             command = (
@@ -641,6 +753,14 @@ class DeployOrchestrator:
         else:
             command = f"supervisorctl -c {SUPERVISORD_CONF} signal HUP {PROD_WEB_SUPERVISOR_PROGRAM}"
         try:
+            if not self._wait_for_reload_supervisord_ready():
+                wait_seconds = RELOAD_SUPERVISORD_READY_RETRIES * RELOAD_SUPERVISORD_READY_INTERVAL
+                self.output.warning(
+                    f"Supervisord for {self.site} was not answering commands within {wait_seconds:.0f}s "
+                    "of a (re)create; skipped the web process reload -- it may take up to 60s to see "
+                    "the maintenance-mode change."
+                )
+                return False
             self._exec_frappe(command)
         except Exception as e:
             self.output.warning(
@@ -663,7 +783,7 @@ class DeployOrchestrator:
             f"curl -s --max-time 5 -H 'Host: {self.site}' "
             "-w '\\nFM_MAINTENANCE_CODE:%{http_code}' http://localhost:80"
         )
-        result = self._exec_frappe(command)
+        result = self._exec_frappe(command, exec_timeout=EXEC_PROBE_TIMEOUT_SECONDS)
         code = ""
         body_lines: list[str] = []
         for line in getattr(result, "stdout", None) or []:
@@ -777,6 +897,7 @@ class DeployOrchestrator:
                     user="frappe",
                     stream=False,
                     expected_failure=True,
+                    exec_timeout=EXEC_PROBE_TIMEOUT_SECONDS,
                 )
                 code = "".join(result.stdout).strip()
                 if code:
@@ -824,9 +945,11 @@ class DeployOrchestrator:
         cmd = list(self.docker.compose.docker_compose_cmd) + list(args)
         return run_command_with_exit_code(cmd, stream=False, capture_output=True)
 
-    def _raw_docker(self, *args: str, expected_failure: bool = False):
+    def _raw_docker(self, *args: str, expected_failure: bool = False, timeout: float | None = None):
+        # Most `_raw_docker` callers (stop, rm, rename, inspect) have no bound reasoned about
+        # yet and must stay unbounded rather than inherit one silently.
         return run_command_with_exit_code(
-            ["docker", *args], stream=False, capture_output=True, expected_failure=expected_failure
+            ["docker", *args], stream=False, capture_output=True, expected_failure=expected_failure, timeout=timeout
         )
 
     def _compose_ps_ids(self, service: str, *, include_stopped: bool = False) -> list[str]:
@@ -886,7 +1009,18 @@ class DeployOrchestrator:
         retries = self._startup_retries(interval) if retries is None else retries
         for i in range(retries):
             try:
-                out = self._raw_docker("exec", container_id, "sh", "-c", self._HTTP_PING_PROBE, expected_failure=True)
+                out = self._raw_docker(
+                    "exec",
+                    container_id,
+                    "sh",
+                    "-c",
+                    self._HTTP_PING_PROBE,
+                    expected_failure=True,
+                    # curl's `--max-time 5` / wget's `-T 5` inside `_HTTP_PING_PROBE` bounds the
+                    # probe itself; this bounds the raw `docker exec` carrying it, since it
+                    # bypasses `compose.exec`'s own chokepoint entirely.
+                    timeout=EXEC_PROBE_TIMEOUT_SECONDS,
+                )
                 code = "".join(out.stdout).strip().split()[-1] if out.stdout else ""
                 if code in ("200", "404", "503"):
                     return True
@@ -945,34 +1079,13 @@ class DeployOrchestrator:
 
     def _container_ip(self, container_id: str, network: str = DEFAULT_NETWORK_NAME) -> str | None:
         """``container_id``'s address on ``network``, or None once it is no longer attached."""
-        try:
-            networks = self.docker.container_inspect(container_id, format="{{json .NetworkSettings.Networks}}")
-        except Exception:
-            return None
-        return (networks or {}).get(network, {}).get("IPAddress") or None
-
-    def _proxy_vhost_text(self) -> str:
-        """The front proxy's rendered vhost config, read fresh every call -- the only way to
-        know which container IPs it is ACTUALLY routing to, as opposed to which ones a
-        container add/remove was merely supposed to produce by now."""
-        out = self._raw_docker("exec", DEFAULT_PROXY_NAME, "cat", PROXY_VHOST_PATH, expected_failure=True)
-        return "".join(out.stdout)
+        return container_network_ip(self.docker, container_id, network)
 
     def _wait_for_proxy_ip(self, ip: str, present: bool, deadline: float = PROXY_CONFIRM_DEADLINE) -> bool:
         """Block until the front proxy's rendered config lists (``present=True``) or drops
         (``present=False``) ``ip``, up to ``deadline`` seconds. False means it never confirmed
         the transition -- callers must fail, not proceed as if the proxy had already caught up."""
-        end = time.monotonic() + deadline
-        while True:
-            try:
-                seen = ip in self._proxy_vhost_text()
-            except Exception:
-                seen = not present  # a failed read proves nothing; keep polling instead of failing on it
-            if seen == present:
-                return True
-            if time.monotonic() >= end:
-                return False
-            time.sleep(PROXY_POLL_INTERVAL)
+        return wait_for_proxy_ip(ip, present, deadline)
 
     def _require_proxy_confirmed(self, confirmed: bool, msg: str) -> None:
         """Raise ``DeployError(msg)`` unless ``confirmed`` -- keeps the raise itself out of
@@ -1464,8 +1577,10 @@ class DeployOrchestrator:
 
         Every site, because every site has its own schema and its own database: a bench-wide
         rollback that could only restore one of them would put the bench at two points in time.
-        Taken at the quiesced point with the maintenance page already up, so all the dumps
-        describe the same instant.
+        All the dumps describe the same instant ONLY when the caller's own maintenance page
+        actually went up (or frappe was not running) -- `[switch].maintenance = never` keeps
+        the site serving writes through this call, and nothing here can tell the two apart; the
+        caller records which case applied (`_deploy_impl`'s own `dumps_quiesced`).
 
         A site whose dump could not be taken is absent from the mapping rather than mapped to
         None, so `if backups` and `len(backups)` mean what they look like. The caller compares
@@ -1525,10 +1640,13 @@ class DeployOrchestrator:
         ``requested`` marks the operator's own ``--restore-db``: an OLD dump
         landing on top of everything written since it was taken. That is the case
         that must never run unconfirmed, so it refuses when it cannot ask.
-        The default is fm's insurance restore (``rollback_db``), where the dump is
-        the one fm took minutes ago from this same database at the quiesced point;
-        a human who cannot be reached must not stand between a failed migrate and
-        its recovery, so that path still warns and proceeds.
+        The default is fm's insurance restore (``rollback_db``), where the dump is the one fm
+        took minutes ago from this same database -- at the quiesced point ONLY when the page
+        it was dumped under actually ran (``[switch].maintenance`` wasn't ``never``) or frappe
+        was not running; otherwise the site kept writing through the dump, and the caller warns
+        (see ``dumps_quiesced`` in ``_deploy_impl``/``rollback``) rather than this method
+        claiming a guarantee it cannot see. A human who cannot be reached must not stand between
+        a failed migrate and its recovery either way, so this path still warns and proceeds.
 
         ``confirmed`` is the ``--yes`` bypass: the operator answering the question
         before it is asked.
@@ -1697,7 +1815,13 @@ class DeployOrchestrator:
             "sys.exit(0 if ok else 3)"
         )
         try:
-            result = self._exec_frappe(f'{FMX_PYTHON} -c "{py}"')
+            # Strictly greater than `timeout` (the inner wait enforced by
+            # `wait_for_rq_workers_suspended` itself): the margin covers startup and the final
+            # status read around that wait, so a healthy drain finishing right at `drain_timeout`
+            # is reported by the inner wait as busy/done, never killed by this outer wrapper first.
+            result = self._exec_frappe(
+                f'{FMX_PYTHON} -c "{py}"', exec_timeout=timeout + DRAIN_EXEC_TIMEOUT_MARGIN_SECONDS
+            )
         except Exception as e:
             detail = _exec_error_text(e)
             # Checked BEFORE the exit status: fmx reports an unreachable queue on stderr but still
@@ -1736,8 +1860,32 @@ class DeployOrchestrator:
             text = line.strip() if isinstance(line, str) else ""
             if text.isdigit():
                 drained = int(text)
-        self.output.print(f"Drained {drained} RQ worker(s)")
+        # A container can be `Up` with its `rq worker` process still importing frappe and
+        # connecting to redis before `get_rq_worker_status()` ever sees it -- without this, a
+        # drain run moments after `fmx start` reports "Drained 0 RQ worker(s)" indistinguishably
+        # from an actually-empty queue.
+        still_starting = max(0, self._running_worker_container_count() - drained)
+        note = (
+            f" ({pluralise('worker container', still_starting)} still starting, not yet registered)"
+            if still_starting
+            else ""
+        )
+        self.output.print(f"Drained {drained} RQ worker(s){note}")
         return True
+
+    def _running_worker_container_count(self) -> int:
+        """Worker containers docker reports as running right now, independent of RQ registration.
+
+        Same statuses-filtered-by-container-name shape `bench_info.py`'s services card reads.
+        0 on any docker error: a gap this can't measure is not worth aborting a drain that
+        otherwise succeeded.
+        """
+        try:
+            containers = self.bench.workers.compose_file_manager.get_container_names().values()
+            all_statuses = self.bench.workers.docker_client.compose.get_all_services_status()
+        except DockerException:
+            return 0
+        return sum(1 for status in all_statuses if status.get("Name") in containers and status.get("State") == "running")
 
     def _queue_endpoint(self) -> str:
         """The redis the workers' queue lives on, fm's own container or an external one."""
@@ -2057,18 +2205,28 @@ class DeployOrchestrator:
         for site, command in runs:
             where = f" for {site}" if site else ""
             self.output.change_head(f"Running migrations{where} (one-shot new-image container)")
-            entrypoint, argv = (BENCH_BIN, command)
+            argv = f"{BENCH_BIN} {command}"
             if budget > 0:
-                entrypoint, argv = ("timeout", f"{budget} {BENCH_BIN} {command}")
+                argv = f"timeout {budget} {argv}"
             if site:
                 collected.append(f"===== {site} =====")
             self._mark_site(site or "*", "started", deploy_image)
             try:
+                # `--entrypoint {BENCH_BIN or timeout}` used to replace /entrypoint.sh outright,
+                # so the gosu/setpriv uid remap (update_uid_gid) never ran and `--user frappe`
+                # resolved by NAME to the image's baked uid 1000, not the host's USERID/USERGROUP
+                # -- a host whose user isn't uid 1000 got a bare PermissionError on the
+                # bind-mounted logs/ the instant this container wrote to it. Routing through the
+                # image's own lightweight /exec-entrypoint.sh (same as every other one-shot
+                # `compose run` -- bench_app.py, bench_orchestrator.py, bench_docker.py) keeps
+                # that remap and drops the name-based user override entirely. exec-entrypoint.sh
+                # never cds, and the image's own WORKDIR is /workspace (one level above the
+                # bench), so bench needs the same --workdir those call sites pass.
                 result = self.docker.compose.run(
                     service=FRAPPE_SERVICE,
-                    entrypoint=entrypoint,
+                    entrypoint="/exec-entrypoint.sh",
                     command=argv,
-                    user="frappe",
+                    workdir=CONTAINER_BENCH_DIR,
                     rm=True,
                     stream=False,
                 )
@@ -2290,10 +2448,11 @@ class DeployOrchestrator:
             ip.sites[site] = SiteMigration(status=status, image=image)
             self._save_in_progress()
 
-    def _record_backup_dir(self, backup_dir: Path) -> None:
+    def _record_backup_dir(self, backup_dir: Path, quiesced: bool) -> None:
         ip = self._in_progress()
         if ip is not None:
             ip.backup_dir = str(backup_dir)
+            ip.backup_quiesced = quiesced
             self._save_in_progress()
 
     def _clear_in_progress(self) -> None:
@@ -2472,7 +2631,14 @@ class DeployOrchestrator:
     def _check_sites_before_deploy(self) -> None:
         """Reconcile `[sites]` against the disk, before anything is fetched or stopped.
 
-        The two directions are not symmetric, which is why one warns and the other refuses.
+        Checked first, and refused outright: a half-made site (`[site_creation]`). A kill or a
+        caught failure during `fmx create` can leave `new-site` run but the bench's own record of
+        it unfinished; switching such a bench runs every per-site step -- dump, migrate, restore --
+        against a site fmx itself does not yet consider done, the same `fmx delete BENCH/SITE` gap
+        `create_command_sitename_callback` refuses a second `fmx create` for.
+
+        The remaining two directions are not symmetric, which is why one warns and the other
+        refuses.
 
         On disk but unrecorded: warned and left alone, the same rule `fm delete` follows, because
         migrating a schema fm disclaimed ownership of turns any breakage into damage fm caused.
@@ -2490,6 +2656,17 @@ class DeployOrchestrator:
         An empty `on_disk` means "cannot tell" (unreadable directory), never "nothing exists", so
         it refuses nothing -- the same rule `resolve_primary_site` follows.
         """
+        # getattr: a config double in tests, or a bench saved before this field existed, may not
+        # carry it -- same tolerance `bench_service.py`/`bench_info.py` use for the same field.
+        site_creation = getattr(self.config, "site_creation", None)
+        if site_creation is not None:
+            unfinished = site_creation.site
+            raise DeployError(
+                f"Creating {unfinished} on {self.bench.name} was interrupted, so the site is half "
+                f"made\n"
+                f"  Remove it:  fmx delete {self.bench.name}/{unfinished}"
+            )
+
         for site in self.bench.unmanaged_site_dirs():
             self.output.warning(
                 f"sites/{site}/ exists on disk but is not in bench_config.toml. This deploy will "
@@ -2512,16 +2689,21 @@ class DeployOrchestrator:
         )
 
 
-    def _raise_maintenance_window(self) -> None:
+    def _raise_maintenance_window(self, *, confirm_required: bool = True) -> None:
         """Turn Frappe's `maintenance_mode` on for THIS run and record that it did.
 
         Shared by both placements the `drain`/`migrate` maintenance values use in
         `_deploy_impl` -- before the drain gate for `drain`, after it for `migrate` -- so the
         two call sites cannot drift on what "raising the page" actually does.
+
+        `confirm_required=False` only when `_deploy_impl` is resolving a park whose own earlier
+        health gate already found THESE live containers unresponsive: see
+        `set_maintenance_mode`'s matching parameter for why a park recovery must not re-fail the
+        same dead confirm the original park already recorded.
         """
         self.output.change_head("Enabling maintenance mode")
         self._maintenance_touched_this_run = True
-        self.set_maintenance_mode(1)
+        self.set_maintenance_mode(1, enable_confirm_required=confirm_required)
         self.output.print("Enabled maintenance mode")
 
     def _report_maintenance_window(self, switch_maintenance: str, overridden: bool) -> None:
@@ -2555,9 +2737,12 @@ class DeployOrchestrator:
         otherwise the recreate-swap. ``rolling`` is the ``--rolling/--no-rolling`` override.
         ``migrate_override`` overrides ``[switch].migrate`` for THIS run only (rollbacks pass False:
         old code must never migrate a newer schema). ``restore_db_dumps`` maps SITE to a dump
-        imported at the quiesced point before the swap -- code and data go back together, for every
-        site the rollback covers. A restore is a schema-grade step: it gates maintenance/rolling
-        exactly like a migrate, and each one is confirmed before it runs unless ``restore_confirmed``
+        imported before the swap -- code and data go back together, for every site the rollback
+        covers -- at the quiesced point ONLY when this run's maintenance page actually went up
+        (``[switch].maintenance`` wasn't ``never``); otherwise the site keeps serving while the
+        import runs, and the import can race a live write. A restore is a schema-grade step: it
+        gates maintenance/rolling exactly like a migrate, and each one is confirmed before it
+        runs unless ``restore_confirmed``
         (``--yes``). ``drain`` is the ``--drain/--no-drain`` override of ``[workers].drain`` for
         THIS run only (see ``_deploy_impl``'s drain-gate comment for what ``--no-drain`` does).
         ``maintenance_override`` overrides ``[switch].maintenance`` for THIS run only
@@ -2702,6 +2887,14 @@ class DeployOrchestrator:
         # recorded dir: a second failure's `--previous --restore-db` reads `in_progress.backup_dir`
         # again, and only the original dumps still match the sites not yet migrated back.
         already_parked_backup_dir = pre_ip.backup_dir if pre_ip is not None else None
+        # `pre_ip.phase` is read here, before `_begin_in_progress` resets it to "prepare" below:
+        # "health" means the live containers right now are the ones THIS SAME park's own health
+        # gate already found unresponsive (`_set_phase("health")` runs immediately before the
+        # `_health_check()` call that parks on failure) -- "swap"/"finalize" both mean the live
+        # containers passed that gate, so only "health" identifies a known-dead target for the
+        # maintenance confirm below. Finish or go-back, the live container is the same one either
+        # way; only what phase the ORIGINAL failure stopped at says whether it ever answered.
+        resolving_dead_health_gate_park = pre_ip is not None and pre_ip.phase == "health"
         # Recorded BEFORE the compose re-render/worker pin below touch disk, and the render
         # moves inside the try right after this: a kill or a disk-full during the render itself
         # must land on one of two known states, never a silently re-pinned compose with nothing
@@ -2723,6 +2916,13 @@ class DeployOrchestrator:
         # assertion that makes this deploy rolling-eligible below. Honour it here or the 503 goes
         # up anyway. The page matters only when there IS a schema step (migrate or --restore-db).
         maintenance = schema_step and switch_maintenance != "never"
+        # Whether `db_dumps` below can be trusted as ONE instant, for the restore warning
+        # further down: true when nothing could be writing through the dump -- the page is
+        # actually about to go up (`maintenance`), or frappe is not serving at all. False only
+        # when `[switch].maintenance = never` keeps the site live with no 503 while there IS a
+        # schema step -- the operator's own assertion that the migration is additive, which also
+        # means nothing holds writes back while the dump and the migrate both run.
+        dumps_quiesced = maintenance or not self._frappe_running()
         if schema_step:
             self._report_maintenance_window(switch_maintenance, overridden=maintenance_override is not None)
         # Finishing a park with --no-migrate (or maintenance turned off) makes `maintenance`
@@ -2765,7 +2965,7 @@ class DeployOrchestrator:
             # window gets one name and three settings" (xdoc, What we will do). 'never' never
             # reaches here: `maintenance` is already False for it.
             if maintenance and self._frappe_running() and switch_maintenance != "migrate":
-                self._raise_maintenance_window()
+                self._raise_maintenance_window(confirm_required=not resolving_dead_health_gate_park)
 
             # Drain workers (old container); a gate like `fm restart`: proceeding past a
             # timed-out drain would take the backup while a still-busy worker keeps writing, so
@@ -2782,7 +2982,7 @@ class DeployOrchestrator:
                 self.output.warning(
                     "Switching WITHOUT draining: running jobs are interrupted "
                     + (
-                        f"before migration starts (SIGUSR1, force-stop after {self.workers_config.kill_timeout}s)"
+                        f"before migration starts (SIGINT, force-stop after {self.workers_config.kill_timeout}s)"
                         if migrate
                         else "when the containers are replaced in the swap"
                     )
@@ -2805,11 +3005,14 @@ class DeployOrchestrator:
                 )
 
             if maintenance and self._frappe_running() and switch_maintenance == "migrate":
-                self._raise_maintenance_window()
+                self._raise_maintenance_window(confirm_required=not resolving_dead_health_gate_park)
 
-            # Backup at the quiesced point: requests are already 503'd (when migrating) and
-            # drained workers have finished writing, so the dump is the exact pre-migrate state --
-            # a rollback_db restore loses nothing written between dump and migrate.
+            # Backup at the quiesced point WHEN maintenance is up (requests already 503'd and
+            # drained workers finished writing, so the dump is the exact pre-migrate state) -- or
+            # trivially, when frappe is not running at all. `[switch].maintenance = never` keeps
+            # the site live with no page, so a rollback_db restore from THIS run's dump can land
+            # behind writes made after it was taken; `dumps_quiesced` is what the restore below
+            # warns from.
             requested_backup = self.switch_config.backup_db
             do_backup = schema_step if requested_backup == "auto" else bool(requested_backup)
             if do_backup:
@@ -2819,6 +3022,11 @@ class DeployOrchestrator:
                     # would capture whatever this run's already-migrated sites look like instead,
                     # throwing away the one copy that still matches the sites not yet migrated.
                     db_dumps = self.backups_from(carried_backup_dir)
+                    if pre_ip is not None:
+                        # The ORIGINAL attempt's own guarantee, not this run's: a resume may
+                        # override [switch].maintenance differently, but the dumps on disk
+                        # already exist, taken under whatever that attempt actually did.
+                        dumps_quiesced = pre_ip.backup_quiesced
                     self.output.info(
                         f"Reusing the {len(db_dumps)} DB dump(s) already taken for this switch: {carried_backup_dir}"
                     )
@@ -2835,7 +3043,7 @@ class DeployOrchestrator:
                             # pre-migrate dumps the parked report and a retried go-back still need.
                             self.output.info(f"in_progress.backup_dir stays {already_parked_backup_dir}")
                         else:
-                            self._record_backup_dir(backup_dir)
+                            self._record_backup_dir(backup_dir, dumps_quiesced)
                 incomplete = [s for s in self.sites if s not in db_dumps]
                 if incomplete and migrate:
                     # A dump was asked for (explicitly, or via auto + a real schema change) and
@@ -2895,6 +3103,16 @@ class DeployOrchestrator:
                     migrate_status = self._migrate_status = "failed"
                     self._notify_after_migrate(new_image)
                     if self.switch_config.rollback_db and db_dumps:
+                        if not dumps_quiesced:
+                            # `_restore_db`'s own "fm took this minutes ago at the quiesced
+                            # point" is only true when the page actually ran -- this run's
+                            # [switch].maintenance = never kept the site writing through the
+                            # dump, so the restore below can land behind writes made since.
+                            self.output.warning(
+                                "Restoring dumps taken under \\[switch].maintenance = never: the site kept "
+                                "serving writes while they were captured, so this restore may not undo "
+                                "everything written since the dump.",
+                            )
                         # Every site, in reverse: migrate walked them primary-first and stopped at
                         # the first failure, so unwinding backwards undoes the most recently
                         # changed schema first. Sites migrate never reached are restored too,
@@ -2998,7 +3216,10 @@ class DeployOrchestrator:
                 self.output.warning(f"{exc}; rolling back to previous image.")
                 self._deploy_outcome = "halted"
                 self.rollback(
-                    old_image, old_nginx_image, restore_db_dumps=db_dumps if self.switch_config.rollback_db else None
+                    old_image,
+                    old_nginx_image,
+                    restore_db_dumps=db_dumps if self.switch_config.rollback_db else None,
+                    quiesced=dumps_quiesced,
                 )
                 self._deploy_outcome = "rolled_back"
                 self._rollback_reason = "background_tier_failed"
@@ -3034,6 +3255,12 @@ class DeployOrchestrator:
                 # the new web tier stays up (it at least matches the schema) and the bench parks.
                 all_restored = False
                 if self.switch_config.rollback_db and db_dumps:
+                    if not dumps_quiesced:
+                        self.output.warning(
+                            "Restoring dumps taken under \\[switch].maintenance = never: the site kept "
+                            "serving writes while they were captured, so this restore may not undo "
+                            "everything written since the dump.",
+                        )
                     restored: list[str] = []
                     for site in list(db_dumps):
                         try:
@@ -3066,7 +3293,10 @@ class DeployOrchestrator:
                 # mark halted provisionally: only a rollback that returns is `rolled_back`.
                 self._deploy_outcome = "halted"
                 self.rollback(
-                    old_image, old_nginx_image, restore_db_dumps=db_dumps if self.switch_config.rollback_db else None
+                    old_image,
+                    old_nginx_image,
+                    restore_db_dumps=db_dumps if self.switch_config.rollback_db else None,
+                    quiesced=dumps_quiesced,
                 )
                 self._deploy_outcome = "rolled_back"
                 self._rollback_reason = "health_check_failed"
@@ -3228,9 +3458,14 @@ class DeployOrchestrator:
         History rows: keep the newest ``keep`` (default
         ``[switch] keep_releases``). Artifacts are refcounted
         separately: a recorded backup's ``deploy-*`` dir is deleted only when
-        no kept row references it; an image is rmi'd (app + paired -nginx,
-        best-effort) only when neither a kept row nor the protected set
-        (current/previous/seed/base) references it.
+        no kept row references it; an image -- app or nginx companion, each
+        refcounted on its own -- is rmi'd (best-effort) only when none of a
+        kept row, the protected set (current/previous app + nginx,
+        apps_from, base_image) or another bench's config (current/previous,
+        apps_from, base_image -- same scan `fmx delete --delete-baked-images`
+        uses) references it. A neighbour whose config cannot be parsed stops
+        ALL image removal for the run, never just that one image: an
+        unreadable neighbour must never shrink what counts as in use.
         Invoked by ``fm prune``, or after a successful deploy/switch when
         ``--keep N`` was passed. ``dry_run`` only reports.
         """
@@ -3248,7 +3483,9 @@ class DeployOrchestrator:
             image
             for image in (
                 state.current.app_image if state.current else None,
+                state.current.nginx_image if state.current else None,
                 state.previous.app_image if state.previous else None,
+                state.previous.nginx_image if state.previous else None,
                 self.config.apps_from,
                 getattr(self.config, "base_image", None),
             )
@@ -3266,12 +3503,11 @@ class DeployOrchestrator:
             if backup_dir.name.startswith("deploy-") and backup_dir.exists():
                 summary["backups"].append(str(backup_dir))
 
-        pruned_nginx = {entry.app_image: entry.nginx_image for entry in pruned}
-        for image in pruned_images:
-            summary["images"].append(image)
-            nginx_image = pruned_nginx.get(image)
-            if nginx_image:
-                summary["images"].append(nginx_image)
+        neighbours = neighbour_in_use_images(self.bench.name, self.bench_path.parent)
+        # An unreadable neighbour must never shrink what counts as in use (same rule
+        # `fmx delete --delete-baked-images` applies): stop ALL image removal this run
+        # rather than guess which of `pruned_images` is safe.
+        summary["images"] = [] if neighbours is None else [image for image in pruned_images if image not in neighbours]
 
         if dry_run:
             return summary
@@ -3305,7 +3541,12 @@ class DeployOrchestrator:
         return summary
 
     def rollback(
-        self, previous_image: str, nginx_image: str | None = None, restore_db_dumps: dict[str, Path] | None = None
+        self,
+        previous_image: str,
+        nginx_image: str | None = None,
+        restore_db_dumps: dict[str, Path] | None = None,
+        *,
+        quiesced: bool = True,
     ) -> None:
         """INTERNAL health-gate recovery: re-pin to ``previous_image`` and recreate.
 
@@ -3313,7 +3554,10 @@ class DeployOrchestrator:
         (``rollback_image``) -- deliberately minimal (no probe/hooks/backup/drain)
         because it runs mid-failure. User-facing rollback is ``fm switch
         --previous`` (the full pipeline pointed backwards). ``restore_db_dumps``
-        (``rollback_db``) maps SITE to a dump, all imported BEFORE the swap.
+        (``rollback_db``) maps SITE to a dump, all imported BEFORE the swap --
+        ``quiesced`` says whether the CALLER's own dump was taken with the page up
+        (``[switch].maintenance`` ran one) or frappe not running; False only under
+        ``maintenance = never``, where the site kept serving writes through the dump.
         ``nginx_image`` is ``previous_image``'s companion when the caller already knows it
         (``_deploy_impl`` always does); otherwise resolved the same way as everywhere else
         (see ``_resolve_nginx_image``).
@@ -3328,6 +3572,12 @@ class DeployOrchestrator:
         self._pin_workers(previous_image, nginx_image)
         self._refresh_apps_txt(previous_image)
 
+        if restore_db_dumps and not quiesced:
+            self.output.warning(
+                "Restoring dumps taken under \\[switch].maintenance = never: the site kept serving "
+                "writes while they were captured, so this restore may not undo everything written "
+                "since the dump.",
+            )
         for site, dump in (restore_db_dumps or {}).items():
             # Declining the DB import is a decision about someone else's database, not a reason
             # to leave the bench on the image that just failed its health gate. The image

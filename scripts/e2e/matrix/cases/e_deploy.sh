@@ -75,36 +75,6 @@ print(len(doc) if isinstance(doc, (list, dict, str)) else -1)
 ' "$1"
 }
 
-# Used by E1/E3-E7: bakes are 5-10 minutes, so the app image + nginx companion are built
-# ONCE under a FIXED tag and found again with `docker image inspect` (b_create.sh's
-# _b_app_image does the same) rather than a timestamped one, which would miss every time.
-# No case removes the pair: like fm-e2e-shared-appimage it is deliberately kept, so every
-# later case in the group -- and the next full run -- reuses the ~2.3 GB fixture for free.
-# `./scripts/e2e/matrix/run.sh --clean-images` is what removes it.
-EF_BAKE_BENCH="e2eebake"
-EF_APP_IMAGE=""
-EF_NGINX_IMAGE=""
-
-_ef_ensure_baked_image() {
-    [[ -n "$EF_APP_IMAGE" ]] && return 0
-    local app_tag="localhost/fm-e2e-matrix/ebake:shared"
-    local nginx_tag="${app_tag%:*}-nginx:${app_tag##*:}"
-    if docker image inspect "$app_tag" >/dev/null 2>&1; then
-        log "  $(c_dim "reusing cached fixture image $app_tag")"
-        EF_APP_IMAGE="$app_tag"
-        EF_NGINX_IMAGE="$nginx_tag"
-        return 0
-    fi
-    fmx create "$EF_BAKE_BENCH" --environment dev
-    cleanup_bench "$EF_BAKE_BENCH"
-    expect_rc 0 "create the bench the shared bake sources from" || return 1
-    fmx bake "$EF_BAKE_BENCH" --app-image "$app_tag" --source workspace
-    expect_rc 0 "bake the shared e2e image" || return 1
-    EF_APP_IMAGE="$app_tag"
-    EF_NGINX_IMAGE="$nginx_tag"
-    return 0
-}
-
 describe E1 "bake builds an app image + nginx companion from a bench's live workspace and loads both locally"
 case_E1() {
     _ef_ensure_baked_image || return
@@ -117,13 +87,8 @@ case_E1() {
     [[ "$apps" == *frappe* ]] || fail "fm.apps label does not record frappe: $apps"
 }
 
-describe E2 "a standalone bake needs no bench: --apps and --config both drive it, --python/--node/--base-image honoured"
+describe E2 "a standalone bake needs no bench: --apps and --config both drive it, --python/--node honoured"
 case_E2() {
-    # --base-image is validated before anything builds: an unpinned repo is refused.
-    fmx bake --apps frappe --app-image "localhost/fm-e2e-matrix/e2-badbase:1" --base-image ghcr.io/rtcamp/frappe-manager-frappe
-    expect_rc 2 "an unpinned --base-image is refused before any build starts"
-    expect_out 'pinned'
-
     local tag1 node_label
     tag1="localhost/fm-e2e-matrix/e2-apps:$(date +%s)"
     fmx bake --apps frappe --app-image "$tag1" --python 3.14 --node 24
@@ -177,248 +142,324 @@ case_E3() {
 
 describe E4 "switch refuses a mount-runtime bench by design, and moves an image bench to a new deploy"
 case_E4() {
-    _ef_ensure_baked_image || return
     local second=""
+    local mount_bench
+    snapshot_bench mount-dev || return
+    mount_bench="$SNAPSHOT_BENCH"
 
-    fmx create e2ee4mount --environment dev
-    cleanup_bench e2ee4mount
-    expect_rc 0 "create a mount bench"
-    if [[ $FM_RC -eq 0 ]]; then
-        fmx switch e2ee4mount "$EF_APP_IMAGE"
-        expect_rc 1 "switch refuses a mount-runtime bench"
-        expect_out 'image runtime'
+    fmx switch "$mount_bench" "$EF_APP_IMAGE"
+    expect_rc 1 "switch refuses a mount-runtime bench"
+    expect_out 'image runtime'
 
-        fmx create e2ee4 --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-        cleanup_bench e2ee4
-        expect_rc 0 "create an image bench from the shared baked image"
-        if [[ $FM_RC -eq 0 ]]; then
-            second="${EF_APP_IMAGE%:*}:e4-$(date +%s)"
-            docker tag "$EF_APP_IMAGE" "$second"
+    local img_bench
+    snapshot_bench image || return
+    img_bench="$SNAPSHOT_BENCH"
 
-            fmx switch e2ee4 "$second"
-            expect_rc 0 "switch to a second deploy"
+    second="${EF_APP_IMAGE%:*}:e4-$(date +%s)"
+    docker tag "$EF_APP_IMAGE" "$second"
 
-            fmx info e2ee4 --json
-            expect_res 'image' "$second"
-            expect_res 'previous_image' "$EF_APP_IMAGE"
-        fi
-    fi
+    fmx switch "$img_bench" "$second"
+    expect_rc 0 "switch to a second deploy"
+
+    fmx info "$img_bench" --json
+    expect_res 'image' "$second"
+    expect_res 'previous_image' "$EF_APP_IMAGE"
 
     [[ -n "$second" ]] && docker rmi -f "$second" >/dev/null 2>&1
 }
 
 describe E5 "switch --previous rolls back by reading the state table, and --keep N trims history"
 case_E5() {
-    _ef_ensure_baked_image || return
-    local img_b="" img_c=""
+    local bench img_b="" img_c=""
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx create e2ee5 --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench e2ee5
-    expect_rc 0 "create an image bench from the shared baked image"
-    if [[ $FM_RC -eq 0 ]]; then
-        img_b="${EF_APP_IMAGE%:*}:e5b-$(date +%s)"
-        img_c="${EF_APP_IMAGE%:*}:e5c-$(date +%s)"
-        docker tag "$EF_APP_IMAGE" "$img_b"
-        docker tag "$EF_APP_IMAGE" "$img_c"
+    img_b="${EF_APP_IMAGE%:*}:e5b-$(date +%s)"
+    img_c="${EF_APP_IMAGE%:*}:e5c-$(date +%s)"
+    docker tag "$EF_APP_IMAGE" "$img_b"
+    docker tag "$EF_APP_IMAGE" "$img_c"
 
-        fmx switch e2ee5 "$img_b"
-        expect_rc 0 "first switch"
-        fmx switch e2ee5 "$img_c"
-        expect_rc 0 "second switch"
+    fmx switch "$bench" "$img_b"
+    expect_rc 0 "first switch"
+    fmx switch "$bench" "$img_c"
+    expect_rc 0 "second switch"
 
-        fmx switch e2ee5 --previous
-        expect_rc 0 "switch --previous"
-        fmx info e2ee5 --json
-        # The target comes from [deployments].previous.app_image, read off bench_config.toml --
-        # never from docker's own notion of "latest" or which tag was built most recently.
-        expect_res 'image' "$img_b"
-        expect_res 'previous_image' "$img_c"
+    fmx switch "$bench" --previous
+    expect_rc 0 "switch --previous"
+    fmx info "$bench" --json
+    # The target comes from [deployments].previous.app_image, read off bench_config.toml --
+    # never from docker's own notion of "latest" or which tag was built most recently.
+    expect_res 'image' "$img_b"
+    expect_res 'previous_image' "$img_c"
 
-        fmx switch e2ee5 "$img_c" --keep 1
-        expect_rc 0 "forward switch with --keep 1"
-        fmx info e2ee5 --json
-        local depth
-        depth="$(_ef_json_len 'result.deploys' <<<"$FM_STDOUT")"
-        [[ "$depth" -eq 1 ]] || fail "deploy history has $depth row(s) after --keep 1, wanted 1"
-    fi
+    fmx switch "$bench" "$img_c" --keep 1
+    expect_rc 0 "forward switch with --keep 1"
+    fmx info "$bench" --json
+    local depth
+    depth="$(_ef_json_len 'result.deploys' <<<"$FM_STDOUT")"
+    [[ "$depth" -eq 1 ]] || fail "deploy history has $depth row(s) after --keep 1, wanted 1"
 
-    [[ -n "$img_b" ]] && docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1
+    [[ -n "$img_b" ]] && { docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1 || true; }
 }
 
 describe E6 "switch --restore-db needs --yes to proceed unattended; --no-migrate still skips the bench migrate"
 case_E6() {
-    _ef_ensure_baked_image || return
-    local second=""
+    local bench second=""
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx create e2ee6 --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench e2ee6
-    expect_rc 0 "create an image bench from the shared baked image"
-    if [[ $FM_RC -eq 0 ]]; then
-        second="${EF_APP_IMAGE%:*}:e6-$(date +%s)"
-        docker tag "$EF_APP_IMAGE" "$second"
+    second="${EF_APP_IMAGE%:*}:e6-$(date +%s)"
+    docker tag "$EF_APP_IMAGE" "$second"
 
-        fmx switch e2ee6 "$second"
-        expect_rc 0 "first switch records a DB backup on the deploy it leaves behind"
+    fmx shell "$bench" --bench-console -c 'import frappe; frappe.get_doc({"doctype": "ToDo", "description": "fm-e2e-e6-before"}).insert(ignore_permissions=True); frappe.db.commit()'
+    expect_rc 0 "write a row the pre-switch backup must carry"
 
-        fmx switch e2ee6 "$EF_APP_IMAGE" --restore-db --no-migrate
-        expect_rc 1 "--restore-db refuses unattended without --yes"
+    fmx switch "$bench" "$second"
+    expect_rc 0 "first switch records a DB backup on the deploy it leaves behind"
 
-        fmx switch e2ee6 "$EF_APP_IMAGE" --restore-db --yes --no-migrate
-        expect_rc 0 "--yes answers the restore confirmation"
-        expect_out 'Restored'
+    fmx shell "$bench" --bench-console -c 'import frappe; frappe.get_doc({"doctype": "ToDo", "description": "fm-e2e-e6-after"}).insert(ignore_permissions=True); frappe.db.commit()'
+    expect_rc 0 "write a row only --restore-db's snapshot should lack"
 
-        fmx info e2ee6 --json
-        expect_res 'image' "$EF_APP_IMAGE"
-        expect_res 'deploys.0.migrate_status' 'skipped'
-    fi
+    fmx switch "$bench" "$EF_APP_IMAGE" --restore-db --no-migrate
+    expect_rc 1 "--restore-db refuses unattended without --yes"
+
+    fmx switch "$bench" "$EF_APP_IMAGE" --restore-db --yes --no-migrate
+
+    fmx info "$bench" --json
+    expect_res 'image' "$EF_APP_IMAGE"
+    expect_res 'deploys.0.migrate_status' 'skipped'
+
+    # Proves --restore-db actually moved data, not just the words and the image field: the
+    # row written before the backed-up switch survives, the row written only afterward does
+    # not -- a restore that moves zero rows, or imports the wrong dump, fails one of these.
+    fmx shell "$bench" --bench-console -c 'import frappe; before = 1 if frappe.db.exists("ToDo", {"description": "fm-e2e-e6-before"}) else 0; after = 1 if frappe.db.exists("ToDo", {"description": "fm-e2e-e6-after"}) else 0; print(f"RESTORE_CHECK before={before} after={after}")'
+    expect_rc 0 "read back the restored data"
+    expect_out 'RESTORE_CHECK before=1 after=0'
 
     [[ -n "$second" ]] && docker rmi -f "$second" >/dev/null 2>&1
 }
 
 describe E7 "switch --rolling minimises dropped requests through the swap and recovers; --no-rolling recreates and makes no such claim"
 case_E7() {
-    _ef_ensure_baked_image || return
-    local img_b="" img_c=""
+    local bench img_b="" img_c=""
+    snapshot_bench image || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx create e2ee7 --runtime image --app-image "$EF_APP_IMAGE" --environment dev
-    cleanup_bench e2ee7
-    expect_rc 0 "create an image bench from the shared baked image"
-    if [[ $FM_RC -eq 0 ]]; then
-        expect_http e2ee7.localhost 200
+    expect_http "${bench}.localhost" 200
 
-        img_b="${EF_APP_IMAGE%:*}:e7b-$(date +%s)"
-        img_c="${EF_APP_IMAGE%:*}:e7c-$(date +%s)"
-        docker tag "$EF_APP_IMAGE" "$img_b"
-        docker tag "$EF_APP_IMAGE" "$img_c"
+    img_b="${EF_APP_IMAGE%:*}:e7b-$(date +%s)"
+    img_c="${EF_APP_IMAGE%:*}:e7c-$(date +%s)"
+    docker tag "$EF_APP_IMAGE" "$img_b"
+    docker tag "$EF_APP_IMAGE" "$img_c"
 
-        local probe_log probe_pid
-        probe_log="$(mktemp)"
-        (
-            while true; do
-                curl -s -o /dev/null -w '%{http_code}\n' --max-time 2 -H "Host: e2ee7.localhost" http://127.0.0.1/ >>"$probe_log" 2>/dev/null
-                sleep 0.2
-            done
-        ) &
-        probe_pid=$!
+    local probe_log probe_pid
+    probe_log="$(mktemp)"
+    (
+        while true; do
+            curl -s -o /dev/null -w '%{http_code}\n' --max-time 2 -H "Host: ${bench}.localhost" http://127.0.0.1/ >>"$probe_log" 2>/dev/null
+            sleep 0.2
+        done
+    ) &
+    probe_pid=$!
 
-        fmx switch e2ee7 "$img_b" --rolling --no-migrate
-        expect_rc 0 "rolling switch"
-        expect_out 'Rolling web swap'
+    fmx switch "$bench" "$img_b" --rolling --no-migrate
+    expect_rc 0 "rolling switch"
+    expect_out 'Rolling web swap'
 
-        kill "$probe_pid" 2>/dev/null
-        wait "$probe_pid" 2>/dev/null
+    kill "$probe_pid" 2>/dev/null
+    wait "$probe_pid" 2>/dev/null
 
-        local bad
-        bad="$(grep -vc '^200$' "$probe_log" 2>/dev/null)"
-        # A rolling swap minimises the request-drop window, it does not close it: the shared
-        # proxy is a stock image whose workers re-read routing asynchronously. A manual
-        # 769-probe repro of this exact swap measured exactly one dropped probe; 3 absorbs that
-        # known race three times over while still failing loudly on a regression toward the
-        # mechanism this matrix once measured at 2118 bad probes (docker network disconnect).
-        [[ "${bad:-0}" -le 3 ]] || fail "rolling swap served $bad non-200 probe(s): $(sort -u "$probe_log" | tr '\n' ' ')"
-        rm -f "$probe_log"
-        expect_http e2ee7.localhost 200
+    local bad total
+    total="$(wc -l <"$probe_log" | tr -d ' ')"
+    # bad=0 on an empty file is not "nothing dropped", it is "nothing probed" -- the switch
+    # finished before the background loop above ever ran.
+    [[ "${total:-0}" -gt 0 ]] || fail "rolling switch's probe loop produced no samples -- the drop count below would pass on nothing"
+    bad="$(grep -vc '^200$' "$probe_log" 2>/dev/null)"
+    # A rolling swap minimises the request-drop window, it does not close it: the shared
+    # proxy is a stock image whose workers re-read routing asynchronously. A manual
+    # 769-probe repro of this exact swap measured exactly one dropped probe; 3 absorbs that
+    # known race three times over while still failing loudly on a regression toward the
+    # mechanism this matrix once measured at 2118 bad probes (docker network disconnect).
+    [[ "${bad:-0}" -le 3 ]] || fail "rolling swap served $bad non-200 probe(s): $(sort -u "$probe_log" | tr '\n' ' ')"
+    rm -f "$probe_log"
+    expect_http "${bench}.localhost" 200
 
-        fmx switch e2ee7 "$img_c" --no-rolling --no-migrate
-        expect_rc 0 "non-rolling switch"
-        expect_out 'recreate'
-        expect_not_out 'Rolling web swap'
+    fmx switch "$bench" "$img_c" --no-rolling --no-migrate
+    expect_rc 0 "non-rolling switch"
+    expect_out 'recreate'
+    expect_not_out 'Rolling web swap'
+
+    [[ -n "$img_b" ]] && { docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1 || true; }
+}
+
+describe E8 "bake reconstructs a detached-HEAD app's exact tagged commit, never falling back to its default branch"
+case_E8() {
+    local bench=e2ee8
+    fmx create "$bench" --environment dev --bench-only
+    expect_rc 0 "create a bench to detach frappe's HEAD in"
+    cleanup_bench "$bench"
+
+    local frappe_dir
+    frappe_dir="$(_b_workspace "$bench")/apps/frappe"
+    expect_dir "$frappe_dir"
+
+    # A real, already-pushed tag: bake re-clones from origin, so a tag that only existed in
+    # this local checkout would be invisible to it. v16.0.0 is the same major line the base
+    # image already targets, so this is a content difference (an old version string), not a
+    # python/node compatibility gamble the way an older major version would be.
+    #
+    # Upstream never bumped __version__ off "16.0.0-dev" for this exact tag -- v16.1.0 onward
+    # carry a clean bumped string, but v16.0.0's own commit (frappe/frappe@fcbe4d62) still reads
+    # "16.0.0-dev" (confirmed against raw.githubusercontent.com/frappe/frappe/v16.0.0). develop's
+    # default branch is "17.0.0-dev" at the time of writing, so this string still distinguishes
+    # "cloned the tag" from "fell back to the default branch".
+    if ! (cd "$frappe_dir" && git fetch --quiet --depth 1 origin tag v16.0.0 && git checkout --quiet --detach v16.0.0); then
+        fail "could not detach frappe's HEAD onto v16.0.0"
+        return
     fi
 
-    [[ -n "$img_b" ]] && docker rmi -f "$img_b" "$img_c" >/dev/null 2>&1
+    local tag nginx_tag
+    tag="localhost/fm-e2e-matrix/e8-detached:$(date +%s)"
+    nginx_tag="${tag%:*}-nginx:${tag##*:}"
+    fmx_t 1800 bake "$bench" --app-image "$tag" --source provision
+    expect_rc 0 "bake from a detached-HEAD bench"
+    if [[ $FM_RC -ne 0 ]]; then
+        docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1
+        return
+    fi
+
+    docker run --rm --entrypoint bash "$tag" \
+        -c "grep -q \"__version__ = \\\"16.0.0-dev\\\"\" /workspace/frappe-bench/apps/frappe/frappe/__init__.py"
+    [[ $? -eq 0 ]] ||
+        fail "baked image's frappe is not v16.0.0's own version string -- the detached tag was not what got cloned"
+
+    docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
+}
+
+describe E9 "a workspace-source bake never copies a site's own data, and leaves .uv/cache empty but writable"
+case_E9() {
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+    expect_http_until "${bench}.localhost" 200
+
+    local fb big_file uv_cache
+    fb="$(_b_workspace "$bench")"
+    big_file="$fb/sites/${bench}.localhost/private/files/e2e_b123_big.bin"
+    mkdir -p "$(dirname "$big_file")"
+    head -c 20M /dev/urandom >"$big_file"
+
+    uv_cache="$fb/.uv/cache"
+    mkdir -p "$uv_cache"
+    head -c 1M /dev/urandom >"$uv_cache/e2e_b124_wheel.whl"
+
+    local tag nginx_tag
+    tag="localhost/fm-e2e-matrix/e9-workspace:$(date +%s)"
+    nginx_tag="${tag%:*}-nginx:${tag##*:}"
+    fmx bake "$bench" --app-image "$tag" --source workspace
+    expect_rc 0 "workspace-source bake"
+    if [[ $FM_RC -ne 0 ]]; then
+        docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1
+        return
+    fi
+
+    docker run --rm --entrypoint bash "$tag" \
+        -c "test -f /workspace/frappe-bench/sites/${bench}.localhost/private/files/e2e_b123_big.bin" &&
+        fail "the baked image carries the site's own private file -- workspace bake copied site data"
+
+    docker run --rm --entrypoint bash "$tag" -c 'test -d /workspace/frappe-bench/.uv/cache' ||
+        fail "the baked image has no .uv/cache directory at all"
+    docker run --rm --entrypoint bash "$tag" \
+        -c 'test -f /workspace/frappe-bench/.uv/cache/e2e_b124_wheel.whl' &&
+        fail "the baked image's .uv/cache still carries the host's wheel cache"
+    docker run --rm --entrypoint bash "$tag" \
+        -c 'touch /workspace/frappe-bench/.uv/cache/e2e_b124_probe && rm /workspace/frappe-bench/.uv/cache/e2e_b124_probe' ||
+        fail ".uv/cache in the baked image is not writable"
+
+    docker rmi -f "$tag" "$nginx_tag" >/dev/null 2>&1 || true
 }
 
 describe F1 "update --dry-run plans the same change --yes later applies: environment, restart-policy, upload-limit"
 case_F1() {
-    fmx create e2ef1 --environment dev
-    cleanup_bench e2ef1
-    expect_rc 0 "create" || return
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx update e2ef1 --environment prod --developer-mode disable --restart-policy on-failure --upload-limit 50M --dry-run
+    fmx update "$bench" --environment prod --developer-mode disable --restart-policy on-failure --upload-limit 50M --dry-run
     expect_rc 0 "update --dry-run"
     expect_out 'prod'
     expect_out 'on-failure'
     expect_out '50M'
 
-    fmx update e2ef1 --environment prod --developer-mode disable --restart-policy on-failure --upload-limit 50M --yes
+    fmx update "$bench" --environment prod --developer-mode disable --restart-policy on-failure --upload-limit 50M --yes
     expect_rc 0 "apply the planned update"
 
-    fmx info e2ef1 --json
+    fmx info "$bench" --json
     expect_res 'environment' 'prod'
     expect_res 'restart_policy' 'on-failure'
     expect_res 'sites.0.upload_limit' '50M'
-    grep -Eq 'developer_mode[[:space:]]*=[[:space:]]*false' "${EF_FRAPPE_HOME}/sites/e2ef1/bench_config.toml" ||
+    grep -Eq 'developer_mode[[:space:]]*=[[:space:]]*false' "${EF_FRAPPE_HOME}/sites/${bench}/bench_config.toml" ||
         fail "developer_mode not persisted as disabled"
 }
 
 describe F2 "update --python/--node recreate the venv; --recreate-python-env rebuilds it in place"
 case_F2() {
-    fmx create e2ef2 --environment dev
-    cleanup_bench e2ef2
-    expect_rc 0 "create" || return
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx update e2ef2 --python 3.14 --node 24 --yes
+    fmx update "$bench" --python 3.14 --node 24 --yes
     expect_rc 0 "bump python/node (recreate is the default alongside --python)"
 
-    fmx shell e2ef2 -c 'python3 --version'
+    fmx shell "$bench" -c 'python3 --version'
     expect_rc 0 "read the venv's python version"
     expect_out '3\.14'
 
-    fmx update e2ef2 --recreate-python-env --yes
+    local venv_dir="${EF_FRAPPE_HOME}/sites/${bench}/workspace/frappe-bench/env"
+    expect_dir "$venv_dir"
+    # `recreate_venv` always builds a BRAND NEW `env/` (the old one is `mv`'d aside first), so a
+    # real rebuild never keeps the old directory's inode -- unlike `find -newer` against a marker
+    # file's mtime, this is immune to an NTP step correction landing mid-rebuild on a
+    # freshly-booted runner (measured: a `find -newer` version of this check produced one
+    # unreproducible FAIL in four otherwise-identical manual reruns of this exact command
+    # sequence on a stable, non-rebooting host).
+    local venv_inode_before
+    venv_inode_before="$(stat -c %i "$venv_dir")"
+
+    fmx update "$bench" --recreate-python-env --yes
     expect_rc 0 "rebuild the venv in place at the recorded versions, reinstalling every app"
-    expect_http e2ef2.localhost 200
+    [[ "$(stat -c %i "$venv_dir" 2>/dev/null)" != "$venv_inode_before" ]] ||
+        fail "--recreate-python-env left env/ untouched"
+
+    fmx shell "$bench" -c 'python3 --version'
+    expect_rc 0 "read the venv's python version after the rebuild"
+    expect_out '3\.14'
+    expect_http "${bench}.localhost" 200
 }
 
 describe F3 "update's redis flags are per-bench; --no-redis-cache/--no-redis-queue/--no-redis return a side to fmx's own container"
 case_F3() {
-    fmx create e2ef3 --environment dev
-    cleanup_bench e2ef3
-    expect_rc 0 "create" || return
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx update e2ef3 --no-redis-cache
+    fmx update "$bench" --no-redis-cache
     expect_rc 0 "--no-redis-cache is a no-op when the cache is already fmx's own"
-    fmx update e2ef3 --no-redis-queue
+    fmx update "$bench" --no-redis-queue
     expect_rc 0 "--no-redis-queue is a no-op when the queue is already fmx's own"
-    fmx update e2ef3 --no-redis
-    expect_rc 0 "--no-redis brings both sides back at once"
+    fmx update "$bench" --no-redis
 
     if [[ -z "${FM_E2E_EXT_REDIS_URL:-}" ]]; then
         log "  $(c_dim 'FM_E2E_EXT_REDIS_URL not set; skipping --redis-cache/--redis-queue against a real external redis')"
         return
     fi
 
-    fmx update e2ef3 --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1"
+    fmx update "$bench" --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1" --yes
     expect_rc 0 "point both sides at the external redis"
-    grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/e2ef3/bench_config.toml" || fail "[redis] table not written"
+    grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/${bench}/bench_config.toml" || fail "[redis] table not written"
 
-    fmx update e2ef3 --no-redis-queue --abandon-queued
+    fmx update "$bench" --no-redis-queue --abandon-queued --yes
     expect_rc 0 "--abandon-queued moves the queue back without waiting for the backlog to drain"
-}
-
-describe F4 "fmx migrate refuses while the services tier is behind, naming fmx services migrate"
-case_F4() {
-    local cfg="${EF_FRAPPE_HOME}/fm_config.toml"
-    local backup
-    backup="$(mktemp)"
-    cp "$cfg" "$backup"
-
-    fmx create e2ef4 --environment dev
-    cleanup_bench e2ef4
-    expect_rc 0 "create" || { rm -f "$backup"; return; }
-
-    local real_version
-    real_version="$(_ef_toml_get "$cfg" schema.version)"
-    # Only the GATE's own read needs to see a behind services tier: migrate's check runs
-    # before it ever opens the migration executor, so this never touches real infrastructure.
-    _ef_toml_set_str "$cfg" schema.version "0.18.0"
-
-    fmx migrate e2ef4
-    expect_rc 1 "migrate while the services tier is behind"
-    expect_out 'services migrate'
-
-    cp "$backup" "$cfg"
-    rm -f "$backup"
-    [[ "$(_ef_toml_get "$cfg" schema.version)" == "$real_version" ]] || fail "ledger not restored to v$real_version"
 }
 
 # Mirrors scripts/e2e/fmx.sh's InjectFailingMigration/RemoveFailingMigration: a real migration

@@ -1,8 +1,12 @@
 """`[database."<site>"]` becomes `[sites."<site>".database]`, in the 1.0.0 migration.
 
-A bench holds exactly one site today and its name is the bench's, so that table already had a site
-as its key. The move gives the site somewhere to hold its other per-site facts later, instead of
-them accumulating as top-level keys that are only per-site because there happens to be one site.
+Before 1.0.0 fm itself only ever created one site per bench, so that table's only key was the
+site fm made, named for the bench. `bench new-site`, the only way to add a site before this
+release, never touched it: a bench with a second site on disk had that table (and the bench's own
+name) naming at most one of them. The move gives the site somewhere to hold its other per-site
+facts later, instead of them accumulating as top-level keys that are only per-site because there
+happened to be one of them -- and every site found on disk gets this move and an entry, not only
+the one `[database]` already named.
 
 Top-level `alias_domains` makes the same trip, under `[sites."<bench name>"]`. It is the exact key
 the paragraph above predicted: per-site by accident of there being one site, and bench-level only
@@ -29,6 +33,7 @@ import pytest
 import tomlkit
 
 from frappe_manager.docker import DockerException
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _major_minor
@@ -60,6 +65,8 @@ check_hostname = false
 def step():
     migration = MigrationV100.__new__(MigrationV100)  # bypass __init__: no executor, no backups
     migration.output = MagicMock()
+    migration.benches_manager = MagicMock()
+    migration.benches_manager.get_all_benches.return_value = {}
     return migration
 
 
@@ -418,6 +425,20 @@ def test_the_step_is_idempotent(step, tmp_path):
     step._rewrite_deploy_history(bench)
 
     assert path.read_text() == first
+
+
+def test_the_primary_is_resolved_not_assumed_from_table_order(step, tmp_path):
+    """`_write_sites_table` may now seed a bench's siblings before its own site, since it records
+    every site found on disk rather than only one. Taking the table's first key would misfile a
+    legacy dump under whichever site happened to be written first instead of the one it actually
+    came from."""
+    bench, path = _bench(tmp_path, BASE + f'\n[sites."second.localhost"]\n\n[sites."{SITE}"]\n' + HISTORY)
+
+    step._rewrite_deploy_history(bench)
+
+    rows = tomlkit.parse(path.read_text())["deploy_state"]["history"]
+    assert dict(rows[0]["backups"]) == {SITE: "/backups/deploy-1/db-one.sql"}
+
 
 
 def test_a_bench_with_no_deploy_history_is_untouched(step, tmp_path):
@@ -1184,7 +1205,7 @@ def test_the_dump_is_compressed_and_the_plain_copy_is_not_left_behind(step, tmp_
     do nothing but point the operator at this file."""
     db = _dump_step(step, tmp_path)
 
-    result = step._dump_whole_engine(db)
+    result = step._dump_whole_engine(db, "mariadb:10.6")
 
     assert result.name.endswith(".sql.gz")
     assert result.is_file()
@@ -1198,7 +1219,7 @@ def test_the_dump_name_carries_the_migration_timestamp(step, tmp_path):
     `undo_services_migrate` name a directory and have the operator find the right dump in it."""
     db = _dump_step(step, tmp_path, timestamp="20260101010101")
 
-    result = step._dump_whole_engine(db)
+    result = step._dump_whole_engine(db, "mariadb:10.6")
 
     assert result.name == "global-db-all-databases-20260101010101.sql.gz"
 
@@ -1206,7 +1227,7 @@ def test_the_dump_name_carries_the_migration_timestamp(step, tmp_path):
 def test_it_exports_every_database_then_copies_that_exact_path_out(step, tmp_path):
     db = _dump_step(step, tmp_path)
 
-    step._dump_whole_engine(db)
+    step._dump_whole_engine(db, "mariadb:10.6")
 
     exported = db.db_export_all.call_args.args[0]
     src, dest = step.services_manager.compose.cp.call_args.args
@@ -1225,9 +1246,55 @@ def test_an_export_that_never_lands_does_not_yield_a_dump(step, tmp_path):
     step.services_manager.compose.cp.side_effect = FileNotFoundError("no such file in container")
 
     with pytest.raises(FileNotFoundError):
-        step._dump_whole_engine(db)
+        step._dump_whole_engine(db, "mariadb:10.6")
 
     assert list(step.backup_manager.backup_dir.glob("*.sql.gz")) == []
+
+
+def test_sample_site_for_restore_doc_finds_a_real_sites_db_login(step, tmp_path):
+    """A root connect and SHOW DATABASES both pass on a restored server whose site grants never
+    got flushed back into memory -- RESTORE.txt needs a real site's login to catch that, and this
+    is what finds one."""
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123", "db_password": "secret"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+
+    assert step._sample_site_for_restore_doc() == (SITE, "_abc123")
+
+
+def test_sample_site_for_restore_doc_prefers_a_real_db_user_over_the_schema_name(step, tmp_path):
+    """v16 site_config.json carries a real `db_user` key, which can differ from `db_name` --
+    the login check must use it, not assume the pre-v16 convention that the two are equal."""
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123", "db_user": "_abc123_ro"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+
+    assert step._sample_site_for_restore_doc() == (SITE, "_abc123_ro")
+
+
+def test_sample_site_for_restore_doc_is_none_with_no_site_on_disk(step):
+    """No bench yet, or every bench mid-create with nothing on disk: RESTORE.txt's dump entry
+    must fall back to its root-only checks rather than naming a site that does not exist."""
+    assert step._sample_site_for_restore_doc() is None
+
+
+def test_dump_whole_engine_passes_the_sample_site_through_to_restore_txt(step, tmp_path, monkeypatch):
+    db = _dump_step(step, tmp_path)
+    bench_path = tmp_path / "sites" / "shop"
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / SITE
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_name": "_abc123"}))
+    step.benches_manager.get_all_benches.return_value = {"shop": bench_path / "docker-compose.yml"}
+    recorded = MagicMock()
+    monkeypatch.setattr(migrate_mod, "record_dump_backup", recorded)
+
+    step._dump_whole_engine(db, "mariadb:10.6")
+
+    assert recorded.call_args.kwargs["sample_site"] == (SITE, "_abc123")
 
 
 # ------------------------------------------- the adminer login plugin
@@ -1443,7 +1510,7 @@ def _engine_step(
     monkeypatch.setattr(migrate_mod, "DatabaseServerServiceInfo", MagicMock())
     monkeypatch.setattr(migrate_mod, "spinner", lambda *a, **k: contextlib.nullcontext())
 
-    def fake_dump(_db):
+    def fake_dump(_db, _engine_image=None):
         events.append("dump")
         return tmp_path / "dump.sql.gz"
 
@@ -1532,6 +1599,117 @@ def test_the_operator_is_told_where_the_dump_is(step, tmp_path, monkeypatch):
 
     printed = " ".join(str(c.args[0]) for c in step.output.effect.call_args_list if c.args)
     assert "dump.sql.gz" in printed
+
+
+def test_a_datadir_already_ahead_of_its_own_image_refuses_to_start_it(step, tmp_path, monkeypatch):
+    """The opposite mismatch from the already-upgraded skip above: the compose image still
+    names 10.6, but the datadir's own stamp is already on 11.8 (a halted upgrade that advanced
+    the data but not the compose file, or a restore that replaced the files but not the
+    volume). Starting 10.6 against 11.8-formatted InnoDB crashes with "Unsupported redo log
+    format" and never recovers; this must be refused before anything touches the live engine,
+    not discovered by a doomed start attempt."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, image="mariadb:10.6", datadir_stamp="11.8.9-MariaDB\n")
+
+    with pytest.raises(FrappeManagerException, match="already on MariaDB 11.8"):
+        step._upgrade_global_db_engine()
+
+    assert events == []
+    cfm.write_to_file.assert_not_called()
+
+
+def test_the_copy_runs_after_the_stop_is_confirmed_and_before_the_rewrite(step, tmp_path, monkeypatch):
+    """The whole point of the fix: the pre-upgrade copy is cold, taken with the engine
+    confirmed down and the compose file still naming the OLD image -- never hot, and never
+    after the image has already been rewritten."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", lambda _cfm: events.append("confirm"))
+
+    def fake_copy(_datadir):
+        events.append("copy")
+        return {"tier": "copy", "path": tmp_path / "mariadb-datadir", "total_bytes": 0}
+
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", fake_copy)
+
+    step._upgrade_global_db_engine()
+
+    assert events.index("stop") < events.index("confirm") < events.index("copy") < events.index("write")
+
+
+def test_a_disk_gate_refusal_during_the_copy_leaves_new_image_started_false(step, tmp_path, monkeypatch):
+    """The point of no return the rollback ladder checks (`new_image_started`) sits AFTER this
+    copy, not after the stop above it: a disk-gate refusal here must leave it False, or the
+    ladder parks a datadir the new image never touched and tries to rebuild it from the dump."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", lambda _cfm: events.append("confirm"))
+
+    def refuse_for_space(_datadir):
+        raise FrappeManagerException("Not enough disk space to safely take the stopped-engine pre-upgrade copy")
+
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", refuse_for_space)
+
+    with pytest.raises(FrappeManagerException, match="Not enough disk space"):
+        step._upgrade_global_db_engine()
+
+    # `_confirm_global_db_stopped` runs twice by design: once in `_upgrade_global_db_engine`
+    # after the stop, again inside `_backup_global_db_before_upgrade` itself (a direct/retry
+    # call into that function has no other guarantee the engine is still down).
+    assert events == ["dump", "stop", "confirm", "confirm"]
+    cfm.write_to_file.assert_not_called()
+    assert step._engine_rollback_state.new_image_started is False
+    assert step._engine_rollback_state.datadir_backup is None
+    assert step._engine_rollback_state.dump_path is not None  # taken before the stop; still on disk
+
+
+def test_the_copy_is_refused_while_the_engine_is_still_running(step, tmp_path, monkeypatch):
+    """`_confirm_global_db_stopped` raising mid-sequence aborts before the copy, and before
+    the image is rewritten -- exactly what a stop that silently did not take needs."""
+    events, cfm = _engine_step(step, tmp_path, monkeypatch, datadir_stamp="10.6.28-MariaDB\n")
+
+    def refuse(_cfm):
+        raise FrappeManagerException("global-db is still running")
+
+    monkeypatch.setattr(step, "_confirm_global_db_stopped", refuse)
+    copy_gate = MagicMock()
+    monkeypatch.setattr(step, "_copy_datadir_with_disk_gate", copy_gate)
+
+    with pytest.raises(FrappeManagerException, match="still running"):
+        step._upgrade_global_db_engine()
+
+    copy_gate.assert_not_called()
+    cfm.write_to_file.assert_not_called()
+
+
+def test_the_datadir_stamp_is_read_from_the_renamed_upgrade_info_file(step, tmp_path):
+    """MariaDB 11.0 renamed `mysql_upgrade_info` to `mariadb_upgrade_info`; fm's own target
+    engine is 11.8, so any datadir this migration (or a halted prior run of it) already
+    upgraded carries ONLY the new name. A reader that looks solely for the old one reads
+    every such datadir as having no stamp at all -- exactly the datadir `_engine_already_
+    upgraded`'s B131 guard, and the mismatch guard above, both exist to recognise."""
+    cfm = MagicMock()
+    cfm.compose_path = tmp_path / "docker-compose.yml"
+    step.services_manager = MagicMock()
+    step.services_manager.compose_file_manager = cfm
+    datadir = tmp_path / "mariadb" / "data"
+    datadir.mkdir(parents=True)
+    (datadir / "mariadb_upgrade_info").write_text("11.8.10-MariaDB\n")
+    engine = {"volumes": ["./mariadb/data:/var/lib/mysql"]}
+
+    assert step._datadir_version_stamp(engine) == (11, 8)
+
+
+def test_the_named_volume_stamp_is_read_from_the_renamed_upgrade_info_file(monkeypatch):
+    """Named-volume twin of the datadir test above: `_named_volume_version_stamp` must try
+    `mariadb_upgrade_info` (MariaDB 11.0+) before falling back to the pre-11.0 name, or every
+    already-upgraded named volume reads as unstamped too."""
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[-1] == "/data/mariadb_upgrade_info":
+            return MagicMock(stdout=["11.8.10-MariaDB\n"])
+        raise RuntimeError("cat: No such file or directory")
+
+    monkeypatch.setattr(migrate_mod, "run_command_with_exit_code", fake_run)
+
+    assert MigrationV100._named_volume_version_stamp("fm-mariadb-data") == (11, 8)
 
 
 # --------------------------------------------------------- the site that never existed
@@ -1648,6 +1826,119 @@ def test_dropping_phantoms_is_idempotent(step, tmp_path):
     step._drop_phantom_sites(bench)
     once = path.read_text()
     step._drop_phantom_sites(bench)
+
+    assert path.read_text() == once
+
+
+# --------------------------------------------- a second site `bench new-site` added
+
+
+def test_a_second_site_added_by_bench_new_site_gets_recorded_too(step, tmp_path):
+    """`bench new-site` never wrote a row anywhere fm's own config reads: the only fact it left
+    behind is the directory Frappe made for it. Before this, only the site `[database]` already
+    named survived the move, and a second site on disk vanished from `[sites]` entirely -- no
+    config entry, no backup, no nginx vhost."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert set(BenchConfig.import_from_toml(path).sites or {}) == {SITE, "second.localhost"}
+
+
+def test_only_the_sibling_is_flagged_as_unserved_by_compose(step, tmp_path):
+    """The primary's own domain was already in VIRTUAL_HOST at bench-create time, long before
+    `[sites]` existed, so republishing nginx for it would be needless churn on every migrated
+    bench. Only `second.localhost` -- the one `bench new-site` added and compose never heard
+    of -- belongs in the set `migrate_bench` uses to decide whether to republish."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert step._newly_recorded_sites[SITE] == {"second.localhost"}
+
+
+def test_a_pre_decoupling_benchs_own_single_site_is_not_flagged(step, tmp_path):
+    """The fallback branch -- no `[sites]` table, no readable sites directory -- assumes the
+    bench's own single, pre-existing site. That site was already served; nothing is new here."""
+    bench, path = _bench(tmp_path, BASE)
+
+    step._write_sites_table(bench)
+
+    assert step._newly_recorded_sites[SITE] == set()
+
+
+def test_the_primary_keeps_its_moved_database_and_the_second_site_is_bare(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    sites = BenchConfig.import_from_toml(path).sites
+    assert sites[SITE].database.host == "rds.internal"
+    assert sites["second.localhost"].database.external is False
+
+
+def test_both_sites_get_a_typed_database_record_after_the_full_pipeline(step, tmp_path):
+    """The acceptance case end to end: `_write_sites_table` records both, `_drop_phantom_sites`
+    leaves both alone because both are real, and `_write_database_records` types both -- one
+    external, one on fm's own mariadb."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+    step._drop_phantom_sites(bench)
+    step._write_database_records(bench)
+
+    sites = BenchConfig.import_from_toml(path).sites
+    assert set(sites) == {SITE, "second.localhost"}
+    assert (sites[SITE].database.type.value, sites[SITE].database.host) == ("mariadb", "rds.internal")
+    assert (sites["second.localhost"].database.type.value, sites["second.localhost"].database.external) == (
+        "mariadb",
+        False,
+    )
+
+
+def test_the_primary_is_still_resolved_as_the_default_on_a_two_site_bench(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert BenchConfig.import_from_toml(path).primary_site == SITE
+
+
+def test_the_second_site_is_reported_alongside_the_database_move(step, tmp_path):
+    """A migration that silently drops a site gives the operator nothing to notice before the
+    next backup or vhost render quietly serves one less site than the bench actually has."""
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    printed = " ".join(str(c.args[0]) for c in step.output.info.call_args_list if c.args)
+    assert "second.localhost" in printed
+
+
+def test_a_bench_with_no_external_database_still_records_every_site(step, tmp_path):
+    """The global-db case: no `[database]` table at all, but two sites on disk. Neither name
+    survives from `[database]`, so both have to come from `read_sites_on_disk` alone."""
+    bench, path = _bench(tmp_path, BASE)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+
+    assert set(BenchConfig.import_from_toml(path).sites or {}) == {SITE, "second.localhost"}
+
+
+def test_recording_a_second_site_is_idempotent(step, tmp_path):
+    bench, path = _bench(tmp_path, BASE + EXTERNAL)
+    _with_site_dirs(tmp_path, SITE, "second.localhost")
+
+    step._write_sites_table(bench)
+    once = path.read_text()
+    step._write_sites_table(bench)
 
     assert path.read_text() == once
 

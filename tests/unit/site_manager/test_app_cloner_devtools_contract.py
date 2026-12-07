@@ -95,6 +95,23 @@ def _fake_clone_from(monkeypatch, *, fails: set[str] | None = None, populate=Non
     return calls
 
 
+def _fake_clone_from_with_messages(monkeypatch, *, errors: dict[str, str]) -> list[dict]:
+    """Like `_fake_clone_from`, but each failing URL raises with its own stderr text, so
+    transient/auth/permanent classification (by message content) can be exercised."""
+    calls: list[dict] = []
+
+    def clone_from(url, path, **kwargs):
+        calls.append({"url": url, "path": Path(path), "kwargs": kwargs})
+        target = Path(path)
+        target.mkdir(parents=True, exist_ok=True)
+        if url in errors:
+            raise GitCommandError(["git", "clone", url], 128, stderr=errors[url].encode())
+        return MagicMock(name=f"Repo({url})")
+
+    monkeypatch.setattr("git.Repo", SimpleNamespace(clone_from=clone_from))
+    return calls
+
+
 def _pyproject(path: Path, module_name: str) -> None:
     path.mkdir(parents=True, exist_ok=True)
     (path / "pyproject.toml").write_text(f'[project]\nname = "{module_name}"\n')
@@ -233,22 +250,125 @@ def test_a_failed_auth_method_is_cleaned_up_and_the_next_one_is_tried(tmp_path, 
     assert not (path / "partial").exists()  # the failed attempt's leftovers are gone
 
 
-def test_when_every_auth_method_fails_the_error_names_the_app_repo_and_last_error(tmp_path, monkeypatch):
+def test_a_non_auth_https_failure_is_not_retried_via_ssh(tmp_path, monkeypatch):
+    """B156: an HTTPS clone that fails because the repo is gone is not a credentials problem;
+    falling back to a usually-keyless SSH only swaps one clear error for a confusing one."""
     cloner = _cloner(tmp_path)
     app = _app("erpnext", "frappe/erpnext")
-    calls = _fake_clone_from(
+    calls = _fake_clone_from_with_messages(
         monkeypatch,
-        fails={"https://github.com/frappe/erpnext.git", "git@github.com:frappe/erpnext.git"},
+        errors={
+            "https://github.com/frappe/erpnext.git": "remote: Repository not found.\n"
+            "fatal: repository 'https://github.com/frappe/erpnext.git/' not found",
+        },
     )
 
     with pytest.raises(Exception) as excinfo:
         cloner._clone_app(app)
 
-    assert len(calls) == 2  # every method was actually tried
-    message = str(excinfo.value)
-    assert message.startswith("Failed to clone erpnext from frappe/erpnext. Tried all authentication methods.")
-    assert "Last error:" in message
+    assert [c["url"] for c in calls] == ["https://github.com/frappe/erpnext.git"]  # SSH never tried
+    assert str(excinfo.value) == (
+        "could not clone erpnext from https://github.com/frappe/erpnext.git: "
+        "repository 'https://github.com/frappe/erpnext.git/' not found"
+    )
     assert not (cloner.apps_dir / "erpnext").exists()
+
+
+def test_an_auth_https_failure_falls_back_to_ssh_but_still_reports_the_https_cause(tmp_path, monkeypatch):
+    """B156: SSH IS worth trying when HTTPS failed on credentials -- but if it also fails, the
+    operator must still see the real (HTTPS) cause, not SSH's unrelated host-key error."""
+    cloner = _cloner(tmp_path)
+    app = _app("erpnext", "frappe/erpnext")
+    calls = _fake_clone_from_with_messages(
+        monkeypatch,
+        errors={
+            "https://github.com/frappe/erpnext.git": "fatal: Authentication failed for "
+            "'https://github.com/frappe/erpnext.git/'",
+            "git@github.com:frappe/erpnext.git": "Host key verification failed.",
+        },
+    )
+
+    with pytest.raises(Exception) as excinfo:
+        cloner._clone_app(app)
+
+    assert [c["url"] for c in calls] == [
+        "https://github.com/frappe/erpnext.git",
+        "git@github.com:frappe/erpnext.git",
+    ]
+    assert str(excinfo.value) == (
+        "could not clone erpnext from https://github.com/frappe/erpnext.git: "
+        "Authentication failed for 'https://github.com/frappe/erpnext.git/'"
+    )
+
+
+def test_a_transient_clone_error_is_retried_then_succeeds(tmp_path, monkeypatch):
+    cloner = _cloner(tmp_path)
+    app = _app("erpnext", "frappe/erpnext")
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    def flaky_git_clone(self, repo_url, clone_path, app):
+        attempts.append(repo_url)
+        if len(attempts) < 3:
+            raise GitCommandError(["git", "clone", repo_url], 128, stderr=b"fatal: Connection reset by peer")
+        Path(clone_path).mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(AppCloner, "_git_clone", flaky_git_clone)
+    monkeypatch.setattr(
+        "frappe_manager.site_manager.modules.app_cloner.time.sleep",
+        lambda seconds: sleeps.append(seconds),
+    )
+
+    cloner._git_clone_with_retry("https://github.com/frappe/erpnext.git", cloner.apps_dir / "erpnext", app)
+
+    assert len(attempts) == 3
+    assert len(sleeps) == 2  # a backoff between each retry, none after the eventual success
+
+
+def test_a_permanent_clone_error_is_not_retried(tmp_path, monkeypatch):
+    cloner = _cloner(tmp_path)
+    app = _app("erpnext", "frappe/erpnext")
+    attempts: list[str] = []
+
+    def failing_git_clone(self, repo_url, clone_path, app):
+        attempts.append(repo_url)
+        Path(clone_path).mkdir(parents=True, exist_ok=True)
+        raise GitCommandError(["git", "clone", repo_url], 128, stderr=b"remote: Repository not found.")
+
+    monkeypatch.setattr(AppCloner, "_git_clone", failing_git_clone)
+    monkeypatch.setattr(
+        "frappe_manager.site_manager.modules.app_cloner.time.sleep",
+        lambda seconds: pytest.fail("a permanent error must not be retried"),
+    )
+
+    with pytest.raises(GitCommandError):
+        cloner._git_clone_with_retry("https://github.com/frappe/erpnext.git", cloner.apps_dir / "erpnext", app)
+
+    assert len(attempts) == 1
+
+
+def test_exhausted_retries_on_a_transient_failure_name_the_attempt_count(tmp_path, monkeypatch):
+    """B156: a transient HTTPS failure that never succeeds says it was retried, instead of
+    reading identically to a single-shot failure."""
+    cloner = _cloner(tmp_path)
+    app = _app("erpnext", "frappe/erpnext")
+    attempts: list[str] = []
+
+    def always_reset(self, repo_url, clone_path, app):
+        attempts.append(repo_url)
+        raise GitCommandError(["git", "clone", repo_url], 128, stderr=b"fatal: Connection reset by peer")
+
+    monkeypatch.setattr(AppCloner, "_git_clone", always_reset)
+    monkeypatch.setattr("frappe_manager.site_manager.modules.app_cloner.time.sleep", lambda seconds: None)
+
+    with pytest.raises(Exception) as excinfo:
+        cloner._clone_app(app)
+
+    assert len(attempts) == 3  # HTTPS only -- SSH is not worth trying for a network blip
+    assert str(excinfo.value) == (
+        "could not clone erpnext from https://github.com/frappe/erpnext.git: "
+        "Connection reset by peer (after 3 attempts)"
+    )
 
 
 @pytest.mark.timeout(15)
@@ -257,17 +377,20 @@ def test_parallel_clone_aggregates_every_failure_into_one_error(tmp_path, monkey
     cloner = _cloner(tmp_path, output=_out())
     good = _app("erpnext", "frappe/erpnext")
     bad = _app("hrms", "frappe/hrms")
-    _fake_clone_from(
+    monkeypatch.setattr("frappe_manager.site_manager.modules.app_cloner.time.sleep", lambda seconds: None)
+    _fake_clone_from_with_messages(
         monkeypatch,
-        fails={"https://github.com/frappe/hrms.git", "git@github.com:frappe/hrms.git"},
+        errors={"https://github.com/frappe/hrms.git": "fatal: Connection reset by peer"},
     )
 
     with pytest.raises(AppClonerError) as excinfo:
         cloner.clone_apps_parallel([good, bad], max_workers=2)
 
     message = str(excinfo.value)
-    assert message.startswith("Failed to clone apps:\n")
-    assert "  - hrms: Failed to clone hrms from frappe/hrms." in message
+    assert message == (
+        "could not clone hrms from https://github.com/frappe/hrms.git: "
+        "Connection reset by peer (after 3 attempts)"
+    )
     assert "erpnext" not in message
     assert (cloner.apps_dir / "erpnext").is_dir()  # the successful clone is left in place
 
@@ -396,7 +519,13 @@ def test_a_branch_clone_does_not_check_anything_out(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- AppCloner: monorepo grouping
 
 
-def _fake_monorepo_clone(monkeypatch, subdirs: dict[str, str | None], *, fails: set[str] | None = None) -> list[dict]:
+def _fake_monorepo_clone(
+    monkeypatch,
+    subdirs: dict[str, str | None],
+    *,
+    fails: set[str] | None = None,
+    fail_message: str | None = None,
+) -> list[dict]:
     """Replace `_git_clone` with a recorder that materialises a monorepo tree.
 
     `subdirs` maps a path inside the repo to the Python module name its pyproject declares
@@ -411,7 +540,8 @@ def _fake_monorepo_clone(monkeypatch, subdirs: dict[str, str | None], *, fails: 
         clone_path.mkdir(parents=True, exist_ok=True)
         if repo_url in fails:
             (clone_path / "partial").write_text("half a clone")
-            raise GitCommandError(["git", "clone", repo_url], 128)
+            stderr = fail_message.encode() if fail_message else None
+            raise GitCommandError(["git", "clone", repo_url], 128, stderr=stderr)
         (clone_path / ".git").mkdir(exist_ok=True)
         for subdir, module in subdirs.items():
             target = clone_path / subdir
@@ -463,6 +593,7 @@ def test_a_monorepo_failure_is_reported_once_per_app_in_the_group(tmp_path, monk
         monkeypatch,
         {"apps/one": None},
         fails={"https://github.com/acme/mono.git", "git@github.com:acme/mono.git"},
+        fail_message="fatal: repository 'https://github.com/acme/mono.git/' not found",
     )
     apps = [
         _app("one", "acme/mono", ref="main", subdir_path="apps/one"),
@@ -473,8 +604,12 @@ def test_a_monorepo_failure_is_reported_once_per_app_in_the_group(tmp_path, monk
         cloner.clone_apps_parallel(apps)
 
     message = str(excinfo.value)
-    assert "  - one: Failed to clone monorepo acme/mono" in message
-    assert "  - two: Failed to clone monorepo acme/mono" in message
+    assert message == (
+        "could not clone one from https://github.com/acme/mono.git: "
+        "repository 'https://github.com/acme/mono.git/' not found\n"
+        "could not clone two from https://github.com/acme/mono.git: "
+        "repository 'https://github.com/acme/mono.git/' not found"
+    )
 
 
 def test_the_shared_monorepo_checkout_is_named_after_the_repo_and_removed_afterwards(tmp_path, monkeypatch):
@@ -518,9 +653,10 @@ def test_a_monorepo_that_cannot_be_cloned_at_all_raises_naming_the_repo(tmp_path
         monkeypatch,
         {"apps/one": None},
         fails={"https://github.com/acme/mono.git", "git@github.com:acme/mono.git"},
+        fail_message="fatal: repository 'https://github.com/acme/mono.git/' not found",
     )
 
-    with pytest.raises(Exception, match="Failed to clone monorepo acme/mono"):
+    with pytest.raises(Exception, match=r"could not clone one from https://github\.com/acme/mono\.git"):
         cloner._clone_monorepo_apps([_app("one", "acme/mono", subdir_path="apps/one")])
 
 

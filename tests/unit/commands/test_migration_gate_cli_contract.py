@@ -283,6 +283,7 @@ class TestBrokenHostDeclaration:
             (["fm", "ssl", "ca", "status"], True),
             (["fm", "--events", "json", "ssl", "ca", "remove"], True),
             (["fm", "self", "uninstall"], True),
+            (["fm", "delete", BENCH], True),
             (["fm", "ssl", "list", BENCH], False),
             (["fm", "self", "stop"], False),
             (["fm", "start", BENCH], False),

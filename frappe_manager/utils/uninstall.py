@@ -20,7 +20,7 @@ from frappe_manager import (
     FM_IMAGE_PREFIX,
 )
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreEntry, TrustStoreManager
-from frappe_manager.utils.prune import dir_size
+from frappe_manager.utils.prune import dir_size, rollback_volume_timestamp
 
 # fm's images are knowable, not guessable: the compose TEMPLATES name every image it pulls
 # (utils/site.py:get_all_docker_images, the same set the first-install prefetch warms), and the
@@ -28,11 +28,32 @@ from frappe_manager.utils.prune import dir_size
 # fm pulled under a tag this version no longer mentions. Anything still backing a container fm is
 # NOT removing is left alone and reported: that container belongs to something else on this host.
 
-GLOBAL_CONTAINERS = ("fm_mariadb", "fm_postgres", "fm_nginx-proxy")
-GLOBAL_NETWORKS = ("fm-frontend-network", "fm-backend-network")
+GLOBAL_CONTAINERS = (
+    "fm_mariadb",
+    "fm_postgres",
+    "fm_nginx-proxy",
+    # Pre-1.0.0 names (migrate_1_0_0.CONTAINER_RENAMES), kept here for the same reason
+    # LEGACY_GLOBAL_DB_VOLUMES exists below: a host still on 0.19.0/0.20.0, or one a migration's
+    # rollback put back, never had these renamed, so a plan built only from the new names left
+    # them running and reported "fmx's state is gone from this host" over them.
+    "fm_global-db",
+    "fm_global-nginx-proxy",
+)
+GLOBAL_NETWORKS = (
+    "fm-frontend-network",
+    "fm-backend-network",
+    # Pre-1.0.0 names (migrate_1_0_0.NETWORK_NAME_RENAMES), same reason as above.
+    "fm-global-frontend-network",
+    "fm-global-backend-network",
+)
 # Only the macOS services template uses named volumes; the Linux one bind-mounts under
 # CLI_SERVICES_DIRECTORY, where the path half of the plan already covers it.
 GLOBAL_VOLUMES = ("fm-mariadb-data", "fm-postgres-data")
+# The pre-1.0.0 volume name, kept in place by the rename migration itself as the rollback path
+# for a database it had not yet copied anywhere else (migrate_1_0_0.py's OLD_VOLUME_CANDIDATES)
+# -- both spellings, since which one the daemon holds depends on whether a bind mount was ever
+# converted to a volume before the rename ran.
+LEGACY_GLOBAL_DB_VOLUMES = ("services_fm-global-db-data", "fm-global-db-data")
 
 # Every per-bench object is named `fm__<bench>__…` (utils/helpers.py:get_container_name_prefix).
 BENCH_OBJECT_PREFIX = "fm__"
@@ -74,6 +95,10 @@ class TeardownPlan:
     containers: list[str] = field(default_factory=list)
     networks: list[str] = field(default_factory=list)
     volumes: list[str] = field(default_factory=list)
+    # Engine-upgrade rollback-ladder copies and the pre-1.0.0 legacy volume: shown apart from
+    # `volumes` so the plan says WHY a multi-GB entry is there rather than just naming it.
+    rollback_volumes: list[str] = field(default_factory=list)
+    legacy_volumes: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     images_in_use: list[tuple[str, str]] = field(default_factory=list)
     networks_in_use: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -85,7 +110,18 @@ class TeardownPlan:
         return sum(entry.size for entry in self.paths)
 
     def is_empty(self) -> bool:
-        return not any((self.containers, self.networks, self.volumes, self.images, self.paths, self.trust))
+        return not any(
+            (
+                self.containers,
+                self.networks,
+                self.volumes,
+                self.rollback_volumes,
+                self.legacy_volumes,
+                self.images,
+                self.paths,
+                self.trust,
+            )
+        )
 
 
 def bench_names() -> tuple[list[str], list[str]]:
@@ -163,6 +199,9 @@ def plan_teardown(docker, scopes: set[Scope], *, keep_backups: bool, include_ima
             # pool and disk with nothing left on disk to name them.
             plan.networks += sorted(n for n in docker.network_ls() if n.startswith(BENCH_OBJECT_PREFIX))
             plan.volumes += sorted(v for v in docker.volume_ls() if v.startswith(BENCH_OBJECT_PREFIX))
+            known_benches = set(benches) | set(_bench_names_from_containers(plan.containers))
+            bench_dirs = [str(CLI_BENCHES_DIRECTORY / name) for name in known_benches]
+            plan.containers += leaked_run_containers(docker, bench_dirs, known=set(plan.containers))
         plan.paths += _bench_paths(benches, incomplete)
 
     if Scope.services in scopes:
@@ -187,6 +226,11 @@ def plan_teardown(docker, scopes: set[Scope], *, keep_backups: bool, include_ima
                     plan.networks.append(name)
             volumes = set(docker.volume_ls())
             plan.volumes += [name for name in GLOBAL_VOLUMES if name in volumes]
+            plan.rollback_volumes = sorted(v for v in volumes if rollback_volume_timestamp(v) is not None)
+            plan.legacy_volumes = sorted(v for v in LEGACY_GLOBAL_DB_VOLUMES if v in volumes)
+            plan.containers += leaked_run_containers(
+                docker, [str(CLI_SERVICES_DIRECTORY)], known=set(plan.containers)
+            )
         if CLI_SERVICES_DIRECTORY.exists():
             plan.paths.append(
                 PathEntry(CLI_SERVICES_DIRECTORY, dir_size(CLI_SERVICES_DIRECTORY), _needs_sudo(CLI_SERVICES_DIRECTORY))
@@ -197,6 +241,11 @@ def plan_teardown(docker, scopes: set[Scope], *, keep_backups: bool, include_ima
             PathEntry(path, dir_size(path) if path.is_dir() else path.stat().st_size, _needs_sudo(path))
             for path in _host_paths(keep_backups)
         ]
+        if docker is not None:
+            # Random suffix, no bench or services tie: `create_temp_container`'s own default
+            # name (docker_client.py) is the only thing marking one of these as fm's, so a
+            # prefix scan is the whole identification, the same shape as BENCH_OBJECT_PREFIX.
+            plan.containers += docker.container_names("fm-temp-")
         if include_images and docker is not None:
             candidates = _fm_images(docker)
             held = _images_held_by_foreign_containers(docker, candidates, set(plan.containers))
@@ -287,3 +336,19 @@ def _bench_names_from_containers(container_names: list[str]) -> list[str]:
         if label not in names:
             names.append(label)
     return names
+
+
+def leaked_run_containers(docker, working_dirs: list[str], *, known: set[str]) -> list[str]:
+    """`docker compose run --rm` containers under `working_dirs` that compose's own client-side
+    cleanup never reached (the container both lives and keeps running: `--rm` for `run` is the
+    CLI's job, not the daemon's, so killing the CLI leaks it -- see docker_compose.py's
+    `_compose_run_timeout_cleanup`). Matched on compose's own
+    `com.docker.compose.project.working_dir` label rather than the container's name: that label
+    is the absolute directory fm wrote the compose file into, which nothing outside fm has any
+    reason to carry, so this can never land on a container fm did not start. `known` excludes
+    names already found some other way (fm's own `container_name` entries share the same label
+    and project, so without this every one of them would double up here too) -- callers pass
+    whatever they already matched by prefix/whitelist before calling this.
+    """
+    found = docker.containers_by_compose_working_dir(working_dirs)
+    return sorted(name for name in found if name not in known)

@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import platform
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from frappe_manager import (
     OBSERVE_ONLY_COMMANDS,
     STACK_AUTOSTART_EXEMPT_PREFIXES,
 )
-from frappe_manager.docker import ComposeFile, DockerClient, DockerException
+from frappe_manager.docker import ComposeFile, ComposeServiceNotFound, DockerClient, DockerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
@@ -41,6 +42,7 @@ from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
 from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.docker import host_run_cp
 from frappe_manager.utils.helpers import (
+    ImageRef,
     get_template_path,
     get_unix_groups,
     random_password_generate,
@@ -52,6 +54,8 @@ from frappe_manager.utils.network import (
     get_docker_network_subnets,
     pick_proxy_ip,
 )
+from frappe_manager.utils.process_lock import service_lock_scope
+from frappe_manager.utils.site import stock_image_present
 
 # fm's own database servers, by compose service name. Each is switched off while no site uses it.
 DATABASE_SERVICES = ("mariadb", "postgres")
@@ -107,6 +111,18 @@ def _port_hint(error: Exception) -> str:
     if "port is already allocated" in text or "address already in use" in text:
         return "\nRun 'fmx services ports --http <port> --https <port>' to publish fmx elsewhere, then retry."
     return ""
+
+
+_NAME_CONFLICT_RE = re.compile(r'container name "/?([^"]+)" is already in use')
+
+
+def _conflicting_container_name(error: Exception) -> str | None:
+    """The container docker says already owns the name a `compose up` just asked for, parsed out
+    of its own refusal ('Conflict. The container name "/fm_mariadb" is already in use by
+    container "<id>" ...'), or ``None`` when this failure is something else entirely.
+    """
+    match = _NAME_CONFLICT_RE.search(str(error))
+    return match.group(1) if match else None
 
 
 class ServicesManager:
@@ -185,11 +201,29 @@ class ServicesManager:
         `engines` is for a caller that already knows the answer and is about to change it -- `fm
         create` enables the server before `bench new-site` reaches for it, at which point the site
         that needs it is not on disk yet and the scan would answer with the old set.
+
+        Two `fm create` runs on a host whose mariadb is not yet up both reach here with the same
+        `needed`; the per-service lock (`service_lock_scope`) makes the loser wait instead of
+        racing the winner's `docker compose up` for the same container name, and `_start_shared_service`
+        tolerates the one case the lock cannot close -- a name conflict that lands anyway -- by
+        checking whether the container is fm's own and already on its way up.
         """
         if engines is None:
             engines = self.engines_in_use()
 
+        # Both names here are new as of the v1.0.0 rename: a host still on 0.19.0/0.20.0 compose
+        # (`global-db`, no `postgres` at all), or one a migration's rollback put back
+        # (migrate_1_0_0.SERVICE_RENAMES), has no profile under either name for this to flip --
+        # and `fmx delete` now reaches here on exactly that host, having skipped the gate that
+        # would otherwise have refused first (commands/__init__.py's BrokenHostCommand escape).
+        # There is nothing BY that name to reconcile, old shape or partly-built, so skipping is
+        # the fix: the alternative is `set_service_disabled` raising `ComposeServiceNotFound` for
+        # a key that was never there to begin with.
+        present = set(self.compose_file_manager.get_services_list())
+
         for service in DATABASE_SERVICES:
+            if service not in present:
+                continue
             needed = service in engines
             # Before the no-op shortcut below: a host whose postgres is ALREADY enabled changes no
             # profile, so a check that ran only on the transition would never fire on the one host
@@ -200,15 +234,57 @@ class ServicesManager:
             if self.compose_file_manager.is_service_profile_disabled(service) == (not needed):
                 continue
 
-            self.compose_file_manager.set_service_disabled(service, disabled=not needed)
-            self.compose_file_manager.write_to_file()
+            with service_lock_scope(service):
+                self.compose_file_manager.set_service_disabled(service, disabled=not needed)
+                self.compose_file_manager.write_to_file()
 
-            if needed:
-                self.output.change_head(f"Starting fmx's {service}: a site on this host uses it")
-                self.docker_client.compose.up(services=[service], detach=True, pull="missing")
-            else:
-                self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
-                self.docker_client.compose.rm(services=[service], stop=True, force=True)
+                if needed:
+                    self.output.change_head(f"Starting fmx's {service}: a site on this host uses it")
+                    self._start_shared_service(service)
+                else:
+                    self.output.effect(f"Stopped fmx's {service}: no site on this host uses it")
+                    self.docker_client.compose.rm(services=[service], stop=True, force=True)
+
+    def _start_shared_service(self, service: str) -> None:
+        """`compose up` for one of fm's own shared services (mariadb/postgres), tolerating a
+        container-name conflict left by the OTHER half of this exact race.
+
+        The service lock above serializes fm's own two processes, but it cannot make a conflict
+        impossible on its own: the loser can still reach `compose up` a moment after the winner's
+        container exists but before the winner's own call has returned (compose itself is not
+        atomic against a second compose process), and docker refuses both with the same bare
+        name-conflict text. The only way to tell "the other half of my own start" apart from a
+        genuinely unrelated container squatting on the name is to ask docker who holds it -- so
+        the conflict is resolved by re-checking that container's state, not by ignoring the error.
+        """
+        try:
+            self.docker_client.compose.up(services=[service], detach=True, pull="missing")
+        except DockerException as e:
+            conflict_name = _conflicting_container_name(e)
+            if conflict_name is None:
+                raise
+            if not self._conflict_is_our_own_start(service, conflict_name):
+                self.output.display_error(
+                    f"Starting fmx's {service} failed: a container named \"{conflict_name}\" already "
+                    f"exists and is not fmx's own {service}, running and ready. Remove or rename it "
+                    f"(`docker rm {conflict_name}`), then retry."
+                )
+                raise typer.Exit(1) from e
+            self.output.effect(f"fmx's {service} was already being started by another fmx process; continuing")
+
+    def _conflict_is_our_own_start(self, service: str, conflict_name: str) -> bool:
+        """Whether `conflict_name` is fm's OWN `service` container, already running or on its way
+        up -- the other half of this exact race, not a stranger that happens to share the name."""
+        expected_name = self.compose_file_manager.get_container_names().get(service)
+        if expected_name != conflict_name:
+            return False
+
+        labels = self.docker_client.container_labels([conflict_name]).get(conflict_name, {})
+        if labels.get("com.docker.compose.project.config_files") != str(self.compose_path):
+            return False
+
+        state = self.docker_client.container_states(conflict_name).get(conflict_name, "")
+        return state in ("running", "created", "restarting")
 
     def check_postgres_datadir_major(self) -> None:
         """Refuse to start fm's postgres against a datadir written by a different major.
@@ -236,7 +312,12 @@ class ServicesManager:
 
         service = self.compose_file_manager.yml.get("services", {}).get("postgres", {})
         image = str(service.get("image", ""))
-        wanted = image.rpartition(":")[2].split(".")[0]
+        # A digest-pinned image (`postgres:18@sha256:...`) puts its hex digest after the LAST
+        # colon, which a naive `rpartition(":")` mistakes for the major -- a hash that can never
+        # equal `on_disk`, so the refusal could never fire. ImageRef is the one parser that knows
+        # the digest comes last in docker's own grammar and separates it from the tag.
+        tag = ImageRef.parse(image).tag
+        wanted = tag.split(".")[0] if tag else ""
         if not on_disk or not wanted or on_disk == wanted:
             return
 
@@ -293,7 +374,7 @@ class ServicesManager:
                 port=5432,
                 password=secret.read_text().strip(),
             )
-        return self.database_manager.database_server_info
+        return self._resolved_database_manager().database_server_info
 
     def database_manager_for(self, engine) -> DatabaseServiceManager:
         """The manager for one of fm's OWN database servers, keyed by engine.
@@ -321,6 +402,38 @@ class ServicesManager:
             )
         if engine is not DatabaseEngine.mariadb:
             raise ValueError(f"no fm-managed database server for engine {engine!r}")
+        return self._resolved_database_manager()
+
+    def _resolved_database_manager(self) -> DatabaseServiceManager:
+        """fm's own mariadb manager, built here if `entrypoint_checks` never wired it.
+
+        `entrypoint_checks` builds `self.database_manager` eagerly for ordinary commands, right
+        after the stack is confirmed up -- always against the literal "mariadb", because by the
+        time it gets there the pre-rename gate above it has already refused or returned early
+        for an unwireable host. `fmx delete` does not reach `entrypoint_checks` at all: it
+        tolerates a broken host (commands/__init__.py), the same escape `self uninstall` has,
+        and that escape skips the whole method -- so a bench whose schema needs dropping has to
+        resolve its own server here, by whichever of the two names the compose file actually
+        carries. Memoized, so a multi-site bench dropping more than one schema in the same run
+        does not re-read the root password file per site.
+        """
+        manager = getattr(self, "database_manager", None)
+        if manager is not None:
+            return manager
+        present = set(self.compose_file_manager.get_services_list())
+        name = next((n for n in ("mariadb", "global-db") if n in present), None)
+        if name is None:
+            raise ComposeServiceNotFound(
+                "mariadb",
+                "has neither a 'mariadb' nor a 'global-db' compose service -- there is no "
+                "database server on this host to drop a schema from.",
+            )
+        self.database_manager = MariaDBManager(
+            DatabaseServerServiceInfo.import_from_compose_file(name, self.compose_file_manager),
+            self.compose_file_manager,
+            self.docker_client,
+            output_handler=self.output,
+        )
         return self.database_manager
 
     def wait_for_database_services(self, services: list[str] | None = None) -> None:
@@ -378,8 +491,36 @@ class ServicesManager:
         if not self.compose_file_manager.is_service_profile_disabled(service):
             return None
         return (
-            f"{service} is switched off because every site on this host uses an external database. "
+            f"{service} is switched off: no site on this host uses it. "
             f"It starts by itself when a bench that needs it is created."
+        )
+
+    def start_disabled_database_service(self, service: str) -> None:
+        """An explicit `fmx services start <service>` for a database service the `disabled`
+        profile has switched off, asked for by name rather than by a bench that needs it.
+
+        Not pinned on: this only flips the profile and starts the container, the same two steps
+        `reconcile_database_services` takes for a newly-needed engine. The next reconcile --
+        the next create or delete, or any other command's own entrypoint check -- still finds no
+        site using it and switches it back off, exactly as if this call had never happened.
+        """
+        if service == "postgres":
+            self.check_postgres_datadir_major()
+
+        with service_lock_scope(service):
+            self.compose_file_manager.set_service_disabled(service, disabled=False)
+            self.compose_file_manager.write_to_file()
+            self._start_shared_service(service)
+
+        # Compose marks a container "running" the moment its entrypoint execs, well before the
+        # engine actually answers a client (crash recovery, WAL replay) -- see start_service's
+        # own comment. Without this an operator-requested `fmx services start mariadb` on an
+        # otherwise-empty host could report "Started" over a database still crash-looping.
+        self.wait_for_database_services([service])
+
+        self.output.effect(
+            f"Started fmx's {service}. No site uses it yet, so fmx stops it again at the next "
+            f"start or delete that finds none."
         )
 
     def heal_unstarted_stack(self) -> None:
@@ -436,6 +577,75 @@ class ServicesManager:
         if changed:
             fm_config.export_to_toml()
 
+    def sync_proxy_gid(self) -> tuple[int, int] | None:
+        """Re-derive this host's live docker group id and correct nginx-proxy's baked gid when
+        it drifted. Returns ``(old_gid, new_gid)`` when the compose file was rewritten, ``None``
+        otherwise.
+
+        The gid is a property of THIS host, not of the install: CI run 47676267818 built a
+        fixture on a runner where the docker group was gid 111 and restored it on one where it
+        was 112, and the proxy ran `1001:111` against a socket owned by 112 -- blind from its
+        first second, with no error anywhere but its own container log. Re-deriving on every
+        shared-services start makes a moved or restored install self-heal instead of going
+        silently blind. The caller still has to RECREATE nginx-proxy for a correction here to
+        reach it: a compose edit alone is invisible to a container already running.
+
+        Left untouched (returns ``None``) when there is nothing safer to write: Darwin never
+        bakes an explicit user (Docker Desktop maps uid/gid itself), and a host whose "docker"
+        group has disappeared entirely gets no rewrite -- a stale gid is no worse a guess than
+        one derived from a group that no longer exists, and the existing value is left for
+        `proxy_docker_gid_mismatch` to report rather than overwritten with a guess.
+        """
+        if platform.system() == "Darwin":
+            return None
+        current_user = self.compose_file_manager.get_user("nginx-proxy")
+        if not current_user or ":" not in str(current_user):
+            return None
+        docker_gid = get_unix_groups().get("docker")
+        if docker_gid is None:
+            return None
+        uid, _, gid = str(current_user).partition(":")
+        if not gid.isdigit() or int(gid) == docker_gid:
+            return None
+        self.compose_file_manager.set_user("nginx-proxy", uid, docker_gid)
+        self.compose_file_manager.write_to_file()
+        return int(gid), docker_gid
+
+    def proxy_docker_gid_mismatch(self) -> tuple[int, int] | None:
+        """``(baked_gid, host_gid)`` when the RUNNING nginx-proxy container's own gid disagrees
+        with this host's live docker group right now, ``None`` when they agree or either side
+        is unknown.
+
+        The backstop `fmx services info` shows for the state self-healing could not reach:
+        every OBSERVE_ONLY command -- `fmx services info` itself included -- never runs
+        `sync_proxy_gid` (that only runs on the general start gate), and a recreate attempted
+        there can itself fail. Asks the CONTAINER, not the compose file: `sync_proxy_gid` may
+        already have corrected the file on disk without a recreate landing, and only what the
+        daemon actually baked into the running container says whether the socket is readable
+        right now, so this cannot false-positive on a host where the file and the container
+        agree. A probe that cannot tell (Darwin, no live docker group, no running proxy
+        container) is not evidence and returns None, same rule every other leftover check in
+        this codebase follows.
+        """
+        if platform.system() == "Darwin":
+            return None
+        docker_gid = get_unix_groups().get("docker")
+        if docker_gid is None:
+            return None
+        container_name = self.compose_file_manager.get_container_names().get("nginx-proxy")
+        if not container_name:
+            return None
+        baked = self.docker_client.container_user(container_name)
+        if not baked or ":" not in str(baked):
+            return None
+        _, _, baked_gid = str(baked).partition(":")
+        if not baked_gid.isdigit():
+            return None
+        baked_gid_int = int(baked_gid)
+        if baked_gid_int == docker_gid:
+            return None
+        return baked_gid_int, docker_gid
+
     def entrypoint_checks(self, start=False):
         # A directory with no compose file is NOT an install: `fmx self uninstall` leaves one behind
         # whenever nginx-proxy's root-owned cache dirs defeat the removal, and the next `fmx create`
@@ -452,7 +662,13 @@ class ServicesManager:
             self._created_this_run = True
             try:
                 self.create(clean_install=True)
-                self.docker_client.compose.pull(stream=False)
+                missing = [
+                    service
+                    for service, info in self.compose_file_manager.get_all_images().items()
+                    if not stock_image_present(self.docker_client, info)
+                ]
+                if missing:
+                    self.docker_client.compose.pull(services=missing, stream=False)
                 self.output.effect(
                     f"Created global services [blue]{', '.join(self.compose_file_manager.get_services_list())}[/blue]",
                 )
@@ -513,6 +729,29 @@ class ServicesManager:
                     status["Service"]: status["State"] for status in all_statuses if status.get("Name") in containers
                 }
                 all_running = all(running_statuses.get(s) == "running" for s in services)
+
+                gid_correction = self.sync_proxy_gid()
+                if gid_correction is not None:
+                    old_gid, new_gid = gid_correction
+                    if running_statuses.get("nginx-proxy") == "running":
+                        # A compose edit alone is invisible to an ALREADY-running container;
+                        # only a recreate re-reads `user:` off disk.
+                        try:
+                            self.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True)
+                        except Exception:
+                            # The corrected gid stays on disk either way, so the NEXT start
+                            # retries this same recreate; `proxy_docker_gid_mismatch` (fmx
+                            # services info) is the backstop while it keeps failing.
+                            self.output.warning(
+                                f"The shared proxy can't read Docker since this server's docker group changed ({old_gid} to {new_gid}). "
+                                "Sites may not load until `fmx services restart nginx-proxy --recreate` succeeds"
+                            )
+                        else:
+                            self.output.effect(
+                                f"The shared proxy couldn't read Docker after this server's docker group changed ({old_gid} to {new_gid}); fixed and restarted it"
+                            )
+                    # An already-stopped/absent proxy picks up the corrected compose file the
+                    # moment it is next created, below -- no separate action needed here.
 
                 if not all_running:
                     stopped = [s for s in services if running_statuses.get(s) != "running"]
@@ -1221,11 +1460,29 @@ class ServicesManager:
             # After the up either way: a failed start must not leave a bench container off the
             # shared network, which would break it far worse than the address clash did.
             self.reattach_to_frontend(displaced)
+        # Compose marks a container "running" the moment its entrypoint execs, well before
+        # mariadb/postgres actually answers a client (crash recovery / MARIADB_AUTO_UPGRADE), so
+        # a crash-looping database passes the `up` above happily. `services=[]` means "started
+        # everything" to docker (and to the `up` call above), so re-derive the active set the
+        # same way `wait_for_database_services(None)` already does instead of waiting on
+        # nothing; a non-database service (nginx-proxy) has no equivalent answer here and this
+        # is a no-op for it.
+        self.wait_for_database_services(services=services or None)
 
     def stop_service(self, services: list[str] | None = None, timeout: int = 10):
         services = services or []
         self.docker_client.compose.stop(services=services, timeout=timeout)
 
-    def restart_service(self, services: list[str] | None = None):
+    def restart_service(self, services: list[str] | None = None, force_recreate: bool = False):
         services = services or []
-        self.docker_client.compose.restart(services=services)
+        if force_recreate:
+            # Same call shape as the proxy recreate in `services ports`: a restart alone never
+            # picks up a compose-file change (an edited port, a pulled image under the same tag),
+            # only a recreate does.
+            self.docker_client.compose.up(services=services, detach=True, force_recreate=True, stream=False)
+        else:
+            self.docker_client.compose.restart(services=services)
+        # See start_service's own comment: a restart answers no sooner than a fresh start does,
+        # and "apply a config change" (e.g. after `fm services trusted-proxies set`) is exactly
+        # when an operator runs this.
+        self.wait_for_database_services(services=services or None)

@@ -47,9 +47,9 @@ from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.site_manager.bench_config import AppConfig
 from frappe_manager.site_manager.exceptions import (
+    BenchOperationAppCloneFailed,
     BenchOperationBenchAppInSiteFailed,
     BenchOperationBenchBuildFailed,
-    BenchOperationBenchInstallAppInPythonEnvFailed,
     BenchOperationException,
 )
 from frappe_manager.site_manager.modules import db_tls
@@ -645,21 +645,28 @@ class TestInstallApps:
         recorder.python_deps.assert_not_called()
         recorder.build.assert_not_called()
 
-    def test_cloner_error_becomes_a_python_env_failure_for_multiple_apps(self, tmp_path, monkeypatch):
+    def test_cloner_error_is_wrapped_without_losing_the_app_repo_and_https_cause(self, tmp_path, monkeypatch):
+        """B156: a clone failure must name the app/repo/HTTPS cause, not a generic
+        'multiple apps ... in python env' message that discards it."""
         manager = _manager(tmp_path)
         recorder = self._stub_stages(manager)
-        cause = AppClonerError("auth failed")
+        cause = AppClonerError(
+            "could not clone erpnext from https://github.com/frappe/erpnext.git: "
+            "Connection reset by peer (after 3 attempts)",
+        )
         monkeypatch.setattr(
             "frappe_manager.site_manager.modules.bench_app.AppCloner",
             _fake_cloner([], error=cause),
         )
 
-        with pytest.raises(BenchOperationBenchInstallAppInPythonEnvFailed) as excinfo:
+        with pytest.raises(BenchOperationAppCloneFailed) as excinfo:
             manager.install_apps([AppConfig.from_string("erpnext")])
 
-        assert excinfo.value.app_name == "multiple apps"
         assert excinfo.value.bench_name == BENCH
         assert excinfo.value.__cause__ is cause
+        assert "erpnext" in excinfo.value.message
+        assert "https://github.com/frappe/erpnext.git" in excinfo.value.message
+        assert "Connection reset by peer" in excinfo.value.message
         recorder.python_deps.assert_not_called()
 
     def test_a_non_cloner_error_escapes_unwrapped(self, tmp_path, monkeypatch):

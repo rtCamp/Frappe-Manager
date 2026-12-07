@@ -162,7 +162,9 @@ def test_no_password_reaches_a_command_argument():
 
 
 def test_password_travels_as_a_mysql_pwd_environment_prefix():
-    server = FakeServer(schema="1\t0")
+    # Login already exists, so --db-password still gets probed (the admin+not-yet-created-login
+    # case that skips this probe is covered separately below).
+    server = FakeServer(schema="1\t0", grants="GRANT USAGE ON *.* TO `app_prod`@`%`")
     stage_one(server, site_password=SITE_PASSWORD)
 
     prefixes = server.env_prefixes()
@@ -489,6 +491,52 @@ def test_a_rejected_site_password_fails_separately_from_existence():
     assert SITE_PASSWORD not in result.check(CHECK_SITE_CREDENTIALS).detail
 
 
+def test_admin_credentials_with_a_not_yet_created_login_skips_the_password_probe():
+    # Frappe's CREATE USER IF NOT EXISTS is about to set this very --db-password, so there is no
+    # login yet to authenticate against: probing it read back 1045 (wrong password, same code
+    # MySQL gives for no such account at all) and refused every clean provision (measured: e2e
+    # case B7, "the supplied --db-password was rejected for 'e2eb7' (1045)"). `site_auth` below
+    # is deliberately a rejection: if the probe ran anyway, the test would fail for that reason.
+    result = stage_one(
+        FakeServer(grants=ERROR_NO_SUCH_GRANT, site_auth=ERROR_ACCESS_DENIED),
+        site_password=SITE_PASSWORD,
+    )
+    assert result.user_exists is False
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.ok
+    assert "does not exist yet" in check.detail
+    assert result.ok, [c.detail for c in result.failures]
+
+
+def test_admin_credentials_with_an_existing_login_still_catches_a_wrong_password():
+    # The login is already there, so it is not Frappe's CREATE USER that will set its password:
+    # a wrong --db-password here is a real refusal, same as without admin credentials.
+    result = stage_one(
+        FakeServer(grants="GRANT USAGE ON *.* TO `app_prod`@`%`", site_auth=ERROR_ACCESS_DENIED),
+        site_password=SITE_PASSWORD,
+    )
+    assert result.user_exists is True
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.fail
+    assert not result.ok
+
+
+def test_attach_without_admin_credentials_still_verifies_the_password():
+    # The attach path never supplies --db-admin-password, so the skip above can never trigger
+    # here: a wrong --db-password against an existing site login must still be caught.
+    result = stage_one(
+        FakeServer(schema="1\t137", grants="GRANT USAGE ON *.* TO `app_prod`@`%`", site_auth=ERROR_ACCESS_DENIED),
+        admin_user=None,
+        admin_password=None,
+        site_password=SITE_PASSWORD,
+        attach=True,
+    )
+    assert not result.ok
+    check = result.check(CHECK_SITE_CREDENTIALS)
+    assert check.status is CheckStatus.fail
+    assert "1045" in check.detail
+
+
 # ------------------------------------------------------------ the admin account's grants
 
 
@@ -657,6 +705,68 @@ def test_non_frappe_schema_is_a_failed_check_on_the_attach_path():
     decision = decide_flow(result, attach=True, schema=SCHEMA)
     assert decision.refused
     assert "12" in decision.message
+
+
+# ------------------------------------------------------------------ connect failure classification
+
+
+def test_unreachable_host_is_reported_as_unreachable_not_tls():
+    """ERROR 2002 with errno 110 (ETIMEDOUT) is a server that was never reached, preceded by the
+    mariadb client's own advisory WARNING about --ssl-verify-server-cert -- which contains the
+    word "verify" and must not be mistaken for a TLS hint (measured: e2e case C2)."""
+    stderr = (
+        "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure"
+        " passwordless login.\nERROR 2002 (HY000): Can't connect to server on '192.0.2.1' (110)"
+    )
+    result = stage_one(lambda _: stderr, host="192.0.2.1", mysql_home=MYSQL_HOME)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "192.0.2.1:3306" in connect.detail
+    assert "reachable" in connect.detail
+    assert "TLS" not in connect.detail
+    assert "2002" in connect.detail
+    # The WARNING line must not also trigger the (otherwise legitimate) CA-verification failure
+    # that a genuine TLS error adds below.
+    assert result.check(CHECK_CA_VERIFICATION) is None
+
+
+def test_refused_connection_is_reported_as_unreachable_not_tls():
+    """ERROR 2003 with errno 111 (ECONNREFUSED): nothing was listening on the port."""
+    stderr = (
+        "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure"
+        " passwordless login.\nERROR 2003 (HY000): Can't connect to MySQL server on"
+        " '192.0.2.1:3306' (111 \"Connection refused\")"
+    )
+    result = stage_one(lambda _: stderr, host="192.0.2.1")
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "192.0.2.1:3306" in connect.detail
+    assert "reachable" in connect.detail
+    assert "TLS" not in connect.detail
+
+
+def test_a_real_tls_handshake_failure_is_still_reported_as_tls():
+    """A genuine client-side TLS error (2026) is unaffected by the unreachable/WARNING fix."""
+    stderr = "ERROR 2026 (HY000): TLS/SSL error: SSL_connect: certificate verify failed"
+    result = stage_one(lambda _: stderr, host="db.example.com", mysql_home=MYSQL_HOME)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.fail
+    assert "TLS handshake failed" in connect.detail
+    # Still the deliberate knock-on: a real TLS failure with a CA configured also fails CA
+    # verification, unlike the unreachable case above.
+    assert result.check(CHECK_CA_VERIFICATION).status is CheckStatus.fail
+
+
+def test_the_ssl_verify_warning_alone_does_not_fail_a_successful_connect():
+    """The client prints this advisory on every passwordless-looking login, including a
+    connection that fully succeeds; it must never be mistaken for a connect failure at all."""
+    warning = "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.\n"
+    server = FakeServer(variables=warning + variables_reply(), schema="0\t0")
+    result = stage_one(server)
+    connect = result.check(CHECK_CONNECT)
+    assert connect.status is CheckStatus.ok
+    assert "WARNING" not in connect.detail
+    assert result.ok, [check.detail for check in result.failures]
 
 
 def test_unreachable_fm_managed_mariadb_host_gets_told_what_db_host_is_for():

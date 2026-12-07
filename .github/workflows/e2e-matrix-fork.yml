@@ -1,0 +1,1726 @@
+name: E2E matrix (fork)
+
+# Runs the scripts/e2e/matrix case groups (A-Y) on throwaway GitHub-hosted runners, one job
+# per slice, in parallel with the same matrix running on the project's own test hosts. Every
+# runner is single-use, so DESTRUCTIVE cases and ones needing a whole server run too -- there
+# is no second tenant to protect, unlike scripts/e2e/lane.sh's shared-host model (E2E_CI=1,
+# see run.sh). Left out everywhere: G5 and G6's real dns01 half (need a public domain / a
+# real Cloudflare zone this fork has no credential for), and H11's ngrok half (needs a real
+# auth token). Group M (migrations) runs here too, one job per case (migrations_ms,
+# migrations_mb, migrations_disk's M8/M9 disk-tier gate) rather than e2e-migration.yml's
+# sequential job -- a throwaway runner has none of a long-lived test host's state for
+# MB/M8/M9 to inherit between separate case runs, so each job rebuilds what it needs itself
+# (see those jobs' own comments). A push ROUTES by branch instead of running everything
+# everywhere (each job's own `if:` carries the matching half): work/migrations runs ONLY
+# the M jobs, work/restart runs everything BUT them, work/merge-migrations runs both since
+# it is the integration branch, rarely pushed to, and the operator never specified that
+# case -- running everything there is the safe default -- and workflow_dispatch always runs
+# both, for the one manual pre-release pass over a final commit.
+on:
+  push:
+    branches:
+      - work/restart
+      - work/migrations
+      - work/merge-migrations
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M20) also narrows which migrations_ms/mb/disk job runs.'
+        required: false
+        default: ""
+      suite:
+        description: 'Which half to run.'
+        required: false
+        default: both
+        type: choice
+        options:
+          - ay
+          - migrations
+          - both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FM_E2E_DESTRUCTIVE: "1"
+  # Single source of truth for the stock-image cache KEY's version segment: bump by hand
+  # whenever the SHAPE of what `prewarm` saves changes (e.g. the `docker save` filter, the
+  # cached `path:`), so every restore across all six call sites moves together -- a bumped
+  # literal copy-pasted into some call sites and not others desyncs writer and readers and
+  # reintroduces 33276e2e's wedge (an entry one site expects that another can never match).
+  E2E_DOCKER_IMAGES_CACHE_VERSION: "v2"
+  # Same reasoning as E2E_DOCKER_IMAGES_CACHE_VERSION, for the migrations-fixture cache's
+  # four restore call sites. Its one save site keys off `cache-primary-key` instead of this
+  # literal, so it always tracks whatever this is bumped to without a second edit.
+  E2E_MIGRATIONS_FIXTURE_CACHE_VERSION: "v2"
+
+jobs:
+  # Computes which of the 29 slices below actually run, from the workflow_dispatch `groups`
+  # input (a push event has none, so every slice runs). Matching is the same "id, or a
+  # single letter matches its whole group" rule run.sh itself uses, so the input reads the
+  # same for both.
+  prepare:
+    if: github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      run_ay: ${{ steps.build.outputs.run_ay }}
+      run_m: ${{ steps.build.outputs.run_m }}
+      m_ms: ${{ steps.build.outputs.m_ms }}
+      m_mb: ${{ steps.build.outputs.m_mb }}
+      m_disk: ${{ steps.build.outputs.m_disk }}
+    steps:
+      - id: build
+        env:
+          CASES_INPUT: ${{ github.event.inputs.cases }}
+          SUITE_INPUT: ${{ github.event.inputs.suite }}
+        run: |
+          cat >/tmp/slices.json <<'JSON'
+          [
+            {"slice": "01-bare-host", "cases": "A1 A2 A3 A4 A5 A6 J5"},
+            {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
+            {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
+            {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
+            {"slice": "05-create-image-bake", "cases": "B8 B10 Z20 Z21 Z22 Z23"},
+            {"slice": "06-bake-frappe-erpnext", "cases": "B11"},
+            {"slice": "07-bake-erpnext-wiki", "cases": "B12"},
+            {"slice": "08a-bake-combos-ebake", "cases": "B17 Z60"},
+            {"slice": "08b-bake-combos-misc", "cases": "B18 W2"},
+            {"slice": "09-deploy-image-a", "cases": "D1 D4 D6 D7 W5 X6"},
+            {"slice": "10-deploy-image-b", "cases": "D2 D3 X5 Y2"},
+            {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5 Z1 Z2 Z3", "ext_mariadb": true},
+            {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6"},
+            {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
+            {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
+            {"slice": "15a-surfaces-mount-dev", "cases": "H1 H2 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2"},
+            {"slice": "15b-surfaces-standalone", "cases": "H3 I3 I4 V6 V9 V10 W1"},
+            {"slice": "16a-restart-deploy-a", "cases": "S1 S2 S3"},
+            {"slice": "16b-restart-deploy-a2", "cases": "S4 S5"},
+            {"slice": "17a-restart-deploy-b", "cases": "S6 S7"},
+            {"slice": "17b-restart-deploy-b2", "cases": "S8 S9 Z70"},
+            {"slice": "17c-restart-deploy-b3", "cases": "S10 S11"},
+            {"slice": "18-update-restart", "cases": "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14", "ext_mariadb": true},
+            {"slice": "19-services", "cases": "V1 V2 V3 V4 V5 V7 V8"},
+            {"slice": "20a-switch-lifecycle-mariadb", "cases": "X1 Y1 X2 Y4", "ext_mariadb": true},
+            {"slice": "20b-switch-lifecycle-postgres", "cases": "X7 Y6 X3 Y7", "ext_postgres": true},
+            {"slice": "20c-switch-lifecycle-rest", "cases": "X4 Y3 Y5 Y8"},
+            {"slice": "21a-image-ops-prod", "cases": "Z40 Z41 Z42 Z43 Z44"},
+            {"slice": "21b-image-ops-prod2", "cases": "Z45 Z46 Z47 Z48 Z49"}
+          ]
+          JSON
+          cat >/tmp/m_ms_cases.json <<'JSON'
+          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19"]
+          JSON
+          cat >/tmp/m_mb_cases.json <<'JSON'
+          ["M2", "M4", "M6", "M16", "M17"]
+          JSON
+          cat >/tmp/m_disk_cases.json <<'JSON'
+          ["M8", "M9"]
+          JSON
+          python3 - "$CASES_INPUT" "$SUITE_INPUT" <<'PY'
+          import json, sys
+
+          wanted = sys.argv[1].split()
+          suite = sys.argv[2] or "both"
+
+
+          def matches(want, case_id):
+              return want == case_id or (len(want) == 1 and case_id.startswith(want))
+
+
+          # `cases` narrows each slice's OWN case list, not just which slices run: a slice
+          # whose cases shrink to one still pays its full setup (checkout, disk, MTU, image
+          # restore) for that one case, same as every other slice -- the point is a single
+          # case on its own runner to prove a fix, not the whole slice.
+          slices = json.load(open("/tmp/slices.json"))
+          for s in slices:
+              s.setdefault("ext_mariadb", False)
+              s.setdefault("ext_postgres", False)
+              s.setdefault("ext_redis", False)
+          if wanted:
+              kept = []
+              for s in slices:
+                  ids = [i for i in s["cases"].split() if any(matches(w, i) for w in wanted)]
+                  if ids:
+                      s["cases"] = " ".join(ids)
+                      kept.append(s)
+              slices = kept
+
+
+          def m_ids(path):
+              ids = json.load(open(path))
+              if wanted:
+                  ids = [i for i in ids if any(matches(w, i) for w in wanted)]
+              return ids
+
+
+          m_ms = m_ids("/tmp/m_ms_cases.json")
+          m_mb = m_ids("/tmp/m_mb_cases.json")
+          m_disk = m_ids("/tmp/m_disk_cases.json")
+
+          run_ay = bool(slices) and suite in ("ay", "both")
+          run_m = bool(m_ms or m_mb or m_disk) and suite in ("migrations", "both")
+
+          # A dispatch that NAMES a side (suite=ay or suite=migrations) and gets nothing on
+          # it from the cases given is a typo, not an empty run: GitHub fails an empty
+          # `strategy.matrix` at expansion anyway, so failing here instead at least says why.
+          # suite=both tolerates one side coming up empty (a plain A-Y case list with the
+          # default suite is the common case, and should not have to also pass suite=ay).
+          if suite == "ay" and not slices:
+              sys.exit("suite=ay but none of the given cases match any A-Y slice")
+          if suite == "migrations" and not (m_ms or m_mb or m_disk):
+              sys.exit("suite=migrations but none of the given cases match an M id")
+          if suite == "both" and wanted and not slices and not (m_ms or m_mb or m_disk):
+              sys.exit("none of the given cases match any A-Y slice or M id")
+
+          with open("/tmp/matrix.json", "w") as f:
+              json.dump({"include": slices}, f)
+          with open("/tmp/m_ms_matrix.json", "w") as f:
+              json.dump({"case": m_ms}, f)
+          with open("/tmp/m_mb_matrix.json", "w") as f:
+              json.dump({"case": m_mb}, f)
+          with open("/tmp/m_disk_matrix.json", "w") as f:
+              json.dump({"case": m_disk}, f)
+          with open("/tmp/run_ay.txt", "w") as f:
+              f.write("true" if run_ay else "false")
+          with open("/tmp/run_m.txt", "w") as f:
+              f.write("true" if run_m else "false")
+          PY
+          echo "matrix=$(cat /tmp/matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_ms=$(cat /tmp/m_ms_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_mb=$(cat /tmp/m_mb_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "m_disk=$(cat /tmp/m_disk_matrix.json)" >>"$GITHUB_OUTPUT"
+          echo "run_ay=$(cat /tmp/run_ay.txt)" >>"$GITHUB_OUTPUT"
+          echo "run_m=$(cat /tmp/run_m.txt)" >>"$GITHUB_OUTPUT"
+
+  # Pulls fmx's own stock images (mariadb, postgres, redis, nginx-proxy, ...) once and
+  # caches them, so 20 parallel jobs don't each pay for the same pull against the registry's
+  # rate limit.
+  prewarm:
+    needs: prepare
+    if: github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Docker images
+        id: cache-docker-images
+        uses: actions/cache@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # Fatal, no --degrade: this job is the cache's own producer. A hit that fails here is
+      # a bad entry already published under THIS key -- finishing green would leave every
+      # consumer below restoring the same poison forever, which is exactly 33276e2e's wedge.
+      - name: Verify cached Docker images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar
+
+      - name: Install uv
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Pull fmx's stock images
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          uv sync --frozen
+          ./.venv/bin/fmx --non-interactive self update-images
+
+      # The published ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0.dev0 (and the nginx twin)
+      # that `self update-images` just pulled is rebuilt only nightly/on a version tag
+      # (bake-images.yml) -- a change under Docker/frappe or Docker/nginx (e.g. 400ba160's
+      # group-share/setpriv entrypoint rework) stays invisible to every CI run until that next
+      # rebuild. Build from THIS commit's Docker/ instead, so it overrides the stale pull
+      # above rather than the other way around. Tagged at this checkout's own version
+      # (Docker/build.sh reads it the same way `fm_image()` does), so the result lands under
+      # the exact reference fmx asks for -- `docker image inspect` is the only thing anything
+      # here checks before using an image, and a local build under that reference is
+      # indistinguishable from a pull that never happened.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: uv run bash Docker/build.sh
+
+      - name: Save Docker images
+        if: steps.cache-docker-images.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/docker-images
+          # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
+          # re-pulls at use time. ANY `<none>` part makes an invalid reference: a digest-pinned
+          # image lists as `repo:<none>`, which errors `docker save` with "invalid reference
+          # format" -- measured, it failed the whole step.
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | sort -u) >/tmp/docker-images/images.tar
+
+  matrix:
+    name: e2e (${{ matrix.slice }})
+    needs: [prepare, prewarm]
+    # A-Y slices skip a push to work/migrations: that branch runs ONLY the migration jobs
+    # below (migrations_ms/mb/disk carry the mirrored condition). `run_ay` (prepare's own
+    # output) folds in `suite` and `cases` both -- a push event has neither, so prepare
+    # always sets it true there; a dispatch can turn it false (suite=migrations, or cases
+    # naming only M ids), which also dodges GitHub failing an empty `strategy.matrix`.
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/work/restart' ||
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_ay == 'true' 
+    runs-on: ubuntu-latest
+    # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
+    # full 180 minutes silently; slices are rebalanced (prepare's own slice list) to need
+    # ~60m each at most -- 90 gives that a real margin for variance while still short enough
+    # that a genuine hang fails fast and visibly instead of burning the whole run.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      # The matrix refuses to start a case below this floor (notes/e2e-matrix.md); a runner
+      # starts with ~21 GB free and the disk-freeing step below buys back a good deal more,
+      # but a bake-heavy slice can still consume most of it.
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      # fmx's own bridge networks inherit the daemon default MTU (1500); this runner's real
+      # NIC carries less, and the gap silently drops larger packets between containers --
+      # measured as a build's own "cannot reach redis_cache" mid-create and, past that, every
+      # site answering 000 to a request that reached the proxy fine. 1400 is the safe value
+      # cloud-hosted Docker runners use for exactly this gap.
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # --degrade: this job only CONSUMES prewarm's cache. A bad entry here is prewarm's
+      # fault, not this slice's -- log it and fall through to the build step below instead
+      # of failing a slice over someone else's poisoned cache.
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name (this commit's Docker/ overrides
+      # the stale nightly pull).
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
+
+      - name: Install database clients
+        if: matrix.ext_mariadb || matrix.ext_postgres
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client postgresql-client
+
+      # The external services join fm-backend-network (the same bridge fmx's bench
+      # containers use) instead of guessing a reachable address: forcing it into existence
+      # first means FM_E2E_EXT_*_HOST can be that network's own gateway IP, one address
+      # that is reachable both from a bench container (as its default gateway) and from
+      # this step's plain shell (as one of the runner's own interfaces) -- no cross-bridge
+      # routing, which Docker's own inter-network isolation would otherwise block.
+      - name: Bring up external services (MariaDB TLS / Postgres 18 / Redis)
+        if: matrix.ext_mariadb || matrix.ext_postgres || matrix.ext_redis
+        run: |
+          set -euo pipefail
+          "$FM_BIN" --non-interactive services start all >/dev/null
+          GATEWAY="$(docker network inspect fm-backend-network --format '{{(index .IPAM.Config 0).Gateway}}')"
+          echo "external services will publish at the bench network's own gateway, $GATEWAY" >&2
+
+          if [[ "${{ matrix.ext_mariadb }}" == "true" ]]; then
+            mkdir -p "$RUNNER_TEMP/ext-tls"
+            openssl req -x509 -newkey rsa:4096 -nodes -days 1 \
+              -keyout "$RUNNER_TEMP/ext-tls/ca-key.pem" -out "$RUNNER_TEMP/ext-tls/ca.pem" -subj "/CN=e2e throwaway CA"
+            openssl req -newkey rsa:2048 -nodes \
+              -keyout "$RUNNER_TEMP/ext-tls/server-key.pem" -out "$RUNNER_TEMP/ext-tls/server.csr" -subj "/CN=$GATEWAY"
+            # SAN is the gateway IP the bench containers actually dial, not a name: the two
+            # cases that pin a CA both pass --db-no-verify-hostname, but a real IP keeps the
+            # cert honest regardless.
+            openssl x509 -req -days 1 -in "$RUNNER_TEMP/ext-tls/server.csr" \
+              -CA "$RUNNER_TEMP/ext-tls/ca.pem" -CAkey "$RUNNER_TEMP/ext-tls/ca-key.pem" -CAcreateserial \
+              -out "$RUNNER_TEMP/ext-tls/server-cert.pem" -extfile <(printf 'subjectAltName=IP:%s' "$GATEWAY")
+            # openssl's own `-keyout` default is 600, owned by this step's user -- read-only
+            # bind-mounted as-is, that is unreadable by the container's own internal `mysql`
+            # user (a different uid), so mariadbd cannot open its own TLS key and never
+            # answers the healthcheck below at all (matches: Postgres, same job, same
+            # --network host, no TLS cert involved, comes up clean). Throwaway, 1-day,
+            # CI-only cert -- nothing is protected by keeping it unreadable by others.
+            chmod 644 "$RUNNER_TEMP/ext-tls"/*.pem
+            MARIADB_PASS="$(openssl rand -hex 16)"
+            docker run -d --name ext-mariadb --network host \
+              -e MARIADB_ROOT_PASSWORD="$MARIADB_PASS" \
+              -v "$RUNNER_TEMP/ext-tls:/certs:ro" \
+              mariadb:11.8 --port=3306 \
+              --ssl-ca=/certs/ca.pem --ssl-cert=/certs/server-cert.pem --ssl-key=/certs/server-key.pem
+            mariadb_ready=0
+            for _ in $(seq 1 60); do
+              docker exec ext-mariadb healthcheck.sh --connect >/dev/null 2>&1 && { mariadb_ready=1; break; }
+              sleep 2
+            done
+            if [[ "$mariadb_ready" -ne 1 ]]; then
+              echo "ext-mariadb never passed its healthcheck within 120s -- its own logs:" >&2
+              docker logs ext-mariadb >&2
+              exit 1
+            fi
+            {
+              echo "FM_E2E_EXT_MARIADB_HOST=$GATEWAY"
+              echo "FM_E2E_EXT_MARIADB_PORT=3306"
+              echo "FM_E2E_EXT_MARIADB_ADMIN_USER=root"
+              echo "FM_E2E_EXT_MARIADB_ADMIN_PASSWORD=$MARIADB_PASS"
+              echo "FM_E2E_EXT_MARIADB_CA=$RUNNER_TEMP/ext-tls/ca.pem"
+            } >>"$GITHUB_ENV"
+          fi
+
+          if [[ "${{ matrix.ext_postgres }}" == "true" ]]; then
+            PG_PASS="$(openssl rand -hex 16)"
+            docker run -d --name ext-postgres --network host \
+              -e POSTGRES_PASSWORD="$PG_PASS" \
+              -v ext-postgres-data:/var/lib/postgresql \
+              postgres:18
+            for _ in $(seq 1 60); do docker exec ext-postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2; done
+            {
+              echo "FM_E2E_EXT_POSTGRES_HOST=$GATEWAY"
+              echo "FM_E2E_EXT_POSTGRES_PORT=5432"
+              echo "FM_E2E_EXT_POSTGRES_ADMIN_USER=postgres"
+              echo "FM_E2E_EXT_POSTGRES_ADMIN_PASSWORD=$PG_PASS"
+            } >>"$GITHUB_ENV"
+          fi
+
+          if [[ "${{ matrix.ext_redis }}" == "true" ]]; then
+            docker run -d --name ext-redis --network host redis:7
+            echo "FM_E2E_EXT_REDIS_URL=redis://$GATEWAY:6379" >>"$GITHUB_ENV"
+          fi
+
+      - name: Run matrix slice
+        run: scripts/e2e/matrix/run.sh ${{ matrix.cases }}
+
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
+      # A fork runner never touches our hosts in the first place, so this is a backstop,
+      # not evidence something leaked -- and the patterns stay generic (a login string, a
+      # /home/<user> path) rather than naming anything, since a scrubber that names what
+      # it redacts would itself be the leak. An operator-set E2E_SCRUB_PATTERN secret adds
+      # an extra extended-regex pattern without it ever living in this file.
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          # The host half must carry a dot: a login's domain always does, and this is what
+          # keeps a plain docker `image@sha256:...` reference (no dot before the colon) out
+          # of the match -- matched once for real, on an unredacted B1 log full of them.
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.slice }}
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: |
+          docker rm -f ext-mariadb ext-postgres ext-redis 2>/dev/null || true
+          sudo rm -rf ~/frappe
+
+  # Builds the 0.20.0 fixture ONCE instead of once per M job: _m_source/_m_seed_bench_cache
+  # otherwise install the old release and bake a prod+dev bench from scratch, 10-15 minutes
+  # each across ~20 jobs. Distinct from `prewarm` above, which caches fmx's OWN stock images
+  # for the A-Y matrix -- this one caches the OLD release's images plus ~/fm-migsnap, the
+  # harness's own snapshot dir (_m_source/_m_seed_bench_cache/_mb_snapshot read and write it).
+  migrations_fixture_prewarm:
+    name: e2e migrations fixture prewarm
+    needs: [prepare, prewarm]
+    # Same routing as migrations_ms below, plus prepare's own run_m: `cases`/`suite` can
+    # narrow the M side to nothing even on a matching branch or dispatch. This job's own
+    # `run.sh M1 M20` below is never itself filtered by `cases` -- every M job restores it.
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/work/migrations' ||
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
+
+      # Same 10.1.0.0/16-vs-10.1.0.0/20 collision as migrations_ms below (see its comment):
+      # this job runs the same old release.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
+      # A literal here would drift from the script silently; every M job reads the same two
+      # values the same way, so a bump to either travels to the cache key without a second edit.
+      - name: Read the old release's version pin
+        id: old-release
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import re
+          text = open("scripts/e2e/matrix/cases/m_migrate.sh").read()
+          print("spec=" + re.search(r"M_OLD_SPEC:-([^}]+)", text).group(1))
+          print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
+          PY
+
+      # runner.os ("Linux") never changes on a hosted-image rollout; the runner's own uid and
+      # its docker group gid do, and both land baked into this fixture -- numeric ownership in
+      # bench.tgz/home.tgz, `user:` in the restored services compose. env.ImageVersion moves
+      # when those do, so a rollout misses the cache instead of restoring a subtly wrong fixture.
+      - name: Restore migration fixture cache
+        id: cache-migrations-fixture
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/migrations-fixture-images.tar
+            ~/fm-migsnap
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+
+      - name: Load cached migration fixture images
+        if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar
+
+      - name: Build both fixtures and prove they serve
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        run: |
+          scripts/e2e/matrix/run.sh M1 M20
+          # run.sh exits 0 whenever nothing FAILED even if a case ERRORED (fixture setup broke
+          # before reaching its own subject), so exit code alone cannot gate the cache below.
+          # M1's PASS needs a real `expect_http_until 200` against the migrated prod bench;
+          # M20's needs _mb_snapshot's own per-site database dump to have succeeded -- this is
+          # the _m_snapshot_sound check's own reasoning applied here: a torn snapshot was
+          # blamed on fmx twice before that check existed, and a cached one poisons every
+          # later job that restores it.
+          awk -F'\t' '$1 == "M1" { m1 = $2 } $1 == "M20" { m20 = $2 }
+                      END { exit !(m1 == "PASS" && m20 == "PASS") }' "$E2E_RUN_DIR/report.tsv"
+
+      - name: Save the old release's images
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        run: |
+          # `docker save <ID>` drops RepoTags, loading an unnameable image that silently
+          # re-pulls at use time. ANY `<none>` part makes an invalid reference -- a digest-pinned
+          # image lists as `repo:<none>` and errors docker save -- so those are dropped, as is
+          # the current-version frappe/nginx pair: the build step above just produced that pair
+          # from THIS commit's Docker/, but the fixture cache key never hashes Docker/**, so a
+          # later run would re-load the frozen pair on top of a fresher one (docker load
+          # re-points the tag) and silently undo its from-source build. Everything else --
+          # the old release's OWN frappe/nginx pull (a different tag, e.g. v0.20.0) and its
+          # stock images (mariadb, redis, nginx-proxy, ...) -- is what this cache exists to
+          # avoid re-pulling, so only that one pair is excluded by name.
+          CUR_VERSION="v$(uv run python3 -c "import importlib.metadata; print(importlib.metadata.version('frappe-manager'))")"
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' |
+            awk -v cur="$CUR_VERSION" '$0 !~ /<none>/ && $0 != "ghcr.io/rtcamp/frappe-manager-frappe:"cur && $0 != "ghcr.io/rtcamp/frappe-manager-nginx:"cur' |
+            sort -u) >/tmp/migrations-fixture-images.tar
+
+      # Neither save step carries `if: always()`: a failed build or an unproven fixture skips
+      # both (GitHub's default per-step success() gate), so a bad run leaves no cache entry at
+      # all rather than a partial or broken one for every M job to restore next.
+      - name: Save migration fixture cache
+        if: steps.cache-migrations-fixture.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            /tmp/migrations-fixture-images.tar
+            ~/fm-migsnap
+          key: ${{ steps.cache-migrations-fixture.outputs.cache-primary-key }}
+
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      # Named off the e2e-logs-* pattern on purpose: the summary job globs that prefix into
+      # its pass/fail table, and this run's own M1/M20 are fixture-building, not the real
+      # migrations_ms case results -- an e2e-logs- name here would double-count both.
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: migrations-fixture-prewarm-debug
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: sudo rm -rf ~/frappe
+
+  # Routed by branch, mirroring the A-Y matrix job above (see the header comment for the
+  # merge-migrations rationale). One job per case: MS
+  # (minus M8/M9) and MB each need a fresh host -- MS replaces ~/frappe and migrates the
+  # services tier, which a shared single job could do once, but a throwaway runner has no
+  # host to carry that state between separate case runs the way a long-lived test host does.
+  # MB's own cases need the host's services tier already migrated and a per-env bench cache
+  # that only a services-tier run builds (m_migrate.sh's _m_seed_bench_cache, a side effect
+  # of M1's/M20's own `_m_source`) -- `run.sh M1 M20 <case>` pays that setup on each MB job's
+  # own runner before its real case, so both outcomes land in that job's own report.tsv.
+  migrations_ms:
+    name: e2e migrations MS (${{ matrix.case }})
+    # Without this edge, a fixture-key change (lib.sh/run.sh/m_migrate.sh, or a version-pin
+    # bump) starts this job and all ~20 M jobs in parallel against a cold fixture cache, so
+    # every one of them pays the full rebuild instead of one job paying it once; the A-Y
+    # `matrix` job keeps its own `needs: [prepare, prewarm]` and is unaffected.
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/work/migrations' ||
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_ms).case[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.m_ms) }}
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
+
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
+      # Must match migrations_fixture_prewarm's own key exactly (same spec/as_of
+      # extraction, same harness-file hash) or a restore here would silently serve a
+      # different fixture than the one that was proven to serve.
+      - name: Read the old release's version pin
+        id: old-release
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import re
+          text = open("scripts/e2e/matrix/cases/m_migrate.sh").read()
+          print("spec=" + re.search(r"M_OLD_SPEC:-([^}]+)", text).group(1))
+          print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
+          PY
+
+      # M1 is excluded on purpose: it is the control case proving the upgrade path against a
+      # bench built from 0.20.0 right now, not a cached one -- restoring here would quietly
+      # turn it into "testing yesterday's fixture". A miss (or this skip) falls through to
+      # _m_source's own from-scratch build, so the case still runs either way.
+      - name: Restore migration fixture cache
+        id: cache-migrations-fixture
+        if: matrix.case != 'M1'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/migrations-fixture-images.tar
+            ~/fm-migsnap
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
+      - name: Load cached migration fixture images
+        if: matrix.case != 'M1' && steps.cache-migrations-fixture.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
+
+      - name: Run migration case
+        run: scripts/e2e/matrix/run.sh ${{ matrix.case }}
+
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-migrations-ms-${{ matrix.case }}
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: sudo rm -rf ~/frappe
+
+  migrations_mb:
+    name: e2e migrations MB (${{ matrix.case }})
+    # Same edge and reason as migrations_ms above.
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
+    # Same routing as migrations_ms above.
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/work/migrations' ||
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_mb).case[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.m_mb) }}
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
+
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
+      - name: Read the old release's version pin
+        id: old-release
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import re
+          text = open("scripts/e2e/matrix/cases/m_migrate.sh").read()
+          print("spec=" + re.search(r"M_OLD_SPEC:-([^}]+)", text).group(1))
+          print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
+          PY
+
+      # A miss falls straight through to _m_source's own from-scratch build (unchanged from
+      # before this cache existed), so this job works either way.
+      - name: Restore migration fixture cache
+        id: cache-migrations-fixture
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/migrations-fixture-images.tar
+            ~/fm-migsnap
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
+      - name: Load cached migration fixture images
+        if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
+
+      - name: Seed the MB fixture cache, then run the case
+        run: scripts/e2e/matrix/run.sh M1 M20 ${{ matrix.case }}
+
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-migrations-mb-${{ matrix.case }}
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: sudo rm -rf ~/frappe
+
+  # disk_tier_host.sh re-execs as root, then drops to its own `sudo -u` call with a
+  # deliberately bare environment -- so FM_BIN and E2E_RUN_DIR have to be where its own
+  # (unset) defaults already look, $HOME/fm-src and $HOME/fm-e2e, not wherever this job
+  # happened to check the repo out and build fmx. `sudo -E` itself is refused outright on
+  # this runner ("preserving the entire environment is not supported, '-E' is ignored",
+  # exit 2 with nothing else run) -- `sudo env VAR=val ...` is what the inner `sudo -u` drop
+  # already relies on, unaffected by whatever sudoers policy blocks a blanket -E, so the
+  # outer re-exec uses the same pattern for the one var this job's own logic needs: E2E_CI.
+  migrations_disk:
+    name: e2e migrations disk-tier (${{ matrix.case }})
+    # Same edge and reason as migrations_ms above.
+    needs: [prepare, prewarm, migrations_fixture_prewarm]
+    # Same routing as migrations_ms above.
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/work/migrations' ||
+      github.ref == 'refs/heads/work/merge-migrations') &&
+      needs.prepare.outputs.run_m == 'true' &&
+      fromJson(needs.prepare.outputs.m_disk).case[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.m_disk) }}
+    env:
+      FM_BIN: ${{ github.workspace }}/.venv/bin/fmx
+      E2E_CI: "1"
+      E2E_RUN_DIR: ${{ github.workspace }}/.e2e-run
+      E2E_MIN_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
+      # not this job's -- fall through to the build step below instead of failing here.
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fmx
+        run: uv sync --frozen
+
+      # Same rationale as prewarm's own step of this name: this commit's Docker/ overrides the
+      # stale nightly pull for the NEW fmx (the one `uv sync --frozen` just built into THIS
+      # project venv). Must run via `uv run`, never with the 0.20.0 fixture's venv on PATH --
+      # Docker/build.sh tags images at whichever frappe-manager is installed in its own process,
+      # so building under the old release's venv would tag v0.20.0 and silently overwrite the
+      # fixture's own pinned image instead of the new fmx's.
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: uv run bash Docker/build.sh
+
+      # The MS/MB cases install the old release (frappe-manager==0.20.0) via `fm create`,
+      # which hardcodes fm-global-frontend-network at 10.1.0.0/16 in its own compose template
+      # (templates/docker-compose.services.tmpl) and has no `external: true` on it -- compose
+      # reuses an existing network of that name as-is instead of erroring on a mismatched
+      # subnet. This runner's own NIC sits inside 10.1.0.0/20 (e02132d2's collision, in the
+      # *old* release that never got that fix), so the network has to exist on a safe subnet
+      # BEFORE the old fmx's first `fm create` would otherwise create it colliding.
+      # fm-global-backend-network is hardcoded to 10.2.0.0/16 in the same template, which does
+      # not collide with this runner's subnet -- left alone.
+      - name: Pre-create the old release's global network outside this runner's own subnet
+        run: |
+          docker network inspect fm-global-frontend-network >/dev/null 2>&1 ||
+            docker network create --subnet 172.30.0.0/16 fm-global-frontend-network
+
+      - name: Read the old release's version pin
+        id: old-release
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import re
+          text = open("scripts/e2e/matrix/cases/m_migrate.sh").read()
+          print("spec=" + re.search(r"M_OLD_SPEC:-([^}]+)", text).group(1))
+          print("as_of=" + re.search(r"M_OLD_AS_OF:-([^}]+)", text).group(1))
+          PY
+
+      # A miss falls straight through to _m_source's own from-scratch build (unchanged from
+      # before this cache existed), so this job works either way.
+      - name: Restore migration fixture cache
+        id: cache-migrations-fixture
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/migrations-fixture-images.tar
+            ~/fm-migsnap
+          key: e2e-fork-migrations-fixture-${{ env.E2E_MIGRATIONS_FIXTURE_CACHE_VERSION }}-${{ runner.os }}-${{ env.ImageVersion }}-${{ steps.old-release.outputs.spec }}-${{ steps.old-release.outputs.as_of }}-${{ hashFiles('scripts/e2e/matrix/lib.sh', 'scripts/e2e/matrix/run.sh', 'scripts/e2e/matrix/cases/m_migrate.sh') }}
+
+      # --degrade: this job only CONSUMES migrations_fixture_prewarm's cache; a bad entry
+      # falls straight through to _m_source's own from-scratch build, same as a real miss.
+      - name: Load cached migration fixture images
+        if: steps.cache-migrations-fixture.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/migrations-fixture-images.tar --degrade
+
+      # disk_tier_host.sh's own guard (line ~89) hard-requires a pre-existing
+      # fm-migsnap/snap-*0.20.0*prod snapshot and exits 2 immediately without one; migrations_mb
+      # seeds the same way via its own `run.sh M1 M20 <case>`, this job had no seeding step at
+      # all and never got past that guard. M1 (an MS "prod"-env case) is what builds it.
+      - name: Seed the 0.20.0 prod fixture snapshot disk_tier_host.sh requires
+        run: scripts/e2e/matrix/run.sh M1
+
+      - name: Point fmx's home-relative defaults at this checkout
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE" "$HOME/fm-src"
+          mkdir -p "$E2E_RUN_DIR"
+          ln -sfn "$E2E_RUN_DIR" "$HOME/fm-e2e"
+
+      - name: Run disk-tier gate
+        run: sudo env E2E_CI=1 scripts/e2e/matrix/disk_tier_host.sh ${{ matrix.case }}
+
+      # Everything needed to debug a failure beyond the matrix's own case log: fmx's own
+      # debug log (fm.log, which records every docker/compose command it ran and that
+      # command's full output), every bench's own config/logs, and the docker daemon and
+      # host state underneath it. These artifacts are public, so site_config.json's
+      # secrets are masked before upload; container and bench logs are capped so a long
+      # slice's own debug log doesn't blow up the upload.
+      - name: Collect debug bundle
+        if: always()
+        run: |
+          set +e  # best-effort: a missing/unreadable source must never fail this step
+          BUNDLE="$E2E_RUN_DIR/debug-bundle"
+          mkdir -p "$BUNDLE/fmx/logs" "$BUNDLE/benches" "$BUNDLE/docker/logs" "$BUNDLE/host"
+
+          # Copies $1 to $2, capped at its last 5000 lines if larger.
+          _fmx_cap() {
+            [ -f "$1" ] || return 0
+            tail -n 5000 "$1" >"$2" 2>/dev/null
+          }
+
+          # JSON-masks any key containing password/secret/key (case-insensitive, nested) from $1 into $2.
+          _fmx_mask_json() {
+            [ -f "$1" ] || return 0
+            python3 - "$1" "$2" <<'PY'
+          import json, re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          try:
+              with open(src) as f:
+                  data = json.load(f)
+          except Exception:
+              sys.exit(0)
+          def mask(obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if isinstance(v, (dict, list)):
+                          mask(v)
+                      elif re.search(r'password|secret|key', k, re.I):
+                          obj[k] = "***"
+              elif isinstance(obj, list):
+                  for item in obj:
+                      mask(item)
+          mask(data)
+          with open(dst, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+
+          # (1) fmx's own state: its debug log (fm.log plus rotated fm.log.N.gz), global config, and
+          # the shared services' own compose file + per-service logs.
+          for f in "$HOME"/frappe/logs/fm.log*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) cp "$f" "$BUNDLE/fmx/logs/$(basename "$f")" 2>/dev/null ;;
+              *) _fmx_cap "$f" "$BUNDLE/fmx/logs/$(basename "$f")" ;;
+            esac
+          done
+          cp "$HOME/frappe/fm_config.toml" "$BUNDLE/fmx/" 2>/dev/null
+          mkdir -p "$BUNDLE/fmx/services"
+          cp "$HOME/frappe/services/docker-compose.yml" "$BUNDLE/fmx/services/" 2>/dev/null
+          for svc_logs in "$HOME"/frappe/services/*/logs; do
+            [ -d "$svc_logs" ] || continue
+            svc="$(basename "$(dirname "$svc_logs")")"
+            mkdir -p "$BUNDLE/fmx/services/$svc"
+            for f in "$svc_logs"/*; do
+              [ -f "$f" ] || continue
+              _fmx_cap "$f" "$BUNDLE/fmx/services/$svc/$(basename "$f")"
+            done
+          done
+
+          # (2) every bench's own state (image benches' bind-mounted logs live at the same
+          # workspace/frappe-bench/logs path mount benches use, so one copy covers both runtimes)
+          if [ -d "$HOME/frappe/sites" ]; then
+            for b in "$HOME"/frappe/sites/*/; do
+              [ -d "$b" ] || continue
+              name="$(basename "$b")"
+              dest="$BUNDLE/benches/$name"
+              mkdir -p "$dest/logs" "$dest/config"
+              cp "$b/bench_config.toml" "$dest/" 2>/dev/null
+              cp "$b"/docker-compose*.yml "$dest/" 2>/dev/null
+              for f in "$b"workspace/frappe-bench/logs/*; do
+                [ -f "$f" ] || continue
+                _fmx_cap "$f" "$dest/logs/$(basename "$f")"
+              done
+              for f in "$b"workspace/frappe-bench/config/*.conf; do
+                [ -f "$f" ] || continue
+                cp "$f" "$dest/config/" 2>/dev/null
+              done
+              for sc in "$b"workspace/frappe-bench/sites/*/site_config.json; do
+                [ -f "$sc" ] || continue
+                site="$(basename "$(dirname "$sc")")"
+                _fmx_mask_json "$sc" "$dest/site_config.$site.json"
+              done
+              _fmx_mask_json "$b"workspace/frappe-bench/sites/common_site_config.json "$dest/common_site_config.json"
+            done
+          fi
+
+          # (3) docker state
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Labels}}' >"$BUNDLE/docker/ps.txt" 2>&1
+          for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null); do
+            docker logs --timestamps "$c" 2>&1 | tail -n 5000 >"$BUNDLE/docker/logs/$c.log"
+          done
+          fm_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^fm_')"
+          if [ -n "$fm_containers" ]; then
+            # shellcheck disable=SC2086
+            docker inspect $fm_containers >"$BUNDLE/docker/inspect.json" 2>&1
+          fi
+          {
+            docker network ls
+            for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep -E '^fm'); do
+              echo "=== $n ==="
+              docker network inspect "$n"
+            done
+          } >"$BUNDLE/docker/networks.txt" 2>&1
+          docker images >"$BUNDLE/docker/images.txt" 2>&1
+          docker info >"$BUNDLE/docker/info.txt" 2>&1
+          docker system df >"$BUNDLE/docker/system-df.txt" 2>&1
+
+          # (4) host state
+          ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
+          ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          df -h >"$BUNDLE/host/df.txt" 2>&1
+          free -m >"$BUNDLE/host/free.txt" 2>&1
+          id >"$BUNDLE/host/id.txt" 2>&1
+
+      - name: Scrub logs before upload
+        if: always()
+        env:
+          EXTRA_SCRUB_PATTERN: ${{ secrets.E2E_SCRUB_PATTERN }}
+        run: |
+          mkdir -p "$E2E_RUN_DIR/logs"
+          pattern='[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|/home/[^[:space:]/]+'
+          [[ -n "$EXTRA_SCRUB_PATTERN" ]] && pattern="$pattern|$EXTRA_SCRUB_PATTERN"
+          grep -rlE "$pattern" "$E2E_RUN_DIR" 2>/dev/null |
+            xargs -r sed -i -E "s#$pattern#[redacted]#g"
+
+      - name: Upload logs and report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-migrations-disk-${{ matrix.case }}
+          path: |
+            ${{ env.E2E_RUN_DIR }}/logs
+            ${{ env.E2E_RUN_DIR }}/report.tsv
+            ${{ env.E2E_RUN_DIR }}/debug-bundle
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: cleanup
+        if: always()
+        run: sudo rm -rf ~/frappe
+
+  summary:
+    name: summary
+    needs: [matrix, migrations_ms, migrations_mb, migrations_disk]
+    if: always() && github.repository_owner == 'Xieyt'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download every slice's report
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: e2e-logs-*
+
+      - name: Build the summary table
+        run: |
+          {
+            echo "| case | result | seconds |"
+            echo "|---|---|---|"
+          } >>"$GITHUB_STEP_SUMMARY"
+          total=0; passed=0; failed=0
+          for f in artifacts/*/report.tsv; do
+            [ -f "$f" ] || continue
+            while IFS=$'\t' read -r id status secs _desc; do
+              [ -n "$id" ] || continue
+              echo "| $id | $status | ${secs}s |" >>"$GITHUB_STEP_SUMMARY"
+              total=$((total + 1))
+              case "$status" in
+                PASS) passed=$((passed + 1)) ;;
+                FAIL) failed=$((failed + 1)) ;;
+              esac
+            done <"$f"
+          done
+          { echo; echo "**$passed passed, $failed failed, $total total**"; } >>"$GITHUB_STEP_SUMMARY"

@@ -83,9 +83,19 @@ def disable(
         if output.wants_structured_data:
             output.print_data({"domains": [], "disabled_at": None})
         return
-    services.nginx_controller.reload()
+    reloaded = services.nginx_controller.reload()
     # `disabled`/`orphans`, not `domains`: the loop skips domains with no active fragment, so
     # printing everything it was ASKED about named domains this run never touched.
-    output.effect(f"Maintenance disabled for: {', '.join(domains_cleared)}")
+    if reloaded:
+        output.effect(f"Maintenance disabled for: {', '.join(domains_cleared)}")
+    else:
+        # reload() already warned why; the fragments are gone from disk but the proxy is still
+        # running the OLD config, page included, so "disabled" here would be the same false
+        # claim this command exists to avoid making.
+        output.warning(
+            f"Maintenance fragments cleared for: {', '.join(domains_cleared)}, but the proxy did not "
+            "reload; it is still serving the maintenance page. Run 'fmx services restart nginx-proxy' "
+            "to apply it."
+        )
     if output.wants_structured_data:
         output.print_data({"domains": domains_cleared, "disabled_at": datetime.now(UTC).isoformat()})

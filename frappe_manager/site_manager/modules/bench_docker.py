@@ -787,18 +787,21 @@ class BenchDockerOps:
             >>> docker_ops.check_required_docker_images_available()
         """
         from frappe_manager.site_manager.exceptions import BenchOperationRequiredDockerImagesNotAvailable
-        from frappe_manager.utils.site import get_all_docker_images
+        from frappe_manager.utils.site import get_all_docker_images, stock_image_present
 
         self.output.change_head("Checking required docker images availability")
         fm_images = get_all_docker_images()
 
         # `docker images` lists a digest-pinned pull under its repository with NO tag, so a
-        # repository+tag match reports every pinned image missing. Inspect the reference instead.
+        # repository+tag match reports every pinned image missing. Inspect the reference instead
+        # -- and fall back to the paired tag `stock_image_present` checks, since `docker load`
+        # drops RepoDigests while keeping RepoTags, which otherwise reads a freshly loaded image
+        # as absent and sends the operator to `fmx self update-images` to re-pull what is already
+        # here, over the mutable tag it just loaded.
         not_available_images = []
         for value in fm_images.values():
-            reference = value["image"]
-            if not self.docker_client.image_exists(reference):
-                not_available_images.append(reference)
+            if not stock_image_present(self.docker_client, value):
+                not_available_images.append(value["image"])
 
         not_available_images = list(dict.fromkeys(not_available_images))
 

@@ -66,6 +66,7 @@ The fields fmx records while parked:
 | `sites` | optional | per-site migrate progress, keyed by site name; a site absent here was never started |
 | `all_sites` | `false` | a custom `[switch].migrate_command` ran once for every site, so one sentinel entry stands in for all of them |
 | `backup_dir` | optional | pre-migrate DB dump directory for this switch, once dumps exist |
+| `backup_quiesced` | `true` | whether the dumps in `backup_dir` were taken with writes actually fenced off: `true` when the maintenance page went up (or Frappe was not running), `false` under `[switch].maintenance = never`, where the site kept serving writes while they were captured. Recorded once, at dump time, so a later resume of a parked switch, possibly with a different `--maintenance` override, still reports the original dump's guarantee rather than this run's |
 | `worker_image` | optional | what the workers compose is pinned to right now, once the workers diverge from `app_image`: a rollback or abort pins them back while the record still names the target |
 | `worker_nginx_image` | optional | its nginx companion, paired with `worker_image` |
 | `worker_pin_set` | `false` | whether the two above were ever recorded; false means "not yet diverged", so both fall back to `app_image`/`nginx_image` rather than reading an unset `worker_image` as "no image" |
@@ -96,6 +97,29 @@ backup_dir = "/home/user/frappe/sites/mybench/backups/deploy-20260728103100"
 status = "started"
 image = "local/mybench:20260728103100-abc123"
 ```
+
+---
+
+#### An unfinished site create: `[site_creation]` [#site-creation]
+
+<PropertyMeta defaultValue="(absent)" fileKey="`[site_creation]`" />
+
+`fmx create BENCH/SITE` (and a bench's first site) records `[site_creation]` before `new-site` runs, once the database preflight passes, and clears it as soon as the site exists, before apps install. A marker that survives means the create was killed or failed around `new-site` itself, so the site may be half made.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `site` | required | the site this create is adding, or the bench's first site |
+| `started_at` | required | ISO 8601 UTC timestamp this create began recording |
+
+```toml
+[site_creation]
+site = "b.example.com"
+started_at = "2026-07-28T10:31:05Z"
+```
+
+`fmx info` and `fmx list` both show an `unfinished` row naming the half-made site. While it stands, every `fmx create` on that bench is refused, not only a rerun for the same site, and so is `fmx switch`.
+
+**The way out:** `fmx delete BENCH/SITE` removes the site (its schema and its directory) and clears the marker; the create can then be rerun.
 
 ---
 

@@ -5,6 +5,8 @@ description: "Where the config/database snapshots fmx takes before a migration, 
 
 Before `fmx migrate`, `fmx services migrate`, or a deploy/switch that can change the schema, fmx backs up what it is about to touch, so a failed run has something to undo back onto. These exist so fmx can undo fmx: neither contains your uploaded files, so neither replaces a `bench backup`; see [Back up and restore site data](/tasks/back-up-and-restore-site-data).
 
+Every artifact any of this writes, bench-level or global, gets a plain-text `RESTORE.txt` beside it naming what it is and the exact commands to put it back: meant to be read by hand, with no fmx command running to parse it.
+
 ## Before a migration [#before-a-migration]
 
 | Fact | Detail |

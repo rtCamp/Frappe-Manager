@@ -571,6 +571,35 @@ class TestRestartPolicy:
         world.bench.admin_tools.enable.assert_not_called()
 
 
+class TestSyncDevPackages:
+    """D7: `--sync-dev-packages` reports what it did -- a dev bench installs, a prod bench
+    removes -- so the plan output names the right verb instead of leaving an operator to infer
+    it from the environment."""
+
+    def test_a_dev_bench_installs_dev_packages_and_says_so(self, world):
+        world.run(sync_dev_packages=True)
+
+        assert "Syncing dev packages" in world.heads
+        world.bench.install_dev_packages.assert_called_once_with()
+        world.bench.remove_dev_packages.assert_not_called()
+
+    def test_a_prod_bench_removes_dev_packages_instead(self, world):
+        world.config.environment_type = FMBenchEnvType.prod
+
+        world.run(sync_dev_packages=True)
+
+        assert "Syncing dev packages" in world.heads
+        world.bench.remove_dev_packages.assert_called_once_with()
+        world.bench.install_dev_packages.assert_not_called()
+
+    def test_without_the_flag_neither_runs_and_nothing_is_said(self, world):
+        world.run()
+
+        assert "Syncing dev packages" not in world.heads
+        world.bench.install_dev_packages.assert_not_called()
+        world.bench.remove_dev_packages.assert_not_called()
+
+
 class TestMigrationGate:
     """``fm update`` is the largest mutator in the product; the group-callback gate cannot see the
     subcommand's benchname, so the command must run the per-bench gate itself before it loads and
@@ -648,6 +677,21 @@ class TestUploadLimitPerSite:
         world.bench.save_bench_config.assert_called_once()
         world.bench.ensure_fm_nginx_confs.assert_called_once()
         world.bench.apply_upload_limit.assert_called_once()
+
+    def test_site_scoped_change_warns_without_claiming_applied_when_the_proxy_does_not_reload(self, world):
+        """site_config and vhost.d are written either way; a failed reload must not claim the new
+        limit took effect, since the running nginx keeps enforcing the OLD one and uploads under
+        the new limit keep failing with 413."""
+        world.config.upload_limit = "50M"
+        world.config.sites = {}
+        world.config.effective_upload_limit.side_effect = lambda site: "50M"
+        world.bench.services.nginx_controller.reload.return_value = False
+
+        world.run(upload_limit="500M", site="other.localhost")
+
+        assert world.config.sites["other.localhost"].upload_limit == "500M"
+        assert not any("updated to 500M" in e for e in world.effects)
+        assert any("did not reload" in w and "other.localhost" in w for w in world.warnings)
 
     def test_bench_scoped_change_keeps_an_overriding_sites_own_value_and_names_it(self, world):
         world.config.upload_limit = "50M"
@@ -853,6 +897,16 @@ class TestPythonAndNodeVersions:
         assert kwargs["skip_clone"] is True
         assert kwargs["use_run"] is True
 
+    def test_a_successful_reinstall_commits_the_venv_backup(self, world):
+        """`recreate_venv` only stashes `env.bak` to survive a failed reinstall -- once apps are
+        proven in the new venv the stash must be dropped, or every successful rebuild leaks one."""
+        world.write_apps_txt(["frappe"])
+        world.bench.app_manager.setup_python_and_node_environments.return_value = True
+
+        world.run(python_version="3.12")
+
+        world.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
+
     def test_a_recreated_venv_without_apps_txt_warns_and_reinstalls_nothing(self, world):
         world.bench.app_manager.setup_python_and_node_environments.return_value = True
 
@@ -860,6 +914,9 @@ class TestPythonAndNodeVersions:
 
         assert world.warnings == ["No apps.txt found, skipping app reinstallation"]
         world.bench.app_manager.install_apps.assert_not_called()
+        # Nothing to reinstall still means the rebuild itself succeeded -- the old venv is
+        # exactly as stale as if apps.txt had been found, so it is dropped the same way.
+        world.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
 
     def test_apps_are_not_reinstalled_when_the_venv_was_kept(self, world):
         world.write_apps_txt(["frappe"])
@@ -1540,6 +1597,7 @@ class TestPruneAllCategories:
             "Releases : nothing to prune (4 release(s) recorded, all within retention)",
             "Backups  : nothing beyond retention",
             "Logs     : nothing over the rotation threshold",
+            "Containers: none leaked",
         ]
 
     def test_backups_category_removes_stale_sessions_and_reports_size(self, ship):
@@ -1619,6 +1677,75 @@ class TestPruneAllCategories:
         assert stale_bad.exists()
         assert any("could not remove 1 path(s) (see -v)" in e for e in ship.effects)
 
+
+class _FakeBenchDocker:
+    """Deterministic stand-in: no real daemon, no real subprocess."""
+
+    def __init__(self, running=True, compose_working_dirs=None):
+        self._running = running
+        self._compose_working_dirs = dict(compose_working_dirs or {})
+        self.removed_containers: list[str] = []
+
+    def server_running(self):
+        return self._running
+
+    def container_names(self, prefix):
+        return []
+
+    def containers_by_compose_working_dir(self, working_dirs):
+        wanted = set(working_dirs)
+        return sorted(n for n, wd in self._compose_working_dirs.items() if wd in wanted)
+
+    def rm(self, container, force=False, volumes=False, stream=False):
+        self.removed_containers.append(container)
+
+
+class TestPruneLeakedContainers:
+    """A `docker compose run --rm` container the compose CLI never removed (docker_compose.py's
+    `_compose_run_timeout_cleanup` guards only its own timeout path) is the kind of debris prune
+    exists for; an operator hitting the leak should not have to uninstall to clear it."""
+
+    def test_dry_run_names_the_leaked_container_before_sweeping_it(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        name = f"{BENCH}-frappe-run-9"
+        docker = _FakeBenchDocker(compose_working_dirs={name: str(ship.bench.path)})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], dry_run=True)
+
+        assert any(f"rm          {name}" in p for p in ship.prints)
+        assert docker.removed_containers == []  # dry run: named, not touched
+
+    def test_real_run_removes_exactly_the_leaked_container(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        name = f"{BENCH}-frappe-run-9"
+        docker = _FakeBenchDocker(compose_working_dirs={name: str(ship.bench.path)})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert docker.removed_containers == [name]
+
+    def test_a_container_under_an_unrelated_working_dir_is_left_alone(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        docker = _FakeBenchDocker(compose_working_dirs={"other-app-run-1": "/srv/unrelated"})
+        ship.bench.docker_client = docker
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert docker.removed_containers == []
+
+    def test_docker_unreachable_is_skipped_not_refused(self, ship):
+        from frappe_manager.commands.prune import PruneCategory
+
+        ship.bench.docker_client = _FakeBenchDocker(running=False)
+
+        ship.prune(only=[PruneCategory.containers], yes=True)
+
+        assert any("docker is not reachable" in p.lower() for p in ship.prints)
 
 KEEP_FLOOR_REFUSAL = "--keep must be at least 1: the current release is never pruned."
 
@@ -1833,11 +1960,49 @@ class TestDryRun:
     def test_no_drain_is_reported_as_an_interruption(self, world):
         world.run(python_version="3.12", drain=False, dry_run=True)
 
-        assert "  workers: interrupt in-flight jobs (SIGUSR1, force-stop after 15s)" in world.prints
+        assert "  workers: interrupt in-flight jobs (SIGINT, force-stop after 15s)" in world.prints
+
+    def test_json_dry_run_carries_containers_workers_and_warnings(self, world):
+        """B138: the document must carry the destructive half the card already narrates --
+        which containers are recreated, whether workers are drained or killed outright, and the
+        plan's warnings -- not just the settings `_update_settings_report` used to report alone."""
+        world.output.wants_structured_data = True
+        world.config.environment_type = FMBenchEnvType.prod
+        world.run(restart_policy=RestartPolicyEnum.no, drain=False, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        sections = {s["name"]: s for s in payload["sections"]}
+
+        containers = sections["containers"]["facts"][0]
+        assert containers["value"] == "recreate all bench services, workers and admin tools"
+
+        workers = sections["workers"]["facts"][0]
+        # Unambiguous on its own: an agent must not have to infer the chosen path from which of
+        # two reference hints happens to apply.
+        assert workers["value"] == "interrupt in-flight jobs (SIGINT, force-stop after 15s)"
+        assert {h["action"] for h in workers["hints"]} == {"--drain", "--no-drain"}
+        # Force-stopping an in-flight job is the row a machine reader must not treat as routine.
+        assert workers["level"] == "warning"
+
+        warnings = [f["value"] for f in sections["warnings"]["facts"]]
+        assert any("restart policy 'no' on a production bench" in w for w in warnings)
+
+    def test_json_dry_run_does_not_warn_when_draining(self, world):
+        """The interrupt arm is the destructive one; waiting for jobs to finish is routine and
+        must not carry the same `level: warning` a reader would filter on."""
+        world.output.wants_structured_data = True
+        world.run(restart_policy=RestartPolicyEnum.no, drain=True, dry_run=True, json_result=True)
+
+        payload = world.output.print_data.call_args.args[0]
+        sections = {s["name"]: s for s in payload["sections"]}
+
+        workers = sections["workers"]["facts"][0]
+        assert workers["value"] == "drain first (wait up to 300s for in-flight jobs, abort if still busy)"
+        assert "level" not in workers
 
     def test_json_dry_run_carries_the_old_and_new_value(self, world):
-        """`--dry-run --json` must carry the same before/after `_update_settings_report` already
-        builds for `--json` after a real apply -- the setting, its old value and its new value."""
+        """`--dry-run --json` must carry the before/after `build_plan` puts on the `settings`
+        section's facts -- the setting, its old value and its new value."""
         world.output.wants_structured_data = True
         # `plan_update` snapshots via `model_copy(deep=True)`; the bare MagicMock does not, so the
         # snapshot it reports FROM is pinned here to the same value the live config starts at.
@@ -1845,9 +2010,11 @@ class TestDryRun:
         world.run(environment=FMBenchEnvType.prod, dry_run=True, json_result=True)
 
         payload = world.output.print_data.call_args.args[0]
-        (row,) = [s for s in payload["settings"] if s["setting"] == "environment"]
-        assert row["before"] == "dev"
-        assert row["after"] == "prod"
+        (settings,) = [s for s in payload["sections"] if s["name"] == "settings"]
+        (fact,) = [f for f in settings["facts"] if f["label"] == "environment"]
+        assert fact["before"] == "dev"
+        assert fact["value"] == "prod"
+        assert fact["changed"] is True
 
 
 class TestStandaloneVenvRebuild:
@@ -1913,7 +2080,7 @@ class TestWorkerDrainGate:
     """`fm update` drains RQ workers before disturbing them, like `fm restart` and `fm apps add`.
 
     It was the one worker-touching command without this. Two paths interrupt jobs: the runtime
-    restart (SIGUSR1 then a force-stop) and a `--restart-policy` change, which RECREATES the
+    restart (SIGINT then a force-stop) and a `--restart-policy` change, which RECREATES the
     workers project and so killed in-flight jobs with no warning at all.
 
     The gate runs before the first write, so a timeout aborts an update that changed nothing --
@@ -1937,7 +2104,7 @@ class TestWorkerDrainGate:
 
     def test_a_restart_policy_change_drains_too(self, world):
         """The path that used to kill jobs silently: recreating the workers project never gives
-        RQ the SIGUSR1 courtesy at all."""
+        RQ the SIGINT courtesy at all."""
         world.run(restart_policy=RestartPolicyEnum.unless_stopped)
 
         world.orchestrator.drain_workers.assert_called_once_with()

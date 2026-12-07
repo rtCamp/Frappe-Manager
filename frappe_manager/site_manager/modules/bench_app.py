@@ -11,13 +11,14 @@ from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig
 from frappe_manager.site_manager.exceptions import (
+    BenchOperationAppCloneFailed,
     BenchOperationBenchAppInSiteFailed,
     BenchOperationBenchBuildFailed,
-    BenchOperationBenchInstallAppInPythonEnvFailed,
     BenchOperationException,
 )
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.app_cloner import AppCloner, AppClonerError
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.site import host_bench_dir
 
 
@@ -587,10 +588,7 @@ fi
                 self._update_apps_txt(apps_config)
                 self._update_apps_list_with_corrected_names(apps_config)
             except AppClonerError as e:
-                raise BenchOperationBenchInstallAppInPythonEnvFailed(
-                    bench_name=self.bench_name,
-                    app_name="multiple apps",
-                ) from e
+                raise BenchOperationAppCloneFailed(bench_name=self.bench_name, detail=str(e)) from e
 
         if clone_only:
             return apps_config
@@ -688,7 +686,7 @@ fi
         configs = {a.name: a for a in self.bench_config.apps_list}
         current_list = [configs.get(n, AppConfig.from_string(n)) for n in current_names]
         self.bench_config.apps_list = merge_app_overrides(current_list, overrides)
-        apps_txt.write_text("\n".join(a.name for a in self.bench_config.apps_list) + "\n")
+        write_text_atomic(apps_txt, "\n".join(a.name for a in self.bench_config.apps_list) + "\n")
 
         self.output.change_head("Installing grafted app dependencies into the venv")
         self._install_python_deps_with_uv(overrides, use_uv=self.bench_config.use_uv, use_run=use_run)
@@ -792,7 +790,7 @@ fi
         appended = [a.name for a in apps if a.name not in existing_apps]
         existing_apps.extend(appended)
 
-        apps_txt_path.write_text("\n".join(existing_apps) + "\n")
+        write_text_atomic(apps_txt_path, "\n".join(existing_apps) + "\n")
         # len(apps) counted every app passed in, including ones already listed, so the logged
         # number was wrong as well as invisible. apps.txt is the file Frappe trusts.
         self.logger.debug(f"Updated apps.txt, appended {len(appended)}: {', '.join(appended)}")

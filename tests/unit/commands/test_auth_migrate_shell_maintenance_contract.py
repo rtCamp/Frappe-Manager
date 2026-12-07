@@ -910,6 +910,9 @@ def _run_migrate(
     ):
         executor_cls.return_value.execute.return_value = execute_result
         executor_cls.return_value.migrate_benches = migrate_benches if migrate_benches is not None else {}
+        # A bare MagicMock attribute is neither falsy-empty nor iterable, and the busy-bench
+        # report does `bench_name in migrations.locked_out_benches` -- must be a real dict.
+        executor_cls.return_value.locked_out_benches = {}
         # A bare MagicMock attribute is TRUTHY, and the dry-run report keys on whether the
         # executor showed a plan, so this has to be set explicitly or it always reads "plan shown".
         executor_cls.return_value.migrations = list(discovered)
@@ -955,6 +958,7 @@ def _migrate_cli(argv, benches_dir, monkeypatch, *, system_version="0.18.0", cur
     ):
         executor_cls.return_value.execute.return_value = True
         executor_cls.return_value.migrate_benches = {}
+        executor_cls.return_value.locked_out_benches = {}
         result = CliRunner().invoke(app, argv, obj={"fm_config_manager": fm_config_manager})
     return result, executor_cls
 
@@ -2149,6 +2153,25 @@ def test_disable_json_result_names_the_domains_put_back(out, tmp_path):
     assert payload["disabled_at"] is not None
 
 
+def test_disable_warns_without_claiming_disabled_when_the_proxy_does_not_reload(out, tmp_path):
+    """The fragment is gone from disk but the proxy is still serving the OLD config, page
+    included, so claiming "disabled" would be exactly the false claim this command exists to
+    avoid making."""
+    services, dropins, _ = _maint_services(tmp_path)
+    benches = tmp_path / "benches"
+    _write_bench_config(benches, "mybench")
+    dropins.set(
+        "mybench", "maintenance", _vhost_conf("mybench", "a" * 32, "/html", 503, 300, [], [], secure_cookie=False)
+    )
+    services.nginx_controller.reload.return_value = False
+    r = _run_maintenance_disable(services, benches)
+    assert r.exit is None
+    assert not dropins.fragment_path("mybench", "maintenance").exists()
+    assert "Maintenance disabled for" not in joined(out.print)
+    assert "did not reload" in str(out.warning.call_args)
+    assert "mybench" in str(out.warning.call_args)
+
+
 # --- enable ------------------------------------------------------------------- #
 def test_enable_writes_the_page_and_fragment_for_every_domain_then_reloads(out, tmp_path):
     services, dropins, html = _maint_services(tmp_path)
@@ -2172,6 +2195,24 @@ def test_enable_writes_the_page_and_fragment_for_every_domain_then_reloads(out, 
     assert "Allowed IPs: 203.0.113.7" in info_body
     assert "Allowed paths: /hook*" in info_body
     assert "/fm-bypass/off" in body
+
+
+def test_enable_fails_and_does_not_claim_503_when_the_proxy_does_not_reload(out, tmp_path):
+    """`maintenance enable` exists to fence traffic off before destructive work; a page nobody
+    is served is not a page, so a failed reload must fail the command, not warn next to a false
+    "enabled" line."""
+    services, dropins, _ = _maint_services(tmp_path)
+    benches = tmp_path / "benches"
+    _write_bench_config(benches, "mybench")
+    services.nginx_controller.reload.return_value = False
+    r = _run_maintenance_enable(services, benches)
+    assert r.exit is not None
+    assert r.exit.exit_code == 1
+    # The fragment is written either way (so a retry does not redo the harmless part)...
+    assert "maintenance" in dropins.active("mybench")
+    # ...but nothing claims the page is actually live.
+    assert "Maintenance enabled for" not in joined(out.print)
+    assert "never served it" in str(out.display_error.call_args)
 
 
 def test_re_enabling_reuses_the_existing_bypass_token(out, tmp_path):

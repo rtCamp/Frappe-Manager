@@ -57,7 +57,7 @@ test-docker:
 # --override-ini drops fm's addopts: rootdir discovery finds the repo pyproject.toml, and its
 # `--cov=frappe_manager` is an unrecognised argument for a run that is not measuring fm.
 
-# Run fmx's own tests (in-container CLI: SIGUSR1 kill ladder, timeouts, poll intervals)
+# Run fmx's own tests (in-container CLI: SIGINT kill ladder, timeouts, poll intervals)
 test-fmx:
     cd Docker/frappe/fmx && VIRTUAL_ENV= uv run --with pytest python -m pytest tests/ -v \
         --override-ini="addopts=" -W "ignore::pytest.PytestConfigWarning"
@@ -170,6 +170,9 @@ _rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath
 
 _require_remote:
     @test -n "{{_remote}}" || { echo "FM_SYNC_SSH is not set (user@host). Put it in .env or pass it inline."; exit 1; }
+    @# rsync --delete into an empty or relative-root target replaces the whole home directory: one
+    @# shell-lost FM_SYNC_DIR="" did exactly that on a test host. Only a plain folder name is allowed.
+    @printf '%s' "{{_remote_dir}}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]*/?$' || { echo "FM_SYNC_DIR='{{_remote_dir}}' is not a plain folder name (e.g. fm-src-l1/); refusing to rsync --delete into it."; exit 1; }
 
 # Push the working tree to $FM_SYNC_SSH:$FM_SYNC_DIR (default ~/fm-src; set
 # FM_SYNC_DIR=fm-src-<prefix>/ when another session shares the host). Its direnv

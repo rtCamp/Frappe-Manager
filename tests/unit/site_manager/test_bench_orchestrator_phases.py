@@ -40,7 +40,11 @@ from frappe_manager.site_manager.bench_config import (
 )
 from frappe_manager.site_manager.exceptions import BenchException, BenchOperationException
 from frappe_manager.site_manager.modules import db_probe, db_tls
-from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator, missing_web_containers
+from frappe_manager.site_manager.modules.bench_orchestrator import (
+    BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS,
+    BenchOrchestrator,
+    missing_web_containers,
+)
 from frappe_manager.site_manager.site import Bench
 
 SITE = "app.example.com"
@@ -319,6 +323,8 @@ class _Harness:
             "_phase3_start_and_verify_bench": None,
             "_phase4_create_site": None,
             "_phase5_finalize": None,
+            "confirm_proxy_serving": None,
+            "confirm_proxy_serving_domains": None,
             "_phase6_install_apps": True,
             "_skip_phase6_for_attach": True,
             "_report_bench_only_created": None,
@@ -443,6 +449,9 @@ def test_a_mount_create_runs_the_phases_in_this_exact_order(tmp_path):
         "external_database_gate",
         "phase2_initialize_bench",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
+        # The B24 early record: `[sites]`/`[site_creation]` saved to disk before `new-site` runs,
+        # so a kill after it leaves fmx's own record behind instead of nothing.
+        "save_bench_config(migrate=None)",
         "phase4_create_site",
         "phase5_finalize",
         "phase6_install_apps",
@@ -935,6 +944,19 @@ def test_the_server_check_accepts_a_site_that_is_not_there_yet(tmp_path, status)
     harness.orchestrator().verify_bench_server_responding()
 
     assert harness.bench.docker_client.compose.exec.call_count == 1
+
+def test_the_server_check_probe_is_bounded_so_a_wedged_daemon_fails_not_hangs(tmp_path):
+    """A wedged docker daemon must fail this exec within `exec_timeout`, not hang the retry
+    loop forever on a single attempt."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
+        stdout=["200"], stderr=[], combined=["200"], exit_code=0
+    )
+
+    harness.orchestrator().verify_bench_server_responding()
+
+    kwargs = harness.bench.docker_client.compose.exec.call_args.kwargs
+    assert kwargs["exec_timeout"] == BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS
 
 
 @pytest.mark.timeout(15)
@@ -1791,6 +1813,8 @@ def test_the_image_path_runs_the_gate_after_fetching_the_image_and_before_any_co
         "setup_supervisor",
         "external_database_gate",
         "phase3_start_and_verify_bench(site_dir_exists=False)",
+        # Same B24 early record as the mount-runtime pipeline, before `new-site` runs.
+        "save_bench_config(migrate=None)",
         "phase4_create_site",
         "phase6_install_apps",
         "phase5_finalize",
@@ -1809,6 +1833,19 @@ def test_the_image_paths_app_set_comes_from_the_baked_apps_txt(tmp_path, monkeyp
     harness.reraising_orchestrator(real=("_create_image_bench",)).create_bench()
 
     assert [app.name for app in harness.config.apps_list] == ["frappe", "erpnext", "hrms"]
+
+
+def test_the_image_path_reports_how_many_apps_it_found_and_names_them(tmp_path, monkeypatch):
+    """B8: the mount path already said this between phase 1 and phase 2; an image-runtime create
+    said nothing, so "which apps is this bench actually serving?" had no answer afterwards."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    _fake_image_transport(monkeypatch, apps="frappe\nerpnext\nhrms\n\n")
+
+    harness.reraising_orchestrator(real=("_create_image_bench",)).create_bench()
+
+    printed = " ".join(str(call) for call in harness.output.print.call_args_list)
+    assert "Found 3 app(s)" in printed
+    assert "frappe, erpnext, hrms" in printed
 
 
 def test_the_image_path_brings_up_workers_without_starting_them_in_phase_five(tmp_path, monkeypatch):
@@ -1946,6 +1983,9 @@ def test_a_requested_python_version_reinstalls_every_app_into_the_recreated_venv
         "recreate_python_env": True,
     }
     assert harness.events.only("install_apps") == ["install_apps(skip_clone=True,use_run=True)"]
+    # `recreate_venv` only stashed the seeded image's own venv as `env.bak` to survive a
+    # failed reinstall -- once apps are proven in the new one, the stash must be dropped.
+    harness.bench.app_manager.commit_venv_backup.assert_called_once_with(use_run=True)
 
 
 def test_a_venv_that_already_satisfies_the_request_is_left_alone(tmp_path, monkeypatch):
@@ -1982,7 +2022,12 @@ def test_phase_five_verifies_the_bench_after_saving_its_config(tmp_path):
 
     orchestrator.create_bench()
 
-    harness.events.before("sync_workers_compose(start=True)", "save_bench_config(migrate=None)")
+    # Two `save_bench_config` calls now happen: the B24 early record before `new-site` (phase 4,
+    # mocked here) and phase 5's own schema-stamp save, which is the one this test defends the
+    # ordering of against `sync_workers_compose`.
+    saves = [i for i, event in enumerate(harness.events) if event.startswith("save_bench_config")]
+    assert len(saves) == 2
+    assert harness.events.at("sync_workers_compose(start=True)") < saves[-1]
     assert harness.events.has("phase6_install_apps") is False
     orchestrator._handle_creation_failure.assert_called_once()
     assert "inactive or unresponsive" in str(orchestrator._handle_creation_failure.call_args[0][0])
@@ -2575,6 +2620,33 @@ def test_a_rolling_render_stuck_on_the_unchanged_image_is_restored_before_start(
     harness.events.before("render_image_compose", "docker_ops_start")
 
 
+def test_a_healed_rolling_render_force_recreates_the_scaled_web_services(tmp_path):
+    """A killed `--rolling` leaves TWO live containers per scaled service; a plain `compose up`
+    reconciles scale 2 -> 1 by keeping the PRE-SWAP container and discarding the one the swap had
+    just brought up (confirmed against real `docker compose`) -- but that discarded replica was
+    the last writer of frappe's shared `/fm-sockets/frappe.sock` control socket and of nginx's
+    host-bound `/var/run/nginx.pid`, so the survivor is left pointing at dead state
+    (`supervisorctl` hangs, `nginx -s reload` signals a pid that no longer exists). Only a
+    force-recreate of the two scaled services, re-running their own entrypoints, reclaims both."""
+    harness = _Harness(_config(tmp_path, runtime="image"), tmp_path)
+    harness.bench.compose_file_manager.get_all_images.return_value = {
+        "frappe": {"image": IMAGE_TAG},
+        "nginx": {"image": IMAGE_NGINX_TAG},
+    }
+    harness.bench.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "socketio"]
+    harness.bench.compose_file_manager.yml = {
+        "services": {"frappe": {}, "nginx": {}, "socketio": {"container_name": "fm__app__socketio"}}
+    }
+
+    harness.orchestrator().start_bench()
+
+    assert harness.events.only("docker_ops_start") == [
+        "docker_ops_start(services=['frappe', 'nginx'],force_recreate=True)",
+        "docker_ops_start(services=[],force_recreate=False)",
+    ]
+    harness.events.before("render_image_compose", "docker_ops_start(services=['frappe', 'nginx']")
+
+
 def test_a_canonical_main_compose_is_never_re_rendered_just_because_it_is_checked(tmp_path):
     """Guard against the stuck-render check itself causing a spurious heal: every service
     already carries its `container_name`, so nothing is stuck and the render must not fire."""
@@ -2899,3 +2971,24 @@ def test_a_failure_puts_the_alias_list_back_the_way_it_was(tmp_path):
 
     assert _aliases(harness) == ["a.example.com"]
 
+
+def test_update_alias_domains_confirms_the_proxy_for_the_added_domains(tmp_path):
+    """A new alias never replaces the bench's own nginx container, so `confirm_proxy_serving`'s
+    IP check would prove nothing -- this confirms the alias's own upstream marker instead."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    orchestrator = harness.orchestrator()
+
+    orchestrator.update_alias_domains(add_domains=["a.example.com", "b.example.com"])
+
+    orchestrator.confirm_proxy_serving_domains.assert_called_once_with(["a.example.com", "b.example.com"])
+
+
+def test_update_alias_domains_skips_the_proxy_confirm_on_a_remove_only_call(tmp_path):
+    """Nothing new was added, so there is nothing for the shared proxy to confirm."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.config.sites[SITE].alias_domains = ["a.example.com"]
+    orchestrator = harness.orchestrator()
+
+    orchestrator.update_alias_domains(remove_domains=["a.example.com"])
+
+    orchestrator.confirm_proxy_serving_domains.assert_not_called()

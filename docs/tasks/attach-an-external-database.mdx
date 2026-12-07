@@ -167,15 +167,17 @@ fmx update mybench --dry-run
 
 Moving the queue drains it first, pausing producers and letting in-flight jobs finish, rather than copying its backlog; `--abandon-queued` skips the drain and leaves those jobs behind, unrun. `fmx switch` re-checks the same-index rule live on every run, not just at config load, and refuses before touching anything if cache and queue resolve to the same server.
 
-On a host where **every** site uses an external database, fmx stops running the shared `mariadb` container; it comes back by itself the moment a bench that needs it is created. `fmx services info` shows the decision:
+On a host where no site uses it, fmx stops running the shared `mariadb` container; it comes back by itself the moment a bench that needs it is created. `fmx services info` shows the decision:
 
 ```
 fmx services info
   services
     global    ● nginx-proxy
     off       mariadb
-              every site here uses an external database; starts when one needs it
+              no site on this host uses it; starts when one does
 ```
+
+`fmx services start mariadb` on a switched-off host starts it anyway, since it was asked for by name rather than by a bench that needs it; the next create or delete that still finds no site using it switches it back off.
 
 The decision is made from what is **recorded**, not from what is running, so a stopped bench still owns its schema and keeps the server on. The data directory is untouched either way.
 

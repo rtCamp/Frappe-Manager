@@ -13,6 +13,7 @@ Key Features:
 """
 
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -20,6 +21,13 @@ from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.logger import ctx_submit, get_logger
 from frappe_manager.output_manager import OutputHandler
 from frappe_manager.site_manager.bench_config import AppConfig, extract_app_python_module_name
+from frappe_manager.site_manager.clone_errors import (
+    _CLONE_MAX_ATTEMPTS,
+    _CLONE_RETRY_BACKOFF_SECONDS,
+    _clone_failure_detail,
+    _is_auth_clone_error,
+    _is_transient_clone_error,
+)
 from frappe_manager.utils.helpers import redact_credentials_in_text, strip_url_credentials
 
 
@@ -126,12 +134,12 @@ class AppCloner:
                 monorepo_results = self._clone_monorepo_apps(group_apps)
                 cloned_apps.update(monorepo_results)
             except Exception as e:
+                failed_apps.append((repo_key, str(e)))
                 for app in group_apps:
-                    failed_apps.append((app.name, str(e)))
                     self.logger.error(f"Failed to clone {app.name} from monorepo: {e}")
 
         if failed_apps:
-            error_msg = "Failed to clone apps:\n" + "\n".join(f"  - {name}: {error}" for name, error in failed_apps)
+            error_msg = "\n".join(error for _name, error in failed_apps)
             raise AppClonerError(error_msg)
 
         return cloned_apps
@@ -168,22 +176,43 @@ class AppCloner:
 
         auth_methods = self._get_auth_methods(first_app)
         cloned = False
+        last_error: Exception | None = None
+        https_error: Exception | None = None
+        https_url: str | None = None
 
         for method_name, repo_url in auth_methods:
+            if method_name == "SSH" and not (https_error is not None and _is_auth_clone_error(https_error)):
+                # B156: HTTPS failing is not a credentials problem by itself; trying SSH (which
+                # usually has no key configured) only swapped a clear network error for a
+                # confusing "Host key verification failed" that hid the real HTTPS cause.
+                self.logger.debug(
+                    f"Skipping SSH for monorepo {first_app.repo}: HTTPS did not fail for an auth reason",
+                )
+                continue
+
             try:
                 self.logger.debug(f"Trying {method_name} for monorepo {first_app.repo}")
-                self._git_clone(repo_url, shared_clone_path, first_app)
+                self._git_clone_with_retry(repo_url, shared_clone_path, first_app)
                 self.logger.info(f"Successfully cloned monorepo using {method_name}")
                 cloned = True
                 break
             except Exception as e:
+                last_error = e
+                if method_name == "HTTPS":
+                    https_error = e
+                    https_url = repo_url
                 self.logger.debug(f"{method_name} failed for monorepo: {redact_credentials_in_text(str(e))}")
                 if shared_clone_path.exists():
                     shutil.rmtree(shared_clone_path)
                 continue
 
         if not cloned:
-            raise Exception(f"Failed to clone monorepo {first_app.repo}")
+            primary_error = https_error if https_error is not None else last_error
+            display_url = strip_url_credentials(https_url) if https_url else first_app.repo
+            detail = _clone_failure_detail(primary_error) if primary_error is not None else "unknown error"
+            raise Exception(
+                "\n".join(f"could not clone {app.name} from {display_url}: {detail}" for app in apps),
+            )
 
         result = {}
 
@@ -276,12 +305,21 @@ class AppCloner:
 
         auth_methods = self._get_auth_methods(app)
         last_error = None
+        https_error: Exception | None = None
+        https_url: str | None = None
         from git import GitCommandError
 
         for method_name, repo_url in auth_methods:
+            if method_name == "SSH" and not (https_error is not None and _is_auth_clone_error(https_error)):
+                # B156: HTTPS failing is not a credentials problem by itself; trying SSH (which
+                # usually has no key configured) only swapped a clear network error for a
+                # confusing "Host key verification failed" that hid the real HTTPS cause.
+                self.logger.debug(f"Skipping SSH for {app.name}: HTTPS did not fail for an auth reason")
+                continue
+
             try:
                 self.logger.debug(f"Trying {method_name} for {app.name}: {strip_url_credentials(repo_url)}")
-                self._git_clone(repo_url, clone_path, app)
+                self._git_clone_with_retry(repo_url, clone_path, app)
                 self.logger.info(f"Successfully cloned {app.name} using {method_name}")
                 # File-only until now, while "which branch did I actually get, and did my token
                 # or my SSH key fetch it?" is the first question when a private-repo clone picks
@@ -313,6 +351,9 @@ class AppCloner:
 
             except (GitCommandError, Exception) as e:
                 last_error = e
+                if method_name == "HTTPS":
+                    https_error = e
+                    https_url = repo_url
                 self.logger.debug(f"{method_name} failed for {app.name}: {redact_credentials_in_text(str(e))}")
                 if clone_path.exists():
                     import shutil
@@ -320,9 +361,9 @@ class AppCloner:
                     shutil.rmtree(clone_path)
                 continue
 
-        raise Exception(
-            f"Failed to clone {app.name} from {app.repo}. Tried all authentication methods. Last error: {last_error}",
-        )
+        primary_error = https_error if https_error is not None else last_error
+        display_url = strip_url_credentials(https_url) if https_url else app.repo
+        raise Exception(f"could not clone {app.name} from {display_url}: {_clone_failure_detail(primary_error)}")
 
     def _get_auth_methods(self, app: AppConfig) -> list[tuple[str, str]]:
         """
@@ -337,6 +378,36 @@ class AppCloner:
             List of (method_name, repo_url) tuples
         """
         return app.get_auth_methods(github_token=self.github_token)
+
+    def _git_clone_with_retry(self, repo_url: str, clone_path: Path, app: AppConfig) -> None:
+        """Retry `_git_clone` a bounded number of times, but only for errors
+        `_is_transient_clone_error` recognises -- a reset or timeout mid-transfer is worth one
+        more attempt; bad credentials or a missing repository would just fail the same way
+        again, slower.
+        """
+        last_error: Exception | None = None
+
+        for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
+            try:
+                self._git_clone(repo_url, clone_path, app)
+                return
+            except Exception as e:
+                last_error = e
+                if clone_path.exists():
+                    import shutil
+
+                    shutil.rmtree(clone_path)
+                if attempt >= _CLONE_MAX_ATTEMPTS or not _is_transient_clone_error(e):
+                    raise
+                backoff = _CLONE_RETRY_BACKOFF_SECONDS * attempt
+                self.logger.debug(
+                    f"Transient clone error for {app.name} (attempt {attempt}/{_CLONE_MAX_ATTEMPTS}): "
+                    f"{redact_credentials_in_text(str(e))}; retrying in {backoff:.0f}s",
+                )
+                time.sleep(backoff)
+
+        if last_error is not None:
+            raise last_error
 
     def _git_clone(self, repo_url: str, clone_path: Path, app: AppConfig) -> None:
         """

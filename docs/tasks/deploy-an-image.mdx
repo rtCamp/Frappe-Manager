@@ -23,6 +23,7 @@ The **deploys** section lists every release, newest first, with its migrate stat
 - The bench must be **running**. A stopped bench refuses to migrate outright, naming `fmx start BENCH` as the fix, since a schema step needs the bench it's changing to be serving.
 - `--app-image` names the exact ref: give it a full reference and that's what gets deployed; give it a bare repo and bake generates and prints `<repo>:<timestamp>-<git-sha>` for you to pass along here.
 - If the image isn't on this daemon yet, see [Moving an image to another host](/tasks/move-an-image-to-another-host) for registry and airgapped transport.
+- **What happens to in-flight jobs.** By default the switch waits for them, same as a plain `fmx restart`. `--no-drain` suspends new jobs immediately instead, unlike every other command's `--no-drain`, which skips the suspend outright, because this suspend has to survive until the migrate runs or the swap replaces the containers; it then interrupts whatever was already running. See [Draining and pausing jobs](/understand/draining-and-pausing-jobs).
 
 ## Choosing a maintenance window [#choosing-a-maintenance-window]
 

@@ -19,6 +19,8 @@ Start from what you see, not from a job you wanted to do. Each entry names a sym
 4. On Windows 10, `*.localhost` may not resolve; add a `hosts` entry as described in [Running fmx on Windows](/tasks/run-fmx-on-windows)
 5. Still stuck? Read the log: `fmx logs mybench -f`, then [Which log answers which question](#which-log-answers-which-question)
 
+`fmx create`, `start`, `restart`, `domain add` and `ssl add` all wait up to 60 seconds for the shared proxy to confirm it picked up the change before reporting success, and warn rather than silently hide it when the proxy is merely slow to re-render: `"{bench} is running, but the proxy is not serving it yet: run \`fmx info {bench}\` to check"`. Seeing that warning means wait a moment and re-check with `fmx info`, not step 3 above.
+
 ## HTTPS shows a certificate error [#https-shows-a-certificate-error]
 
 **Confirm and fix.** Find the one you are seeing:
@@ -62,6 +64,7 @@ fmx create mybench --apps erpnext --remove-on-failure
 | "The scheduler is paused for BENCH, and no fmx command holds its lock." | Emails, backups and scheduled reports have stopped running. | `fmx shell BENCH -c 'bench --site SITE set-config -g pause_scheduler 0'` |
 | "N container(s) on BENCH do not match their compose file." | A real drift (a different image or a changed setting), not the label a rolling web swap leaves on its surviving containers, which fmx recognizes as current. | `fmx restart BENCH --recreate` |
 | "BENCH's processes run different Python versions (web ..., workers ...)." | `fmx update --python` was killed between restarting the two. | `fmx restart BENCH` |
+| "N interrupted job(s) on BENCH still show as running." | A `--no-drain` stop, restart, update or apps add killed a job mid-run; RQ hasn't caught up yet. | None needed: RQ marks it failed or retries it within about 10 minutes on its own. If BENCH was stopped, that clock only starts once it's running again. |
 
 `fmx info BENCH` lists whichever of these apply under a `leftovers` section, and `fmx list` marks the bench, so you do not have to run a command and get warned to notice. A bench parked mid-switch (below) shows its own warning instead of these, since there the paused jobs and maintenance page are deliberate.
 
@@ -104,7 +107,7 @@ fmx reads the registry's own answer and names the fix in the error it prints, so
 |---|---|
 | rejected this host's stored credentials | `docker logout ghcr.io`. fmx's images are public, so no login is needed, and a stale or expired token is refused where no token at all would have worked |
 | cannot run the credential helper named in `~/.docker/config.json` | install that helper, or delete the `credsStore`/`credHelpers` entry naming it. Nothing pulls at all while it is broken, public images included. A `config.json` copied from a Mac is the usual source: it names `docker-credential-desktop`, which a Linux host does not have |
-| no such image is published | fmx publishes images for released versions only, so a git checkout or dev build has none. Install a released fmx, or build the images yourself with `Docker/build.sh` |
+| no such image is published | fmx publishes images for released versions only, so a git checkout or dev build has none. Install a released fmx, or build the images yourself: `Docker/build.sh` runs from the repo root or from inside `Docker/`, either way |
 | could not reach the registry at all | DNS, the network, or an HTTP proxy. A proxy is the docker daemon's setting, not your shell's |
 | is rate-limiting this host's anonymous pulls | `docker login docker.io` with any account, or wait. Most of the images fmx pulls (mariadb, postgres, redis, nginx-proxy, adminer, mailpit) come from Docker Hub |
 | the TLS certificate is not trusted | an intercepting proxy. Add its CA to the docker daemon's trust store |

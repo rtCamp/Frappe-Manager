@@ -73,7 +73,7 @@ def _said(result) -> str:
     asserted phrase long enough to cross the boundary otherwise depends on terminal width rather
     than on what fm said.
     """
-    text = result.output.replace("│", " ").replace("╭", " ").replace("╮", " ")
+    text = result.output.replace("│", " ").replace("┃", " ").replace("╭", " ").replace("╮", " ")
     text = text.replace("╰", " ").replace("╯", " ").replace("─", " ")
     return " ".join(text.split())
 
@@ -145,6 +145,15 @@ def _run(argv, *, root, sites, schemas=None, answer=None, config_readable=True, 
     bench = MagicMock(name="Bench")
     bench.site_schemas.side_effect = _site_schemas
     bench.remove_site.side_effect = _remove_site
+    # `_single_site_schema`/`_site_backup_paths` now run on every `BENCH/SITE` delete, not only
+    # under `--json` (B139's card gained the same facts the document already had), so a MagicMock
+    # bench needs a real `sites_dir` and a `bench_config` that answers like an empty one instead
+    # of crashing on `json.loads(MagicMock())` or unpacking a MagicMock as `deployments.history`.
+    bench.sites_dir = root / BENCH / "sites"
+    bench.bench_config = MagicMock(name="BenchConfig")
+    bench.bench_config.deployments = None
+    bench.bench_config.get_database_config.return_value = None
+    bench.bench_config.get_database.return_value.type = DatabaseEngine.mariadb
 
     service = MagicMock(name="BenchService")
     service.delete_bench.side_effect = _delete_bench
@@ -236,6 +245,17 @@ def test_a_one_site_bench_shows_the_plan_before_the_ceremony(one_site):
     assert f"permanently delete bench '{BENCH}'" in run.said
 
 
+@pytest.mark.parametrize("answer", ["", "no", "yes", "Shop"])
+def test_a_one_site_bench_declines_on_anything_but_its_own_name(one_site, answer):
+    """A bare Enter is a decline too: the typed-name ceremony has no yes/no default to fall
+    back on, so anything other than the exact name -- including an empty answer -- must leave
+    the bench on disk and exit non-zero, the same rule the multi-site `--all-sites` ceremony
+    follows."""
+    run = _run([BENCH], root=one_site, sites=[SITE_A], answer=answer)
+    assert run.index("delete_bench") == -1
+    assert run.result.exit_code != 0
+
+
 def test_dry_run_prints_the_plan_and_deletes_nothing(one_site):
     run = _run([BENCH, "--dry-run"], root=one_site, sites=[SITE_A])
     assert f"permanently delete bench '{BENCH}'" in run.said
@@ -261,6 +281,63 @@ def test_dry_run_json_reports_a_droppable_schema_as_droppable(one_site):
     payload = _json_result(run.result.output)
     (row,) = payload["database"]
     assert row == {"site": SITE_A, "schema": "fm_shop_schema", "engine": "mariadb"}
+
+
+def test_dry_run_json_adds_the_directory_size_and_what_else_goes(one_site):
+    """The card has always said the bench directory's size and that containers, the workspace
+    and certificates go too (`_blast_radius`'s fixed trailer); `--json` carried neither. B139."""
+    from frappe_manager import CLI_BENCHES_DIRECTORY
+    from frappe_manager.utils.prune import dir_size
+
+    run = _run([BENCH, "--dry-run", "--json"], root=one_site, sites=[SITE_A])
+    payload = _json_result(run.result.output)
+
+    assert payload["dir_bytes"] == dir_size(CLI_BENCHES_DIRECTORY / BENCH)
+    assert payload["removes"] == ["containers", "workspace", "certificates"]
+
+
+# ------------------------------------------------- J3: the db-flag tri-state, single-site
+
+
+def test_a_plain_dry_run_with_delete_fm_managed_db_names_the_schema_dropped(one_site):
+    """Same wording the multi-site `--all-sites` tests pin below, on the plain single-BENCH
+    path that never sets `--all-sites` at all."""
+    run = _run([BENCH, "--dry-run", "--delete-fm-managed-db"], root=one_site, sites=[SITE_A])
+    assert "1 schema dropped" in run.said
+
+
+def test_no_delete_fm_managed_db_against_fmxs_own_schema_is_named_kept(one_site):
+    """The OTHER "kept" branch: an fm-owned, droppable schema kept by the flag, not the
+    external-server branch the existing "kept" tests all cover."""
+    run = _run([BENCH, "--dry-run", "--no-delete-fm-managed-db"], root=one_site, sites=[SITE_A])
+    assert "1 schema kept" in run.said
+    assert "--delete-fm-managed-db drops" in run.said
+    assert "external" not in run.said
+
+
+def test_neither_flag_given_is_reported_as_undecided(one_site):
+    run = _run([BENCH, "--dry-run"], root=one_site, sites=[SITE_A])
+    assert "1 schema undecided" in run.said
+    assert "you will be asked" in run.said
+
+
+def test_the_undecided_flag_refuses_a_non_interactive_run_before_touching_anything(one_site):
+    """delete.py:535-540: distinct from the address+--all-sites contradiction above (that one
+    fires on the PARSED address with a plain `typer.Exit(2)`; this one fires on the schemas read
+    off disk, as `MissingArgumentError`, whose OWN `exit_code` is 2 -- this bare test app has no
+    top-level handler to turn that into the process's exit code the way `fmx` itself does, so the
+    class attribute is what is pinned here, same as the real CLI reads it off the exception.
+    Also distinct from the plain `--dry-run` case above: no `--dry-run` here, so without the
+    refusal this would have gone on to actually remove something."""
+    from frappe_manager.exceptions import MissingArgumentError
+
+    run = _run([BENCH], root=one_site, sites=[SITE_A], interactive=False)
+
+    assert isinstance(run.result.exception, MissingArgumentError)
+    assert run.result.exception.exit_code == 2
+    assert "nothing has said what to do with them" in str(run.result.exception)
+    assert run.index("remove_site") == -1
+    assert run.index("delete_bench") == -1
 
 
 def test_a_bench_with_no_sites_left_deletes_without_all_sites(one_site):

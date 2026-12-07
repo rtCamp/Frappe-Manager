@@ -4,7 +4,7 @@ drains and supports `--dry-run`, unlike the old `start` arms that touched the be
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import typer
@@ -12,6 +12,8 @@ from typer.testing import CliRunner
 
 from frappe_manager.commands.update import update
 from frappe_manager.site_manager.bench_config import FMBenchEnvType
+from frappe_manager.site_manager.exceptions import BenchOperationException
+from frappe_manager.site_manager.modules.bench_supervisor import BenchSupervisor
 from tests.unit.commands.test_update_and_deploy_contract import BENCH, UpdateWorld, world  # noqa: F401
 
 pytestmark = pytest.mark.timeout(15)
@@ -72,6 +74,31 @@ class TestReconfigureSupervisor:
         world.bench.supervisor.setup_supervisor.assert_not_called()
         world.orchestrator.drain_workers.assert_not_called()
         assert any("regenerate supervisord config" in c for c in world.prints)
+
+    def test_a_reserved_custom_worker_name_is_refused_before_the_template_renders(self, world):  # noqa: F811
+        """D8: a `workers` entry named after a built-in queue (here "default") must stop the
+        regenerate before any `.fm.supervisor.conf` is written, naming it 'reserved'."""
+        _seed_common_site_config(world, workers={"default": {"timeout": 60}})
+        world.bench.supervisor = BenchSupervisor(MagicMock(), world.config, world.bench.name, output_handler=world.output)
+
+        with pytest.raises(BenchOperationException, match="reserved"):
+            world.run(reconfigure_supervisor=True)
+
+        config_dir = world.bench_path / "workspace" / "frappe-bench" / "config"
+        assert not list(config_dir.glob("*.fm.supervisor.conf"))
+
+    def test_an_invalid_custom_worker_name_is_refused_before_the_template_renders(self, world):  # noqa: F811
+        """The other refusal spelling: a queue name failing the pattern check, never a reserved
+        collision, must still be caught before `CustomWorkerSpec` or the template ever sees it."""
+        _seed_common_site_config(world, workers={"my queue!": {"timeout": 60}})
+        world.bench.supervisor = BenchSupervisor(MagicMock(), world.config, world.bench.name, output_handler=world.output)
+
+        with pytest.raises(BenchOperationException, match="invalid"):
+            world.run(reconfigure_supervisor=True)
+
+        config_dir = world.bench_path / "workspace" / "frappe-bench" / "config"
+        assert not list(config_dir.glob("*.fm.supervisor.conf"))
+
 
 
 class TestReconfigureCommonSiteConfig:

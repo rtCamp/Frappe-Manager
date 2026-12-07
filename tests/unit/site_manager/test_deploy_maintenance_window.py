@@ -122,7 +122,7 @@ class FakeExec:
         self.calls: list[str] = []
         self._curl_count = 0
 
-    def __call__(self, command, user="frappe"):
+    def __call__(self, command, user="frappe", exec_timeout=None):
         self.calls.append(command)
         if command.startswith("curl"):
             if not self.probe_responses:
@@ -138,7 +138,7 @@ class FailingReloadExec(FakeExec):
     raises -- proving `set_maintenance_mode` names a failed reload in its own error instead of
     reporting an identical-looking plain timeout when the page never appears either way."""
 
-    def __call__(self, command, user="frappe"):
+    def __call__(self, command, user="frappe", exec_timeout=None):
         if command.startswith("supervisorctl"):
             self.calls.append(command)
             raise RuntimeError("frappe-bench-frappe-dev: ERROR (no such process)")
@@ -248,6 +248,21 @@ class TestEnabling:
 
         with pytest.raises(DeployError, match="never answered the maintenance page"):
             orch.set_maintenance_mode(1)
+
+    def test_enable_confirm_required_false_warns_instead_of_aborting(self, tmp_path):
+        """`_deploy_impl` passes this when resolving a park whose own earlier health gate already
+        found THESE live containers unresponsive -- the confirm can never pass against a container
+        already known dead, and the documented recovery (`fmx switch --previous --restore-db`)
+        must proceed rather than abort on the same failure the park already recorded."""
+        orch, _ = make_orch(tmp_path)
+        orch._exec_frappe = FakeExec([("", "200")])
+
+        orch.set_maintenance_mode(1, enable_confirm_required=False)
+
+        assert any(
+            "never answered the maintenance page" in str(c.args) and "proceeding anyway" in str(c.args)
+            for c in orch.output.warning.call_args_list
+        )
 
     def test_blames_a_failed_reload_in_its_own_abort_message(self, tmp_path):
         """A reload that itself failed (B33's alok E6 shape) must be named in the abort, not

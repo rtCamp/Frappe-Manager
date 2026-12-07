@@ -82,6 +82,22 @@ def test_an_explicit_flag_beats_a_config_key(cli, benches):
 
 
 @pytest.mark.timeout(20)
+def test_a_config_key_with_no_colliding_flag_survives_unmodified(cli, benches):
+    """B15: `--config` sets a key no flag also touches (`environment`), and a DIFFERENT flag
+    (`--python`) sets a key `--config` never mentioned. Neither must be able to blank the other --
+    the collision test above only proves a flag beats a `--config` key for the SAME name."""
+    result, _ = _invoke(
+        cli,
+        ["new.localhost", "--config", 'environment = "prod"', "--python", "3.11"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'environment = "prod"' in result.output
+    assert 'python_version = "3.11"' in result.output
+    assert not (benches / "new.localhost").exists()
+
+
+@pytest.mark.timeout(20)
 def test_the_github_token_is_absent_entirely(cli, benches):
     """It is no longer written to disk, so the preview of what WOULD be written must not carry it
     at all -- not even as a placeholder. It used to be persisted and previewed as `<redacted>`."""
@@ -89,6 +105,16 @@ def test_the_github_token_is_absent_entirely(cli, benches):
 
     assert "ghp_SUPERSECRET" not in result.output
     assert "github_token" not in result.output
+
+
+@pytest.mark.timeout(20)
+def test_the_site_creation_marker_is_absent_entirely(cli, benches):
+    """B24: `[site_creation]` is a transient marker a successful create clears before it ever
+    finishes, so a dry-run preview showing it would promise a key the real write never leaves
+    behind. It is set AFTER this check returns, not before."""
+    result, _ = _invoke(cli, ["new.localhost"])
+
+    assert "site_creation" not in result.output
 
 
 @pytest.mark.timeout(20)

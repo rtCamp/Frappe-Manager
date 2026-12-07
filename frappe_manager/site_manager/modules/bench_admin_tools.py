@@ -22,11 +22,19 @@ from frappe_manager.site_manager.exceptions import (
     AdminToolsProbeUnavailable,
     BenchException,
 )
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.helpers import get_container_name_prefix, get_current_fm_version, get_template_path
 from frappe_manager.utils.site import host_bench_dir
 
 if TYPE_CHECKING:
     from frappe_manager.site_manager.site import Bench
+
+
+# wait-for-it's own `-t {interval}` bounds the TCP probe it runs; this margin bounds the
+# docker exec call WRAPPING it, since dispatch overhead on a loaded host is not itself
+# bounded by wait-for-it's internal timer. Added to `interval` rather than a flat number so
+# a slower probe interval still gets proportionate headroom instead of being clipped early.
+ADMIN_TOOLS_PROBE_EXEC_MARGIN_SECONDS = 5
 
 
 class BenchAdminTools:
@@ -196,7 +204,7 @@ class BenchAdminTools:
         return json.loads(config_path.read_bytes())
 
     def _save_common_site_config(self, config: dict):
-        self._get_common_site_config_path().write_text(json.dumps(config))
+        write_text_atomic(self._get_common_site_config_path(), json.dumps(config))
 
     def _mailpit_conf(self) -> dict:
         """The three keys that make Frappe fall back to Mailpit for outgoing mail.
@@ -253,7 +261,7 @@ class BenchAdminTools:
         if not config_path.exists():
             raise BenchException(self.bench_name, message=f"sites/{site}/site_config.json not found.")
         config = self._apply_mailpit_conf(json.loads(config_path.read_bytes()))
-        config_path.write_text(json.dumps(config))
+        write_text_atomic(config_path, json.dumps(config))
         self.output.effect(f"Configured Mailpit as the default mail server for {site}")
 
     def remove_mailpit_for_site(self, site: str):
@@ -261,7 +269,7 @@ class BenchAdminTools:
         if not config_path.exists():
             return
         config = self._strip_mailpit_conf(json.loads(config_path.read_bytes()))
-        config_path.write_text(json.dumps(config))
+        write_text_atomic(config_path, json.dumps(config))
 
     def wait_till_services_started(self, interval=2, timeout=30):
         """Wait until each admin tool answers THROUGH the bench nginx.
@@ -297,6 +305,7 @@ class BenchAdminTools:
                         service="nginx",
                         command=f"wait-for-it -t {interval} {prefix}{tool_name}:{tool_port}",
                         stream=False,
+                        exec_timeout=interval + ADMIN_TOOLS_PROBE_EXEC_MARGIN_SECONDS,
                     )
                     running = True
                     break

@@ -11,7 +11,7 @@ What is pinned here:
   changed nothing;
 * `DrainUnavailable` (an image with no fmx) is a warning, not a timeout, and the command proceeds
   undrained;
-* `--no-drain` skips the gate outright and warns about the SIGUSR1/kill_timeout fallback;
+* `--no-drain` skips the gate outright and warns about the SIGINT/kill_timeout fallback;
 * a bare-BENCH address fetches code only and does NOT restart (the bug the noun-group redesign
   fixes: the old `fm update --apps` restarted unconditionally even when nothing was installed);
 * `BENCH/SITE` installs, migrates and restarts;
@@ -30,7 +30,7 @@ from frappe_manager.commands.apps.add import add_apps
 from frappe_manager.commands.apps.list import list_apps
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
-from frappe_manager.site_manager.bench_config import BenchRuntime
+from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppConfig, AppValidationResult, BenchRuntime
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.modules.deploy_orchestrator import DrainUnavailable
 
@@ -83,10 +83,36 @@ class AppsWorld:
         self.orchestrator.workers_config.drain_timeout = 300
         orchestrator_cls = MagicMock(name="DeployOrchestrator class", return_value=self.orchestrator)
         self.orchestrator_cls = orchestrator_cls
+
+        # B158: the repo-existence preflight now runs ahead of `graft_apps` too. These tests are
+        # about the drain gate / address scope / interrupt handling, not the preflight itself
+        # (see test_apps_add_repo_preflight.py), so it is stubbed to pass every app through.
+        def _validate_all_ok(apps, github_token=None, max_workers=10):
+            return AppBatchValidationResult(
+                results=[
+                    AppValidationResult(
+                        app_name=a.name,
+                        repo=a.repo,
+                        ref=getattr(a, "ref", None),
+                        success=True,
+                        auth_method="HTTPS",
+                        validated_url=f"https://github.com/{a.repo}.git",
+                    )
+                    for a in apps
+                ],
+            )
+
         p = stack.enter_context
         p(patch("frappe_manager.commands.apps.add.Bench", bench_cls))
         p(patch("frappe_manager.commands.apps.add.check_bench_migration_required", self.check_migration))
         p(patch("frappe_manager.commands.apps.add.DeployOrchestrator", orchestrator_cls))
+        p(
+            patch.object(
+                AppConfig,
+                "validate_repos_batch",
+                classmethod(lambda cls, apps, github_token=None, max_workers=10: _validate_all_ok(apps)),
+            )
+        )
 
 
     @property
@@ -160,7 +186,7 @@ class TestDrainGate:
         world.run(site="site-a", drain=False)
 
         world.orchestrator.drain_workers.assert_not_called()
-        assert any("WITHOUT draining" in w and "SIGUSR1" in w for w in world.warnings)
+        assert any("WITHOUT draining" in w and "SIGINT" in w for w in world.warnings)
         world.bench.app_manager.graft_apps.assert_called_once()
 
     def test_successful_drain_resumes_after_the_work(self, world):
@@ -333,6 +359,49 @@ class TestListApps:
         assert "erpnext  frappe/erpnext:default" in out
         assert "installed on disk" in out
         assert "erpnext" in out
+
+    def test_json_reports_recorded_and_installed_as_separate_lists(self, world):
+        """B12: `recorded` (from bench_config.toml) and `installed` (from sites/apps.txt) can
+        legitimately disagree -- an app named with `--apps` but not yet in the image, or one
+        installed by hand -- so the JSON payload must carry both, not collapse them into one."""
+        world.bench.bench_config.apps_list = [
+            SimpleNamespace(name="erpnext", repo="frappe/erpnext", ref="version-15"),
+            SimpleNamespace(name="wiki", repo="frappe/wiki", ref=None),
+        ]
+        apps_txt = world.bench.path / "workspace" / "frappe-bench" / "sites" / "apps.txt"
+        apps_txt.exists.return_value = True
+        apps_txt.read_text.return_value = "frappe\nerpnext\nwiki\n"
+
+        with (
+            patch("frappe_manager.commands.apps.list.Bench", world.bench_cls),
+            patch("frappe_manager.commands.apps.list.check_bench_migration_required", world.check_migration),
+        ):
+            list_apps(self._ctx(world), benchname=BENCH, json_result=True)
+
+        data = world.output.print_data.call_args.args[0]
+        assert data["recorded"] == [
+            {"name": "erpnext", "repo": "frappe/erpnext", "ref": "version-15"},
+            {"name": "wiki", "repo": "frappe/wiki", "ref": None},
+        ]
+        assert data["installed"] == ["frappe", "erpnext", "wiki"]
+
+    def test_json_reports_recorded_empty_and_installed_null_on_an_image_bench(self, world):
+        """NOT_WRITTEN_TO_DISK: a normally created bench never writes `[[apps]]`, so `recorded`
+        is `[]` (known: none recorded) -- never confused with `installed: null` (unknown: no
+        apps.txt on this runtime), which is a different fact and must stay a different value."""
+        world.bench.bench_config.apps_list = []
+        apps_txt = world.bench.path / "workspace" / "frappe-bench" / "sites" / "apps.txt"
+        apps_txt.exists.return_value = False
+
+        with (
+            patch("frappe_manager.commands.apps.list.Bench", world.bench_cls),
+            patch("frappe_manager.commands.apps.list.check_bench_migration_required", world.check_migration),
+        ):
+            list_apps(self._ctx(world), benchname=BENCH, json_result=True)
+
+        data = world.output.print_data.call_args.args[0]
+        assert data["recorded"] == []
+        assert data["installed"] is None
 
     def test_degrades_gracefully_when_apps_txt_is_absent(self, world):
         """An absent `sites/apps.txt` is reported as unknown, never as "no apps".

@@ -12,7 +12,7 @@ Contracts pinned here, so a refactor of the module cannot silently change them:
    never touches containers, it cycles programs inside them.
 3. **Force semantics.** `force` maps to `timeout=0` on container restarts
    (otherwise `100`), and to `restart_supervisor_service(..., force=True)`
-   instead of the fmx SIGUSR1 cycle on the supervisor path.
+   instead of the fmx SIGINT cycle on the supervisor path.
 4. **What is printed per branch.** Operators read these lines to know whether a
    container was recreated or only its programs were cycled, and the
    "Force restarted"/"Restarted" label is the only signal of which happened.
@@ -44,6 +44,7 @@ from frappe_manager.site_manager.modules.bench_workers import (
     FMX_BIN,
     BenchWorkerCoordinator,
     BenchWorkers,
+    decide_worker_sync,
 )
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 
@@ -597,13 +598,20 @@ class TestEnsureWorkersRunningIfAvailable:
 
 class TestSyncWorkersCompose:
     @pytest.mark.timeout(15)
-    def test_unchanged_configuration_short_circuits_before_generating(self, harness):
+    def test_unchanged_configuration_still_regenerates_but_recreates_nothing(self, harness):
+        """An fmx upgrade regenerates `docker-compose.workers.tmpl` on every run; the
+        compose file must always be rewritten from it even when no queue setting (and
+        so no `is_new_workers_added` signal) moved -- only the recreate must stay a
+        no-op."""
         h = harness()
         h.workers.is_new_workers_added.return_value = True
 
         h.coordinator.sync_workers_compose(setup_supervisor=False)
 
-        h.workers.generate_compose.assert_not_called()
+        h.workers.generate_compose.assert_called_once_with(
+            include_default_workers=True,
+            include_custom_workers=True,
+        )
         h.workers_client.compose.up.assert_not_called()
         # The announcement that NOTHING happened belongs at -v, not on every restart: the
         # always-on channel is for effects.
@@ -611,10 +619,12 @@ class TestSyncWorkersCompose:
         assert "Workers configuration remains unchanged" in [str(c.args[0]) for c in h.output.info.call_args_list]
 
     @pytest.mark.timeout(15)
-    def test_changed_configuration_regenerates_and_starts_the_workers_compose(self, harness):
+    def test_changed_configuration_recreates_only_the_added_service(self, harness):
         h = harness()
         h.workers.is_new_workers_added.return_value = False
         h.workers.generate_compose.return_value = True
+        h.workers.compose_file_manager.get_services_list.return_value = list(DEFAULT_WORKERS)
+        h.workers.get_expected_workers.return_value = [*DEFAULT_WORKERS, "reports-worker"]
 
         h.coordinator.sync_workers_compose(setup_supervisor=False, force_recreate=True)
 
@@ -622,13 +632,98 @@ class TestSyncWorkersCompose:
             include_default_workers=True,
             include_custom_workers=True,
         )
+        # long-worker and short-worker are unaffected and must not be named here.
         h.workers_client.compose.up.assert_called_once_with(
-            services=[],
+            services=["reports-worker"],
             detach=True,
             pull="never",
             force_recreate=True,
         )
         h.main_client.compose.up.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_a_sibling_queues_count_change_recreates_only_that_worker(self, harness):
+        """A `background_workers` count change on one queue must not force-recreate
+        a worker whose own conf content did not move."""
+        h = harness()
+        h.workers.is_new_workers_added.return_value = False
+        h.workers.generate_compose.return_value = True
+        h.workers.compose_file_manager.get_services_list.return_value = list(DEFAULT_WORKERS)
+        h.workers.get_expected_workers.return_value = list(DEFAULT_WORKERS)
+        h.workers.worker_conf_signatures.side_effect = [
+            {"short-worker": "numprocs=1", "long-worker": "numprocs=1"},
+            {"short-worker": "numprocs=3", "long-worker": "numprocs=1"},
+        ]
+
+        with patch(f"{MODULE}.BackupManager") as backup_cls:
+            backup_cls.return_value.backups = []
+            h.workers.supervisor_config_path.exists.return_value = False
+            h.coordinator.sync_workers_compose(setup_supervisor=True, force_recreate=True)
+
+        h.workers.is_new_workers_added.assert_called_once_with(
+            include_default_workers=True,
+            include_custom_workers=True,
+            changed_workers=frozenset({"short-worker"}),
+        )
+        h.workers_client.compose.up.assert_called_once_with(
+            services=["short-worker"],
+            detach=True,
+            pull="never",
+            force_recreate=True,
+        )
+
+    @pytest.mark.timeout(15)
+    def test_no_change_in_conf_content_regenerates_but_names_no_service(self, harness):
+        """`setup_supervisor` rewrites every conf on every call; identical content on
+        both sides of that rewrite must still be a no-op for recreation, even though
+        the compose file itself is always rewritten."""
+        h = harness()
+        h.workers.is_new_workers_added.return_value = True
+        h.workers.worker_conf_signatures.return_value = {"short-worker": "numprocs=1", "long-worker": "numprocs=1"}
+
+        with patch(f"{MODULE}.BackupManager") as backup_cls:
+            backup_cls.return_value.backups = []
+            h.workers.supervisor_config_path.exists.return_value = False
+            h.coordinator.sync_workers_compose(setup_supervisor=True)
+
+        h.workers.generate_compose.assert_called_once()
+        h.workers_client.compose.up.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_template_only_change_recreates_the_affected_service(self, harness):
+        """A `docker-compose.workers.tmpl` change that moves no worker NAME and no
+        supervisor conf content (an fmx upgrade that bumped a pinned image, say) must
+        still recreate the worker(s) whose rendered body actually changed."""
+        h = harness()
+        h.workers.is_new_workers_added.return_value = True
+        h.workers.get_expected_workers.return_value = list(DEFAULT_WORKERS)
+        h.workers.compose_file_manager.yml = {
+            "services": {
+                "short-worker": {"image": "old-image"},
+                "long-worker": {"image": "old-image"},
+            }
+        }
+
+        def _regenerate(**kwargs):
+            h.workers.compose_file_manager.yml = {
+                "services": {
+                    "short-worker": {"image": "new-image"},
+                    "long-worker": {"image": "old-image"},
+                }
+            }
+            return True
+
+        h.workers.generate_compose.side_effect = _regenerate
+
+        h.coordinator.sync_workers_compose(setup_supervisor=False, force_recreate=True)
+
+        # long-worker's rendered body did not move and must not be named here.
+        h.workers_client.compose.up.assert_called_once_with(
+            services=["short-worker"],
+            detach=True,
+            pull="never",
+            force_recreate=True,
+        )
 
     @pytest.mark.timeout(15)
     def test_start_false_regenerates_without_starting(self, harness):
@@ -663,7 +758,11 @@ class TestSyncWorkersCompose:
             include_custom_workers=False,
         )
 
-        h.workers.is_new_workers_added.assert_called_once_with(include_default_workers=False)
+        h.workers.is_new_workers_added.assert_called_once_with(
+            include_default_workers=False,
+            include_custom_workers=False,
+            changed_workers=frozenset(),
+        )
         h.workers.generate_compose.assert_called_once_with(
             include_default_workers=False,
             include_custom_workers=False,
@@ -932,6 +1031,126 @@ class TestIsNewWorkersAdded:
         self._with_compose(workers, DEFAULT_WORKERS)
 
         assert workers.is_new_workers_added(include_default_workers=True) is False
+
+    @pytest.mark.timeout(15)
+    def test_a_changed_worker_inside_the_expected_set_reports_changed(self, tmp_path):
+        """Same names on both sides; only `changed_workers` (a `background_workers` count,
+        a `timeout`, ...) says one of them moved."""
+        workers = _make_workers(
+            tmp_path,
+            confs=[
+                "long-worker.workers.fm.supervisor.conf",
+                "short-worker.workers.fm.supervisor.conf",
+            ],
+        )
+        self._with_compose(workers, DEFAULT_WORKERS)
+
+        assert (
+            workers.is_new_workers_added(include_default_workers=True, changed_workers=frozenset({"short-worker"}))
+            is False
+        )
+        # A changed worker OUTSIDE the expected set (e.g. excluded by a flag) carries no vote.
+        assert (
+            workers.is_new_workers_added(include_default_workers=True, changed_workers=frozenset({"reports-worker"}))
+            is True
+        )
+
+    @pytest.mark.timeout(15)
+    def test_custom_workers_excluded_while_one_is_still_running_reports_changed(self, tmp_path):
+        """Regression for --no-include-custom-workers: `get_expected_workers` was already
+        threaded this flag, but the common_site_config-derived `expected_custom` set was not,
+        so a running custom worker read as unchanged and was never dropped."""
+        workers = _make_workers(
+            tmp_path,
+            confs=[
+                "long-worker.workers.fm.supervisor.conf",
+                "short-worker.workers.fm.supervisor.conf",
+                "reports-worker.workers.fm.supervisor.conf",
+            ],
+            common_config={"workers": {"reports": {"timeout": 300}}},
+        )
+        self._with_compose(workers, [*DEFAULT_WORKERS, "reports-worker"])
+
+        assert (
+            workers.is_new_workers_added(include_default_workers=True, include_custom_workers=False) is False
+        )
+
+    @pytest.mark.timeout(15)
+    def test_default_workers_excluded_while_both_are_still_running_reports_changed(self, tmp_path):
+        workers = _make_workers(
+            tmp_path,
+            confs=[
+                "long-worker.workers.fm.supervisor.conf",
+                "short-worker.workers.fm.supervisor.conf",
+            ],
+        )
+        self._with_compose(workers, DEFAULT_WORKERS)
+
+        assert workers.is_new_workers_added(include_default_workers=False) is False
+
+
+class TestDecideWorkerSync:
+    """`decide_worker_sync` is the single place a worker-name diff plus a per-queue
+    content diff (`changed_workers`) turns into the list `compose up`/`compose rm` act
+    on -- shared by `BenchWorkers.generate_compose` (removal) and
+    `BenchWorkerCoordinator.sync_workers_compose` (recreation)."""
+
+    @pytest.mark.timeout(15)
+    def test_nothing_changed_recreates_and_removes_nothing(self):
+        decision = decide_worker_sync(DEFAULT_WORKERS, DEFAULT_WORKERS)
+
+        assert decision.to_recreate == []
+        assert decision.to_remove == []
+        assert decision.unchanged is True
+
+    @pytest.mark.timeout(15)
+    def test_a_new_queue_is_recreated_not_removed(self):
+        decision = decide_worker_sync(DEFAULT_WORKERS, [*DEFAULT_WORKERS, "reports-worker"])
+
+        assert decision.to_recreate == ["reports-worker"]
+        assert decision.to_remove == []
+
+    @pytest.mark.timeout(15)
+    def test_a_dropped_queue_is_removed_not_recreated(self):
+        decision = decide_worker_sync([*DEFAULT_WORKERS, "reports-worker"], DEFAULT_WORKERS)
+
+        assert decision.to_remove == ["reports-worker"]
+        assert decision.to_recreate == []
+
+    @pytest.mark.timeout(15)
+    def test_a_count_change_recreates_only_that_worker(self):
+        """Same two names on both sides; only `changed_workers` says one moved."""
+        decision = decide_worker_sync(DEFAULT_WORKERS, DEFAULT_WORKERS, changed_workers=frozenset({"short-worker"}))
+
+        assert decision.to_recreate == ["short-worker"]
+        assert decision.to_remove == []
+
+    @pytest.mark.timeout(15)
+    def test_custom_workers_excluded_removes_the_running_custom_worker(self):
+        # --no-include-custom-workers: the expected set already has the custom name dropped.
+        decision = decide_worker_sync([*DEFAULT_WORKERS, "reports-worker"], DEFAULT_WORKERS)
+
+        assert decision.to_remove == ["reports-worker"]
+        assert decision.to_recreate == []
+
+    @pytest.mark.timeout(15)
+    def test_default_workers_excluded_removes_both_defaults(self):
+        # --no-include-default-workers: the expected set already has both defaults dropped.
+        decision = decide_worker_sync([*DEFAULT_WORKERS, "reports-worker"], ["reports-worker"])
+
+        assert decision.to_remove == ["long-worker", "short-worker"]
+        assert decision.to_recreate == []
+
+    @pytest.mark.timeout(15)
+    def test_a_changed_worker_that_is_also_newly_added_counts_once_as_added(self):
+        """changed_workers can only apply to a worker service that already existed on both
+        sides; a brand new one is already in `to_recreate` as "added"."""
+        decision = decide_worker_sync(
+            ["long-worker"], ["long-worker", "short-worker"], changed_workers=frozenset({"short-worker"})
+        )
+
+        assert decision.to_recreate == ["short-worker"]
+        assert decision.to_remove == []
 
 
 class TestGenerateCompose:

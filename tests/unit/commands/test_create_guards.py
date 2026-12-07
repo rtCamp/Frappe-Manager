@@ -19,6 +19,7 @@ import typer
 from typer.testing import CliRunner
 
 from frappe_manager.commands.create import create
+from frappe_manager.site_manager.domain_conflict import DomainConflict, DomainConflictError
 
 runner = CliRunner()
 
@@ -71,6 +72,15 @@ def test_existing_bench_directory_aborts_create(cli, benches):
     assert "already exists" in _said(result)
     # The abort happens before the body builds anything, so nothing can be overwritten.
     assert bench_service_cls.called is False
+
+
+def test_a_duplicate_create_exits_with_the_usage_error_code(cli, benches):
+    """C3: the guard raises inside the argument callback as `typer.BadParameter`, which click
+    maps to exit code 2 -- the code a caller scripting around fmx branches on to tell "this bench
+    name is taken" apart from a failure inside the command body (exit 1)."""
+    result, _ = _invoke(cli, ["existing.localhost"])
+
+    assert result.exit_code == 2
 
 
 def test_allow_domain_conflicts_does_not_disable_the_directory_guard(cli, benches):
@@ -388,3 +398,175 @@ def test_the_config_builder_call_matches_the_callees_signature(cli, benches):
 
     # Raises TypeError if the keywords the caller passes are not the ones the callee declares.
     inspect.signature(bench_config_from_inputs).bind(**from_inputs.call_args.kwargs)
+
+
+# ----------------------------------- C5: a FRESH create's own domain-conflict check
+# (create.py:1543-1560), distinct from the add-site branch's check above it in this file.
+
+
+def _fresh_bench_config(domains: list[str]) -> MagicMock:
+    """A `bench_config_from_inputs` stand-in real enough to clear everything between the
+    domain-conflict check and the call into `BenchService.create_bench`."""
+    bench_config = MagicMock(name="BenchConfig")
+    bench_config.domains = domains
+    bench_config.sites = {}
+    bench_config.get_database_config.return_value = None
+    bench_config.get_telemetry_config.return_value = None
+    bench_config.apps_from = None
+    return bench_config
+
+
+def _invoke_fresh_create(cli, args, *, conflict: bool):
+    """`fmx create <new> --alias-domains <existing>`, with the real domain-conflict check live
+    and only its result (`validate_domains_unique`) stubbed at create's own seam."""
+    conflict_error = DomainConflictError(
+        [DomainConflict(domain="one.localhost", owner_bench="one.localhost", owner_site="one.localhost")]
+    )
+    with (
+        patch("frappe_manager.commands.create.BenchService") as bench_service_cls,
+        patch("frappe_manager.commands.create.bench_config_from_inputs") as from_inputs,
+        patch("frappe_manager.commands.create.validate_domains_unique") as validate,
+    ):
+        from_inputs.return_value = (_fresh_bench_config(["two.localhost", "one.localhost"]), False)
+        if conflict:
+            validate.side_effect = conflict_error
+        result = runner.invoke(
+            cli,
+            args,
+            obj={"services": MagicMock(), "verbose": False, "fm_config_manager": MagicMock()},
+        )
+    return result, bench_service_cls, conflict_error
+
+
+def test_a_fresh_create_is_refused_by_a_domain_another_bench_already_serves(cli, benches):
+    result, bench_service_cls, conflict_error = _invoke_fresh_create(
+        cli, ["two.localhost", "--alias-domains", "one.localhost"], conflict=True
+    )
+
+    assert result.exit_code == 1
+    assert "onflict" in _said(result)
+    assert "--allow-domain-conflicts" in _said(result)
+    bench_service_cls.return_value.create_bench.assert_not_called()
+
+
+def test_allow_domain_conflicts_permits_the_same_fresh_create(cli, benches):
+    """Negative control: the override that is inert in `test_an_accepted_conflict_still_warns`
+    (that one is the add-site branch) must still work on the OTHER branch it also guards."""
+    result, bench_service_cls, _ = _invoke_fresh_create(
+        cli,
+        ["two.localhost", "--alias-domains", "one.localhost", "--allow-domain-conflicts"],
+        conflict=True,
+    )
+
+    assert result.exit_code == 0, result.output
+    bench_service_cls.return_value.create_bench.assert_called_once()
+
+
+# ----------------------------------- --apps repo preflight (C4/C7): refuses before any write,
+# and surfaces whichever message the shared preflight produced, unmodified.
+
+
+def _apps_preflight_result(message: str):
+    from frappe_manager.site_manager.bench_config import AppBatchValidationResult, AppValidationResult
+
+    return AppBatchValidationResult(
+        results=[
+            AppValidationResult(
+                app_name="erpnext",
+                repo="e2ec4-missing-org/e2ec4-does-not-exist-xyz",
+                ref=None,
+                success=False,
+                auth_method=None,
+                validated_url=None,
+                error_message=message,
+            ),
+        ],
+    )
+
+
+def test_create_refuses_apps_before_any_write_on_a_missing_or_private_repo(cli, benches):
+    """C4/C7: a repo GitHub answers 401 for either way (missing or private) gets the shared
+    auth block, surfaced exactly as the preflight built it, and nothing is created."""
+    message = (
+        "erpnext (e2ec4-missing-org/e2ec4-does-not-exist-xyz): Could not access repository\n"
+        "   • HTTPS: refused (The requested URL returned error: 401)\n"
+        "   💡 GitHub answers the same for a missing and a private repository: "
+        "check the name, or use --github-token / an SSH key"
+    )
+    with patch(
+        "frappe_manager.site_manager.bench_config.AppConfig.validate_repos_batch",
+        classmethod(lambda cls, apps, token, max_workers=10: _apps_preflight_result(message)),
+    ):
+        result, bench_service_cls = _invoke(cli, ["fresh", "--apps", "e2ec4-missing-org/e2ec4-does-not-exist-xyz"])
+
+    assert result.exit_code == 1
+    assert "Could not access repository" in _said(result)
+    assert "GitHub answers the same for a missing and a private repository" in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+def test_create_refuses_apps_with_a_distinct_message_for_an_unreachable_host(cli, benches):
+    """C7: a truly unreachable host gets one network-failure line, never the auth block above --
+    the two refusals must stay visibly different."""
+    url = "https://192.0.2.1/e2ec7/doesnotmatter.git"
+    message = f"doesnotmatter ({url}): could not reach {url}: No response from repository within 10s (connect issue?)"
+    with patch(
+        "frappe_manager.site_manager.bench_config.AppConfig.validate_repos_batch",
+        classmethod(lambda cls, apps, token, max_workers=10: _apps_preflight_result(message)),
+    ):
+        result, bench_service_cls = _invoke(cli, ["fresh", "--apps", url])
+
+    assert result.exit_code == 1
+    assert f"could not reach {url}" in _said(result)
+    assert "Could not access repository" not in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+# ----------------------------------- C6: --db-no-verify-hostname is meaningless without --db-ca
+
+
+def test_db_no_verify_hostname_without_db_ca_is_refused(cli, benches):
+    """Without a CA the mariadb client sends no TLS at all, so there is no certificate whose
+    hostname --db-no-verify-hostname could even skip checking. Credentials are supplied so the
+    missing-credentials refusal (checked first) is not the one that answers instead."""
+    result, bench_service_cls = _invoke(
+        cli,
+        [
+            "fresh",
+            "--db-host",
+            "10.0.0.1",
+            "--db-name",
+            "freshdb",
+            "--db-password",
+            "nevertried",
+            "--db-no-verify-hostname",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--db-no-verify-hostname needs --db-ca" in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+def test_db_no_verify_hostname_with_db_ca_passes_the_guard(cli, benches, tmp_path):
+    """Negative control: the same flag paired with a real CA file must reach the body."""
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("not a real cert, only read()'s existence check matters here")
+    result, bench_service_cls = _invoke(
+        cli,
+        [
+            "fresh",
+            "--db-host",
+            "10.0.0.1",
+            "--db-name",
+            "freshdb",
+            "--db-password",
+            "nevertried",
+            "--db-no-verify-hostname",
+            "--db-ca",
+            str(ca_file),
+        ],
+    )
+
+    assert "--db-no-verify-hostname needs --db-ca" not in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is True

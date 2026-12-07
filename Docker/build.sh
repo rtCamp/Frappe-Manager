@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -e
 
+# CONTEXT_DIR below (per image) is relative to THIS script's directory, not the caller's
+# cwd -- `uv run bash Docker/build.sh` from the repo root would otherwise resolve "frappe"
+# against the root (no such dir there) instead of Docker/frappe.
+cd "$(dirname "$0")"
+
 ARCH=$(uname -m)
 IMAGE_NAME_PREFIX="ghcr.io/rtcamp/frappe-manager"
 PUSH=${PUSH:-false}
@@ -37,11 +42,17 @@ for image in "${IMAGES[@]}"; do
 	IMAGE_NAME="${IMAGE_NAME_PREFIX}-${image}"
 	IMAGE_NAME_WITH_TAG="${IMAGE_NAME}:${DOCKER_TAG}"
 	CONTEXT_DIR="${image}"
+	# docker builds a Dockerfile's LAST stage by default; nginx's last stage, app-assets, exists only
+	# for `fmx bake` and needs a bench's built assets as its context. Same targets as bake-images.yml.
+	case "${image}" in
+	nginx) TARGET="base" ;;
+	*) TARGET="${image}" ;;
+	esac
 
 	echo "Building ${IMAGE_NAME_WITH_TAG} for platform linux/${ARCH}"
 
 	if [[ "${PUSH}" == "true" ]]; then
-		docker build --push --platform "linux/${ARCH}" -t "${IMAGE_NAME}:${ARCH}-${DOCKER_TAG}" "${CONTEXT_DIR}"
+		docker build --push --platform "linux/${ARCH}" --target "${TARGET}" -t "${IMAGE_NAME}:${ARCH}-${DOCKER_TAG}" "${CONTEXT_DIR}"
 
 		echo "Creating manifest for ${IMAGE_NAME}:${DOCKER_TAG}"
 		rm -rf ~/.docker/manifests
@@ -50,7 +61,7 @@ for image in "${IMAGES[@]}"; do
 			--amend "${IMAGE_NAME}:${OTHER_ARCH}-${DOCKER_TAG}"
 		docker manifest push "${IMAGE_NAME}:${DOCKER_TAG}"
 	else
-		docker build --platform "linux/${ARCH}" -t "${IMAGE_NAME_WITH_TAG}" "${CONTEXT_DIR}"
+		docker build --platform "linux/${ARCH}" --target "${TARGET}" -t "${IMAGE_NAME_WITH_TAG}" "${CONTEXT_DIR}"
 		echo "Built ${IMAGE_NAME_WITH_TAG} (local only, not pushed)"
 	fi
 done

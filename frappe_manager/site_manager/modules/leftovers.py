@@ -1,8 +1,13 @@
 """The quiet things a bench can be left holding after a kill -9 or a crash releases its lock
 without undoing what the dead command started: background jobs still paused, Frappe's own
-maintenance page still up, its scheduler still paused, or containers a crash left out of step
-with their compose file. None of the four self-heals, so every bench-mutating command checks
-once, right after it takes the bench lock, and reports what it finds without touching any of it.
+maintenance page still up, its scheduler still paused, containers a crash left out of step with
+their compose file, or fmx's OWN nginx maintenance page left up by a migration that never got to
+lower it. The first four self-heal in nothing and are only ever reported, because each could be
+an operator's own deliberate state; the last is different -- a `.fm-migrate-was-running` marker
+still on disk is written proof fmx itself raised that page, so once the bench answers again this
+module repairs it rather than just naming the command (`_maintenance_abandoned`,
+`clear_abandoned_maintenance_page`). Every bench-mutating command checks once, right after it
+takes the bench lock.
 
 A PARKED bench (``deployments.in_progress``, see ``deploy_progress.py``) skips the jobs,
 maintenance and scheduler checks: there all three are deliberate, and `fmx switch` -- not this
@@ -22,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from subprocess import run
 
-from frappe_manager import BENCH_PYTHON, COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
+from frappe_manager import BENCH_PYTHON, CLI_SERVICES_DIRECTORY, COMMON_SITE_CONFIG_FILE, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.docker.compose_file import yaml as _compose_yaml
 from frappe_manager.logger import get_logger
 from frappe_manager.site_manager.bench_config import (
@@ -52,6 +57,23 @@ _RQ_SUSPENDED_SCRIPT = (
     "    sys.exit(1)\n"
 )
 
+# RQ's own `StartedJobRegistry` -- one `rq:wip:<queue>` sorted set per queue, member score the
+# UTC deadline a job's heartbeat must renew past before RQ's OWN `clean_registries` (a live
+# worker's first loop iteration, then every ~10 min) decides it was abandoned and fails or
+# retries it. `-inf` to `now()` is exactly the slice `clean_registries` is about to act on next;
+# fmx only counts it, it never calls RQ's job-fail API itself.
+_RQ_STALE_STARTED_SCRIPT = (
+    "import json,time,sys\n"
+    "try:\n"
+    "    import redis\n"
+    f"    cfg = json.load(open('{CONTAINER_SITES_DIR}/{COMMON_SITE_CONFIG_FILE}'))\n"
+    "    url = cfg.get('redis_queue')\n"
+    "    r = redis.from_url(url)\n"
+    "    print(sum(r.zcount(k, '-inf', time.time()) for k in r.scan_iter('rq:wip:*')) if url else 0)\n"
+    "except Exception:\n"
+    "    print(0)\n"
+)
+
 
 @dataclass
 class BenchLeftovers:
@@ -67,12 +89,25 @@ class BenchLeftovers:
     # scheduler, so an operator checking only the maintenance page would see it clear and assume
     # jobs are running again.
     scheduler_paused: bool = False
+    # True only when fmx holds WRITTEN PROOF this exact page is its own and stale: a
+    # `.fm-migrate-was-running` marker left by an interrupted migration, still unconsumed, on a
+    # bench that is running again (`_maintenance_abandoned`). Unlike `maintenance_on` (a bare
+    # fact an operator may have set on purpose), this one is repaired automatically rather than
+    # just reported -- see `check_and_warn` -- because nothing else ever proves authorship of a
+    # page this precisely, and every second it stays up is an outage of a healthy bench.
+    maintenance_abandoned: bool = False
     # project label ("bench"/"workers"/"admin_tools") -> drifted service names.
     mismatched: dict[str, list[str]] = field(default_factory=dict)
     # (web version, workers version) when a running web process and a running worker process
     # are actually on DIFFERENT Pythons -- the split `fmx update --python` killed between its
     # web restart and its worker restart leaves, see `_python_runtime_split`.
     python_split: tuple[str, str] | None = None
+    # RQ's StartedJobRegistry entries already past their own heartbeat deadline -- what a
+    # kill -9 mid job leaves until RQ's own `clean_registries` fails or retries them, not
+    # something fmx does on its behalf. Only checked while the bench is running and
+    # lock-free, since the redis-queue container is itself down while stopped, even though
+    # the leftover it reports happened during that downtime.
+    stale_started_jobs: int = 0
 
     @property
     def mismatched_services(self) -> list[str]:
@@ -80,7 +115,15 @@ class BenchLeftovers:
 
     @property
     def any(self) -> bool:
-        return self.jobs_paused_untracked or self.maintenance_on or self.scheduler_paused or bool(self.mismatched) or bool(self.python_split)
+        return (
+            self.jobs_paused_untracked
+            or self.maintenance_on
+            or self.maintenance_abandoned
+            or self.scheduler_paused
+            or bool(self.mismatched)
+            or bool(self.python_split)
+            or bool(self.stale_started_jobs)
+        )
 
 
 def _bench_name(bench) -> str:
@@ -160,6 +203,27 @@ def _jobs_suspended(bench) -> bool:
         return True
 
 
+def _stale_started_job_count(bench) -> int:
+    """Count only -- fmx never calls RQ's own job-fail API; `clean_registries` already runs
+    this cleanup from inside the worker's own loop. Any failure or non-match reads as 0, the
+    same "nothing found" convention as `_running_python_version`.
+    """
+    docker_client = getattr(bench, "docker_client", None)
+    compose = getattr(docker_client, "compose", None) if docker_client is not None else None
+    if compose is None:
+        return 0
+    inner = f"{BENCH_PYTHON} -c {shlex.quote(_RQ_STALE_STARTED_SCRIPT)}"
+    command = f"sh -c {shlex.quote(inner)}"
+    try:
+        result = compose.exec(service=_FRAPPE_SERVICE, command=command, user="frappe", workdir=CONTAINER_BENCH_DIR, stream=False)
+    except Exception:
+        return 0
+    if not result or getattr(result, "exit_code", 1) != 0:
+        return 0
+    match = re.search(r"(\d+)", " ".join(result.combined))
+    return int(match.group(1)) if match else 0
+
+
 def _common_site_config(bench) -> dict:
     """`common_site_config.json`, read once and shared by every flag that lives in it
     (`maintenance_mode`, `pause_scheduler`) -- one file read instead of one per flag."""
@@ -214,6 +278,11 @@ def _rolling_config_hash(cfm, docker_client) -> dict[str, str]:
     """``{service: hash}`` docker compose would assign if every service's ``container_name``
     were stripped first. Empty on any failure or when nothing had a ``container_name`` to
     strip -- same never-raises contract as ``config_hash``.
+
+    The scratch file lives in a tempdir, not next to the real compose file, so image-runtime
+    benches' relative bind mounts (``./workspace/...``) would otherwise resolve against the
+    tempdir instead of the bench directory and never hash the same as the real container again --
+    ``--project-directory`` pins compose back to the real directory for this render too.
     """
     try:
         scratch = copy.deepcopy(cfm.yml)
@@ -230,7 +299,10 @@ def _rolling_config_hash(cfm, docker_client) -> dict[str, str]:
                 _compose_yaml.dump(scratch, f, transform=represent_null_empty)
             real_path = cfm.compose_path.as_posix()
             cmd = [scratch_path.as_posix() if part == real_path else part for part in docker_client.docker_compose_cmd]
-            result = run([*cmd, "config", "--hash", "*"], capture_output=True, check=False)  # noqa: S603
+            project_dir = cfm.compose_path.parent.as_posix()
+            result = run(  # noqa: S603
+                [*cmd, "--project-directory", project_dir, "config", "--hash", "*"], capture_output=True, check=False
+            )
     except Exception:
         return {}
     if result.returncode != 0:
@@ -414,6 +486,69 @@ def _lock_free_for_check(bench_name: str, lock_held_by_caller: bool) -> bool:
     return True
 
 
+def _maintenance_abandoned(bench) -> bool:
+    """True only when a stranded nginx maintenance page is PROVABLY fmx's own and stale, not an
+    operator's -- the join the module docstring promises:
+
+    1. a maintenance fragment is actually active for one of the bench's domains (``conf_state``);
+    2. a `.fm-migrate-was-running` marker is STILL on disk for this bench, unconsumed -- the
+       exact fact `migration_guard` requires to be true (bench running) before it ever raises a
+       page, and which only a migration that reached this bench and never finished leaves behind
+       (a clean run's own retry consumes it, see `migration_base.migrate_benches`);
+    3. the bench answers again right now.
+
+    Any one of the three missing and this returns False: no fragment is nothing to clear; a
+    marker with the bench still down is a halted run, correctly left up (``warn`` below still
+    names the command); no marker at all is an operator's own page, or anything else, and must
+    never be touched -- that is the rule this whole function exists to never weaken.
+    """
+    if not getattr(bench, "running", False):
+        return False
+    path = _bench_path(bench)
+    name = _bench_name(bench)
+    if path is None or not name:
+        return False
+
+    from frappe_manager.migration_manager.migration_helpers import bench_was_running_marker
+
+    if bench_was_running_marker(path) is not True:
+        return False
+
+    from frappe_manager.commands.maintenance._helpers import _bench_domains, conf_state
+    from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+
+    domains, _domain_ssl, _all = _bench_domains(name)
+    if not domains:
+        return False
+    dropins = ProxyDropins.for_services_path(CLI_SERVICES_DIRECTORY)
+    return any(conf_state(dropins, domain) for domain in domains)
+
+
+def clear_abandoned_maintenance_page(bench_name: str, output) -> list[str]:
+    """The mechanical half of repairing `_maintenance_abandoned`'s finding: drop the fragment
+    and reload once, exactly `fmx maintenance disable` would. Callers (`check_and_warn` below,
+    and a retried migration's own success path in `migration_base.migrate_benches`) have already
+    proven this page is fmx's own and stale; this function re-checks `conf_state` itself rather
+    than trust that, so calling it on a bench with nothing active is always a safe no-op.
+    """
+    from frappe_manager.commands.maintenance._helpers import _bench_domains, clear_maintenance_fragments
+    from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+    from frappe_manager.services_manager.services import ServicesManager
+
+    services = ServicesManager(output_handler=output)
+    services.init()
+    domains, _domain_ssl, _all = _bench_domains(bench_name)
+    dropins = ProxyDropins.for_services_path(services.path)
+    disabled = clear_maintenance_fragments(dropins, domains)
+    if disabled:
+        services.nginx_controller.reload()
+        output.effect(
+            f"Cleared fmx's own abandoned maintenance page for {bench_name} "
+            f"(left by an interrupted migration, bench is healthy now): {', '.join(disabled)}"
+        )
+    return disabled
+
+
 def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: bool = True) -> BenchLeftovers:
     """Every leftover fact for ``bench``, in one call. Never raises: any failure in any one
     check degrades that check to "nothing found" rather than taking the caller down with it.
@@ -430,7 +565,9 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
 
     jobs_paused_untracked = False
     maintenance_on = False
+    maintenance_abandoned = False
     scheduler_paused = False
+    stale_started_jobs = 0
     python_split = None
     recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
@@ -438,9 +575,11 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
             if _lock_free_for_check(_bench_name(bench), lock_held_by_caller):
                 if not recorded_pause:
                     jobs_paused_untracked = _jobs_suspended(bench)
+                stale_started_jobs = _stale_started_job_count(bench)
                 common_config = _common_site_config(bench)
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
+                maintenance_abandoned = _maintenance_abandoned(bench)
         except Exception as e:
             get_logger(component="leftovers").warning(f"leftovers check failed for {_bench_name(bench)}: {e}")
         if check_python:
@@ -453,9 +592,11 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         parked=parked,
         jobs_paused_untracked=jobs_paused_untracked,
         maintenance_on=maintenance_on,
+        maintenance_abandoned=maintenance_abandoned,
         scheduler_paused=scheduler_paused,
         mismatched=mismatched,
         python_split=python_split,
+        stale_started_jobs=stale_started_jobs,
     )
 
 
@@ -495,6 +636,15 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"  Turn it off: fmx shell {bench_name} -c 'bench --site {site} set-config -g maintenance_mode 0 "
             f"&& {reload_cmd}'"
         )
+    if leftovers.maintenance_abandoned:
+        # Reached only when `check_and_warn`'s own repair below did not run or did not clear it
+        # (e.g. the nginx reload failed) -- `check_leftovers` alone never repairs anything.
+        output.warning(
+            f"{bench_name}'s maintenance page is fmx's own, left up by an interrupted migration, "
+            "and the bench is healthy again.\n"
+            "  Visitors still see the maintenance page for no reason.\n"
+            f"  Turn it off: fmx maintenance disable {bench_name}"
+        )
     if leftovers.scheduler_paused:
         site = _primary_site(bench) or bench_name
         output.warning(
@@ -515,10 +665,24 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"{bench_name}'s processes run different Python versions (web {web_version}, workers {workers_version}).\n"
             f"  Apply one: fmx restart {bench_name}"
         )
+    if leftovers.stale_started_jobs:
+        n = leftovers.stale_started_jobs
+        noun = "job" if n == 1 else "jobs"
+        verb = "shows" if n == 1 else "show"
+        pronoun = "it" if n == 1 else "them"
+        output.warning(f"{n} interrupted {noun} on {bench_name} still {verb} as running; RQ marks {pronoun} failed within ~10 min.")
 
 
 def check_and_warn(bench, output, *, lock_held_by_caller: bool = False) -> BenchLeftovers:
-    """``check_leftovers`` + ``warn`` in one call -- what the command-layer hook uses."""
+    """``check_leftovers`` + ``warn`` in one call -- what the command-layer hook uses.
+
+    One leftover gets more than a warning: `maintenance_abandoned` is repaired HERE, right
+    after `check_leftovers` found it, rather than just reported -- see `BenchLeftovers` and
+    `_maintenance_abandoned` for why this is the one leftover of the five fmx can prove it
+    owns. A failed repair leaves the flag set, so `warn` still names the manual command.
+    """
     leftovers = check_leftovers(bench, lock_held_by_caller=lock_held_by_caller)
+    if leftovers.maintenance_abandoned and clear_abandoned_maintenance_page(_bench_name(bench), output):
+        leftovers.maintenance_abandoned = False
     warn(bench, output, leftovers)
     return leftovers

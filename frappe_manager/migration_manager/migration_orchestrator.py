@@ -5,15 +5,55 @@ Handles the main migration loop, progress tracking, error handling coordination,
 and service management during migrations.
 """
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from frappe_manager.logger import bind, get_logger
-from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.utils.helpers import capture_and_format_exception
 
 if TYPE_CHECKING:
     from frappe_manager.migration_manager.migration_base import MigrationBase
     from frappe_manager.migration_manager.migration_executor import MigrationExecutor
+
+
+def _outcome_list(migration, attr: str) -> list[str]:
+    """Defensive read of a migration's own `rollback_reverted`/`rollback_incomplete`: a test
+    double built as a bare `Mock()` auto-vivifies ANY attribute, including these, as a Mock
+    object rather than a list -- `isinstance` is what tells a real list apart from that."""
+    value = getattr(migration, attr, None)
+    return value if isinstance(value, list) else []
+
+
+@dataclass
+class RollbackSummary:
+    """What `rollback_migrations()` actually achieved, across every migration it undid --
+    not the mere fact that each one's `down()` ran without raising. `_rollback_all` reads
+    this to print the one line an operator actually checks after a failed migration, instead
+    of an unconditional "Rollback complete." that is true exactly as often as every rung of
+    every migration's own rollback happened to succeed.
+    """
+
+    reverted: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
+    # Set when some migration's `down()` raised `TerminalRollbackFailure`: `rollback_migrations()`
+    # still finishes every OLDER migration still on the undo stack rather than raising on the
+    # spot, so `_rollback_all` can do its own remaining work (ledger rewind, outcome line) before
+    # displaying this and exiting -- the one place in the chain that actually prints it.
+    pending_failure: TerminalRollbackFailure | None = None
+
+    def record(self, migration: "MigrationBase") -> None:
+        self.reverted.extend(_outcome_list(migration, "rollback_reverted"))
+        self.incomplete.extend(_outcome_list(migration, "rollback_incomplete"))
+
+    @property
+    def outcome(self) -> str:
+        """`"complete"`: nothing named as incomplete (including the vacuous case of nothing to
+        undo at all). `"partial"`: some things reverted, something named did not.
+        `"none"`: every rung this run touched is in `incomplete` and NOTHING reverted."""
+        if not self.incomplete:
+            return "complete"
+        return "partial" if self.reverted else "none"
 
 
 class MigrationOrchestrator:
@@ -89,21 +129,33 @@ class MigrationOrchestrator:
 
         return True
 
-    def rollback_migrations(self):
+    def rollback_migrations(self) -> RollbackSummary:
         """
         Rollback all migrations in undo stack that are newer than rollback_version.
 
-        Iterates through undo stack in reverse order and calls down() on each migration.
+        Iterates through undo stack in reverse order and calls down() on each migration,
+        collecting what each one's `down()` actually reverted versus left incomplete --
+        `_rollback_all` reads the returned summary rather than assuming every call that
+        didn't raise put everything back.
         """
+        summary = RollbackSummary()
         for migration in reversed(self.undo_stack):
             if migration.version > self.executor.rollback_version:
                 self.executor.output.change_head(f"Rolling back migration introduced in v{migration.version}")
                 self.logger.info(f"[{migration.version}] : Rollback starting")
                 try:
                     migration.down()
+                except TerminalRollbackFailure as e:
+                    # A ladder exhausted correctly -- keep undoing any OLDER migration still on
+                    # the stack instead of abandoning it, and keep the first terminal failure
+                    # rather than letting a later one replace it.
+                    self.logger.error(f"[{migration.version}] : Rollback Failed\n{e}")
+                    summary.pending_failure = summary.pending_failure.combine(e) if summary.pending_failure else e
                 except Exception as e:
                     self.logger.error(f"[{migration.version}] : Rollback Failed\n{e}")
                     raise e
+                summary.record(migration)
+        return summary
 
     def _ensure_global_services_running(self):
         """

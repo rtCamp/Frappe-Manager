@@ -65,7 +65,7 @@ fmx stop long-worker --worker-kill-timeout 30 --worker-kill-poll 2
 | Fact | Detail |
 |---|---|
 | `frappe`, `schedule`, `socketio` | stop immediately |
-| Workers, default | each sent SIGUSR1 (RQ warm shutdown), force-killed via supervisor past `--worker-kill-timeout` (default matches [`[workers].kill_timeout`](/lookup/configuration/deploy#workers)), polled every `--worker-kill-poll` ([`kill_poll`](/lookup/configuration/deploy#workers)). A job outlasting the window is interrupted |
+| Workers, default | each sent SIGINT (RQ warm shutdown), force-killed via supervisor past `--worker-kill-timeout` (default matches [`[workers].kill_timeout`](/lookup/configuration/deploy#workers)), polled every `--worker-kill-poll` ([`kill_poll`](/lookup/configuration/deploy#workers)). A job outlasting the window is interrupted |
 | `--drain-workers` | opt-in: sets a Redis suspend flag, waits for every worker to finish its current job first. Unbounded wait by default; idle longer than `--skip-stale-timeout` (matches [`stale_timeout`](/lookup/configuration/deploy#workers)) is skipped as stale. Wait timing out resumes workers and aborts instead of stopping mid-job |
 | `--drain-workers --drain-workers-timeout 600` | bound the wait instead of unbounded |
 | `--drain-workers --drain-workers-poll 10` | poll less often (default every 5s) |
@@ -77,7 +77,7 @@ The most-used command: stops then starts the targeted services in parallel. **Dr
 | Mode | Command | Behavior |
 |---|---|---|
 | Safe (default) | `fmx restart` | workers stop taking new jobs, fmx waits for in-flight jobs (bounded 300s, `--drain-workers-timeout` tunes it, `0` = indefinite), then restarts. A job outlasting the deadline aborts the restart instead of being interrupted. Idle workers past `--skip-stale-timeout` (15s) are skipped |
-| Fast (dev) | `fmx restart --no-drain-workers` | skips the drain: SIGUSR1, then supervisor stop if still running. Any in-flight job may be interrupted |
+| Fast (dev) | `fmx restart --no-drain-workers` | skips the drain: SIGINT, then supervisor stop if still running. Any in-flight job may be interrupted |
 | With DB migration | `fmx restart --migrate` | suspend workers → wait for in-flight jobs → `bench migrate` (override with `--migrate-command`) → restart all. A failed migration aborts and starts back whatever it had stopped |
 | With maintenance page | `fmx restart --migrate --maintenance-mode drain --maintenance-mode migrate` | as above, plus `maintenance_mode=1` in `common_site_config.json` per phase; always cleared on completion, even on a crash |
 | Specific services only | `fmx restart short-worker long-worker` | leaves web and socketio running |

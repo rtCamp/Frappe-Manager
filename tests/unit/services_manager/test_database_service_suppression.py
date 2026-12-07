@@ -19,6 +19,8 @@ from unittest import mock
 import pytest
 import typer
 
+from frappe_manager.docker.docker_exceptions import DockerException
+from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.services import ServicesManager
 
 # A config that validates: `BenchConfig` is strict, and an incomplete one would answer through the
@@ -133,10 +135,11 @@ class TestReconciling:
     not enough on its own: the container has to be started or removed by name here.
     """
 
-    def _manager(self, tmp_path, *, disabled: set[str]):
+    def _manager(self, tmp_path, *, disabled: set[str], present=("mariadb", "postgres")):
         manager = _manager(tmp_path)
         manager.compose_file_manager = mock.MagicMock()
         manager.compose_file_manager.is_service_profile_disabled.side_effect = lambda s: s in disabled
+        manager.compose_file_manager.get_services_list.return_value = list(present)
         manager.docker_client = mock.MagicMock()
         manager.database_manager = mock.MagicMock()
         return manager
@@ -187,6 +190,155 @@ class TestReconciling:
         manager.reconcile_database_services({"postgres"})
 
         manager.compose_file_manager.set_service_disabled.assert_any_call("postgres", disabled=False)
+
+    def test_a_pre_rename_host_with_no_mariadb_key_is_left_untouched(self, tmp_path):
+        """A host still on 0.19.0/0.20.0 compose, or one a migration's rollback put back, carries
+        `global-db`, not `mariadb` -- and the suppression profile is new as of the rename, so
+        there is no `mariadb` entry here to flip. `fmx delete` reaches this on exactly that host
+        (it now tolerates a broken host, skipping the gate that would otherwise refuse first), and
+        this must not raise `ComposeServiceNotFound` for a key the compose file never had."""
+        manager = self._manager(tmp_path, disabled=set(), present=("global-db", "nginx-proxy"))
+
+        manager.reconcile_database_services(set())
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.rm.assert_not_called()
+
+    def test_a_partly_created_bench_with_neither_engine_present_is_left_untouched(self, tmp_path):
+        """A real state on a partly created install: the services directory exists but neither
+        `mariadb` nor `postgres` (nor their pre-rename names) was ever added. Nothing to reconcile,
+        and nothing to raise about."""
+        manager = self._manager(tmp_path, disabled=set(), present=("nginx-proxy",))
+
+        manager.reconcile_database_services({"mariadb"})
+
+        manager.compose_file_manager.set_service_disabled.assert_not_called()
+        manager.docker_client.compose.up.assert_not_called()
+
+
+class TestStartingADisabledServiceExplicitly:
+    """An explicit `fmx services start <service>` for a database service the `disabled` profile
+    has switched off enables it and brings the container up, rather than refusing the way the
+    autostart does when no bench asked for it -- not pinned on: the next reconcile that still
+    finds no site using it switches it back off again, same as today.
+    """
+
+    def _manager(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager.compose_file_manager = mock.MagicMock()
+        manager.docker_client = mock.MagicMock()
+        manager.wait_for_database_services = mock.MagicMock()
+        return manager
+
+    def test_enables_the_profile_and_starts_the_container(self, tmp_path):
+        manager = self._manager(tmp_path)
+
+        manager.start_disabled_database_service("mariadb")
+
+        manager.compose_file_manager.set_service_disabled.assert_called_once_with("mariadb", disabled=False)
+        manager.compose_file_manager.write_to_file.assert_called_once()
+        assert manager.docker_client.compose.up.call_args.kwargs["services"] == ["mariadb"]
+
+    def test_waits_for_readiness_so_a_crash_looping_start_is_not_reported_as_started(self, tmp_path):
+        """Same readiness/crash-loop check `start_service` goes through: without this, an
+        operator-requested `fmx services start mariadb` on an otherwise-empty host could claim
+        success over a database still crash-looping."""
+        manager = self._manager(tmp_path)
+
+        manager.start_disabled_database_service("mariadb")
+
+        manager.wait_for_database_services.assert_called_once_with(["mariadb"])
+
+    def test_checks_the_postgres_datadir_major_before_starting(self, tmp_path):
+        """The same guard `reconcile_database_services` runs for a newly-needed postgres: started
+        against a datadir from another major it would crash-loop forever instead of serving."""
+        manager = self._manager(tmp_path)
+        manager.check_postgres_datadir_major = mock.MagicMock()
+
+        manager.start_disabled_database_service("postgres")
+
+        manager.check_postgres_datadir_major.assert_called_once()
+
+
+class TestSharedServiceStartRace:
+    """Two `fm create` runs on a host whose mariadb is not yet up both reach
+    `reconcile_database_services` wanting the same container started. The per-service lock
+    (`service_lock_scope`) serializes fm's own two processes, but a conflict can still land
+    between them (compose is not atomic against a second compose process) -- so the loser's
+    `compose up` must tell "the other half of my own start" apart from a stranger that
+    happens to hold the same container name, by asking docker who the name actually belongs
+    to.
+    """
+
+    def _manager(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager.compose_file_manager = mock.MagicMock()
+        manager.compose_file_manager.get_services_list.return_value = ["mariadb", "postgres"]
+        manager.compose_file_manager.is_service_profile_disabled.return_value = True
+        manager.docker_client = mock.MagicMock()
+        manager.database_manager = mock.MagicMock()
+        return manager
+
+    def _conflict(self, container_name: str) -> DockerException:
+        line = (
+            f'Error response from daemon: Conflict. The container name "/{container_name}" is '
+            f'already in use by container "deadbeef1234". You have to remove (or rename) that '
+            f"container to be able to reuse that name."
+        )
+        return DockerException(
+            ["docker", "compose", "up"],
+            SubprocessOutput(stdout=[], stderr=[line], combined=[line], exit_code=1),
+        )
+
+    def _make_it_ours(self, manager, *, container_name: str, state: str = "running"):
+        manager.compose_file_manager.get_container_names.return_value = {"mariadb": container_name}
+        manager.docker_client.container_labels.return_value = {
+            container_name: {"com.docker.compose.project.config_files": str(manager.compose_path)}
+        }
+        manager.docker_client.container_states.return_value = {container_name: state}
+
+    def test_two_concurrent_starts_both_succeed(self, tmp_path):
+        """The winner's `compose up` returns normally; the loser's hits the name conflict the
+        winner just created and must still come back as a success, not propagate docker's
+        raw refusal."""
+        manager = self._manager(tmp_path)
+        self._make_it_ours(manager, container_name="fm_mariadb")
+        manager.docker_client.compose.up.side_effect = [None, self._conflict("fm_mariadb")]
+
+        manager.reconcile_database_services({"mariadb"})  # the winner
+        manager.reconcile_database_services({"mariadb"})  # the loser, racing in right after
+
+        assert manager.docker_client.compose.up.call_count == 2
+        assert "continuing" in manager.output.effect.call_args.args[0]
+
+    def test_a_conflict_with_a_foreign_container_still_fails_with_a_clear_message(self, tmp_path):
+        """A container that merely happens to hold the name -- not fm's own compose label on
+        it -- must still refuse loudly: silently continuing here would leave `fm create` acting
+        as if ITS mariadb was up when a stranger's container is squatting on the name."""
+        manager = self._manager(tmp_path)
+        manager.compose_file_manager.get_container_names.return_value = {"mariadb": "fm_mariadb"}
+        manager.docker_client.container_labels.return_value = {"fm_mariadb": {}}  # no fm label at all
+        manager.docker_client.compose.up.side_effect = self._conflict("fm_mariadb")
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        message = manager.output.display_error.call_args.args[0]
+        assert "fm_mariadb" in message
+        assert "not fmx's own" in message
+
+    def test_a_conflict_with_our_own_container_that_is_not_coming_up_still_fails(self, tmp_path):
+        """Fm's OWN container, but exited rather than running or starting: the lock-and-tolerate
+        path only forgives "the other half of my own start", not a stale container left by an
+        unrelated earlier failure -- so this still refuses loudly rather than reporting success."""
+        manager = self._manager(tmp_path)
+        self._make_it_ours(manager, container_name="fm_mariadb", state="exited")
+        manager.docker_client.compose.up.side_effect = self._conflict("fm_mariadb")
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        assert "fm_mariadb" in manager.output.display_error.call_args.args[0]
 
 
 class TestThePostgresMajorGuard:
@@ -253,6 +405,35 @@ class TestThePostgresMajorGuard:
         manager.check_postgres_datadir_major()
 
         manager.output.exit.assert_not_called()
+
+    def test_a_digest_pinned_image_parses_to_its_real_major(self, tmp_path):
+        """`postgres:18@sha256:...` puts a hex digest after the LAST colon. A naive
+        `rpartition(":")` mistakes that hash for the major -- a value that can never equal
+        `on_disk`, so the guard would refuse every digest-pinned host regardless of its actual
+        major."""
+        manager = self._manager(
+            tmp_path,
+            on_disk="18",
+            image="postgres:18@sha256:" + "a" * 64,
+        )
+
+        manager.check_postgres_datadir_major()
+
+        manager.output.exit.assert_not_called()
+
+    def test_a_digest_pinned_mismatch_still_refuses(self, tmp_path):
+        """The digest fix must not turn a real mismatch into silence."""
+        manager = self._manager(
+            tmp_path,
+            on_disk="16",
+            image="postgres:18@sha256:" + "a" * 64,
+        )
+
+        with pytest.raises(typer.Exit):
+            manager.check_postgres_datadir_major()
+
+        message = manager.output.display_error.call_args.args[0]
+        assert "16" in message and "18" in message
 
 
 class TestTheShippedServicesTemplate:

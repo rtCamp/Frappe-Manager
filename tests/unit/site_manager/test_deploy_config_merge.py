@@ -8,6 +8,9 @@ common_site_config.json.
 """
 
 import json
+from unittest.mock import patch
+
+import pytest
 
 from frappe_manager.utils.helpers import save_dict_to_file
 
@@ -33,3 +36,23 @@ def test_save_dict_to_file_nested_values(tmp_path):
     result = json.loads(path.read_text())
     assert result["encryption_key"] == "k"
     assert result["limits"] == {"space_usage": 100}
+
+
+def test_a_failed_write_leaves_the_original_common_site_config_intact(tmp_path):
+    """A full disk surfaces at `os.fsync`, mid-write -- after `save_dict_to_file` has already
+    read and merged the old content but before `os.replace` lands the new file. Patching
+    `os.fsync` rather than `save_dict_to_file`/`write_text_atomic` exercises the real write path;
+    mocking either of those would just prove the mock doesn't write, not that a real failure is
+    survived.
+    """
+    path = tmp_path / "common_site_config.json"
+    original = json.dumps({"db_host": "mariadb", "redis_cache": "redis://x"})
+    path.write_text(original)
+
+    with (
+        patch("frappe_manager.utils.atomic_write.os.fsync", side_effect=OSError(28, "No space left on device")),
+        pytest.raises(OSError),
+    ):
+        save_dict_to_file({"maintenance_mode": 1}, path)
+
+    assert path.read_text() == original  # original survives, not truncated or half-merged

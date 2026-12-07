@@ -40,6 +40,20 @@ def _print_plan(output, plan: TeardownPlan, *, keep_backups: bool, keep_images: 
         output.print(f"Volumes  : {len(plan.volumes)}  (data inside them is gone for good)", emoji_code="")
         for name in plan.volumes:
             output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+    if plan.rollback_volumes:
+        output.print(
+            f"Volumes  : {len(plan.rollback_volumes)}  (engine-upgrade rollback copies, data inside them is gone for good)",
+            emoji_code="",
+        )
+        for name in plan.rollback_volumes:
+            output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+    if plan.legacy_volumes:
+        output.print(
+            f"Volumes  : {len(plan.legacy_volumes)}  (pre-1.0.0 database, kept until now as its own rollback path)",
+            emoji_code="",
+        )
+        for name in plan.legacy_volumes:
+            output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
     if plan.paths:
         output.print(f"Files    : {format_size(plan.total_size)}", emoji_code="")
         for entry in plan.paths:
@@ -81,6 +95,8 @@ def _plan_data(plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> 
             "containers": plan.containers,
             "networks": plan.networks,
             "volumes": plan.volumes,
+            "rollback_volumes": plan.rollback_volumes,
+            "legacy_volumes": plan.legacy_volumes,
             "paths": [
                 {"path": str(entry.path), "bytes": entry.size, "privileged": entry.privileged}
                 for entry in plan.paths
@@ -296,10 +312,11 @@ def uninstall(
 
     # After the containers, never before: docker refuses to remove a volume or a network that is
     # still referenced, and `docker rm -v` above only took the anonymous ones.
-    if docker is not None and plan.volumes:
+    all_volumes = plan.volumes + plan.rollback_volumes + plan.legacy_volumes
+    if docker is not None and all_volumes:
         removed_volumes = 0
         with spinner(output, "Removing volumes"):
-            for name in plan.volumes:
+            for name in all_volumes:
                 output.change_head(f"Removing volume {name}")
                 if docker.volume_rm(name):
                     removed_volumes += 1

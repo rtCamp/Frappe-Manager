@@ -151,9 +151,9 @@ A command line fmx refuses is an `error` event like any other (reason, click's e
 | Code | Means |
 |---|---|
 | `0` | done |
-| `1` | fmx tried and could not, including an interrupt, on most commands |
+| `1` | fmx tried and could not |
 | `2` | the command line was wrong |
-| `130` | interrupted, from a command that runs until stopped |
+| `130` | interrupted (Ctrl-C or Ctrl-D), on every command |
 
 | Fact | Detail |
 |---|---|
@@ -161,7 +161,7 @@ A command line fmx refuses is an `error` event like any other (reason, click's e
 | Nothing to do | still exits 0 (e.g. `fmx migrate` with no stale benches) |
 | Measured | `fmx info` with no bench named and none on the host exits **2** (`MissingArgumentError`, caught by fmx itself) |
 | `--non-interactive` after the subcommand | exit 2 at the parser level: "goes before the command" |
-| **130 is honest about where it applies, not where the rule says it should** | only `fmx ngrok`'s own `SIGINT` handler exits 130 today (`frappe_manager/ngrok.py`), since its tunnel runs until stopped. Everywhere else Ctrl-C raises `typer.exceptions.Abort`, turned into plain exit **1** by `frappe_manager/main.py`: a script cannot yet tell a cancelled run from a broken one outside `ngrok`. Commit `f4df992b` corrected an earlier, false "130 means interrupted everywhere" claim |
+| **Every command's Ctrl-C exits 130 now, not just `fmx ngrok`'s** | typer's own standalone dispatch already turned a bare `KeyboardInterrupt` into `Exit(130)`; `frappe_manager/main.py` now catches the `typer.exceptions.Abort` every OTHER interrupt raises and renders and exits it the same way, instead of standalone mode's own hardcoded exit **1**. A script can tell a cancelled run (130) from one that actually failed (1) on any command, not only `ngrok`'s |
 
 ## Running without a human [#running-without-a-human]
 

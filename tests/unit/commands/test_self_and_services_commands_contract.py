@@ -42,15 +42,18 @@ from frappe_manager.commands.self.stop import stop
 from frappe_manager.commands.self.upgrade import upgrade
 from frappe_manager.commands.services.info import info as services_info
 from frappe_manager.commands.services.ports import ports
+from frappe_manager.commands.services.restart import restart_services
 from frappe_manager.commands.services.shell import shell_services
+from frappe_manager.commands.services.restart import restart_services
 from frappe_manager.commands.services.start import start_services
 from frappe_manager.commands.services.stop import stop_services
-from frappe_manager.commands.services.trusted_proxies import clear, set_trusted
+from frappe_manager.commands.services.trusted_proxies import _fetch_cloudflare_ranges, clear, set_trusted
+from frappe_manager.commands.services.trusted_proxies import status as trusted_proxies_status
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.services_manager.services import ServicesManager
-from frappe_manager.site_manager.modules.realip import build_proxy_realip_conf
+from frappe_manager.site_manager.modules.realip import CLOUDFLARE_FALLBACK_RANGES, build_proxy_realip_conf, validate_cidrs
 
 runner = CliRunner()
 
@@ -142,7 +145,7 @@ def test_a_partially_running_bench_is_still_stopped(out):
 
 
 def test_shutdown_runs_benches_then_the_proxy_then_the_database(out):
-    """D64: dependency order. The proxy must go down before the database it fronts, and both
+    """D64: dependency order. The proxy must go down before the database(s) it fronts, and both
     after the benches, so nothing is ever reachable-but-databaseless."""
     h = StopHarness()
 
@@ -151,6 +154,7 @@ def test_shutdown_runs_benches_then_the_proxy_then_the_database(out):
     assert h.calls == [
         "stop-bench:vtest.localhost",
         "stop-service:nginx-proxy",
+        "stop-service:postgres",
         "stop-service:mariadb",
     ]
 
@@ -168,7 +172,7 @@ def test_global_only_never_touches_the_benches(out):
 
     h.run(global_only=True)
 
-    assert h.calls == ["stop-service:nginx-proxy", "stop-service:mariadb"]
+    assert h.calls == ["stop-service:nginx-proxy", "stop-service:postgres", "stop-service:mariadb"]
 
 
 def test_an_already_stopped_service_is_still_skipped(out):
@@ -190,10 +194,11 @@ def test_a_bench_that_could_not_be_stopped_makes_the_command_exit_nonzero(out):
         h.run()
 
     assert exc.value.exit_code == 1
-    # Best effort preserved: the other bench and both global services were still stopped.
+    # Best effort preserved: the other bench and every global service were still stopped.
     assert h.calls == [
         "stop-bench:b.localhost",
         "stop-service:nginx-proxy",
+        "stop-service:postgres",
         "stop-service:mariadb",
     ]
     assert "Failed to stop a.localhost: compose down failed" in joined(out.warning)
@@ -516,6 +521,24 @@ def test_cdn_cloudflare_reports_the_full_range_list_it_wrote(tmp_path, out, monk
     )
 
 
+def test_the_vendored_cloudflare_fallback_is_used_when_the_live_fetch_is_unreachable(out, monkeypatch):
+    """V10: the OTHER half of `--cdn cloudflare` -- `_fetch_cloudflare_ranges` itself, not stubbed
+    out the way the test above stubs it. Only the network call fails here, so this proves the
+    vendored list it falls back to is both the one actually returned and real, parseable CIDRs,
+    not just that the live path is skipped."""
+    monkeypatch.setattr(
+        "requests.get",
+        MagicMock(side_effect=ConnectionError("no network in this sandbox")),
+    )
+
+    ranges = _fetch_cloudflare_ranges(out.handler)
+
+    assert ranges == CLOUDFLARE_FALLBACK_RANGES
+    assert validate_cidrs(ranges) == ranges
+    assert "vendored" in joined(out.warning)
+
+
+
 
 def test_a_header_that_is_not_a_token_is_rejected_before_anything_is_written(tmp_path, out):
     """D62: --client-ip-header went verbatim into `real_ip_header <value>;`, so a ';' injected
@@ -696,6 +719,25 @@ def test_clearing_when_nothing_was_trusted_touches_no_container(tmp_path, out):
     h.services.docker_client.compose.up.assert_not_called()
 
 
+def test_status_json_reports_trusted_true_once_a_real_conf_is_in_force(tmp_path, out):
+    h = TrustedProxiesHarness(tmp_path)
+    h.conf.write_text(build_proxy_realip_conf(["203.0.113.0/24"], "X-Forwarded-For", recursive=True))
+
+    with patch.object(out.handler, "print_data") as print_data:
+        trusted_proxies_status(h.ctx, json_results=True)
+
+    assert print_data.call_args.args[0]["trusted"] is True
+
+
+def test_status_json_reports_trusted_false_with_no_conf(tmp_path, out):
+    h = TrustedProxiesHarness(tmp_path)
+
+    with patch.object(out.handler, "print_data") as print_data:
+        trusted_proxies_status(h.ctx, json_results=True)
+
+    assert print_data.call_args.args[0]["trusted"] is False
+
+
 def test_the_self_call_warning_is_keyed_on_domains_not_bench_names(tmp_path, out, monkeypatch):
     """The bug: it looked for `<bench>.crt`, but certificates are filed under the DOMAIN, so a
     bench named `redir` serving a certified `redir.localhost` was reported as uncertified."""
@@ -750,7 +792,7 @@ class _CardSpy:
 
 
 class ServicesInfoHarness:
-    def __init__(self, tmp_path: Path, *, statuses=None):
+    def __init__(self, tmp_path: Path, *, statuses=None, postgres=None):
         self.confd = tmp_path / "confd"
         self.confd.mkdir(parents=True)
 
@@ -760,21 +802,28 @@ class ServicesInfoHarness:
             user="root", password="rootpass", host="mariadb"
         )
         self.services.proxy_storage.dirs.confd.host = str(self.confd)
-        self.services.compose_file_manager.get_services_list.return_value = [
-            "mariadb",
-            "nginx-proxy",
-        ]
-        self.services.compose_file_manager.get_container_names.return_value = {
-            "mariadb": "fm__mariadb",
-            "nginx-proxy": "fm__nginx-proxy",
-        }
+        declared = ["mariadb", "nginx-proxy"]
+        containers = {"mariadb": "fm__mariadb", "nginx-proxy": "fm__nginx-proxy"}
         default = [
             {"Service": "mariadb", "State": "running", "Name": "fm__mariadb"},
             {"Service": "nginx-proxy", "State": "running", "Name": "fm__nginx-proxy"},
         ]
+        # `postgres` here means the engine is ACTIVE (its `disabled` profile is off), not
+        # necessarily running -- same way `mariadb`/`nginx-proxy` above are declared regardless
+        # of the `statuses` override a caller passes for the other engine.
+        if postgres is not None:
+            declared.append("postgres")
+            containers["postgres"] = "fm__postgres"
+            default.append({"Service": "postgres", "State": "running", "Name": "fm__postgres"})
+            self.services.database_server_info_for.return_value = SimpleNamespace(**postgres)
+        self.services.compose_file_manager.get_services_list.return_value = declared
+        self.services.compose_file_manager.get_container_names.return_value = containers
         self.services.docker_client.compose.get_all_services_status.return_value = (
             default if statuses is None else statuses
         )
+        # Opt-in only: a bare MagicMock here is truthy and unpacks as `(baked, host)`, which
+        # would crash `info()`'s leftovers section for every test in this class.
+        self.services.proxy_docker_gid_mismatch.return_value = None
 
         from frappe_manager.metadata_manager import FMPruneConfig
 
@@ -852,6 +901,28 @@ def test_services_info_reports_a_missing_container_as_stopped(tmp_path, out, mon
     assert not card.active
 
 
+def test_services_info_adds_a_postgres_root_db_fact_when_the_engine_is_active(tmp_path, out, monkeypatch):
+    """fm's second engine had no root endpoint on this card at all; once a site switches it on
+    (the `disabled` compose profile goes off), its credentials belong here same as mariadb's."""
+    h = ServicesInfoHarness(
+        tmp_path, postgres={"user": "postgres", "password": "pgpass", "host": "postgres", "port": 5432}
+    )
+
+    card = h.run(monkeypatch)
+
+    assert card.facts["root db (postgres)"] == (
+        "postgres [fm.muted]/[/fm.muted] [fm.secret]pgpass[/fm.secret] [fm.muted]@[/fm.muted] postgres"
+    )
+
+
+def test_services_info_has_no_postgres_fact_when_the_engine_is_switched_off(tmp_path, out, monkeypatch):
+    h = ServicesInfoHarness(tmp_path)
+
+    card = h.run(monkeypatch)
+
+    assert "root db (postgres)" not in card.facts
+
+
 # =========================================================================== #
 # fm services start | stop | shell
 # =========================================================================== #
@@ -903,18 +974,70 @@ def test_a_no_op_start_still_says_it_skipped(out):
     assert "Skipped mariadb: already running" in joined(out.print)
 
 
-def test_starting_a_switched_off_service_says_so_instead_of_reporting_success(out):
-    """fm switches mariadb off (the `disabled` compose profile) on a host where every site uses an
-    external database. docker compose IGNORES a `compose up` for a service outside the active
-    profiles, so without this the command printed "Started service mariadb" and started nothing."""
+def test_starting_a_switched_off_database_service_enables_and_starts_it(out):
+    """An explicit `fmx services start mariadb` used to refuse with the autostart's own reason
+    for never bringing it up by itself, which read as fm being broken on a host that has simply
+    never needed a database yet. Naming the service explicitly now turns it on instead -- the
+    same profile flip and `compose up` `reconcile_database_services` does for a newly-needed
+    engine, not pinned on: the next reconcile that still finds no site using it switches it back
+    off."""
     from frappe_manager.services_manager import ServicesEnum
 
-    ctx, services = make_services_ctx(running=False, switched_off="mariadb is switched off because ...")
+    ctx, services = make_services_ctx(running=False, switched_off="mariadb is switched off: ...")
 
     start_services(ctx, ServicesEnum.mariadb)
 
+    services.start_disabled_database_service.assert_called_once_with("mariadb")
     services.start_service.assert_not_called()
-    assert "switched off" in joined(out.warning)
+
+
+def test_starting_all_leaves_a_switched_off_database_service_alone(out):
+    """`fmx services start all` -- no service named -- keeps today's behaviour: it brings up only
+    what sites on this host actually need. Forcing one on regardless is reserved for naming it
+    explicitly, the case above."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=False)
+    services.switched_off_reason.side_effect = lambda name: "off" if name == "postgres" else None
+
+    start_services(ctx, ServicesEnum.all)
+
+    services.start_disabled_database_service.assert_not_called()
+    started = {c.kwargs["services"][0] for c in services.start_service.call_args_list}
+    assert started == {"mariadb", "nginx-proxy"}
+
+
+
+def test_a_service_that_never_becomes_ready_is_not_reported_as_started(out):
+    """`start_service()` now blocks on database readiness (`wait_for_database_services`) before
+    returning, so a database that never answers raises instead of letting this command print
+    "Started service mariadb" over a crash-looping container. Uncaught here, same as every other
+    `FrappeManagerException` -- fm's own handler (tests/unit/cli/test_exception_hierarchy.py) is
+    what turns it into the non-zero exit."""
+    from frappe_manager.services_manager import ServicesEnum
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
+
+    ctx, services = make_services_ctx(running=False)
+    services.start_service.side_effect = DatabaseServiceStartTimeout(150, "mariadb")
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        start_services(ctx, ServicesEnum.mariadb)
+
+    assert "Started service mariadb" not in joined(out.print)
+
+
+def test_a_service_that_never_becomes_ready_is_not_reported_as_restarted(out):
+    from frappe_manager.services_manager import ServicesEnum
+    from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
+
+    ctx, services = make_services_ctx(running=False)
+    services.restart_service.side_effect = DatabaseServiceStartTimeout(150, "mariadb")
+
+    with pytest.raises(DatabaseServiceStartTimeout):
+        restart_services(ctx, ServicesEnum.mariadb)
+
+    assert "Restarted service mariadb" not in joined(out.print)
+
 
 
 def test_services_shell_refuses_all_instead_of_running_a_bogus_exec():
@@ -954,6 +1077,72 @@ def test_services_shell_propagates_the_containers_exit_code():
 
     assert result.exit_code == 130
     manager.docker_client.compose.exec.assert_called_once_with("mariadb", command="/bin/bash", capture_output=False)
+
+
+def test_postgres_is_addressable_the_same_way_as_mariadb(out):
+    """D-postgres: `ServicesEnum` used to omit postgres entirely, so fm's own second engine could
+    not be started, stopped, restarted or shelled into even once `create --db-type postgres` had
+    switched it on -- only mariadb and nginx-proxy could."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=False)
+
+    start_services(ctx, ServicesEnum.postgres)
+
+    services.start_service.assert_called_once_with(services=["postgres"])
+    assert "Started service postgres" in joined(out.print)
+
+
+def test_a_never_used_postgres_restart_says_so_instead_of_being_created(out):
+    """The `disabled` compose profile is how fm keeps a postgres nobody uses from ever coming up;
+    `restart` must refuse it with the reason rather than silently doing nothing (`compose
+    restart` fails with "no such service" for a service outside the active profiles). `start`
+    enables and starts it instead -- covered above."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    reason = "postgres is switched off: no site on this host uses mariadb or an external database."
+    ctx, services = make_services_ctx(running=False, switched_off=reason)
+
+    restart_services(ctx, ServicesEnum.postgres)
+
+    services.restart_service.assert_not_called()
+    assert reason in joined(out.warning)
+
+
+def test_services_restart_bounces_in_place_by_default(out):
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+
+    restart_services(ctx, ServicesEnum.mariadb)
+
+    services.restart_service.assert_called_once_with(services=["mariadb"], force_recreate=False)
+    assert "Restarted service mariadb" in joined(out.print)
+
+
+def test_services_restart_recreate_forwards_force_recreate(out):
+    """The flag the named-flag fix (`fmx services ports`'s declined-prompt message) depends on:
+    without it there was no way for `services restart` to ever recreate a container."""
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+
+    restart_services(ctx, ServicesEnum.nginx_proxy, recreate=True)
+
+    services.restart_service.assert_called_once_with(services=["nginx-proxy"], force_recreate=True)
+
+
+def test_services_restart_all_with_recreate_forwards_it_to_every_service_but_skips_switched_off(out):
+    from frappe_manager.services_manager import ServicesEnum
+
+    ctx, services = make_services_ctx(running=True)
+    services.switched_off_reason.side_effect = lambda name: "off" if name == "postgres" else None
+
+    restart_services(ctx, ServicesEnum.all, recreate=True)
+
+    calls = {c.kwargs["services"][0]: c.kwargs["force_recreate"] for c in services.restart_service.call_args_list}
+    assert calls == {"mariadb": True, "nginx-proxy": True}
+    assert "postgres" not in calls
 
 
 # =========================================================================== #
@@ -1006,6 +1195,20 @@ def test_services_migrate_is_a_noop_when_already_current(out):
     r.fm_config_manager.set_system_migration_version.assert_not_called()
 
 
+def test_services_migrate_dry_run_on_an_up_to_date_host_reports_it_and_writes_nothing(out):
+    """V9: `--dry-run` on an up-to-date host must say so in prose (the up-to-date check returns
+    before `MigrationExecutor` is even built, so `dry_run` makes no difference to this branch --
+    which is exactly what this pins, rather than assuming it from the code)."""
+    r = _run_services_migrate(system_version="1.0.0", current_version="1.0.0", dry_run=True)
+
+    assert r.exit.exit_code == 0
+    assert any("already at v1.0.0" in t for t in texts(out.print))
+    r.executor_cls.assert_not_called()
+    r.fm_config_manager.set_system_migration_version.assert_not_called()
+    r.fm_config_manager.export_to_toml.assert_not_called()
+
+
+
 def test_services_migrate_rerun_runs_even_when_current(out):
     r = _run_services_migrate(system_version="1.0.0", current_version="1.0.0", rerun=True)
 
@@ -1039,8 +1242,40 @@ def test_services_migrate_hands_the_kind_scoped_backup_flags_through(out):
 # =========================================================================== #
 
 
-def _run_services_prune(tmp_path, out, **kwargs):
-    """Drive the real command against a tmp host tree: [prune] defaults, no docker."""
+class _FakeServicesDocker:
+    """Deterministic stand-in for DockerClient: no real daemon, no real subprocess. Matches
+    the file's own contract (line 27: no docker daemon) now that the prune command touches it."""
+
+    def __init__(self, running=False, compose_working_dirs=None, volumes=(), containers=()):
+        self._running = running
+        self._compose_working_dirs = dict(compose_working_dirs or {})
+        self._volumes = list(volumes)
+        self._containers = list(containers)
+        self.removed_containers: list[str] = []
+        self.removed_volumes: list[str] = []
+
+    def server_running(self):
+        return self._running
+
+    def container_names(self, prefix):
+        return [c for c in self._containers if c.startswith(prefix)]
+
+    def containers_by_compose_working_dir(self, working_dirs):
+        wanted = set(working_dirs)
+        return sorted(n for n, wd in self._compose_working_dirs.items() if wd in wanted)
+
+    def volume_ls(self):
+        return list(self._volumes)
+
+    def volume_rm(self, name):
+        self.removed_volumes.append(name)
+        return True
+
+    def rm(self, container, force=False, volumes=False, stream=False):
+        self.removed_containers.append(container)
+
+def _run_services_prune(tmp_path, out, docker=None, **kwargs):
+    """Drive the real command against a tmp host tree: [prune] defaults, no real docker daemon."""
     import os
     import time
 
@@ -1070,16 +1305,20 @@ def _run_services_prune(tmp_path, out, **kwargs):
     logs.mkdir(parents=True)
     (logs / "error.log").write_bytes(b"e" * 2048)
 
+    docker = docker if docker is not None else _FakeServicesDocker(running=False)
     with (
         patch.object(prune_module, "CLI_DIR", tmp_path),
         patch.object(prune_module, "CLI_SERVICES_DIRECTORY", services),
+        patch.object(prune_module, "DockerClient", return_value=docker),
     ):
         try:
             prune_module.prune_services(ctx, **kwargs)
             raised = None
         except typer.Exit as exc:
             raised = exc
-    return SimpleNamespace(exit=raised, backups=backups, sessions=sessions, logs=logs, output=out)
+    return SimpleNamespace(
+        exit=raised, backups=backups, sessions=sessions, logs=logs, output=out, services=services, docker=docker
+    )
 
 
 def test_services_prune_trims_sessions_and_legacy_dirs_and_rotates_logs(tmp_path, out):
@@ -1121,6 +1360,92 @@ def test_services_prune_only_logs_leaves_backups_alone(tmp_path, out):
     assert len(list(r.sessions.iterdir())) == 5
     assert (r.logs / "error.log").stat().st_size == 0
 
+
+def test_services_prune_dry_run_names_a_leaked_container_before_sweeping_it(tmp_path, out):
+    name = "services-mariadb-run-9"
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={name: str(tmp_path / "services")})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", dry_run=True)
+
+    assert r.exit is None
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"rm          {name}" in prints
+    assert docker.removed_containers == []  # dry run: named, not touched
+
+
+def test_services_prune_real_run_removes_exactly_the_leaked_container(tmp_path, out):
+    name = "services-mariadb-run-9"
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={name: str(tmp_path / "services")})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_containers == [name]
+
+
+def test_services_prune_leaves_an_unrelated_container_alone(tmp_path, out):
+    docker = _FakeServicesDocker(running=True, compose_working_dirs={"other-app-run-1": "/srv/unrelated"})
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="containers", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_containers == []
+
+
+def test_services_prune_dry_run_names_a_rollback_volume_before_sweeping_it(tmp_path, out):
+    volume = "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00"
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", dry_run=True)
+
+    assert r.exit is None
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"volume rm   {volume}" in prints
+    assert docker.removed_volumes == []
+
+
+def test_services_prune_real_run_sweeps_a_rollback_volume_with_no_live_marker(tmp_path, out):
+    volume = "fm-mariadb-data-pre-upgrade-04-Dec-26--12-00-00"
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_volumes == [volume]
+
+
+def test_services_prune_protects_a_volume_a_live_rollback_marker_points_at(tmp_path, out):
+    from frappe_manager.utils.datadir_park import write_marker
+
+    services_dir = tmp_path / "services"
+    services_dir.mkdir(parents=True)
+    volume = "fm-mariadb-data-upgraded-04-Dec-26--12-00-00"
+    write_marker(services_dir, engine="mariadb", parked_to=Path(volume))
+    docker = _FakeServicesDocker(running=True, volumes=["fm-mariadb-data", volume])
+
+    r = _run_services_prune(tmp_path, out, docker=docker, only="backups", yes=True)
+
+    assert r.exit is None
+    assert docker.removed_volumes == []
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert f"Kept     : {volume}" in prints
+
+
+def test_services_prune_protects_a_backup_session_a_live_rollback_marker_points_into(tmp_path, out):
+    from frappe_manager.utils.datadir_park import write_marker
+
+    services_dir = tmp_path / "services"
+    services_dir.mkdir(parents=True)
+    sessions = tmp_path / "backups" / "migrations"
+    write_marker(services_dir, engine="mariadb", parked_to=sessions / "s0" / "mariadb-datadir-upgraded")
+
+    r = _run_services_prune(tmp_path, out, only="backups", yes=True)
+
+    assert r.exit is None
+    assert (r.sessions / "s0").exists()  # the one a live marker still needs survives the sweep
+    assert sorted(p.name for p in r.sessions.iterdir()) == ["s0", "s2", "s3", "s4"]
+    prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
+    assert "Kept     :" in prints and "s0" in prints
 
 def test_services_prune_rejects_an_unknown_category(tmp_path, out):
     import pytest as _pytest

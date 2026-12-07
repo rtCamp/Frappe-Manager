@@ -658,6 +658,17 @@ class BenchInfo:
             "sites": site_rows,
             "unmanaged_site_dirs": self.unmanaged_site_dirs(),
             "missing_site_dirs": missing_site_dirs,
+            "unfinished_create": (
+                site_creation.model_dump() if (site_creation := getattr(config, "site_creation", None)) else None
+            ),
+            # An SSL add/remove killed mid-way (`[ssl.pending]`), same shape as `unfinished_create`
+            # but keyed by domain since more than one can be pending at once; the card's equivalent
+            # is `_ssl_pending_facts` below.
+            "unfinished_ssl": (
+                {domain: record.model_dump() for domain, record in sorted(ssl_pending.items())}
+                if (ssl_pending := getattr(config, "ssl_pending", None))
+                else None
+            ),
             "aliases": aliases,
             "claimed_domains": claimed_domains,
             "python_version": str(self.get_python_version()),
@@ -684,9 +695,11 @@ class BenchInfo:
             "leftovers": {
                 "jobs_paused_untracked": leftovers.jobs_paused_untracked,
                 "maintenance_on": leftovers.maintenance_on,
+                "maintenance_abandoned": leftovers.maintenance_abandoned,
                 "scheduler_paused": leftovers.scheduler_paused,
                 "mismatched_containers": leftovers.mismatched_services,
                 "python_split": leftovers.python_split,
+                "stale_started_jobs": leftovers.stale_started_jobs,
             },
         }
 
@@ -760,6 +773,7 @@ class BenchInfo:
                 config.restart_policy.value,
                 maintenance=bool(in_maintenance),
                 parked=bool(in_progress),
+                unfinished=bool(getattr(config, "site_creation", None)),
                 leftovers=leftovers.any,
             ),
             active,
@@ -776,6 +790,11 @@ class BenchInfo:
                 card.fact("jobs", "paused, no command running")
             if leftovers.maintenance_on:
                 card.fact("maintenance", "on (Frappe flag)")
+            if leftovers.maintenance_abandoned:
+                card.fact(
+                    "maintenance",
+                    f"fmx's own page, stranded by a killed migration -- fmx maintenance disable {self.bench_name}",
+                )
             if leftovers.scheduler_paused:
                 card.fact("scheduler", "paused, no command running")
             if leftovers.mismatched:
@@ -784,6 +803,12 @@ class BenchInfo:
             if leftovers.python_split:
                 web_version, workers_version = leftovers.python_split
                 card.fact("python split", f"web {web_version} / workers {workers_version} -- restart to reconcile")
+            if leftovers.stale_started_jobs:
+                n = leftovers.stale_started_jobs
+                noun = "job" if n == 1 else "jobs"
+                verb = "shows" if n == 1 else "show"
+                pronoun = "it" if n == 1 else "them"
+                card.fact("rq jobs", f"{n} interrupted {noun} still {verb} as running; RQ marks {pronoun} failed within ~10 min")
 
         card.section("site")
         if not sites:
@@ -900,6 +925,26 @@ class BenchInfo:
                     "",
                     f"[fm.muted]finish the removal:[/fm.muted] fmx delete {config.name}/{missing[0]}",
                 )
+
+        # A site whose create was killed or failed around `new-site`: `[site_creation]` outlives
+        # the process that left it, like an unfinished switch's `[deployments.in_progress]`, and is
+        # cleared once the site exists, so a surviving marker means the site may be half made.
+        site_creation = getattr(config, "site_creation", None)
+        if site_creation:
+            unfinished_site = site_creation.site
+            card.fact("unfinished", f"create for {unfinished_site} did not finish")
+            card.fact(
+                "",
+                f"[fm.muted]one way out:[/fm.muted] fmx delete {config.name}/{unfinished_site}",
+            )
+        # A certificate add/remove killed mid-way (`[ssl.pending]`): see SSLOperationRecord and
+        # `_ssl_pending_facts`, the one place this wording is written (also `fmx ssl list`).
+        if getattr(config, "ssl_pending", None):
+            from frappe_manager.commands.ssl.bench_helpers import _ssl_pending_facts
+
+            for pending_domain, record in sorted(config.ssl_pending.items()):
+                _ssl_pending_facts(card, config.name, pending_domain, record.action)
+
         # One row per site that has aliases, because a flat list cannot say which hostname reaches
         # which schema. The site goes in the VALUE, not the label: the label column is 14 characters
         # and `aliases of <site>` overruns it, which knocks this card's alignment out. Continuation

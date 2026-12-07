@@ -32,8 +32,9 @@ class TestSubnetsWithHostBitsSet:
 
         assert network.get_docker_network_subnets(docker=docker) == [ipaddress.IPv4Network("10.1.0.0/16")]
 
-    def test_such_a_network_still_blocks_the_preferred_subnet(self):
+    def test_such_a_network_still_blocks_the_preferred_subnet(self, monkeypatch):
         """The end-to-end consequence: 10.1.0.0/16 must not be offered as free."""
+        monkeypatch.setattr(network, "get_host_routed_subnets", lambda: [])
         docker = _docker({"bridge": [{"Subnet": "10.1.0.1/16"}]})
 
         assert network.find_available_subnet(docker=docker) != ipaddress.IPv4Network("10.1.0.0/16")

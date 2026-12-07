@@ -19,9 +19,11 @@ from frappe_manager.site_manager.modules.auth import (
     container_htpasswd_path,
     container_site_htpasswd_path,
     htpasswd_name,
+    is_fm_auth_conf,
     site_htpasswd_name,
     site_var_suffix,
     tools_htpasswd_name,
+    web_auth_enforced,
 )
 from frappe_manager.utils.config_keys import collect_unknown_keys
 from tests.unit.site_manager.test_site_contract import SITE, build_bench, make_bench_config
@@ -175,6 +177,61 @@ class TestSweep:
 
         # Only files carrying fm's marker are fm's to remove, per-site included.
         assert mine.read_text() == "auth_basic off;  # mine, not fm's\n"
+
+
+class TestForeignFilesInTheSameDirectorySurviveEveryAuthChange:
+    """The site directory a web-auth conf lives in already holds whatever the operator put there
+    by hand -- a sibling drop-in with a different name, or this very filename before fm ever
+    wrote it. `ensure_fm_nginx_confs` only ever reads and writes the one path it owns
+    (`custom/<site>/auth.conf`); nothing else in that directory may move."""
+
+    def test_enabling_web_overwrites_a_foreign_conf_at_its_own_path_and_leaves_its_sibling(self, bench):
+        h = bench(bench_auth=None)
+        site_dir = h.conf_dir / "custom" / OTHER
+        site_dir.mkdir(parents=True, exist_ok=True)
+        foreign_auth = "# hand-written by the operator, not fmx\nallow 10.0.0.0/8;\n"
+        foreign_sibling = "# an unrelated operator drop-in\nadd_header X-Operator yes;\n"
+        (site_dir / SERVER_CONF_NAME).write_text(foreign_auth)
+        (site_dir / "00-operator.conf").write_text(foreign_sibling)
+
+        # Nothing wants the web surface yet: both hand-written files survive untouched.
+        h.bench.ensure_fm_nginx_confs()
+        assert (site_dir / SERVER_CONF_NAME).read_text() == foreign_auth
+        assert (site_dir / "00-operator.conf").read_text() == foreign_sibling
+
+        # The site takes its own web auth: the write path has no marker check (only the SWEEP
+        # does), so the foreign auth.conf is replaced with fm's own content even though it never
+        # carried fm's marker -- but the differently-named sibling is never touched.
+        h.bench.bench_config.sites[OTHER].auth = WebAuthConfig(web=True, password="sp")
+        h.bench.ensure_fm_nginx_confs()
+        assert is_fm_auth_conf((site_dir / SERVER_CONF_NAME).read_text())
+        assert (site_dir / "00-operator.conf").read_text() == foreign_sibling
+
+        # Turning it back off sweeps exactly the file fm wrote -- the marker now lets it -- and
+        # nothing else in the directory.
+        h.bench.bench_config.sites[OTHER].auth = None
+        h.bench.ensure_fm_nginx_confs()
+        assert not (site_dir / SERVER_CONF_NAME).exists()
+        assert (site_dir / "00-operator.conf").read_text() == foreign_sibling
+
+
+class TestWebAuthEnforcedTracksARealEnableDisableCycle:
+    """`fm auth status` answers from `web_auth_enforced`, not from the recorded config, so the
+    property that must hold is the real one: writing the surface on actually flips it true, and
+    writing it off actually flips it back -- through `ensure_fm_nginx_confs` itself, not a
+    stand-in for what it would have written."""
+
+    def test_a_full_enable_disable_cycle_is_reported_truthfully(self, bench):
+        h = bench(bench_auth=None)
+        assert web_auth_enforced(h.bench, OTHER) is False
+
+        h.bench.bench_config.sites[OTHER].auth = WebAuthConfig(web=True, password="sp")
+        h.bench.ensure_fm_nginx_confs()
+        assert web_auth_enforced(h.bench, OTHER) is True
+
+        h.bench.bench_config.sites[OTHER].auth = None
+        h.bench.ensure_fm_nginx_confs()
+        assert web_auth_enforced(h.bench, OTHER) is False
 
 
 class TestToolsStayBenchWide:

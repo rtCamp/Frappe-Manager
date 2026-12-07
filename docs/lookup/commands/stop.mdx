@@ -11,7 +11,7 @@ $ fmx stop BENCH [OPTIONS]
 
 Stop a bench's containers, admin tools and workers.
 
-In-flight background jobs are waited for first: a container stop gives a running job ten seconds and then kills it, which leaves the job recorded as still running with nothing to finish it. If they outlast \[workers].drain_timeout the bench is left running and nothing is stopped, so the stop can be retried; --no-drain stops immediately and interrupts them.
+In-flight background jobs are waited for first: a container stop gives a running job ten seconds and then kills it, which leaves the job recorded as still running with nothing to finish it until the bench starts again — RQ's own cleanup only runs from a live worker, and none exists while every container is down. If they outlast \[workers].drain_timeout the bench is left running and nothing is stopped, so the stop can be retried; --no-drain stops immediately and interrupts them.
 
 Nothing is deleted; fmx start brings the bench back.
 

@@ -257,11 +257,36 @@ def renew(
                     )
                 )
             else:
+                # An interrupted `fmx ssl add` can leave a certificate live with no
+                # `[[ssl.certificates]]` entry: `renew_all_certificates` below only ever sees the
+                # recorded ones, so without this it renews those, reports success, and never even
+                # looks at the unrecorded one -- exactly the silent skip B28 exists to close.
+                pending_adds = sorted(
+                    d for d, r in bench.bench_config.ssl_pending.items() if r.action == "add"
+                )
+                for pending_domain in pending_adds:
+                    output.display_error(
+                        f"SSL add for {pending_domain} on {address} did not finish, so fmx is not renewing it\n"
+                        f"  Finish it:  fmx ssl add {address}/{pending_domain}\n"
+                        f"  Undo it:    fmx ssl remove {address}/{pending_domain}"
+                    )
+                if pending_adds and address not in failed:
+                    failed.append(address)
+                    results.append(
+                        {
+                            "bench": address,
+                            "domain": None,
+                            "outcome": "failed",
+                            "reason": f"unfinished add: {', '.join(pending_adds)}",
+                            "test_ca": test_ca,
+                        }
+                    )
+
                 # No domain, or `BENCH/all`: every certificate the bench holds. The two mean the
                 # same thing, because a bench's certificates ARE its domains' certificates.
                 with spinner(output, f"Renewing certificates for {address}"):
                     all_renewed = bench.ssl.renew_all_certificates(test_ca=test_ca, force=force)
-                if not test_ca and not all_renewed:
+                if not test_ca and not all_renewed and address not in failed:
                     failed.append(address)
                 results.append(
                     _bench_renew_result(
@@ -286,7 +311,11 @@ def renew(
                 f"Failed to renew certificate(s) for {address}: {e}. They keep serving their "
                 "current certificate until it expires."
             )
-            failed.append(address)
+            # `address` may already be in `failed` from the unfinished-add check above (line ~273)
+            # if THAT bench's certificates then also raised here -- without the guard it would be
+            # reported (and counted) twice for the same run.
+            if address not in failed:
+                failed.append(address)
             results.append(
                 {"bench": address, "domain": domain or None, "outcome": "failed", "error": str(e), "test_ca": test_ca}
             )

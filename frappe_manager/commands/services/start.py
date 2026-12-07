@@ -45,8 +45,8 @@ def start_services(
 
             services_manager.start_service(services=[service.value])
             output.effect(f"Started service {service.value}")
-    elif refuse_if_switched_off(service_name.value):
-        pass
+    elif services_manager.switched_off_reason(service_name.value) is not None:
+        services_manager.start_disabled_database_service(service_name.value)
     elif not services_manager.is_service_running(service_name.value):
         services_manager.start_service(services=[service_name.value])
         output.effect(f"Started service {service_name.value}")

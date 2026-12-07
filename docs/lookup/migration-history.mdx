@@ -68,6 +68,8 @@ Beyond the standard set every migration takes ([fmx's own backups](/lookup/backu
 | nginx `default.conf` | v0.19.0, v1.0.0 | both regenerate it |
 | `docker-compose.admin-tools.yml` | v1.0.0 | it rewrites it (Adminer 5) |
 | all three bench compose files | v1.0.0 | the network rename rewrites them |
+| a datadir copy, or compressed archive when free space is tight | v1.0.0 | the datadir upgrade is one-way; whichever tier free space allows is the rollback's restore point |
+| `pre-upgrade-db-state-<timestamp>.json` | v1.0.0 | database/table/row-count snapshot taken before the upgrade, for the rollback's own verification; JSON, not covered by `RESTORE.txt` |
 | `global-db-all-databases-<timestamp>.sql.gz` | v1.0.0 | whole-server dump taken while the old engine still runs (datadir upgrade is one-way); carries the old `global-db` name since the dump precedes this same migration's service rename |
 | `fm_config.toml` | v1.0.0 | its DNS-credential relocation backs the file up before rewriting; other versions rewind only the version field in place, no copy |
 

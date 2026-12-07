@@ -727,19 +727,27 @@ class TestNonInteractiveRoute:
 
         gate.output.set_interactive_mode.assert_called_once_with(non_interactive_flag=True)
 
-    def test_prompt_error_propagates_out_of_the_callback(self, gate):
+    def test_non_interactive_prompt_refuses_instead_of_echoing_the_raw_prompt_error(self, gate):
+        """The generic `prompt_ask` error echoes the prompt QUESTION as the failure reason;
+        the gate itself must state the actual refusal and name `--yes`, the only
+        non-interactive confirmation bypass (CLI flag vocabulary)."""
         gate.set_infra_version(OLD_VERSION)
         gate.output.prompt_ask.side_effect = NonInteractiveError(
             "Cannot prompt in non-interactive mode: How would you like to proceed?",
             suggestions=["Use: 'fmx services migrate' (run migration explicitly)"],
         )
 
-        with pytest.raises(NonInteractiveError):
+        with pytest.raises(typer.Exit) as exc:
             gate.run("start", non_interactive=True)
 
+        assert exc.value.exit_code == 1
         assert gate.executors == []
         gate.config.set_system_migration_version.assert_not_called()
         gate.services_manager_cls.assert_not_called()
+        assert gate.errors == ["Cannot proceed - fmx's global services & configuration need migration"]
+        hints = [call.args[0] for call in gate.output.print.call_args_list if call.args and "--yes" in call.args[0]]
+        assert hints and "fmx services migrate --yes" in hints[0]
+        assert "How would you like to proceed?" not in str(gate.errors) + "".join(hints)
 
     def test_required_flag_makes_a_real_handler_refuse_instead_of_defaulting(self):
         """

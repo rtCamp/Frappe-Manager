@@ -2,9 +2,11 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +18,15 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, fi
 from tomlkit.items import Array as TOMLArray
 
 from frappe_manager import COMMON_SITE_CONFIG_FILE
+from frappe_manager.site_manager.clone_errors import (
+    _CLONE_MAX_ATTEMPTS,
+    _CLONE_RETRY_BACKOFF_SECONDS,
+    _clone_error_reason,
+    _clone_failure_detail,
+    _is_auth_clone_error,
+    _is_connect_clone_error,
+    _is_transient_clone_error,
+)
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
@@ -27,6 +38,8 @@ from frappe_manager.utils.helpers import (
     get_bench_connection_config,
     get_container_name_prefix,
     get_current_fm_version,
+    redact_credentials_in_text,
+    strip_url_credentials,
 )
 from frappe_manager.utils.site import host_bench_dir
 
@@ -75,6 +88,41 @@ def extract_app_python_module_name(app_path: Path) -> str:
             pass
 
     return app_path.name
+
+
+def _ls_remote_with_retry(cmd: list[str], env: dict[str, str]) -> tuple[bool, str, str]:
+    """Run one `git ls-remote` auth-method attempt, retrying a transient failure git itself
+    reports (reset, timeout, 5xx, early EOF) up to `_CLONE_MAX_ATTEMPTS` times with the same
+    backoff `AppCloner._git_clone_with_retry` uses, so a blip during validation gets exactly as
+    many chances as the clone that follows it (B158). A connect-phase failure never matches
+    `_is_transient_clone_error` and so gets no extra attempt: it is a NETWORK failure, not a
+    repository fact that might change in 2s. `FileNotFoundError` (no `git` binary) is not caught
+    here -- it would fail identically on every attempt and every method, so the caller lets it
+    propagate straight out instead of retrying or trying SSH after it.
+
+    C7: this process's own 10s watchdog firing (`subprocess.TimeoutExpired`) means git never got
+    a response at all -- a connect-phase failure, same bucket as `_CONNECT_CLONE_ERROR_PATTERNS`,
+    just caught here instead of by git -- so it is returned straight away, never retried, unlike
+    a timeout git itself reports mid-transfer (a response did arrive, then it stalled).
+
+    Returns (success, stdout, error_text); error_text is "" on success.
+    """
+    error_text = ""
+    for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
+        except subprocess.TimeoutExpired:
+            return False, "", "No response from repository within 10s (connect issue?)"
+
+        if result.returncode == 0:
+            return True, result.stdout, ""
+        error_text = result.stderr.strip()
+
+        if attempt >= _CLONE_MAX_ATTEMPTS or not _is_transient_clone_error(error_text):
+            return False, "", error_text
+        time.sleep(_CLONE_RETRY_BACKOFF_SECONDS * attempt)
+
+    return False, "", error_text
 
 
 def extract_python_version_requirement(frappe_app_path: Path) -> str | None:
@@ -388,6 +436,11 @@ class AppBatchValidationResult:
         """Get all display messages (success + error)."""
         return [r.display_message for r in self.results]
 
+    @property
+    def failure_summary(self) -> str:
+        """The one summary all three callers print; the access hint lives only on auth-failure lines."""
+        return f"{self.failure_count}/{len(self.results)} repositories could not be checked; each reason is above"
+
 
 class AppConfig(BaseModel):
     """
@@ -622,11 +675,21 @@ class AppConfig(BaseModel):
         """
         Validate that this app's repository exists and is accessible.
 
-        Uses git ls-remote to check repository without cloning.
-        Tries authentication methods in priority order:
+        Uses git ls-remote to check repository without cloning. Tries authentication methods in
+        priority order:
         - With token: Token → HTTPS → SSH
         - Without token: HTTPS → SSH
+        - Repo given as a full URL: that URL only, no fallback
         Validates GitHub token before attempting to use it.
+
+        Classifies a failure the same way `AppCloner` classifies a clone failure, so the two
+        never disagree about what went wrong (B158): a transient blip (reset, timeout, 5xx,
+        early EOF) is retried a bounded number of times on the SAME method before moving on; SSH
+        is only tried once HTTPS itself failed for an auth/permission reason, never for a
+        network failure or a missing repository, which SSH would just fail at too, slower and
+        with a more confusing message; and the final error names which of "could not reach the
+        host", "repository not found" or "access denied" actually happened, instead of always
+        guessing "may be private".
 
         Args:
             github_token: Optional GitHub token for private repos
@@ -645,62 +708,35 @@ class AppConfig(BaseModel):
                 logger.warning(f"Will attempt to validate {self.name} without token authentication")
 
         auth_methods = self.get_auth_methods(github_token)
-        last_error = None
-        last_method = None
+        attempted: list[str] = []
+        last_error = ""
+        last_method: str | None = None
+        last_url: str | None = None
+        ref_miss = False
+        # Set only by the "HTTPS" method, matching `AppCloner`'s B156 gate exactly: an auth
+        # failure on the GitHub Token attempt alone does not open SSH, because HTTPS (which
+        # carries no credentials of its own) answering "not found" is GitHub deliberately hiding
+        # whether a private repo exists -- not a reason to believe SSH would fare any better.
+        https_error = ""
 
         for method_name, url in auth_methods:
+            if method_name == "SSH" and not (https_error and _is_auth_clone_error(https_error)):
+                logger.debug(f"Skipping SSH for {self.name}: HTTPS did not fail for an auth reason")
+                continue
+
+            if self.is_commit:
+                cmd = ["git", "ls-remote", url, "HEAD"]
+            else:
+                cmd = ["git", "ls-remote", "--heads", "--tags", url]
+                if self.ref:
+                    cmd.extend([self.ref])
+
+            env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_ASKPASS"] = "echo"
+
             try:
-                if self.is_commit:
-                    cmd = ["git", "ls-remote", url, "HEAD"]
-                else:
-                    cmd = ["git", "ls-remote", "--heads", "--tags", url]
-                    if self.ref:
-                        cmd.extend([self.ref])
-
-                env = os.environ.copy()
-                env["GIT_TERMINAL_PROMPT"] = "0"
-                env["GIT_ASKPASS"] = "echo"
-
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
-
-                if result.returncode == 0:
-                    if self.is_commit:
-                        if result.stdout:
-                            self.repo_url = url
-                            logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
-                            return AppValidationResult(
-                                app_name=self.name,
-                                repo=self.repo,
-                                ref=self.ref,
-                                success=True,
-                                auth_method=method_name,
-                                validated_url=url,
-                            )
-                        last_error = "Repository exists but appears empty or inaccessible"
-                        last_method = method_name
-                    elif self.ref and not result.stdout:
-                        last_error = f"Branch/tag '{self.ref}' not found"
-                        last_method = method_name
-                    else:
-                        self.repo_url = url
-                        logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
-                        return AppValidationResult(
-                            app_name=self.name,
-                            repo=self.repo,
-                            ref=self.ref,
-                            success=True,
-                            auth_method=method_name,
-                            validated_url=url,
-                        )
-                else:
-                    last_error = result.stderr.strip()
-                    last_method = method_name
-                    logger.debug(f"Validation failed for {self.name} using {method_name}: {last_error}")
-
-            except subprocess.TimeoutExpired:
-                last_error = "Timeout while checking repository (network issue?)"
-                last_method = method_name
-                logger.debug(f"Timeout validating {self.name} using {method_name}")
+                ok, stdout, error_text = _ls_remote_with_retry(cmd, env)
             except FileNotFoundError:
                 logger.error("Git is not installed or not in PATH")
                 return AppValidationResult(
@@ -712,39 +748,101 @@ class AppConfig(BaseModel):
                     validated_url=None,
                     error_message="Git is not installed or not in PATH",
                 )
-            except Exception as e:
-                last_error = str(e)
-                last_method = method_name
-                logger.debug(f"Exception validating {self.name} using {method_name}: {e}")
+
+            method_ref_miss = False
+            if ok and self.is_commit and not stdout:
+                ok = False
+                error_text = "Repository exists but appears empty or inaccessible"
+            elif ok and self.ref and not self.is_commit and not stdout:
+                ok = False
+                error_text = f"Branch/tag '{self.ref}' not found"
+                method_ref_miss = True
+
+            if ok:
+                self.repo_url = url
+                logger.info(f"Validated {self.name} ({self.repo}) using {method_name}")
+                return AppValidationResult(
+                    app_name=self.name,
+                    repo=self.repo,
+                    ref=self.ref,
+                    success=True,
+                    auth_method=method_name,
+                    validated_url=url,
+                )
+
+            logger.debug(f"Validation failed for {self.name} using {method_name}: {redact_credentials_in_text(error_text)}")
+            if url.startswith(("git@", "ssh://")):
+                protocol = "SSH"
+            elif method_name in ("Full URL", "Validated URL"):
+                protocol = "HTTPS"
+            else:
+                protocol = method_name
+            # git echoes the attempted URL, which for the GitHub Token method carries the token.
+            reason = _clone_error_reason(redact_credentials_in_text(error_text))
+            attempted.append(f"{protocol}: refused ({reason})")
+            last_error = error_text
+            last_method = method_name
+            last_url = url
+            ref_miss = method_ref_miss
+            if method_name == "HTTPS":
+                https_error = error_text
 
         ref_info = f" (ref: {self.ref})" if self.ref else ""
+        display_url = strip_url_credentials(last_url) if last_url else self.repo
 
-        if last_error and "not found" in last_error.lower():
-            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found on GitHub"
-        elif last_error and self.ref and "branch/tag" in last_error.lower():
+        if ref_miss:
             error_msg = (
                 f"{self.name} ({self.repo}): Branch/tag '{self.ref}' not found\n"
                 f"   Check branch name or use a valid tag/commit"
             )
-        elif github_token:
-            logger.warning(f"GitHub token provided but failed for {self.name}")
+        elif (
+            _is_auth_clone_error(last_error)
+            or _is_auth_clone_error(https_error)
+            or (
+                self._is_github_repo()
+                and ("not found" in last_error.lower() or (https_error and "not found" in https_error.lower()))
+            )
+        ):
+            # SSH tried after an HTTPS auth failure (line ~718) often fails for an unrelated,
+            # generic reason (no key configured, agent not running) rather than one of
+            # `_AUTH_CLONE_ERROR_PATTERNS` itself -- classifying on `last_error` alone then fell
+            # through to the catch-all "could not access <SSH url>" below, losing the
+            # token/SSH-key hint that an HTTPS auth failure earned (measured on git 2.53: a
+            # missing/private GitHub repo prints GitHub's 401, then a keyless SSH attempt's
+            # generic refusal, and the operator deserves the auth hint either way).
+            #
+            # C7: GitHub's own git error text for a missing repo and a private one is identical
+            # -- `remote: Repository not found.` / `fatal: repository '...' not found`, with no
+            # "401"/"403" substring at all (measured directly against github.com) -- so on a
+            # GitHub repo a plain "not found" is exactly as ambiguous as an explicit 401/403 and
+            # belongs in this same bucket instead of the flat "Repository not found" below. A
+            # "not found" from any OTHER host is trusted at face value below: only GitHub is
+            # known to answer a missing and a private repo identically.
+            logger.warning(f"Auth/permission failure validating {self.name}: {redact_credentials_in_text(last_error)}")
+            lines = [f"{self.name} ({self.repo}{ref_info}): Could not access repository"]
+            lines.extend(f"   • {attempt}" for attempt in attempted)
+            if self._is_github_repo():
+                lines.append(
+                    "   💡 GitHub answers the same for a missing and a private repository: "
+                    "check the name, or use --github-token / an SSH key"
+                )
+            else:
+                lines.append("   💡 If private repo: use --github-token or configure SSH keys")
+            error_msg = "\n".join(lines)
+        elif "not found" in last_error.lower():
+            error_msg = f"{self.name} ({self.repo}{ref_info}): Repository not found"
+        elif _is_connect_clone_error(last_error) or _is_transient_clone_error(last_error):
             error_msg = (
-                f"{self.name} ({self.repo}{ref_info}): Could not access repository\n"
-                f"   • HTTPS: Failed\n"
-                f"   • GitHub Token: Failed (token may be invalid/expired/insufficient permissions)\n"
-                f"   • SSH: Failed\n"
-                f"   Last error ({last_method}): {last_error}"
+                f"{self.name} ({self.repo}{ref_info}): could not reach {display_url}: "
+                f"{_clone_failure_detail(last_error)}"
             )
         else:
             error_msg = (
-                f"{self.name} ({self.repo}{ref_info}): Could not access repository\n"
-                f"   • HTTPS: Failed (repo may be private)\n"
-                f"   • SSH: Failed\n"
-                f"   💡 If private repo: use --github-token or configure SSH keys\n"
-                f"   Last error ({last_method}): {last_error}"
+                f"{self.name} ({self.repo}{ref_info}): could not access {display_url}: "
+                f"{_clone_failure_detail(last_error)}"
             )
 
-        logger.error(f"Failed to validate {self.name}: {last_error}")
+        logger.error(f"Failed to validate {self.name}: {redact_credentials_in_text(last_error)}")
         return AppValidationResult(
             app_name=self.name,
             repo=self.repo,
@@ -911,6 +1009,14 @@ class InProgressDeploy(BaseModel):
         default=False, description="A custom [switch].migrate_command ran once for every site (one sentinel entry '*')."
     )
     backup_dir: str | None = Field(None, description="Pre-migrate DB dump directory for this switch, once dumps exist.")
+    backup_quiesced: bool = Field(
+        default=True,
+        description="Whether backup_dir's dumps were taken with the maintenance page actually up (or frappe not "
+        "running): false means [switch].maintenance = never kept the site serving writes through the dump, so a "
+        "restore from it can land behind writes made after it was taken. Recorded once, at dump time, so a later "
+        "resume of a parked switch -- which may run with a DIFFERENT --maintenance override -- still reports the "
+        "ORIGINAL dump's guarantee rather than this run's.",
+    )
     maintenance_recorded: bool = Field(
         default=False,
         description="Whether THIS park's own first set_maintenance_mode(1) already captured the "
@@ -961,6 +1067,58 @@ class InProgressDeploy(BaseModel):
     def schema_moved(self) -> bool:
         """Whether ANY site's schema may have changed: any site recorded as started or done."""
         return any(site.status in ("started", "done") for site in self.sites.values())
+
+
+class SiteCreationRecord(BaseModel):
+    """Present means a site create began and has not finished (`[site_creation]`). Written to
+    disk BEFORE `new-site` runs -- `[sites."<site>"]` is saved at the same moment, already in its
+    real shape -- and cleared once that create's own final save lands, the same write-before/
+    clear-after shape as `[deployments.in_progress]`. A record surviving past that point is
+    exactly what a kill after `new-site`, or a caught failure, leaves behind: `fmx info` and
+    `fmx list` show it, and `fmx delete BENCH/SITE` (or `fmx delete BENCH` for a bench's first
+    site) is the one way out -- a rerun of `fmx create` refuses by name instead of colliding.
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    site: str = Field(..., description="The site this create is adding (or the bench's first site).")
+    started_at: str = Field(..., description="ISO 8601 UTC timestamp this create began recording.")
+
+
+class SSLOperationRecord(BaseModel):
+    """Present means an SSL add or remove began and has not finished (`[ssl.pending."<domain>"]`
+    per domain). Written to disk BEFORE the certificate manager does anything irreversible --
+    before acme.sh issues a certificate, before an existing one's symlinks are unlinked -- and
+    cleared by the SAME save that records the operation's own outcome (the new
+    `[[ssl.certificates]]` entry for an add, or its removal for a remove), the same
+    write-before/clear-after shape as `[site_creation]` and `[deployments.in_progress]`.
+
+    A record surviving past that point is exactly what a kill mid-`fmx ssl add` or
+    mid-`fmx ssl remove` leaves behind. For `add`, the certificate may already be live
+    (symlinked, serving, acme.sh's own renewal conf written) with no `[[ssl.certificates]]`
+    entry to tell `fmx ssl renew` it exists -- `fmx info`/`fmx ssl list` name it unrecorded until
+    a rerun of `fmx ssl add` finishes it, or `fmx ssl remove` undoes it (using `ssl_type` to find
+    the right certificate files, since no `[[ssl.certificates]]` entry exists yet to read it
+    from). For `remove`, the files may already be gone with the proxy not yet told to drop
+    them -- rerunning `fmx ssl remove` finishes it; every removal step already tolerates a target
+    that is partly gone.
+    """
+
+    # extra="allow": same reasoning as Deployment just below (certificate.py:19-23).
+    model_config = ConfigDict(extra="allow")
+
+    domain: str = Field(..., description="The domain this add/remove is acting on.")
+    action: str = Field(..., description="'add' or 'remove'.")
+    ssl_type: str = Field(
+        default="",
+        description="The certificate type being added or removed (a SUPPORTED_SSL_TYPES value); "
+        "empty for a 'remove' record whose certificate is still in ssl_certificates (the type is "
+        "readable from there). Carried over when a 'remove' record instead undoes an abandoned "
+        "'add' with no [[ssl.certificates]] entry yet -- so a kill mid-undo still leaves a record "
+        "'fmx ssl remove' can resolve on retry instead of neither finding a cert nor a fallback.",
+    )
+    started_at: str = Field(..., description="ISO 8601 UTC timestamp this operation began recording.")
 
 
 class Deployment(BaseModel):
@@ -1158,7 +1316,7 @@ class WorkersConfig(BaseModel):
     skip_stale: bool = Field(True, description="Skip idle workers that stop responding while draining.")
     stale_timeout: int = Field(15, description="Seconds an idle unresponsive worker may block the drain wait.")
     kill_timeout: int = Field(
-        15, description="Seconds after SIGUSR1 before escalating to a supervisor stop (no-drain path)."
+        15, description="Seconds after SIGINT before escalating to a supervisor stop (no-drain path)."
     )
     kill_poll: float = Field(3.0, description="Poll interval while waiting for a killed worker to exit.")
 
@@ -1297,6 +1455,7 @@ NOT_WRITTEN_TO_DISK: frozenset[str] = frozenset(
         "environment_type",  # written as `environment`
         "ssl_certificates",  # written under [ssl]
         "dns_providers",
+        "ssl_pending",  # written under [ssl.pending]
         "db_admin_user",
         "db_admin_password",
         "db_password",
@@ -1347,14 +1506,16 @@ def recognised_bench_config_keys() -> frozenset[str]:
 
 
 # Every key `import_from_toml` reads out of `[ssl]` by hand (like `[deployments]` below, not
-# splatted into a model): `certificates`/`dns_providers` are the two TOML-facing names, distinct
-# from the internal field names `BenchConfig` stores them under (`ssl_certificates`/
-# `dns_providers` -- the latter happens to match, the former does not).
+# splatted into a model): `certificates`/`dns_providers`/`pending` are the three TOML-facing
+# names, distinct from the internal field names `BenchConfig` stores them under
+# (`ssl_certificates`/`dns_providers`/`ssl_pending` -- the middle one happens to match, the other
+# two do not).
 def recognised_ssl_keys() -> frozenset[str]:
     """Every `[ssl]` key `import_from_toml` looks at: `certificates` (a list of certificate
-    tables, read into `ssl_certificates`) and `dns_providers` (labelled DNS-01 credential sets).
+    tables, read into `ssl_certificates`), `dns_providers` (labelled DNS-01 credential sets), and
+    `pending` (domain -> SSLOperationRecord, read into `ssl_pending`).
     """
-    return frozenset({"certificates", "dns_providers"})
+    return frozenset({"certificates", "dns_providers", "pending"})
 
 
 def recognised_deployments_keys() -> frozenset[str]:
@@ -2028,7 +2189,11 @@ class BenchConfig(BaseModel):
         default=None,
         description="DNS provider credentials for DNS-01 challenge (e.g., {'cloudflare': {...}})",
     )
-
+    ssl_pending: dict[str, SSLOperationRecord] = Field(
+        default_factory=dict,
+        description="Domains with an SSL add/remove in progress (`[ssl.pending]`), keyed by "
+        "domain; see SSLOperationRecord.",
+    )
 
     upload_limit: str = Field(default="50M", description="Maximum upload size (e.g., '50M', '100M', '500M', '1G')")
 
@@ -2074,6 +2239,12 @@ class BenchConfig(BaseModel):
     deployments: Deployments | None = Field(
         None,
         description="Image deploy state tracking (managed by the deploy orchestrator)",
+    )
+
+    site_creation: SiteCreationRecord | None = Field(
+        None,
+        description="An unfinished site create (`[site_creation]`); present means a kill or a "
+        "failure around `new-site` left the site half made. Cleared once the site exists, before apps install.",
     )
 
     telemetry: TelemetryConfig | None = Field(None, description="Telemetry backends ([telemetry]).")
@@ -2213,6 +2384,21 @@ class BenchConfig(BaseModel):
                 return cert
         return SSLCertificate(domain=domain, ssl_type=SUPPORTED_SSL_TYPES.none)
 
+    def begin_ssl_operation(self, domain: str, action: str, ssl_type: str = "") -> None:
+        """Record `domain`'s add/remove as started (`[ssl.pending."<domain>"]`), BEFORE the
+        certificate manager does anything irreversible. See SSLOperationRecord."""
+        self.ssl_pending[domain] = SSLOperationRecord(
+            domain=domain,
+            action=action,
+            ssl_type=ssl_type,
+            started_at=datetime.now(UTC).isoformat(),
+        )
+
+    def end_ssl_operation(self, domain: str) -> None:
+        """Clear `domain`'s pending record. Called right before the save that records the
+        operation's own outcome, so the two always land in the same write."""
+        self.ssl_pending.pop(domain, None)
+
     def set_primary_certificate(self, certificate: SSLCertificate):
         """
         Set the primary SSL certificate (certificate for the bench's primary domain).
@@ -2299,9 +2485,16 @@ class BenchConfig(BaseModel):
             certs_array = ssl_certificates_to_toml_array(self.ssl_certificates)
             if len(certs_array) > 0:
                 ssl_table["certificates"] = certs_array
+        if self.ssl_pending:
+            pending = tomlkit.table()
+            for pending_domain, record in self.ssl_pending.items():
+                pending[pending_domain] = record.model_dump(exclude_none=True)
+            if len(pending) > 0:
+                ssl_table["pending"] = pending
         # A stray [ssl] key survives here, not just the warning that reported it: `ssl_table` is
-        # rebuilt from `ssl_certificates`/`dns_providers` alone above, which is exactly the prune
-        # that would otherwise erase it on the very next save (see `_ssl_unknown`'s own comment).
+        # rebuilt from `ssl_certificates`/`dns_providers`/`ssl_pending` alone above, which is
+        # exactly the prune that would otherwise erase it on the very next save (see
+        # `_ssl_unknown`'s own comment).
         for key, value in self._ssl_unknown.items():
             ssl_table[key] = value
         if len(ssl_table) > 0:
@@ -2381,6 +2574,11 @@ class BenchConfig(BaseModel):
             if isinstance(provider_data, dict):
                 dns_providers_dict[provider_name] = DNSProviderConfig.import_from_toml_doc(provider_data)
 
+        ssl_pending_dict: dict[str, SSLOperationRecord] = {}
+        for pending_domain, record_data in (ssl_data.get("pending") or {}).items():
+            if isinstance(record_data, dict):
+                ssl_pending_dict[pending_domain] = SSLOperationRecord(**dict(record_data))
+
         # `[migration_state]` is `[schema]`'s pre-1.0.0 spelling, read but never written: the
         # table is loaded under its new name and v1.0.0's migration removes the old one from disk.
         schema_data = data.get("schema", None) or data.get("migration_state", None)
@@ -2443,6 +2641,7 @@ class BenchConfig(BaseModel):
             "environment_type": data.get("environment", data.get("environment_type", None)),
             "root_path": data.get("root_path", None),
             "ssl_certificates": ssl_certificates_list,
+            "ssl_pending": ssl_pending_dict,
             "dns_providers": dns_providers_dict if dns_providers_dict else None,
             "upload_limit": data.get("upload_limit", "50M"),
             "auth": AuthConfig(**dict(data["auth"])) if data.get("auth") else None,
@@ -2492,6 +2691,7 @@ class BenchConfig(BaseModel):
             if data.get("sites")
             else None,
             "redis": RedisConfig(**dict(data["redis"])) if data.get("redis") else None,
+            "site_creation": SiteCreationRecord(**dict(data["site_creation"])) if data.get("site_creation") else None,
         }
 
         input_data.update(retained_top_level)

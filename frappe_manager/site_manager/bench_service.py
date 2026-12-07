@@ -177,10 +177,15 @@ class BenchService:
 
         `--yes` used to be a second copy of that sequence here, differing only in skipping the
         confirmation. It is now `prompt=False` on the one implementation.
+
+        Falls back to `_create_cleanup_bench` on ANY failure to load the real config, not only a
+        missing file: a `bench_config.toml` that EXISTS but will not parse used to crash this
+        command outright instead of reaching the cleanup path that exists for exactly this -- the
+        bench most in need of being deletable is the one whose config is broken.
         """
         try:
             bench = self.get_bench(bench_name, start_workers_if_stopped=False, start_admin_tools_if_stopped=False)
-        except FileNotFoundError:
+        except Exception:
             bench = self._create_cleanup_bench(bench_name)
 
         removed = bench.remove_bench(delete_fm_managed_db=delete_fm_managed_db, prompt=not yes)
@@ -325,6 +330,13 @@ class BenchService:
                             # `in_progress` is extra="allow" territory until the deploy-record side
                             # of this work lands.
                             "parked": getattr(deployments, "in_progress", None) is not None,
+                            # A site create a kill or a caught failure stopped after `new-site`
+                            # ran (`[site_creation]`); `fmx delete BENCH/SITE` is the one way out.
+                            # getattr: a config double in tests, or a bench saved before this field
+                            # existed, may not carry it.
+                            "unfinished_create": (
+                                site_creation.site if (site_creation := getattr(config, "site_creation", None)) else None
+                            ),
                             "leftovers": bench_has_leftovers,
                             "apps_from": config.apps_from,
                             # The certificate check backing the printed URL's scheme (see
@@ -411,6 +423,7 @@ class BenchService:
                     row["environment"],
                     row["restart_policy"],
                     parked=row.get("parked", False),
+                    unfinished=bool(row.get("unfinished_create")),
                     leftovers=row.get("leftovers", False),
                 ),
                 active,

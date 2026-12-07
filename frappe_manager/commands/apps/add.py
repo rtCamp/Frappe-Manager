@@ -40,7 +40,7 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
 @example(
     "Install without draining in-flight RQ jobs",
     "{benchname}/all erpnext:version-15 --no-drain",
-    detail="Interrupted jobs land in the failed-jobs registry (SIGUSR1, force-stop after [workers].kill_timeout).",
+    detail="Interrupted; if the worker is still busy after [workers].kill_timeout, fmx stops it. RQ marks the job failed (or retries it) the next time a worker cleans up, within about 10 minutes.",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="apps add")
@@ -121,7 +121,7 @@ def add_apps(
         kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
         output.warning(
             f"Installing apps WITHOUT draining: in-flight jobs are interrupted "
-            f"(SIGUSR1, force-stop after {kill_timeout}s)"
+            f"(SIGINT, force-stop after {kill_timeout}s)"
         )
 
     # In memory for this run only: `github_token` is in NOT_WRITTEN_TO_DISK, so nothing here can
@@ -129,6 +129,20 @@ def add_apps(
     # why the file held a credential in the first place.
     if github_token:
         bench.bench_config.github_token = github_token
+
+    # B158: `graft_apps` always clones into a fresh temp dir (it never reuses an on-disk
+    # checkout), so every override here gets cloned -- an unreachable or private repo must
+    # refuse before anything is replaced: no stash, no app removed, no container touched.
+    with spinner(output, f"Validating {len(apps_overrides)} app repositories"):
+        validation_result = AppConfig.validate_repos_batch(apps_overrides, bench.bench_config.github_token)
+    for result in validation_result.results:
+        if result.success:
+            output.info(result.display_message, emoji_code=":white_check_mark:")
+        else:
+            output.display_error(result.display_message, emoji_code=":cross_mark:")
+    if not validation_result.all_valid:
+        output.display_error(f"\n⚠️  {validation_result.failure_summary}")
+        raise typer.Exit(1)
 
     # `rq_suspended` owns the resume, including when a signal ends the run: `rq:suspended` is a
     # redis key that outlives this process, so a leaked one leaves workers alive and consuming

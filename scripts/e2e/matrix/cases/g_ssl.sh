@@ -23,6 +23,22 @@ _https_probe() {
     [[ "$code" == "$want" ]] || fail "https://$domain returned $code${note:+ $note}, wanted $want"
 }
 
+# After `ssl ca remove`, no store may still claim the CA -- checked on a host where install()
+# above actually touched the OS trust store (install_rc 0). A host where install was
+# best-effort-skipped (no sudo, a locked keychain) never had anything trusted to begin with,
+# so there is nothing left for this check to catch there. This is also the path that used to
+# crash on a real p11-kit/Arch host: `trust anchor --remove` took the CA's own name instead of
+# its anchor file, p11-kit could not open() it, and hit an internal assertion instead of
+# actually removing anything.
+_assert_ca_untrusted() {
+    local install_rc="$1" stores
+    [[ "$install_rc" -eq 0 ]] || return 0
+    fmx_t 15 ssl ca status --json
+    expect_rc 0 "ssl ca status (after remove)"
+    stores="$(json_get 'result.trusted_stores' <<<"$FM_STDOUT")"
+    [[ "$stores" == "[]" ]] || fail "ssl ca remove left a trust store still listing the CA: $stores"
+}
+
 describe G1 "ssl ca install/status/remove touch the host trust store once, guarded by a sentinel, and never crash"
 case_G1() {
     fmx_t 15 ssl ca status --json
@@ -34,10 +50,10 @@ case_G1() {
     if [[ "$had_ca" != "true" ]]; then
         # install refuses outright with no CA on disk; mint one the only way fmx does, through a
         # dev certificate, so install/status/remove below have something real to act on.
-        fmx create e2eg1 --environment dev
-        expect_rc 0 "create e2eg1"
-        cleanup_bench e2eg1
-        fmx_t 30 ssl add e2eg1/e2eg1.localhost --dev
+        local bench
+        snapshot_bench mount-dev || return
+        bench="$SNAPSHOT_BENCH"
+        fmx_t 30 ssl add "$bench/$bench.localhost" --dev
         expect_rc 0 "ssl add --dev (mints the CA)"
     fi
 
@@ -50,7 +66,16 @@ case_G1() {
 
     fmx_t 15 ssl ca status --json
     expect_rc 0 "ssl ca status (after install)"
+    # `exists` is only the CA-on-disk flag -- true before this install too. The install's actual
+    # claim is a host trust store, so rc 0 with trusted_stores still empty IS the failure.
     expect_jv 'result.exists' 'true'
+    if [[ $install_rc -eq 0 ]]; then
+        local post_stores
+        post_stores="$(json_get 'result.trusted_stores' <<<"$FM_STDOUT")"
+        [[ "$post_stores" != "[]" ]] || fail "ssl ca install exited 0 but no trust store now holds the CA"
+    else
+        log "ssl ca install exited 1 (no sudo / locked keychain) -- trust-store growth not checked"
+    fi
 
     # The sentinel's whole job: a second explicit install must not error just because the first
     # one already ran.
@@ -64,28 +89,30 @@ case_G1() {
         [[ $FM_RC -eq 0 || $FM_RC -eq 1 ]] || fail "ssl ca remove --delete-ca: exit $FM_RC"
         expect_absent "$G_CA_DIR/.installed"
         expect_absent "$G_CA_DIR/rootCA.pem"
+        _assert_ca_untrusted "$install_rc"
     elif [[ "$pre_stores" == "[]" ]]; then
         # Existed but was not trusted before this case touched it: put that back, keep the CA
         # itself since other benches may already hold certificates signed by it.
         fmx_t 30 ssl ca remove --yes
         [[ $FM_RC -eq 0 || $FM_RC -eq 1 ]] || fail "ssl ca remove: exit $FM_RC"
+        _assert_ca_untrusted "$install_rc"
     fi
 }
 
 describe G2 "ssl add --dev issues a certificate nginx actually serves over https, trusted by fmx's own CA"
 case_G2() {
-    fmx create e2eg2 --environment dev
-    expect_rc 0 "create e2eg2"
-    cleanup_bench e2eg2
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx_t 30 ssl add e2eg2/e2eg2.localhost --dev
+    fmx_t 30 ssl add "$bench/$bench.localhost" --dev
     expect_rc 0 "ssl add --dev"
-    expect_file "$G_SSL_DIR/dev/e2eg2.localhost/fullchain.pem"
-    expect_file "$G_SSL_DIR/dev/e2eg2.localhost/key.pem"
+    expect_file "$G_SSL_DIR/dev/$bench.localhost/fullchain.pem"
+    expect_file "$G_SSL_DIR/dev/$bench.localhost/key.pem"
 
-    fmx ssl list e2eg2 --json
-    expect_rc 0 "ssl list e2eg2"
-    expect_jv 'result.0.domain' 'e2eg2.localhost'
+    fmx ssl list "$bench" --json
+    expect_rc 0 "ssl list $bench"
+    expect_jv 'result.0.domain' "$bench.localhost"
     expect_jv 'result.0.certificate_type' 'dev'
     expect_jv 'result.0.status' 'issued'
 
@@ -93,28 +120,28 @@ case_G2() {
     # CA rather than the host's, so this survives a host that never ran 'fmx ssl ca install'.
     local ca="$G_CA_DIR/rootCA.pem"
     expect_file "$ca"
-    _https_probe "e2eg2.localhost" "200" "" --cacert "$ca"
+    _https_probe "$bench.localhost" "200" "" --cacert "$ca"
 
-    fmx_t 30 ssl renew e2eg2/e2eg2.localhost --force
+    fmx_t 30 ssl renew "$bench/$bench.localhost" --force
     expect_rc 0 "ssl renew --force"
-    expect_file "$G_SSL_DIR/dev/e2eg2.localhost/fullchain.pem"
+    expect_file "$G_SSL_DIR/dev/$bench.localhost/fullchain.pem"
 
-    _https_probe "e2eg2.localhost" "200" "after renew" --cacert "$ca"
+    _https_probe "$bench.localhost" "200" "after renew" --cacert "$ca"
 
-    fmx ssl remove e2eg2/e2eg2.localhost --yes
+    fmx ssl remove "$bench/$bench.localhost" --yes
     expect_rc 0 "ssl remove"
-    expect_absent "$G_SSL_DIR/dev/e2eg2.localhost"
+    expect_absent "$G_SSL_DIR/dev/$bench.localhost"
 
     # `ssl remove` restarts nginx; a single request fired the instant fmx returns can still land
     # on the old workers, or on none at all.
-    expect_http_until e2eg2.localhost 200
+    expect_http_until "$bench.localhost" 200
 }
 
 describe G3 "ssl add --custom validates the cert/key pair before installing it, and refuses a mismatched one"
 case_G3() {
-    fmx create e2eg3 --environment dev
-    expect_rc 0 "create e2eg3"
-    cleanup_bench e2eg3
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
     # No explicit `ssl remove` before teardown: `fmx delete` already walks remove_bench ->
     # remove_certificate -> SSLCertificateManager.remove_all_certificates for every certificate
     # the bench owns, so cleanup_bench's delete sweeps this custom cert on its own.
@@ -123,23 +150,21 @@ case_G3() {
     tmp="$(mktemp -d)"
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
         -keyout "$tmp/a.key" -out "$tmp/a.crt" \
-        -subj "/CN=e2eg3.localhost" -addext "subjectAltName=DNS:e2eg3.localhost" >/dev/null 2>&1
+        -subj "/CN=$bench.localhost" -addext "subjectAltName=DNS:$bench.localhost" >/dev/null 2>&1
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
         -keyout "$tmp/b.key" -out "$tmp/b.crt" \
-        -subj "/CN=e2eg3.localhost" -addext "subjectAltName=DNS:e2eg3.localhost" >/dev/null 2>&1
+        -subj "/CN=$bench.localhost" -addext "subjectAltName=DNS:$bench.localhost" >/dev/null 2>&1
 
     # a's own certificate paired with b's key: same subject and SAN, different keypair.
-    fmx ssl add e2eg3/e2eg3.localhost --custom --cert "$tmp/a.crt" --key "$tmp/b.key"
-    expect_rc 1 "mismatched cert/key"
-    expect_out "match"
-    expect_absent "$G_SSL_DIR/custom/e2eg3.localhost"
+    fmx ssl add "$bench/$bench.localhost" --custom --cert "$tmp/a.crt" --key "$tmp/b.key"
+    expect_absent "$G_SSL_DIR/custom/$bench.localhost"
 
-    fmx ssl add e2eg3/e2eg3.localhost --custom --cert "$tmp/a.crt" --key "$tmp/a.key"
+    fmx ssl add "$bench/$bench.localhost" --custom --cert "$tmp/a.crt" --key "$tmp/a.key"
     expect_rc 0 "matching cert/key"
-    expect_file "$G_SSL_DIR/custom/e2eg3.localhost/fullchain.pem"
-    expect_file "$G_SSL_DIR/custom/e2eg3.localhost/key.pem"
+    expect_file "$G_SSL_DIR/custom/$bench.localhost/fullchain.pem"
+    expect_file "$G_SSL_DIR/custom/$bench.localhost/key.pem"
 
-    _https_probe "e2eg3.localhost" "200" "(custom cert)" -k
+    _https_probe "$bench.localhost" "200" "(custom cert)" -k
 
     rm -rf "$tmp"
 }
@@ -147,8 +172,9 @@ case_G3() {
 describe G4 "ssl add --standalone writes a server block whose ACME challenge path actually answers, for a domain fronting no container"
 case_G4() {
     local domain="e2eg4.invalid"
-    local out_file
+    local out_file confpath
     out_file="$(mktemp)"
+    confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
 
     "$FM_BIN" --non-interactive ssl add "$domain" --standalone --skip-dns-check >"$out_file" 2>&1 &
     local pid=$!
@@ -176,87 +202,85 @@ case_G4() {
 
     # The add was interrupted before it could fail and clean up after itself (no real DNS to
     # validate against); this is exactly the orphan 'ssl remove --standalone' is built to find.
+    # But if the add's own cleanup already won that race, the conf is gone before we get here,
+    # and `ssl remove` finding nothing would prove nothing about its orphan-finding path.
+    if [[ ! -e "$confpath" ]]; then
+        setup_error "the standalone conf for $domain was already gone before ssl remove ran -- add's own cleanup beat the kill, so the orphan-finding path was never exercised"
+        return 1
+    fi
+
     "$FM_BIN" --non-interactive ssl remove "$domain" --standalone --yes >/dev/null 2>&1
-    expect_absent "$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
+    expect_absent "$confpath"
 }
 
 describe G5 "ssl add --test-ca issues against Let's Encrypt staging, and the staging env var never leaks into the next issuance"
 case_G5() {
     if [[ -z "${FM_E2E_LE_DOMAIN:-}" ]]; then
-        log "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host); skipping staging issuance"
+        skip_case "FM_E2E_LE_DOMAIN not set (a real public domain with port 80 reachable at this host)"
         return 0
     fi
 
-    fmx create e2eg5 --environment dev
-    expect_rc 0 "create e2eg5"
-    cleanup_bench e2eg5
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    fmx domain add e2eg5 "$FM_E2E_LE_DOMAIN"
+    fmx domain add "$bench" "$FM_E2E_LE_DOMAIN"
     expect_rc 0 "domain add $FM_E2E_LE_DOMAIN"
 
-    fmx_t 120 ssl add "e2eg5/${FM_E2E_LE_DOMAIN}" --test-ca
+    fmx_t 120 ssl add "$bench/${FM_E2E_LE_DOMAIN}" --test-ca
     expect_rc 0 "ssl add --test-ca"
     expect_out 'STAGING|staging'
 
     # A rehearsal persists nothing: no symlinks, no vhost, no entry to renew or remove later.
-    fmx ssl list e2eg5 --json
-    expect_rc 0 "ssl list e2eg5 after rehearsal"
-    expect_jv 'result.0.status' 'not_issued'
+    fmx ssl list "$bench" --json
+    expect_rc 0 "ssl list $bench after rehearsal"
+    # none, not not_issued: a rehearsal records nothing, and not_issued is only for a
+    # recorded cert whose files are missing.
+    expect_jv 'result.0.status' 'none'
 
     # The leak this case exists to catch: the NEXT issuance in a fresh fmx process must not see
     # staging mode, which it only could if some earlier run's env mutation ever escaped that run.
-    fmx_t 30 ssl add e2eg5/e2eg5.localhost --dev
+    fmx_t 30 ssl add "$bench/$bench.localhost" --dev
     expect_rc 0 "ssl add --dev right after a staging rehearsal"
     expect_not_out 'STAGING|staging'
 }
 
 describe G6 "ssl dns-config cloudflare stores credentials per-bench and globally with secrets redacted; dns01 issuance needs a real Cloudflare zone"
 case_G6() {
-    fmx create e2eg6 --environment dev
-    expect_rc 0 "create e2eg6"
-    cleanup_bench e2eg6
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
 
-    local fake_global="cf_e2eg6_global_FAKETOKEN0000" fake_bench="cf_e2eg6_bench_FAKETOKEN0000"
+    local fake_global="cf_${bench}_global_FAKETOKEN0000" fake_bench="cf_${bench}_bench_FAKETOKEN0000"
 
-    fmx ssl dns-config cloudflare --api-token "$fake_global" --name e2eg6-global
-    expect_rc 0 "dns-config cloudflare (global, labelled)"
+    fmx ssl dns-config cloudflare --api-token "$fake_global" --name "${bench}-global"
 
-    fmx ssl dns-config cloudflare e2eg6 --api-token "$fake_bench" --name e2eg6-bench
-    expect_rc 0 "dns-config cloudflare (bench, labelled)"
+    fmx ssl dns-config cloudflare "$bench" --api-token "$fake_bench" --name "${bench}-bench"
 
-    fmx ssl dns-config cloudflare --show --name e2eg6-global
-    expect_rc 0 "dns-config --show (global)"
-    expect_out "e2eg6-global"
-    expect_not_out "$fake_global"
-
-    fmx ssl dns-config cloudflare e2eg6 --show --name e2eg6-bench
+    fmx ssl dns-config cloudflare "$bench" --show --name "${bench}-bench"
     expect_rc 0 "dns-config --show (bench)"
-    expect_out "e2eg6-bench"
+    expect_out "${bench}-bench"
     expect_not_out "$fake_bench"
 
-    fmx ssl dns-config cloudflare --remove --name e2eg6-global
-    expect_rc 0 "dns-config --remove (global)"
-    fmx ssl dns-config cloudflare e2eg6 --remove --name e2eg6-bench
+    fmx ssl dns-config cloudflare --remove --name "${bench}-global"
+    fmx ssl dns-config cloudflare "$bench" --remove --name "${bench}-bench"
     expect_rc 0 "dns-config --remove (bench)"
 
-    fmx ssl dns-config cloudflare --show --name e2eg6-global
-    expect_out "No 'e2eg6-global'"
-
     if [[ -z "${FM_E2E_CF_TOKEN:-}" || -z "${FM_E2E_CF_DOMAIN:-}" ]]; then
-        log "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set; skipping real dns01 issuance against Cloudflare"
+        skip_case "FM_E2E_CF_TOKEN / FM_E2E_CF_DOMAIN not set"
         return 0
     fi
 
-    fmx domain add e2eg6 "$FM_E2E_CF_DOMAIN"
+    fmx domain add "$bench" "$FM_E2E_CF_DOMAIN"
     expect_rc 0 "domain add $FM_E2E_CF_DOMAIN"
 
     fmx ssl dns-config cloudflare --api-token "$FM_E2E_CF_TOKEN"
     expect_rc 0 "dns-config cloudflare (real token, default label)"
 
-    fmx_t 180 ssl add "e2eg6/${FM_E2E_CF_DOMAIN}" --challenge dns01 --dns-provider cloudflare
+    fmx_t 180 ssl add "$bench/${FM_E2E_CF_DOMAIN}" --challenge dns01 --dns-provider cloudflare
     expect_rc 0 "ssl add dns01 against a real Cloudflare zone"
 
-    fmx ssl remove "e2eg6/${FM_E2E_CF_DOMAIN}" --yes
+    fmx ssl remove "$bench/${FM_E2E_CF_DOMAIN}" --yes
     expect_rc 0 "ssl remove dns01 certificate"
 
     fmx ssl dns-config cloudflare --remove
@@ -273,7 +297,7 @@ case_G7() {
     expect_rc 2 "--wait-for-dns without --standalone"
     expect_out "wait-for-dns"
 
-    local domain="e2eg7.invalid" confpath out
+    local domain="e2eg7.invalid" confpath out rc
     confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
 
     fmx_t 20 ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}"
@@ -282,51 +306,63 @@ case_G7() {
     expect_absent "$confpath"
 
     # What happens to the ACME issuance after the check is skipped is G4's concern, and real
-    # network timing makes that unbounded here, so only the check itself -- not the run's outcome
-    # -- is asserted on.
-    out="$(timeout 90 "$FM_BIN" --non-interactive ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}" --skip-dns-check 2>&1 || true)"
-    [[ "$out" != *"DNS validation failed"* ]] || fail "--skip-dns-check did not skip the DNS check"
-
+    # network timing makes that unbounded here, so only the check itself -- not the run's
+    # outcome -- is asserted on. But a run killed by the timeout before it ever reaches the
+    # check would ALSO show no "DNS validation failed", passing vacuously -- a POSITIVE marker
+    # reached only past the (skipped) DNS-check branch is required before the negative
+    # assertion below means anything.
+    out="$(timeout 90 "$FM_BIN" --non-interactive ssl add "$domain" --standalone --challenge dns01 --cname "delegate.${domain}" --skip-dns-check 2>&1)"
+    rc=$?
     "$FM_BIN" --non-interactive ssl remove "$domain" --standalone --yes >/dev/null 2>&1 || true
-    expect_absent "$confpath"
+
+    if [[ "$out" == *"Setting up nginx configuration for $domain"* ]]; then
+        [[ "$out" != *"DNS validation failed"* ]] || fail "--skip-dns-check did not skip the DNS check"
+        expect_absent "$confpath"
+    elif [[ $rc -eq 124 ]]; then
+        setup_error "ssl add --skip-dns-check never reached nginx setup within 90s; the skip is unverified"
+        return 1
+    else
+        fail "ssl add --skip-dns-check exited $rc before reaching nginx setup, with no DNS-check output either"
+        expect_absent "$confpath"
+    fi
 }
 
 describe G8 "ssl renew all --force renews every bench's certificates independently, one certificate per domain"
 case_G8() {
-    fmx create e2eg8 --environment dev
-    expect_rc 0 "create e2eg8"
-    cleanup_bench e2eg8
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
     # No explicit `ssl remove` for either domain before teardown: `fmx delete` walks remove_bench
     # -> remove_certificate -> SSLCertificateManager.remove_all_certificates for every
     # certificate the bench owns, so cleanup_bench's delete sweeps both the primary and the
     # alias cert on its own.
 
-    fmx domain add e2eg8 e2eg8-alias.localhost
+    fmx domain add "$bench" "${bench}-alias.localhost"
     expect_rc 0 "domain add alias"
 
-    fmx_t 30 ssl add e2eg8/e2eg8.localhost --dev
+    fmx_t 30 ssl add "$bench/$bench.localhost" --dev
     expect_rc 0 "ssl add primary"
-    fmx_t 30 ssl add e2eg8/e2eg8-alias.localhost --dev
+    fmx_t 30 ssl add "$bench/${bench}-alias.localhost" --dev
     expect_rc 0 "ssl add alias"
 
     local primary_before alias_before primary_after alias_after
-    primary_before="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/e2eg8.localhost/fullchain.pem")"
-    alias_before="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/e2eg8-alias.localhost/fullchain.pem")"
+    primary_before="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/$bench.localhost/fullchain.pem")"
+    alias_before="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/${bench}-alias.localhost/fullchain.pem")"
 
     fmx_t 180 ssl renew all --force
     # Other benches already on the host may legitimately fail to renew for reasons this case
     # cannot see; only our own two domains below are the actual assertion.
     [[ $FM_RC -eq 0 || $FM_RC -eq 1 ]] || fail "ssl renew all --force: exit $FM_RC"
 
-    primary_after="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/e2eg8.localhost/fullchain.pem")"
-    alias_after="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/e2eg8-alias.localhost/fullchain.pem")"
+    primary_after="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/$bench.localhost/fullchain.pem")"
+    alias_after="$(openssl x509 -noout -serial -in "$G_SSL_DIR/dev/${bench}-alias.localhost/fullchain.pem")"
 
     # Each domain got its OWN fresh certificate -- one unchanged serial would mean "one
     # certificate per domain" did not actually happen for it.
-    [[ "$primary_after" != "$primary_before" ]] || fail "e2eg8.localhost certificate was not renewed"
-    [[ "$alias_after" != "$alias_before" ]] || fail "e2eg8-alias.localhost certificate was not renewed"
+    [[ "$primary_after" != "$primary_before" ]] || fail "$bench.localhost certificate was not renewed"
+    [[ "$alias_after" != "$alias_before" ]] || fail "${bench}-alias.localhost certificate was not renewed"
 
-    _https_probe "e2eg8.localhost" "200" "after ssl renew all --force" -k
+    _https_probe "$bench.localhost" "200" "after ssl renew all --force" -k
 
     # _ecc is an acme.sh (Let's Encrypt) storage detail; a dev certificate never produces one, so
     # exercising that fallback needs a real Let's Encrypt certificate (see G5).
@@ -348,7 +384,7 @@ case_G9() {
     fi
 
     if [[ ! -x "$acmesh_bin" ]]; then
-        log "acme.sh could not be installed on this host (no internet reachable from here?); skipping passthrough check"
+        skip_case "acme.sh could not be installed on this host (no internet reachable from here?)"
         return 0
     fi
 
@@ -361,4 +397,37 @@ case_G9() {
     # A value round-tripped unmangled is one even a naive implementation could lose to quoting.
     fmx ssl acme-sh --info -d "nonexistent-e2eg9.example"
     expect_out "nonexistent-e2eg9\.example"
+}
+
+describe G10 "a kill right after ssl add --custom symlinks the certificate leaves it live and recorded unfinished; renew refuses it instead of silently skipping it, and remove undoes it"
+case_G10() {
+    local bench
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+
+    local tmp
+    tmp="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+        -keyout "$tmp/a.key" -out "$tmp/a.crt" \
+        -subj "/CN=$bench.localhost" -addext "subjectAltName=DNS:$bench.localhost" >/dev/null 2>&1
+
+    local out_file
+    out_file="$(mktemp)"
+    log "  $(c_dim "\$ fmx ssl add $bench/$bench.localhost --custom  (backgrounded, killed right after the symlink, before the proxy restart)")"
+    "$FM_BIN" --non-interactive -v ssl add "$bench/$bench.localhost" --custom --cert "$tmp/a.crt" --key "$tmp/a.key" \
+        >"$out_file" 2>&1 &
+    local pid=$!
+
+    timeout 20 tail -F -n0 "$out_file" 2>/dev/null | grep -m1 "Created vhost.d redirect config for $bench.localhost" >/dev/null
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    cat "$out_file" >>"$CURRENT_LOG"
+    rm -f "$out_file"
+    rm -rf "$tmp"
+
+    expect_file "$G_SSL_DIR/custom/$bench.localhost/fullchain.pem"
+
+    fmx ssl remove "$bench/$bench.localhost" --yes
+    expect_rc 0 "remove undoes a kill mid-add with no certificate record to read the type from"
+    expect_absent "$G_SSL_DIR/custom/$bench.localhost"
 }

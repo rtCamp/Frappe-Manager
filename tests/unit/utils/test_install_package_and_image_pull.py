@@ -257,12 +257,13 @@ def test_all_images_pulled_reports_success():
         assert pull_docker_images() is True
 
 
-def _check_with(images, *, local, published=None):
+def _check_with(images, *, local, published=None, exists_for: set[str] | None = None):
     from frappe_manager.utils.site import check_docker_images
 
     docker = MagicMock(name="docker_client")
     docker.image_repo_digests.side_effect = lambda ref: local.get(ref, [])
     docker.registry_digest.side_effect = lambda ref: (published or {}).get(ref)
+    docker.image_exists.side_effect = lambda ref: ref in (exists_for or set())
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
@@ -279,6 +280,7 @@ def test_a_pinned_image_is_judged_against_its_pin_not_against_the_tag():
             images,
             local={"mariadb:11.8@sha256:aaa": ["sha256:aaa"]},
             published={"mariadb:11.8@sha256:aaa": "sha256:bbb"},
+            exists_for={"mariadb:11.8@sha256:aaa"},
         )
         == {}
     )
@@ -290,6 +292,22 @@ def test_a_pinned_image_the_daemon_does_not_have_is_reported_as_pinned():
     assert _check_with(images, local={"mariadb:11.8@sha256:aaa": ["sha256:old"]}) == {
         "mariadb:11.8@sha256:aaa": ("pinned", "sha256:aaa")
     }
+
+
+def test_a_pinned_image_loaded_via_docker_load_is_not_reported_missing():
+    """`docker load` drops RepoDigests but keeps RepoTags, so the digest lookup alone would false-
+    negative a present image; the paired tag is accepted exactly as `stock_image_present` accepts
+    it for the actual pull-skip decision, so `--check` cannot contradict what a pull would do."""
+    images = {"db": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"}}
+
+    assert (
+        _check_with(
+            images,
+            local={"mariadb:11.8@sha256:aaa": []},
+            exists_for={"mariadb:11.8"},
+        )
+        == {}
+    )
 
 
 def test_a_floating_tag_that_moved_in_the_registry_is_reported_as_moved():

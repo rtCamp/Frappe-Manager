@@ -93,6 +93,12 @@ def make_bench(tmp_path):
             manager.compose_path = compose_path
             manager.get_services_list.return_value = ["frappe"]
             manager.get_container_names.return_value = {}
+            # Re-read on every call, not captured once: `pull_bench_images` reads this AFTER
+            # the retag has rewritten the file on disk.
+            manager.get_all_images.side_effect = lambda: {
+                name: {"name": name, "tag": None, "digest": None, "image": image}
+                for name, image in service_images(compose_path).items()
+            }
             return manager
 
         with (
@@ -112,6 +118,9 @@ def make_bench(tmp_path):
         bench.docker.compose.get_all_services_status.return_value = []
         bench.workers_docker.compose.get_all_services_status.return_value = []
         bench.docker.compose.pull.return_value = Mock(exit_code=0)
+        # Nothing is pre-pulled in this fixture's daemon: every test here predates the
+        # presence check and expects every re-tagged image fetched, same as before it existed.
+        bench.docker.image_exists.return_value = False
 
         return bench
 
@@ -245,7 +254,9 @@ class TestMigrationV0200PullFailure:
 
         migration.pull_bench_images(bench)
 
-        bench.compose.pull.assert_called_once_with(stream=False)
+        bench.compose.pull.assert_called_once_with(
+            services=["frappe", "nginx", "socketio", "schedule", "redis-cache"], stream=False
+        )
 
 
 class TestMigrationV0200Recreate:

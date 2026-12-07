@@ -122,3 +122,26 @@ def test_sentence_is_the_only_slot_for_a_fact_no_label_can_carry():
     except AssertionError:
         return
     raise AssertionError("a second sentence on one section must not be accepted silently")
+
+
+def test_warn_marks_a_gutter_glyph_in_the_card_and_a_level_in_the_document():
+    # `.fact` default stays invisible in both forms; `.warn` must mark the row in both
+    plan = Plan("migration plan")
+    plan.section("workers").warn("workers", "interrupt in-flight jobs")
+
+    text = _render_text(plan)
+    (fact,) = plan.document()["sections"][0]["facts"]
+
+    assert "⚠" in text
+    assert fact["level"] == "warning"
+
+
+def test_plain_fact_carries_no_level_key_at_all():
+    # a reader filters on PRESENCE of `level`, not its value, so the common case omits the key
+    plan = Plan("migration plan")
+    plan.section("settings").fact("environment", "prod")
+
+    (fact,) = plan.document()["sections"][0]["facts"]
+
+    assert "level" not in fact
+

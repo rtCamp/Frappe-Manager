@@ -3,10 +3,12 @@ import json
 import re
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
+
+import tomlkit
 
 from frappe_manager import (
     CLI_BENCH_CONFIG_FILE_NAME,
@@ -56,6 +58,7 @@ from frappe_manager.site_manager.modules.upload_limit import (
 )
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.certificate_link_manager import CertificateLinkManager
+from frappe_manager.ssl_manager.letsencrypt_certificate import CERTIFICATE_ADAPTER
 from frappe_manager.ssl_manager.nginx_controller import NginxController
 from frappe_manager.ssl_manager.proxy_conf import hsts_conf
 from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
@@ -130,6 +133,32 @@ class SiteSchema:
         return self.schema is None and not self.absent
 
 
+def _drop_statements(schema: str, engine: "DatabaseEngine", user: str | None = None) -> list[str]:
+    """The exact SQL that drops `schema` (and its user) on `engine`, indented for a printed plan.
+
+    One place for both the whole-bench orphan report and the per-site unmanaged-directory
+    warning, so the two can never recommend different statements for the same engine. `user`
+    defaults to `schema`: fm's own minted schemas always use the same string for both, and that
+    is the only case `orphaned_database_error` ever had to cover before a site fm never recorded
+    needed its own (possibly different, per Frappe v16's `db_user`) statement too.
+    """
+    user = user or schema
+    if engine is DatabaseEngine.postgres:
+        # `DROP OWNED BY` is not optional and is why this is three statements, not two:
+        # postgres refuses to drop a role that still owns an object or holds a grant, and
+        # it only affects the database it runs in, so it is repeated per database exactly
+        # as `PostgresManager.remove_user` loops them.
+        return [
+            f'    DROP DATABASE IF EXISTS "{schema}" WITH (FORCE);',
+            f'    DROP OWNED BY "{user}" CASCADE;   -- in EVERY remaining database',
+            f'    DROP ROLE IF EXISTS "{user}";',
+        ]
+    return [
+        f"    DROP DATABASE IF EXISTS `{schema}`;",
+        f"    DROP USER IF EXISTS '{user}'@'%';",
+    ]
+
+
 def orphaned_database_error(bench: "Bench", outstanding: "list[tuple[SiteSchema, str]]") -> BenchException:
     """The refusal raised when a site's schema could not be accounted for.
 
@@ -152,21 +181,7 @@ def orphaned_database_error(bench: "Bench", outstanding: "list[tuple[SiteSchema,
     for entry, why in outstanding:
         lines.append(f"  {entry.site}: {why}")
         if entry.schema:
-            if entry.engine is DatabaseEngine.postgres:
-                # `DROP OWNED BY` is not optional and is why this is three statements, not two:
-                # postgres refuses to drop a role that still owns an object or holds a grant, and
-                # it only affects the database it runs in, so it is repeated per database exactly
-                # as `PostgresManager.remove_user` loops them.
-                lines += [
-                    f'    DROP DATABASE IF EXISTS "{entry.schema}" WITH (FORCE);',
-                    f'    DROP OWNED BY "{entry.schema}" CASCADE;   -- in EVERY remaining database',
-                    f'    DROP ROLE IF EXISTS "{entry.schema}";',
-                ]
-            else:
-                lines += [
-                    f"    DROP DATABASE IF EXISTS `{entry.schema}`;",
-                    f"    DROP USER IF EXISTS '{entry.schema}'@'%';",
-                ]
+            lines += _drop_statements(entry.schema, entry.engine)
         else:
             # `bench.path` is the BENCH directory; the `sites/<X>/` segment inside it is the SITE.
             lines.append(f"    schema name unreadable; find it in {bench.sites_dir / entry.site / 'site_config.json'}")
@@ -262,6 +277,7 @@ class Bench:
             storage_config=ssl_storage_config,
             config_save_callback=self.save_bench_config,
             output_handler=self.output,
+            bench_config=self.bench_config,
         )
 
         self.ssl = BenchSSL(
@@ -890,6 +906,39 @@ class Bench:
             + f"\n  Remove them once nothing holds them: docker volume rm {' '.join(still_there)}"
         )
 
+    def _sweep_leftover_networks(self) -> None:
+        """Remove any network still named after this bench. Docker's own list is the authority
+        here too, for the same partly-created-bench reason as the sweeps above.
+
+        `compose down` on the main project already removes `site-network` -- it is not external
+        there, unlike on the workers/admin-tools projects that merely attach to it -- so this is
+        a backstop for the two cases that skip it: a partly created bench with no compose file to
+        run down on at all, and a down that started but failed before reaching network teardown.
+        Left alone, the network keeps holding a subnet from the daemon's pool, which is what later
+        makes `fm create` die on "Pool overlaps with other one on this address space".
+
+        A warning, not a raise: by here `_sweep_leftover_containers` has already confirmed none of
+        THIS bench's own containers survive, so a refusal means something outside this bench holds
+        it (another project's endpoint, a stale one docker never cleaned up) -- worth saying
+        loudly, not worth blocking this bench's own teardown over.
+        """
+        prefix = get_container_name_prefix(self.name)
+        leftover = [name for name in self.docker_client.network_ls() if name.startswith(f"{prefix}__")]
+        if not leftover:
+            return
+
+        still_there = [name for name in leftover if not self.docker_client.network_rm(name)]
+        if not still_there:
+            self.output.effect(f"Removed {len(leftover)} leftover network(s)")
+            return
+
+        self.logger.warning(f"{self.name}: networks left behind: {', '.join(still_there)}")
+        self.output.warning(
+            f"{len(still_there)} network(s) could not be removed and are still holding a subnet:\n"
+            + "\n".join(f"  {name}" for name in still_there)
+            + f"\n  Remove them once nothing is attached: docker network rm {' '.join(still_there)}"
+        )
+
     def remove_containers_and_dirs(self):
         """Remove this bench's containers, then its directory.
 
@@ -942,6 +991,9 @@ class Bench:
         # After the containers: a volume docker refuses to drop while something holds it is the
         # case this exists for, and the sweep above is what releases the holder.
         self._sweep_leftover_volumes()
+        # Same ordering reason: a network with a container still attached refuses too, and by
+        # here the container sweep has already cleared this bench's own.
+        self._sweep_leftover_networks()
 
         self.output.change_head("Removing all bench files and directories")
         try:
@@ -961,6 +1013,7 @@ class Bench:
                         command="-c 'chown -R frappe:frappe .'",
                         volume=[f"{self.path}/workspace:/workspace"],
                         stream=False,
+                        rm=True,
                     )
                     shutil.rmtree(self.path)
             except Exception:
@@ -1052,10 +1105,17 @@ class Bench:
         This removes certificates for the primary domain and all alias domains,
         including their symlinks, vhost configs, and acme.sh configurations.
         Then clears the certificate list in bench_config.
+
+        Adopts `_legacy_ssl_certificates()` first: on an unmigrated or rolled-back bench
+        `bench_config.ssl_certificates` is empty even though the raw file still names every
+        domain, so without this `self.ssl.remove_all_certificates()` finds nothing and the
+        certificate, its private key and its ACME registration survive the bench they belonged to.
         """
         extra = {"operation": "ssl_remove_certificate", "bench_name": self.name}
         self.logger.debug(f"Removing SSL certificate: {self.name}", extra_fields=extra)
         try:
+            for certificate in self._legacy_ssl_certificates():
+                self.ssl.certificate_manager.adopt_existing(certificate)
             self.ssl.remove_all_certificates()
             self.bench_config.ssl_certificates = []
             self.save_bench_config()
@@ -1320,9 +1380,24 @@ class Bench:
 
         The schema itself still comes from disk, because `sites/<site>/site_config.json` is the only
         place a site's `db_name` is recorded.
+
+        An EMPTY (or missing) `[sites]` table is not "no sites": it is also what a bench predating
+        v1.0.0 looks like, or one whose migration got rolled back (rollback restores the
+        pre-migration config). `fmx migrate`'s own `_write_sites_table` step treats every site
+        directory on disk as THIS bench's record for exactly that config shape, and would write
+        each one into `[sites]` the next time it ran -- so falling back to the same
+        `read_sites_on_disk` here answers the question migrating first would, without requiring
+        that migration to have happened. Without this, `fmx delete` -- deliberately exempt from the
+        migration gate -- saw zero sites, dropped nothing even with `--delete-fm-managed-db`, and
+        then deleted the directory holding the only record of every schema in it. A bench whose
+        `[sites]` already has entries never falls back: a site on disk that table does not name is
+        `unmanaged_site_dirs()`'s case, not this one.
         """
+        recorded = self.bench_config.sites
+        names = sorted(recorded) if recorded else sorted(read_sites_on_disk(self.path))
+
         schemas: list[SiteSchema] = []
-        for site in sorted(self.bench_config.sites or {}):
+        for site in names:
             schema: str | None = None
             config = self.sites_dir / site / "site_config.json"
             # ABSENT is not the same as unreadable. A file that exists and will not parse may hold
@@ -1351,16 +1426,82 @@ class Bench:
         Reported, never acted on: fm will not drop a schema it did not provision. A directory counts
         as a site when it holds `site_config.json`, which is what Frappe writes and what carries
         `db_name`, and which also excludes `sites/assets` without needing a list of names to skip.
+
+        An empty `[sites]` means `site_schemas()` has already claimed every site on disk (see its
+        docstring), so nothing here is unmanaged by construction -- the same `read_sites_on_disk`
+        fallback is `recorded` in that case too. Only a NON-empty `[sites]` can leave a directory
+        genuinely unmanaged: one `bench new-site` added after this bench was already migrated.
         """
         if not self.sites_dir.is_dir():
             return []
 
-        recorded = set(self.bench_config.sites or {})
+        recorded = set(self.bench_config.sites) if self.bench_config.sites else read_sites_on_disk(self.path)
         return sorted(
             entry.name
             for entry in self.sites_dir.iterdir()
             if entry.is_dir() and entry.name not in recorded and (entry / "site_config.json").is_file()
         )
+
+    def _legacy_ssl_certificates(self) -> list[SSLCertificate]:
+        """Certificates `remove_certificate` must still find when `[ssl].certificates` is empty.
+
+        0.19 wrote this array at the TOP LEVEL of `bench_config.toml`; `fmx migrate`'s
+        `_rewrite_ssl_table` relocates it into `[ssl]`, and `BenchConfig` deliberately reads only
+        the new location (same rule as `[sites]`, and for the same reason: teaching the shared
+        loader a second shape is the change that caused three separate bugs in this cycle). `fmx
+        delete` is exempt from the migration gate, so an unmigrated or rolled-back bench reaches
+        here with `bench_config.ssl_certificates` empty while the raw file still names every
+        domain, its ACME registration and its private key. Read straight off the raw document,
+        the same way `site_schemas` reads disk instead of trusting `[sites]` alone.
+
+        Empty whenever the migrated shape already has entries: a stale top-level copy never
+        outlives its own migration (`_rewrite_ssl_table` either moves it or drops it as orphaned),
+        so there is nothing here a migrated bench's `[ssl].certificates` could disagree with.
+        """
+        if self.bench_config.ssl_certificates:
+            return []
+        root = getattr(self, "path", None)
+        if root is None:
+            return []
+        config_path = root / CLI_BENCH_CONFIG_FILE_NAME
+        if not config_path.is_file():
+            return []
+        with contextlib.suppress(OSError, ValueError):
+            raw = tomlkit.parse(config_path.read_text()).get("ssl_certificates")
+            if isinstance(raw, list):
+                certificates: list[SSLCertificate] = []
+                for entry in raw:
+                    if not isinstance(entry, MutableMapping):
+                        continue
+                    with contextlib.suppress(Exception):
+                        certificates.append(CERTIFICATE_ADAPTER.validate_python({"domain": self.name, **dict(entry)}))
+                return certificates
+        return []
+
+    def _legacy_alias_domains(self) -> list[str]:
+        """This bench's alternate hostnames when `[sites]` cannot say so.
+
+        0.19 kept `alias_domains` as a flat bench-level list; `fmx migrate` moves it under the
+        primary site's `[sites."<site>".alias_domains]`, and `BenchConfig` deliberately reads only
+        the new location (same rule, same reason, as `_legacy_ssl_certificates` above). `remove_bench`
+        uses `self.domains` to find every upload-limit/HSTS proxy fragment to drop, and that
+        property answers from `[sites]` alone -- empty of aliases on an unmigrated or rolled-back
+        bench -- so without this an alias's fragment outlives the bench and silently applies to
+        whatever domain is pointed at its old hostname next.
+        """
+        if self.bench_config.sites:
+            return []
+        root = getattr(self, "path", None)
+        if root is None:
+            return []
+        config_path = root / CLI_BENCH_CONFIG_FILE_NAME
+        if not config_path.is_file():
+            return []
+        with contextlib.suppress(OSError, ValueError):
+            raw = tomlkit.parse(config_path.read_text()).get("alias_domains")
+            if isinstance(raw, list):
+                return [str(domain) for domain in raw]
+        return []
 
     def remove_database_and_user(self, site: str | None = None):
         """Drop one site's schema and user from mariadb. None means this bench's own site."""
@@ -1493,6 +1634,11 @@ class Bench:
             self.output.warning(f"Could not remove the database TLS material for {site}: {e}")
 
         self.bench_config.sites.pop(site, None)
+        # The one way out of an unfinished create (see SiteCreationRecord): removing the site it
+        # names closes the record too, so a rerun of `fmx create BENCH/SITE` is not refused for a
+        # site that no longer exists.
+        if self.bench_config.site_creation and self.bench_config.site_creation.site == site:
+            self.bench_config.site_creation = None
         # Its own domains, so a certificate covering another site's hostname survives. The bench's
         # aliases map to the primary site, so removing the primary takes its aliases with it.
         self.bench_config.ssl_certificates = [
@@ -1654,8 +1800,9 @@ class Bench:
                 # `remove_site` already does this for one site leaving the bench; a bench going
                 # away entirely needs it for every domain it ever served, or a domain later
                 # repointed at another bench silently inherits this one's stale cap and header
-                # override.
-                domains = set(self.domains)
+                # override. `_legacy_alias_domains` covers the aliases `self.domains` cannot see
+                # on an unmigrated or rolled-back bench (see its docstring).
+                domains = set(self.domains) | set(self._legacy_alias_domains())
                 self._remove_proxy_upload_limits(domains)
                 self._remove_proxy_hsts(domains)
 
@@ -1763,12 +1910,34 @@ class Bench:
 
         # Reported, never acted on. These directories are about to be deleted with the bench, and
         # their schemas are NOT fm's to drop, so the operator has to be told where to find them
-        # while the files that name them still exist.
+        # -- by name, not just by file -- while the files that name them still exist.
         for unmanaged in self.unmanaged_site_dirs():
-            self.output.warning(
-                f"sites/{unmanaged}/ exists on disk but is not in bench_config.toml. "
-                f"fmx will not touch its schema. Its name is in sites/{unmanaged}/site_config.json."
-            )
+            config = self.sites_dir / unmanaged / "site_config.json"
+            schema = user = None
+            with contextlib.suppress(OSError, ValueError):
+                site_config = json.loads(config.read_text())
+                schema = site_config.get("db_name") or None
+                # v16 has a real `db_user` key, so the login user no longer has to equal the
+                # schema name; v15 has no such key and falls back to it, as before.
+                user = site_config.get("db_user") or schema
+            if schema:
+                engine = self.bench_config.get_database(unmanaged).type
+                self.output.warning(
+                    "\n".join(
+                        [
+                            f"sites/{unmanaged}/ exists on disk but is not in bench_config.toml, so fmx will "
+                            f"not touch it: schema '{schema}' (user '{user}') on {engine.value}. Its only "
+                            f"recorded name is {config}, which this command is about to delete. Drop it by "
+                            "hand first if you want it gone:",
+                            *_drop_statements(schema, engine, user),
+                        ]
+                    )
+                )
+            else:
+                self.output.warning(
+                    f"sites/{unmanaged}/ exists on disk but is not in bench_config.toml. fmx will not "
+                    f"touch its schema. Its name was in {config}, about to be deleted along with it."
+                )
 
         outstanding: list[tuple[SiteSchema, str]] = []
         for entry in self.site_schemas():
@@ -2502,35 +2671,39 @@ class Bench:
         if changed:
             # The confs and the htpasswd are already on disk, so a reload that did not happen
             # leaves nginx serving the PREVIOUS config: for `fm auth --protect` that means the
-            # site keeps answering unauthenticated while the command reports it protected. There
-            # are THREE failure shapes here and only one of them is a live problem.
-            try:
-                reloaded = self.bench_nginx_controller.reload()
-            except Exception as e:
-                # A reload that errored means nginx was reachable but would not take the config,
-                # which is only dangerous when nginx HAS a config (still serving the old one). A
-                # bench being created has an empty `configs/nginx/conf`: the container may already be
-                # up from the compose file fm just wrote, but with no nginx.conf it serves nothing at
-                # all, so there is nothing stale -- same situation as the not-running case below.
-                # Without this check, create would abort here on a bench that was never broken.
-                if (conf_dir / "nginx.conf").exists():
+            # site keeps answering unauthenticated while the command reports it protected.
+            #
+            # A bench that has never started has no `nginx.conf` on this host mount at all --
+            # its entrypoint writes that file the first time the container boots -- so nothing is
+            # being served and there is no stale config to warn about. Calling reload() here would
+            # only print "Reloading bench nginx" and then "bench nginx is not running" about a
+            # bench that was never broken, so skip it outright; the confs just written apply the
+            # first time nginx boots. A bench that HAS started before keeps both lines below: its
+            # "not running" really did run once, and might really be serving something stale.
+            if not (conf_dir / "nginx.conf").exists():
+                self.logger.debug(
+                    f"Bench nginx has never started; fm nginx confs apply on first start: {self.name}",
+                    extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
+                )
+            else:
+                try:
+                    reloaded = self.bench_nginx_controller.reload()
+                except Exception as e:
+                    # A reload that errored means nginx was reachable but would not take the
+                    # config, and nginx.conf exists here, so it really is still serving the
+                    # previous one.
                     raise BenchException(
                         self.name,
                         message=f"nginx rejected the updated configuration and is still serving the previous one: {e}",
                     ) from e
-
-                self.logger.debug(
-                    f"Bench nginx has no configuration loaded yet; fm nginx confs apply on next start: {self.name}",
-                    extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name, "reason": str(e)},
-                )
-            else:
-                if not reloaded:
-                    # The nginx container is not running, so nothing is being served with the stale
-                    # config; the files are in place and apply when it next starts.
-                    self.logger.debug(
-                        f"Bench nginx is not running; fm nginx confs apply on next start: {self.name}",
-                        extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
-                    )
+                else:
+                    if not reloaded:
+                        # The nginx container is not running, so nothing is being served with the stale
+                        # config; the files are in place and apply when it next starts.
+                        self.logger.debug(
+                            f"Bench nginx is not running; fm nginx confs apply on next start: {self.name}",
+                            extra_fields={"operation": "nginx_confs_ensure", "bench_name": self.name},
+                        )
 
     def _parse_size_to_bytes(self, size_str: str) -> int:
         """

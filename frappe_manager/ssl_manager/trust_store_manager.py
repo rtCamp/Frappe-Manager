@@ -33,6 +33,22 @@ LINUX_CA_STORES: tuple[tuple[Path, str, list[str]], ...] = (
     ),
 )
 
+# `trust anchor --store FILE` (the Arch branch of `_install_linux`) persists the anchor into
+# this directory -- verified on a real Arch container (pacman -S p11-kit ca-certificates;
+# `trust anchor --store`; inspect the result), the directory Arch's `ca-certificates` package
+# configures p11-kit to write into. The STORED FILENAME is derived from the certificate's own
+# label (its subject CN, each space turned into an underscore -- "Frappe Manager Dev CA" became
+# "Frappe_Manager_Dev_CA.p11-kit"), never from the input file's name, so it cannot be predicted;
+# `_find_arch_anchor_file` locates it by reading each stored file's own `label: "..."` line
+# instead (p11-kit's "persist" format is plain text). A match there is also the Arch-detection
+# gate in place of `which trust`: Ubuntu ships the same `trust` binary transitively (e.g. via
+# gnupg2's p11-kit-modules dependency), where it reads the SAME bundle `update-ca-certificates`
+# already populated, without ever writing into this Arch-only directory -- so a Debian/Ubuntu
+# host never has a file here for this to find. `trust anchor --remove` also accepts this exact
+# file path directly (verified: it removes the anchor AND deletes the file), so the same path
+# removes the anchor instead of the CA's name, which `trust` cannot look up as a file.
+ARCH_TRUST_SOURCE_DIR = Path("/etc/ca-certificates/trust-source")
+
 
 def display_path(path: Path) -> str:
     """`location` is shown in a terminal next to a padded store label; an absolute home path
@@ -374,11 +390,13 @@ class TrustStoreManager:
             for dest, label, _ in LINUX_CA_STORES:
                 if dest.exists():
                     entries.append(TrustStoreEntry(store=label, location=str(dest), key=str(dest), privileged=True))
-            if self._arch_anchor_present():
+            arch_anchor = self._find_arch_anchor_file()
+            if arch_anchor is not None:
                 entries.append(
                     TrustStoreEntry(
                         store=ARCH_STORE,
-                        location=f"trust anchor '{self.CA_NAME}'",
+                        location=str(arch_anchor),
+                        key=str(arch_anchor),
                         privileged=True,
                     )
                 )
@@ -388,16 +406,26 @@ class TrustStoreManager:
 
         return entries
 
+    def _find_arch_anchor_file(self) -> Path | None:
+        """`trust anchor --store` names its output after the CERTIFICATE'S OWN LABEL, not the
+        input file, so the path cannot be predicted -- each stored anchor is p11-kit's plain-text
+        "persist" format, and this reads its `label: "..."` line to find fm's own one. Finding
+        nothing here also means this is not a genuine Arch host: see the comment on
+        `ARCH_TRUST_SOURCE_DIR` for why `which trust` alone cannot tell that apart from Ubuntu.
+        """
+        if not ARCH_TRUST_SOURCE_DIR.is_dir():
+            return None
+        needle = f'label: "{self.CA_NAME}"'
+        for candidate in sorted(ARCH_TRUST_SOURCE_DIR.glob("*.p11-kit")):
+            try:
+                if needle in candidate.read_text(errors="ignore"):
+                    return candidate
+            except OSError:
+                continue
+        return None
+
     def _arch_anchor_present(self) -> bool:
-        if not shutil.which("trust"):
-            return False
-        result = subprocess.run(
-            ["trust", "list", "--filter=ca-anchors"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode == 0 and self.CA_NAME in result.stdout
+        return self._find_arch_anchor_file() is not None
 
     def uninstall(self) -> tuple[list[TrustStoreEntry], list[str]]:
         """Remove fm's dev CA from every store that has it. Returns (removed, failures).
@@ -422,7 +450,7 @@ class TrustStoreManager:
         if entry.store == MACOS_STORE:
             self._remove_macos(entry.key)
         elif entry.store == ARCH_STORE:
-            self._remove_arch()
+            self._remove_arch(Path(entry.key))
         elif entry.store == NSS_STORE:
             self._remove_nss(Path(entry.key))
         else:
@@ -467,9 +495,16 @@ class TrustStoreManager:
         if result.returncode != 0:
             raise RuntimeError(f"{' '.join(refresh)} failed: {result.stderr.strip()}")
 
-    def _remove_arch(self) -> None:
+    def _remove_arch(self, anchor_path: Path) -> None:
+        """`trust anchor --remove` takes a certificate file path or a `pkcs11:` URI -- NEVER a
+        common name. Passing `self.CA_NAME` made p11-kit try to `open()` it as a filename, fail
+        ENOENT, and crash past an internal `iters != NULL` assertion instead of a clean error.
+        `find()` already located the real anchor file (`_find_arch_anchor_file`) and threads it
+        in via `entry.key`, so remove always targets what is actually on disk -- verified on a
+        real Arch host that this exact invocation both drops the trust and deletes the file.
+        """
         result = subprocess.run(  # noqa: S603
-            ["sudo", "trust", "anchor", "--remove", self.CA_NAME],  # noqa: S607
+            ["sudo", "trust", "anchor", "--remove", str(anchor_path)],  # noqa: S607
             capture_output=True,
             text=True,
             check=False,
