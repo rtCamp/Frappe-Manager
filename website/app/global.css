@@ -633,3 +633,17 @@ figure.shiki {
 }
 
 /* theme-lab:baked:end */
+
+/* Landing-page grid texture (rtcamp palette only): rtcamp.com's faint square
+   grid, also the launch film's background. Sits behind the content; pointer
+   events off so it can never swallow a click. */
+html[data-palette="rtcamp"] .rt-landing-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    repeating-linear-gradient(to right, color-mix(in srgb, var(--color-fd-foreground) 7%, transparent) 0 1px, transparent 1px 160px),
+    repeating-linear-gradient(to bottom, color-mix(in srgb, var(--color-fd-foreground) 7%, transparent) 0 1px, transparent 1px 160px);
+  mask-image: linear-gradient(to bottom, black 0%, black 55%, transparent 100%);
+}
