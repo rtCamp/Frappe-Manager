@@ -105,9 +105,7 @@ OPTIONS:
                            Implied when stdin is not a terminal (e.g. piped execution).  Env: FM_NON_INTERACTIVE
     --dev                  Install from the 'develop' branch instead of PyPI.
                            Re-running with --dev always replaces an existing stable install.  Env: FM_DEV
-    --branch <name>        Install from a specific git branch (implies --dev, default: 'develop').
-                           Also controls which branch the install script is downloaded from
-                           when run via pipe/process substitution.  Env: FM_BRANCH
+    --branch <name>        Install fmx from a specific git branch (implies --dev, default: 'develop').  Env: FM_BRANCH
     --force                Force reinstall/update of all components, ignoring current versions.  Env: FM_FORCE
     --help                 Show this help message.
 
