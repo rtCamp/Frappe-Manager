@@ -1,0 +1,45 @@
+---
+title: "The install script"
+description: "What curl | bash actually runs: every option, its environment variable, and what the script does as root versus as a user."
+---
+
+```bash
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+```
+
+One copy of the script, served by this site. It installs fmx and everything under it: Docker, Docker Compose, uv and the CLI, which is what separates it from [installing with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip), where those are already yours. It also installs the old `fm` name, which still works but prints a deprecation warning and will be withdrawn in a later release.
+
+Options go after `bash -s --`:
+
+```bash
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --non-interactive
+```
+
+## Options [#options]
+
+| Flag | Environment | What it does |
+| --- | --- | --- |
+| `--non-interactive` | `FM_NON_INTERACTIVE` | Skips every prompt, taking provided or default values. Implied when stdin is not a terminal, so a plain `curl \| bash` is already non-interactive. |
+| `--username NAME` | `FM_USERNAME` | User to create or configure. Root only; default `frappe`. |
+| `--password PASS` | `FM_PASSWORD` | Password for that created user. Root only; alias `--pass`. |
+| `--dev` | `FM_DEV` | Installs from the `develop` branch instead of PyPI. Re-running with it replaces an existing stable install. |
+| `--branch NAME` | `FM_BRANCH` | Installs from that git branch; implies `--dev`. |
+| `--force` | `FM_FORCE` | Reinstalls every component regardless of what is already present. |
+| `--help` | | Prints the script's own reference. |
+
+In a provisioning tool, prefer the environment variables over flags; both reach the same switches.
+
+## Root or not [#root-or-not]
+
+Run **as root** on a fresh server, the script does the whole setup: creates the `--username` user to own the benches, puts it in the `sudo` and `docker` groups, and installs everything so that user can run `fmx` without root. This is the path the [server tutorial](/start/deploy-to-a-server) takes.
+
+Run **as yourself**, it configures the account you are in and never touches other users. The `--username`/`--password` pair is refused outside root, since there is nothing to create.
+
+## Dev builds and upgrades [#dev-builds-and-upgrades]
+
+A `--dev` or `--branch` install is ahead of the release on PyPI, so [`fmx self upgrade`](/lookup/commands/self) reports it up to date and leaves it alone rather than downgrade the CLI under benches a newer fmx wrote. To move a dev build, re-run the install command.
+
+## See also [#see-also]
+
+- [Install fmx](/start/install-fmx): the tutorial that runs this script and verifies the result
+- [Installing fmx with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip): when Docker, Git and Python are already on the machine

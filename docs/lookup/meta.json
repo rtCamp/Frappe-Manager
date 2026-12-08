@@ -3,6 +3,7 @@
   "pages": [
     "commands",
     "configuration",
+    "installer",
     "workspace",
     "docker",
     "services",

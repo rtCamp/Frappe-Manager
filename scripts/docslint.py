@@ -72,6 +72,7 @@ FOREIGN = {
     "--branch",
     "--username",
     "--non-interactive",
+    "--pass",
     # generic, or ours-by-coincidence across many tools
     "--help",
     "--version",
@@ -93,6 +94,7 @@ FOREIGN = {
     "--upgrade",
     "--log-level",
     "--non-interactive",
+    "--pass",
     "--challenge-alias",  # acme.sh
     "--db-root-username",
     "--db-root-password",

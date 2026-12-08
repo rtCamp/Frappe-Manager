@@ -20,7 +20,7 @@ Run them in this order, every time. After all three, the installed CLI, the shar
 ## Before you start [#before-you-start]
 
 - Crossing more than one version (say, skipping a few releases)? Read [Migration history](/lookup/migration-history) first. It lists what each version actually changed, including at least one case where an old install silently lost data (TLS configuration written where nothing read it) until the next migration ran.
-- Running a dev build, installed with `--branch` or `--dev`? It is already ahead of the latest release on PyPI, so `fmx self upgrade` reports it up to date and leaves it alone. Re-run the install command instead to move it.
+- Running a dev build, installed with `--branch` or `--dev`? It is already ahead of the latest release on PyPI, so `fmx self upgrade` reports it up to date and leaves it alone. Re-run the install command instead to move it ([The install script](/lookup/installer)).
 - Coming from older than v0.19.0? `fmx migrate` only reaches back that far; it refuses and names the required path (v0.19.0, then v1.0.0).
 - `fm_config.toml` already claims v1.0.0.dev0 or later, but the compose file still names the pre-rename `global-db` service? `fmx services migrate` runs anyway, after warning: "The ledger says vX.Y.Z, but the compose file still has 'global-db', not 'mariadb': migrating anyway to cut this install over." The stamp this rescues is one a 1.0 dev build wrote about itself, so an ordinary upgrade from 0.20 never sees that warning. The same check runs under `--dry-run`, so the plan prints instead of `already at vX.Y.Z`.
 
