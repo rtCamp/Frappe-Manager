@@ -130,7 +130,7 @@ def add_certificate(
         bool,
         typer.Option(
             "--dev",
-            help="Issue from fmx's local CA, so no internet or public DNS is needed. Bench mode only.",
+            help="Issue from fmx's local CA, so no internet or public DNS is needed.",
         ),
     ] = False,
     skip_dns_check: Annotated[
@@ -151,7 +151,7 @@ def add_certificate(
         bool,
         typer.Option(
             "--custom",
-            help="Import an operator-supplied certificate instead of issuing one. Needs --cert and --key. Bench mode only.",
+            help="Import an operator-supplied certificate instead of issuing one. Needs --cert and --key.",
         ),
     ] = False,
     cert: Annotated[
@@ -192,20 +192,42 @@ def add_certificate(
         get_output_handler(ctx).set_json_results()
         _apply_fields(fields)
 
-    if dev and standalone:
+    # An external domain has no bench, so only the global [ssl.dns_providers] labels can
+    # authenticate it; the resolve preflight below checks exactly that scope.
+
+    if custom and standalone and ca:
         output = get_output_handler(ctx)
-        output.display_error("--dev cannot be used with --standalone mode")
+        output.display_error(
+            "--ca is bench mode only: fmx does not manage an external project's containers, so it "
+            "has nothing to install the trust into. Trust the CA inside your own project instead."
+        )
         raise typer.Exit(2)
 
-    # An external domain's config has no field to record the label, so a binding made here would be
-    # dropped on the next read and the certificate would renew against the default account instead.
-    if dns_provider and standalone:
+    if dev and standalone and test_ca:
         output = get_output_handler(ctx)
-        output.display_error("--dns-provider is bench mode only; external domains use the default DNS credentials")
+        output.display_error("--test-ca is not applicable to --dev (there is no staging CA for fmx's local CA)")
         raise typer.Exit(2)
 
-    # Both steer a DNS pre-check. Standalone always has one; a bench run only has one when
-    # --cname names a delegation to verify, so without that there is still nothing to skip.
+    if dev and cname:
+        output = get_output_handler(ctx)
+        output.display_error("--cname is not applicable to dev certificates")
+        raise typer.Exit(2)
+
+    if dev and dns_provider:
+        output = get_output_handler(ctx)
+        output.display_error("--dns-provider is not applicable to dev certificates")
+        raise typer.Exit(2)
+
+    # Both steer a DNS pre-check. Standalone's Let's Encrypt path always has one; a bench run
+    # only has one when --cname names a delegation to verify. Dev and custom have no challenge,
+    # so there is no check to steer either way.
+    if (dev or custom) and (skip_dns_check or wait_for_dns):
+        output = get_output_handler(ctx)
+        flag = "--skip-dns-check" if skip_dns_check else "--wait-for-dns"
+        which = "--dev" if dev else "--custom"
+        output.display_error(f"{flag} is not applicable to {which}: there is no ACME challenge, so no DNS pre-check")
+        raise typer.Exit(2)
+
     if skip_dns_check and not standalone and not cname:
         output = get_output_handler(ctx)
         output.display_error(
@@ -225,11 +247,6 @@ def add_certificate(
     if custom and dev:
         output = get_output_handler(ctx)
         output.display_error("--custom cannot be used with --dev")
-        raise typer.Exit(2)
-
-    if custom and standalone:
-        output = get_output_handler(ctx)
-        output.display_error("--custom is bench mode only; --standalone is not supported yet")
         raise typer.Exit(2)
 
     if custom and test_ca:
@@ -306,13 +323,26 @@ def add_certificate(
             raise typer.Exit(2)
 
         _refuse_http01_on_a_moved_proxy(ctx, challenge, dev, custom)
-        _add_external_certificate(ctx, address, challenge, cname, test_ca, skip_dns_check, wait_for_dns)
+        _add_external_certificate(
+            ctx,
+            address,
+            challenge,
+            cname,
+            test_ca,
+            skip_dns_check,
+            wait_for_dns,
+            dev=dev,
+            dns_provider=dns_provider,
+            custom=custom,
+            cert_path=cert,
+            key_path=key,
+        )
 
         output = get_output_handler(ctx)
         # json_result is this command's own --json flag; a plain run must never re-read the
         # certificate just to decide not to print it.
         if json_result and output.wants_structured_data:
-            certificate_type = "letsencrypt"
+            certificate_type = "dev" if dev else "custom" if custom else "letsencrypt"
             services_manager = ctx.obj["services"]
             row = next(
                 (r for r in _external_certificate_rows(services_manager, output) if r["domain"] == address),

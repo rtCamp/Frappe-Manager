@@ -465,3 +465,76 @@ case_G10() {
     expect_rc 0 "remove undoes a kill mid-add with no certificate record to read the type from"
     expect_absent "$G_SSL_DIR/custom/$bench.localhost"
 }
+
+describe G11 "standalone certificates reach issuer parity: --dev serves through the proxy, --custom imports and declines renewal with advice, --dns-provider resolves labels, and --ca stays bench-only"
+case_G11() {
+    local domain="e2eg11-ext.localhost" conf="$G_CONFD_DIR/zz-fm-standalone-e2eg11-ext.localhost.conf"
+    local registry="$G_SERVICES_DIR/external_domains.toml"
+
+    # --- dev: issued by fmx's own CA, served over https by the shared proxy, re-issuable ---
+    fmx_t 60 ssl add "$domain" --standalone --dev
+    expect_rc 0 "ssl add --standalone --dev"
+    expect_file "$G_SSL_DIR/dev/$domain/fullchain.pem"
+    expect_file "$conf"
+    grep -q 'ssl_type = "dev"' "$registry" || fail "registry does not record ssl_type dev"
+    # No ACME challenge, so no challenge_type key -- absent, not null or faked.
+    grep -A5 "e2eg11" "$registry" | grep -q "challenge_type" && fail "dev entry records a challenge_type it does not have"
+
+    fmx ssl list --standalone --json
+    expect_rc 0 "ssl list --standalone"
+    local row
+    row="$(json_get 'result' <<<"$FM_STDOUT" | python3 -c "import json,sys; rows=json.load(sys.stdin); print(json.dumps(next(r for r in rows if r['domain']=='$domain')))")"
+    [[ "$(json_get 'certificate_type' <<<"$row")" == "dev" ]] || fail "list types the dev standalone cert as $(json_get 'certificate_type' <<<"$row")"
+    [[ "$(json_get 'status' <<<"$row")" == "issued" ]] || fail "dev standalone cert not listed as issued"
+
+    local ca="$G_CA_DIR/rootCA.pem"
+    expect_file "$ca"
+    _https_probe "$domain" "503" "(standalone placeholder: no backend yet)" --cacert "$ca"
+
+    fmx_t 60 ssl renew "$domain" --standalone --force
+    expect_rc 0 "dev standalone renew --force re-issues"
+
+    fmx ssl remove "$domain" --standalone --yes
+    expect_rc 0 "dev standalone remove"
+    expect_absent "$G_SSL_DIR/dev/$domain"
+    expect_absent "$conf"
+
+    # --- custom: imports, renewal is advice not failure, remove cleans ---
+    local tmp
+    tmp="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+        -keyout "$tmp/a.key" -out "$tmp/a.crt" \
+        -subj "/CN=$domain" -addext "subjectAltName=DNS:$domain" >/dev/null 2>&1
+
+    # --ca stays bench-only: fmx has no containers of the external project to trust it into.
+    fmx ssl add "$domain" --standalone --custom --cert "$tmp/a.crt" --key "$tmp/a.key" --ca "$tmp/a.crt"
+    expect_rc 2 "--ca with --standalone refuses"
+    expect_out "--ca is bench mode only"
+
+    fmx_t 60 ssl add "$domain" --standalone --custom --cert "$tmp/a.crt" --key "$tmp/a.key"
+    expect_rc 0 "ssl add --standalone --custom"
+    expect_file "$G_SSL_DIR/custom/$domain/fullchain.pem"
+    grep -q 'ssl_type = "custom"' "$registry" || fail "registry does not record ssl_type custom"
+    _https_probe "$domain" "503" "(custom standalone placeholder)" --cacert "$tmp/a.crt"
+
+    fmx ssl list --standalone --json
+    row="$(json_get 'result' <<<"$FM_STDOUT" | python3 -c "import json,sys; rows=json.load(sys.stdin); print(json.dumps(next(r for r in rows if r['domain']=='$domain')))")"
+    [[ "$(json_get 'certificate_type' <<<"$row")" == "custom" ]] || fail "list types the custom standalone cert as $(json_get 'certificate_type' <<<"$row")"
+
+    # fm holds no bytes to renew an import from: advice plus exit 0, so a scheduled
+    # `renew all --standalone` never counts a healthy imported domain as failed.
+    fmx ssl renew "$domain" --standalone --force
+    expect_rc 0 "custom standalone renew is advice, not failure"
+    expect_out "--custom"
+
+    fmx ssl remove "$domain" --standalone --yes
+    expect_rc 0 "custom standalone remove"
+    expect_absent "$G_SSL_DIR/custom/$domain"
+    rm -rf "$tmp"
+
+    # --- dns-provider: a label no scope configures refuses up front, naming what exists ---
+    fmx ssl add "$domain" --standalone --challenge dns01 --dns-provider e2eg11-nosuch --skip-dns-check
+    expect_rc 2 "unknown --dns-provider label refuses before any nginx work"
+    expect_out "not configured"
+    expect_absent "$conf"
+}
