@@ -53,6 +53,7 @@ COVERED = {
     "e28c0272",  # prune: include the benches root in teardown
     "a4ae81c6",  # prune: include the benches root in teardown
     "d673b822",  # stop: workers before services, entry written in the next commit
+    "e056d6bc",  # migrate: checklist escape decode, entry written in a later commit
     # Merged in from develop, where the entries live in that branch's own release notes.
     # A merged commit can never touch THIS changelog, so the entry covering each was written
     # in the merge: see "Bug Fixes" (migration/migrate/deps) and "Features" (cli: fmx).
