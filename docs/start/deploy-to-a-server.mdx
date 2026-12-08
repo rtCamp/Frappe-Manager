@@ -23,22 +23,23 @@ Nothing else on the server is a prerequisite: the installer in the next step bri
 
 ## Install fmx [#2-install-fmx]
 
-SSH in as `root` and run the installer:
+SSH in as `root` and run the installer, naming your own GitHub username:
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | \
+  bash -s -- --with-docker --ssh-key-from-github YOUR-GITHUB-USER
 ```
 
-Run as root on a fresh server it does the whole setup: creates a `frappe` user to own the benches, puts it in the `sudo` and `docker` groups, installs Docker Engine and Compose, installs `uv` and `fmx` for that user, and sets up its `PATH` and shell completion. Piped like this it takes the defaults without prompting; `--username` and `--password` override them, and [The install script](/lookup/installer) has every option.
+As root on a fresh server this creates a `frappe` user to own the benches, puts it in the `docker` group, installs Docker Engine and Compose (`--with-docker`), installs `uv` and `fmx` for that user, and sets up its `PATH` and shell completion. `--ssh-key-from-github` fetches your public keys from `https://github.com/YOUR-GITHUB-USER.keys` and appends them to `frappe`'s `authorized_keys`; the account has no password, so those keys are the only way in, and a failed or empty fetch refuses the whole install rather than leaving you locked out. Piped like this it takes the defaults without prompting; [The install script](/lookup/installer) has every option.
 
-Then become that user and check it answers:
+Then SSH in directly as that user and check it answers:
 
 ```bash
-su - frappe
+ssh frappe@<host>
 fmx --version
 ```
 
-fmx refuses to run as root, so every command from here on runs as `frappe` and none of them uses `sudo`.
+fmx refuses to run as root, so every command from here on runs as `frappe` and none of them uses `sudo` (the user is not in that group; `usermod -aG sudo frappe` adds it if you want one later).
 
 Not a fresh server? [Installing fmx](/start/install-fmx) covers a machine that already has a user, Docker, or `uv`.
 

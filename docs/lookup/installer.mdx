@@ -7,7 +7,7 @@ description: "What curl | bash actually runs: every option, its environment vari
 curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 ```
 
-One copy of the script, served by this site. It installs fmx and everything under it: Docker, Docker Compose, uv and the CLI, which is what separates it from [installing with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip), where those are already yours. It also installs the old `fm` name, which still works but prints a deprecation warning and will be withdrawn in a later release.
+One copy of the script, served by this site. It installs `uv` and the fmx CLI, and the old `fm` name, which still works but prints a deprecation warning and will be withdrawn in a later release. Docker is **not** installed by default; see [Docker is opt-in](#docker-is-opt-in) below. Compare with [installing with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip), where Docker, Git and Python are already yours.
 
 Options go after `bash -s --`:
 
@@ -15,13 +15,65 @@ Options go after `bash -s --`:
 curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --non-interactive
 ```
 
+## Docker is opt-in [#docker-is-opt-in]
+
+A default run never touches Docker. If the machine already has it, the script only checks it is reachable. If it doesn't, the script names the options rather than picking one for you:
+
+```
+fmx needs Docker and this machine has none. Install one, then re-run this script:
+  Docker Desktop   brew install --cask docker
+  OrbStack         brew install --cask orbstack   (free for personal use only; a
+                    company or freelance seat is $8/user/month)
+  Colima           brew install colima            (MIT, free for any use)
+Or re-run with --with-docker to install Docker Desktop now.
+```
+
+On Ubuntu the one option is Docker Engine:
+
+```
+fmx needs Docker and this machine has none. Install it, then re-run this script:
+  Docker Engine    curl -fsSL https://get.docker.com | sh
+Or re-run with --with-docker to install it now (adds Docker's apt repository).
+```
+
+Pass `--with-docker` (or set `FMX_INSTALL_WITH_DOCKER`) to have the script install it instead: Docker Desktop on macOS, Docker Engine on Ubuntu. An interactive run with no Docker on the machine offers this once, defaulting to No. The root flow (below) always puts the created user in the `docker` group, whether or not `--with-docker` installed the engine itself; a user who already runs Docker on the host just needs the group to reach its socket.
+
+## No sudo, no password [#no-sudo-no-password]
+
+Run **as root** on a fresh server, the script does every privileged step itself, then drops to the created user for the rest: that user is put in the `docker` group, **not** `sudo`, and gets no password, so password login is disabled until root sets one. This is the path the [server tutorial](/start/deploy-to-a-server) takes.
+
+Run **as yourself**, it configures the account you are in and never touches other users or needs root. `--username` is refused outside root, since there is nothing to create. Requesting `--with-docker` as a non-root user with no sudo access is refused up front, before anything is installed, rather than failing partway through.
+
+What root sees when the user has no SSH keys fetched:
+
+```
+Created user frappe (docker group). No password is set, so password login is disabled.
+   Set one:        passwd frappe
+   Add your keys:  re-run with --ssh-key-from-github <your-github-user>
+   Make it admin:  usermod -aG sudo frappe
+   Work as them:   su - frappe
+```
+
+## Reaching the account with `--ssh-key-from-github` [#ssh-key-from-github]
+
+```bash
+curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --ssh-key-from-github octocat
+```
+
+Fetches `https://github.com/<user>.keys` and **appends** every key to the account's `authorized_keys`; a key already present (matched on its type and material, not the whole line) is skipped, so re-running never duplicates and never drops a key you are currently logged in with. Each appended line gets an origin comment, `fmx:github.com/<user>`, since GitHub serves `.keys` stripped of comments and an anonymous key is unreadable later. The script sets `~/.ssh` to `700` and `authorized_keys` to `600`, since sshd ignores a file anyone else could write to.
+
+As root this targets the user being created, and a failed or empty fetch (a typo'd username, for instance) **refuses the whole install**: those keys are the only way into a passwordless account, so a silent failure there would lock you out. As a plain user it targets your own home, and a failed fetch is only a warning.
+
+Trust posture, stated by `--help` itself: this trusts GitHub as the key source over TLS at install time, with no pinning. Fine for a hand-run bootstrap; not a substitute for your own key management on a security-sensitive host.
+
 ## Options [#options]
 
 | Flag | Environment | What it does |
 | --- | --- | --- |
 | `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Skips every prompt, taking provided or default values. Implied when stdin is not a terminal, so a plain `curl \| bash` is already non-interactive. |
 | `--username NAME` | `FMX_INSTALL_USERNAME` | User to create or configure. Root only; default `frappe`. |
-| `--password PASS` | `FMX_INSTALL_PASSWORD` | Password for that created user. Root only; alias `--pass`. |
+| `--with-docker` | `FMX_INSTALL_WITH_DOCKER` | Also installs Docker (Docker Desktop on macOS, Docker Engine on Ubuntu). Omitted, the script installs fmx only and names your options. |
+| `--ssh-key-from-github USER` | `FMX_INSTALL_SSH_KEY_FROM_GITHUB` | Appends that GitHub user's public keys to the account's `authorized_keys`. See [above](#ssh-key-from-github). |
 | `--dev` | `FMX_INSTALL_DEV` | Installs from the `develop` branch instead of PyPI. Re-running with it replaces an existing stable install. |
 | `--branch NAME` | `FMX_INSTALL_BRANCH` | Installs from that git branch; implies `--dev`. |
 | `--force` | `FMX_INSTALL_FORCE` | Reinstalls every component regardless of what is already present. |
@@ -31,11 +83,11 @@ These carry their own `FMX_INSTALL_` prefix, separate from the `FMX_` names fmx 
 
 In a provisioning tool, prefer the environment variables over flags; both reach the same switches.
 
-## Root or not [#root-or-not]
+<Callout type="info" title="The password flags are gone">
 
-Run **as root** on a fresh server, the script does the whole setup: creates the `--username` user to own the benches, puts it in the `sudo` and `docker` groups, and installs everything so that user can run `fmx` without root. This is the path the [server tutorial](/start/deploy-to-a-server) takes.
+`--password`/`--pass` and `FMX_INSTALL_PASSWORD`/`FMX_INSTALL_SUDO_PASSWORD` no longer exist. The created account is password-less; see [No sudo, no password](#no-sudo-no-password) for how you actually get in.
 
-Run **as yourself**, it configures the account you are in and never touches other users. The `--username`/`--password` pair is refused outside root, since there is nothing to create.
+</Callout>
 
 ## Dev builds and upgrades [#dev-builds-and-upgrades]
 
@@ -44,4 +96,6 @@ A `--dev` or `--branch` install is ahead of the release on PyPI, so [`fmx self u
 ## See also [#see-also]
 
 - [Install fmx](/start/install-fmx): the tutorial that runs this script and verifies the result
+- [Deploying your first bench to a server](/start/deploy-to-a-server): the root flow on a fresh server, with `--with-docker` and `--ssh-key-from-github`
 - [Installing fmx with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip): when Docker, Git and Python are already on the machine
+</content>
