@@ -198,41 +198,50 @@ def parameters_to_options(param: dict, exclude: list = []) -> list:
 
 
 def is_current_user_in_group(group_name) -> bool:
-    """Check if the current user is in the given group.
+    """Whether THIS SESSION can act with the given group, with the fix printed when not.
 
-    Args:
-        group_name (str): The name of the group to check.
-
-    Returns:
-        bool: True if the current user is in the group, False otherwise.
+    The kernel checks the session's supplementary groups on the docker socket, not
+    /etc/group: after `usermod -aG` the file lists the user while every session opened
+    before it still lacks the group until a fresh login. The two failures get different
+    instructions, because the usermod-again advice is exactly wrong for the second one.
     """
 
     import platform
 
-    if platform.system() == "Linux":
-        import grp
-        import os
-        import pwd
-
-        current_user = pwd.getpwuid(os.getuid()).pw_name
-        try:
-            docker_gid = grp.getgrnam(group_name).gr_gid
-            docker_group_members = grp.getgrgid(docker_gid).gr_mem
-            if current_user in docker_group_members:
-                return True
-            output = get_global_output_handler()
-            output.display_error(
-                f"Your current user [blue][b] {current_user} [/b][/blue] is not in the 'docker' group. Please add it and restart your terminal.",
-            )
-            return False
-        except KeyError:
-            output = get_global_output_handler()
-            output.display_error(
-                f"The group '{group_name}' does not exist. Please create it and add your current user [blue][b] {current_user} [/b][/blue] to it.",
-            )
-            return False
-    else:
+    if platform.system() != "Linux":
         return True
+
+    import grp
+    import os
+    import pwd
+
+    # Root reaches the socket regardless of groups (it is root:docker 0660).
+    if os.getuid() == 0:
+        return True
+
+    current_user = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        group = grp.getgrnam(group_name)
+    except KeyError:
+        output = get_global_output_handler()
+        output.display_error(
+            f"The group '{group_name}' does not exist. Please create it and add your current user [blue][b]{current_user}[/b][/blue] to it.",
+        )
+        return False
+
+    if group.gr_gid in os.getgroups() or group.gr_gid == os.getgid():
+        return True
+
+    output = get_global_output_handler()
+    if current_user in group.gr_mem or pwd.getpwnam(current_user).pw_gid == group.gr_gid:
+        output.display_error(
+            f"Your user [blue][b]{current_user}[/b][/blue] was added to the '{group_name}' group, but this session started before that. Log out and back in, then retry.",
+        )
+    else:
+        output.display_error(
+            f"Your user [blue][b]{current_user}[/b][/blue] is not in the '{group_name}' group, so fmx cannot reach docker. Run [b]sudo usermod -aG {group_name} {current_user}[/b], then log out and back in.",
+        )
+    return False
 
 
 def generate_random_text(length=50):

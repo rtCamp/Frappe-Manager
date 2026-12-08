@@ -9,7 +9,6 @@ from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.utils.docker import (
     SubprocessOutput,
-    is_current_user_in_group,
     parameters_to_options,
     run_command_with_exit_code,
 )
@@ -64,20 +63,14 @@ class DockerClient:
             return version
 
     def server_running(self) -> bool:
-        """
-        Checks if the Docker server is running.
+        """Whether a docker daemon answered.
 
-        Returns:
-            bool: True if the Docker server is running, False otherwise.
+        False covers two different worlds: a dead daemon, and a socket this user may not
+        open -- permission denied prints {"Server": null} with exit 0 (measured on docker
+        29), indistinguishable here. The caller owns telling them apart (app_callback asks
+        is_current_user_in_group), so this stays a pure probe with no output of its own.
         """
-        docker_info = self.version()
-
-        if "Server" in docker_info:
-            if docker_info["Server"]:
-                return True
-            return False
-        is_current_user_in_group("docker")
-        return False
+        return bool(self.version().get("Server"))
 
     def cp(
         self,

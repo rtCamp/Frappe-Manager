@@ -137,29 +137,15 @@ class TestServerRunning:
         with patch.object(client, "version", return_value={"Client": {}, "Server": {"Version": "24.0"}}):
             assert client.server_running() is True
 
-    def test_an_empty_server_key_means_not_running_without_a_group_diagnostic(self, client):
-        """The Server key present but falsy is a reachable-but-broken daemon, not a permission issue."""
-        with (
-            patch.object(client, "version", return_value={"Client": {}, "Server": {}}),
-            patch("frappe_manager.docker.docker_client.is_current_user_in_group") as group_check,
-        ):
+    def test_a_null_server_key_means_not_running(self, client):
+        """Permission denied prints {"Server": null} with exit 0 (measured on docker 29); the
+        probe answers False and prints nothing, because only the caller can tell a dead daemon
+        from a user outside the docker group (B251)."""
+        with patch.object(client, "version", return_value={"Client": {}, "Server": None}):
             assert client.server_running() is False
-            group_check.assert_not_called()
 
-    def test_a_missing_server_key_triggers_the_docker_group_diagnostic(self, client):
-        """No Server key at all is the permission-denied shape, so the user gets the group hint."""
-        with (
-            patch.object(client, "version", return_value={"Client": {"Version": "24.0"}}),
-            patch("frappe_manager.docker.docker_client.is_current_user_in_group") as group_check,
-        ):
-            assert client.server_running() is False
-            group_check.assert_called_once_with("docker")
-
-    def test_the_group_diagnostic_verdict_never_overrides_the_false_return(self, client):
-        with (
-            patch.object(client, "version", return_value={}),
-            patch("frappe_manager.docker.docker_client.is_current_user_in_group", return_value=True),
-        ):
+    def test_a_missing_server_key_means_not_running(self, client):
+        with patch.object(client, "version", return_value={"Client": {"Version": "24.0"}}):
             assert client.server_running() is False
 
     def test_is_running_is_a_pure_alias_of_server_running(self, client):
