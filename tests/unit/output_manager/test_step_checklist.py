@@ -527,3 +527,21 @@ class TestTreeOtherHandlers:
         handle.child_view(0).done(1)
         handle.done(0)
         handle.close()
+
+
+class TestMarkupEscapedLabels:
+    def test_escaped_brackets_freeze_without_the_backslash(self):
+        """A does text written for markup surfaces ('\\[schema]') freezes as plain '[schema]': no renderer shows the escape."""
+        lines: list[str] = []
+        checklist = StepChecklist([(r"rename \[migration_state] to \[schema]", None)], emit_line=lines.append)
+        checklist.done(0)
+        checklist.close()
+        assert "[migration_state]" in lines[0] and "\\" not in lines[0]
+
+    def test_unescaped_brackets_pass_through_untouched(self):
+        """A label never written for markup keeps its brackets: the decoder only fires on the escape."""
+        lines: list[str] = []
+        checklist = StepChecklist([("keep [raw] brackets", None)], emit_line=lines.append)
+        checklist.done(0)
+        checklist.close()
+        assert "keep [raw] brackets" in lines[0]
