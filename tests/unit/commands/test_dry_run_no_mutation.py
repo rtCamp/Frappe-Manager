@@ -61,6 +61,9 @@ class Harness:
         self.fm_config_path = self.cli_dir / "fm_config.toml"
 
         self.output = MagicMock(spec=OutputHandler)
+        # A spec'd MagicMock answers truthy for the property, which would route the bare-host
+        # early exit down its --json branch; the real handler defaults False.
+        self.output.wants_structured_data = False
         self.config = MagicMock(name="fm_config_manager")
         self.config.get_system_migration_version.return_value = Version(FM_VERSION)
         self.config.logs.file_level = "DEBUG"
@@ -146,6 +149,20 @@ class TestNeverInstalledHostPrintsThePlanOnlyMessage:
             result = cli.invoke(_argv(full_command))
 
             cli.output.print.assert_called_once_with(APPROVED_LINE, emoji_code="")
+            assert result.exit_code == 0
+
+    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
+    def test_a_json_run_answers_a_plan_document_instead(self, tmp_path, monkeypatch, full_command):
+        """A --json caller gets the envelope, never prose-on-stderr with an empty stdout: the
+        shape the pytest gate's first CI run caught on a bare runner."""
+        with cli_env(tmp_path, monkeypatch, services_installed=False) as cli:
+            cli.output.wants_structured_data = True
+            result = cli.invoke([*_argv(full_command), "--json"])
+
+            cli.output.print.assert_not_called()
+            document = cli.output.print_data.call_args.args[0]
+            assert document["kind"] == "plan"
+            assert document["status"] == "not_installed"
             assert result.exit_code == 0
 
     @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
