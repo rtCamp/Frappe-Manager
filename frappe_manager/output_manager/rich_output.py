@@ -12,7 +12,7 @@ from rich.padding import Padding
 from rich.spinner import Spinner
 from rich.text import Text
 
-from frappe_manager.output_manager.base import OutputHandler
+from frappe_manager.output_manager.base import OutputHandler, StepChecklist
 from frappe_manager.output_manager.console_singleton import get_stderr_console, get_stdout_console
 from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 
@@ -48,6 +48,7 @@ class RichOutputHandler(OutputHandler):
         self._spinner_active = False
         self._current_text = None
         self._lock = threading.RLock()
+        self._region: _RichStepChecklist | None = None
 
     @property
     def _is_interactive(self) -> bool:
@@ -93,7 +94,7 @@ class RichOutputHandler(OutputHandler):
 
             if self._animates:
                 self.live.start(refresh=True)
-                self.live.update(self.spinner, refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
             else:
                 self._print_noninteractive_head(text)
 
@@ -164,8 +165,12 @@ class RichOutputHandler(OutputHandler):
 
             if self._animates:
                 self.spinner.update()
-                self.live.update(Text("", end=""))
-                self.live.stop()
+                if self._region is not None:
+                    # A step's own spinner ends; the open checklist keeps the Live alive.
+                    self.live.update(self._live_renderable(), refresh=True)
+                else:
+                    self.live.update(Text("", end=""))
+                    self.live.stop()
 
     @contextlib.contextmanager
     def _pause_live(self):
@@ -173,7 +178,7 @@ class RichOutputHandler(OutputHandler):
 
         Private on purpose: `_emit` is the only caller, so no call site can forget to pause.
         """
-        resume = self._spinner_active and self._animates
+        resume = (self._spinner_active or self._region is not None) and self._animates
         if resume:
             self.live.stop()
         try:
@@ -181,7 +186,22 @@ class RichOutputHandler(OutputHandler):
         finally:
             if resume:
                 self.live.start(refresh=True)
-                self.live.update(self.spinner, refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
+
+    def _live_renderable(self, tail: Any = None) -> Any:
+        """The ONE assembly of what the Live shows: open checklist first, the spinner head under
+        it, a streaming tail last. Every `live.update` goes through this -- a direct
+        `live.update(self.spinner, ...)` is exactly what used to drop an open checklist."""
+        parts: list[Any] = []
+        if self._region is not None:
+            parts.append(self._region.region_renderable())
+        if self._spinner_active:
+            parts.append(self.spinner)
+        if tail is not None:
+            parts.append(tail)
+        if not parts:
+            return Text("", end="")
+        return parts[0] if len(parts) == 1 else Group(*parts)
 
     def _emit(self, console: Console, renderable, **kwargs) -> None:
         """The ONE door every write goes through. Nothing else may touch a console.
@@ -410,13 +430,44 @@ class RichOutputHandler(OutputHandler):
         if renderable:
             if padding:
                 renderable = Padding(renderable, padding)
-
-            group = Group(self.spinner, renderable)
-            self.live.update(group, refresh=False)
+            self.live.update(self._live_renderable(tail=renderable), refresh=False)
         else:
-            self.live.update(self.spinner, refresh=False)
+            self.live.update(self._live_renderable(), refresh=False)
         if refresh:
             self.live.refresh()
+
+    def step_checklist(self, rows: Sequence[tuple[str, str | None]]) -> StepChecklist:
+        """The checklist rides the one Live; frozen rows always print, in every progress mode.
+
+        Frozen rows are the record -- a dry run's whole plan arrives through them -- so unlike
+        the head printer they are NOT suppressed by `--progress none`; only the repaint is gated
+        on animation.
+        """
+        with self._lock:
+            handle = _RichStepChecklist(self, rows)
+            self._region = handle
+            if self._animates:
+                self.live.start(refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
+        return handle
+
+    def _refresh_region(self) -> None:
+        with self._lock:
+            if self._animates and self._region is not None:
+                self.live.update(self._live_renderable(), refresh=True)
+
+    def _close_region(self, handle: "_RichStepChecklist") -> None:
+        with self._lock:
+            if self._region is not handle:
+                return
+            self._region = None
+            if not self._animates:
+                return
+            if self._spinner_active:
+                self.live.update(self._live_renderable(), refresh=True)
+            else:
+                self.live.update(Text("", end=""))
+                self.live.stop()
 
     def prompt_ask(
         self,
@@ -604,3 +655,44 @@ class RichOutputHandler(OutputHandler):
         else:
             self._emit(self.stdout, str(data))
 
+
+class _RichStepChecklist(StepChecklist):
+    """Rows render inside the handler's one Live; frozen rows leave it through `_emit`.
+
+    Frozen output is emitted as `Text`, never a markup string: a step label naming `[build]`
+    or `[mariadb]` must reach the operator verbatim (see test_markup_escaping.py).
+    """
+
+    def __init__(self, handler: RichOutputHandler, rows: Sequence[tuple[str, str | None]]) -> None:
+        super().__init__(rows)
+        self._handler = handler
+        self._spinners: dict[int, Spinner] = {}
+
+    def region_renderable(self) -> Group:
+        """The running row as a live Spinner, pending rows beneath it, in declaration order."""
+        parts: list[Any] = []
+        for index, state in enumerate(self._states):
+            if state == "running":
+                spinner = self._spinners.get(index)
+                if spinner is None:
+                    # Spinner renders `frame + " " + text`; the leading space in the text and the
+                    # one-cell pad line its label up with the frozen rows' ` ✔  label` column.
+                    spinner = self._spinners[index] = Spinner(
+                        text=Text(" " + self.row_suffix(index)), name="dots", speed=1
+                    )
+                parts.append(Padding(spinner, (0, 0, 0, 1)))
+            elif state == "pending":
+                parts.append(Text(self.frozen_line(index)))
+        return Group(*parts)
+
+    def _freeze(self, indices: Sequence[int]) -> None:
+        if not indices:
+            return
+        block = Text("\n".join(self.frozen_line(index) for index in indices))
+        self._handler._emit(self._handler.stderr, block)  # noqa: SLF001 -- same module; `_emit` IS the one door
+
+    def _refresh(self) -> None:
+        self._handler._refresh_region()  # noqa: SLF001 -- same module; the region belongs to the handler
+
+    def _on_close(self) -> None:
+        self._handler._close_region(self)  # noqa: SLF001 -- same module; the region belongs to the handler

@@ -8,7 +8,7 @@ for alternative interfaces (API, WebSocket, etc.) without rewriting business log
 
 import os
 
-from frappe_manager.output_manager.base import OutputHandler
+from frappe_manager.output_manager.base import OutputHandler, StepChecklist
 from frappe_manager.output_manager.context_managers import (
     spinner,
     temporary_stop,
@@ -25,6 +25,7 @@ __all__ = [
     "OutputHandler",
     "RichOutputHandler",
     "SilentOutputHandler",
+    "StepChecklist",
     "get_global_output_handler",
     "has_global_output_handler",
     "set_global_output_handler",

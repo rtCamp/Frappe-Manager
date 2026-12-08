@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-from frappe_manager.output_manager.base import OutputHandler
+from frappe_manager.output_manager.base import OutputHandler, StepChecklist
 from frappe_manager.output_manager.record import OutputRecord
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.output_manager.sinks import Sink
@@ -154,6 +154,16 @@ class SinkOutputHandler(OutputHandler):
         self._emit("warning", text, emoji_code=emoji_code)
         if self.terminal is not None:
             self.terminal.warning(text, emoji_code=emoji_code)
+
+    def step_checklist(self, rows: Sequence[tuple[str, str | None]]) -> StepChecklist:
+        rows = list(rows)
+        forward = self.terminal.step_checklist(rows) if self.terminal is not None else None
+        return StepChecklist(rows, self._checklist_record, forward=forward)
+
+    def _checklist_record(self, line: str) -> None:
+        # Kind "print": the file sink records every frozen row; the event sink drops the kind on
+        # purpose -- the wiring's own start/change_head calls already ride the stream as step scopes.
+        self._emit("print", line)
 
     def live_lines(
         self,
