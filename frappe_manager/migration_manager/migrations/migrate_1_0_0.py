@@ -724,6 +724,9 @@ class MigrationV100(MigrationBase):
         site_bench.republish_site_map()
 
     def migrate_services(self):
+        # This call sequence IS the checklist's row order: each step's declared `order` must
+        # agree with its position here (pinned by test_services_checklist), because the live
+        # checklist renders rows in declaration order and drives them in call order.
         # `_admin_tools_and_config_services` reaches `_upgrade_global_db_engine`, which takes
         # the pre-upgrade datadir/volume copy itself -- cold, right after its own engine stop
         # and before rewriting the image -- ahead of `_service_rename_services`'s own volume
@@ -944,7 +947,11 @@ class MigrationV100(MigrationBase):
 
     @step(
         area="config",
-        order=11,
+        # Shares `order` 10 with `_seed_network_config` on purpose: declaration ties resolve
+        # in definition order (`declared_steps`), which puts this row after seed and BEFORE
+        # the log-cap step -- matching the call sequence above, where the cap must stay
+        # adjacent to the drift apply that reconciles its rewrite.
+        order=10,
         does="warn when a shared network's subnet collides with one of the host's own routes",
     )
     def _warn_network_host_route_overlap(self) -> None:

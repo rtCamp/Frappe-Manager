@@ -8,7 +8,7 @@ allowing business logic to be independent of the presentation layer.
 import os
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -37,6 +37,126 @@ def running_in_ci() -> bool:
     reading mere presence would make fm unpromptable for anyone who does.
     """
     return any(os.environ.get(name, "").strip().lower() not in ("", "0", "false") for name in CI_ENVIRONMENT_VARIABLES)
+
+
+CHECKLIST_GLYPHS = {
+    "pending": "·",
+    "done": "✔",
+    "skipped": "−",  # noqa: RUF001 -- U+2212, the approved skip glyph; a hyphen reads as a list bullet
+    "failed": "✖",
+}
+"""The skip glyph is U+2212 MINUS SIGN, its own glyph on purpose: a no-op rendered as the done
+checkmark claims work that never happened (the B149 lie), so a skipped row always shows the
+minus plus its reason."""
+
+
+class StepChecklist:
+    """A step checklist where every row freezes to one plain line per OUTCOME.
+
+    This frozen form is the default every handler shares: `done`/`skipped`/`failed` print their
+    row the moment they happen, and `close()` prints whatever never reached a terminal state as
+    pending -- so the transcript carries every row in declaration order whether the run finished,
+    failed midway, or was a dry run that opened and closed without running anything. There is
+    deliberately no state behind this display: it renders what the caller reports and persists
+    nothing, so "already done?" stays a question answered from disk, never from a ledger.
+
+    A row may be driven again (a step that runs once per bench reports start/done per pass).
+    The scrollback is append-only, so "last signal wins" renders as: `start` re-opens the row in
+    the live region, a repeat of an outcome already frozen prints nothing, and a DIFFERENT
+    outcome (`✔` then `✖` on a later pass) freezes a second line, because that is new truth the
+    operator must see.
+
+    Transitions are display, not control flow: an out-of-range index or a transition after close
+    is ignored rather than raised, because aborting a live migration over a rendering slip would
+    be worse than a stale row.
+    """
+
+    def __init__(
+        self,
+        rows: "Sequence[tuple[str, str | None]]",
+        emit_line: "Callable[[str], None] | None" = None,
+        forward: "StepChecklist | None" = None,
+    ) -> None:
+        self._rows = [(text, annotation) for text, annotation in rows]
+        self._states = ["pending"] * len(self._rows)
+        self._frozen: list[str | None] = [None] * len(self._rows)
+        self._reasons: list[str | None] = [None] * len(self._rows)
+        self._emit_line = emit_line
+        self._forward = forward
+        self._closed = False
+
+    def row_suffix(self, index: int) -> str:
+        """The row without its glyph: label, static annotation, then any skip reason."""
+        text, annotation = self._rows[index]
+        parts = [text]
+        if annotation:
+            parts.append(f"({annotation})")
+        if self._reasons[index]:
+            parts.append(f"({self._reasons[index]})")
+        return "   ".join(parts)
+
+    def frozen_line(self, index: int) -> str:
+        glyph = CHECKLIST_GLYPHS.get(self._states[index], CHECKLIST_GLYPHS["pending"])
+        return f" {glyph}  {self.row_suffix(index)}"
+
+    def start(self, index: int) -> None:
+        if self._closed or not self._in_range(index):
+            return
+        self._states[index] = "running"
+        self._refresh()
+        if self._forward is not None:
+            self._forward.start(index)
+
+    def done(self, index: int) -> None:
+        if self._finish(index, "done") and self._forward is not None:
+            self._forward.done(index)
+
+    def skipped(self, index: int, reason: str) -> None:
+        if self._finish(index, "skipped", reason) and self._forward is not None:
+            self._forward.skipped(index, reason)
+
+    def failed(self, index: int) -> None:
+        if self._finish(index, "failed") and self._forward is not None:
+            self._forward.failed(index)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        leftover = [i for i, frozen in enumerate(self._frozen) if frozen is None]
+        for index in leftover:
+            self._states[index] = "pending"
+        self._freeze(leftover)
+        if self._forward is not None:
+            self._forward.close()
+        self._on_close()
+
+    def _in_range(self, index: int) -> bool:
+        return 0 <= index < len(self._rows)
+
+    def _finish(self, index: int, state: str, reason: str | None = None) -> bool:
+        if self._closed or not self._in_range(index):
+            return False
+        if reason:
+            self._reasons[index] = reason
+        self._states[index] = state
+        if self._frozen[index] != state:
+            self._frozen[index] = state
+            self._freeze([index])
+        self._refresh()
+        return True
+
+    def _freeze(self, indices: "Sequence[int]") -> None:
+        if self._emit_line is None:
+            return
+        for index in indices:
+            self._emit_line(self.frozen_line(index))
+
+    def _refresh(self) -> None:
+        """Animated renderers repaint their live region here; the frozen default has none."""
+
+    def _on_close(self) -> None:
+        """Animated renderers tear their live region down here; the frozen default has none."""
 
 
 class OutputHandler(ABC):
@@ -204,6 +324,19 @@ class OutputHandler(ABC):
             text: The warning message
             emoji_code: Optional emoji code (implementation-specific)
         """
+
+    def step_checklist(self, rows: "Sequence[tuple[str, str | None]]") -> StepChecklist:
+        """A live step checklist; this default renders only its frozen lines.
+
+        Rows are `(label, annotation|None)`, both bare text: the renderer supplies glyphs and
+        parentheses. Each terminal transition goes through `print`, so a handler with no live
+        region (and anything logging through one) still records every transition, one plain
+        line each, in the order they happened.
+        """
+        return StepChecklist(rows, self._checklist_line)
+
+    def _checklist_line(self, line: str) -> None:
+        self.print(line, emoji_code="")
 
     @abstractmethod
     def live_lines(
