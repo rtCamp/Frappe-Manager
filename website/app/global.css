@@ -667,8 +667,8 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
   position: absolute;
   top: 70%;
   bottom: -10px;
-  left: 0;
-  right: 0;
+  left: 16px;
+  right: 16px;
   pointer-events: none;
   border-left: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
   border-right: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
@@ -677,8 +677,8 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
   content: '';
   position: absolute;
-  left: -10px;
-  right: -10px;
+  left: 10px;
+  right: 10px;
   bottom: 0;
   pointer-events: none;
   border-bottom: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
@@ -702,5 +702,11 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after 
     linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 2px 100% no-repeat,
     linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 100% 2px no-repeat;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: -6px; }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: -6px; }
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: 10px; }
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: 10px; }
+
+/* Card grids breathe: the baked gap is 12px, which left neighbouring cards'
+   marks nearly touching. Scoped to grids that actually hold link cards. */
+html[data-palette="rtcamp"] article div.grid:has(> a[class~='bg-fd-card']) {
+  gap: 1.75rem;
+}
