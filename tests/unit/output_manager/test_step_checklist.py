@@ -280,3 +280,250 @@ class TestOtherHandlers:
         handle.done(0)
         handle.close()
         handle.close()
+
+
+BENCH_STEPS = [
+    ("bring admin tools and config up to date", None),
+    ("rename the web service", None),
+    ("cap the log files", None),
+    ("realign compose with the release", None),
+    ("republish the site map", None),
+]
+
+# The approved parent wording carries the version arrow IN the label (no parentheses); a static
+# annotation would wrap it. Parked/busy reasons arrive through `skipped`, like every skip.
+TREE_ROWS = [
+    ("a.localhost   v0.20.0 -> v1.0.0.dev0", None, BENCH_STEPS),
+    ("midswitch", None, BENCH_STEPS),
+    ("b.localhost   v0.20.0 -> v1.0.0.dev0", None, BENCH_STEPS),
+]
+
+
+def _tree_handle():
+    lines: list[str] = []
+    return lines, StepChecklist(TREE_ROWS, lines.append)
+
+
+class TestTreeFrozenForm:
+    """Parent rows with children: children freeze indented, the parent freezes last as summary."""
+
+    def test_child_rows_freeze_indented_two_spaces(self):
+        """A child's frozen line carries the two-space tree indent before its glyph."""
+        lines, handle = _tree_handle()
+        handle.start((0, 0))
+        handle.done((0, 0))
+        assert lines == ["   ✔  bring admin tools and config up to date"]
+
+    def test_children_freeze_before_their_parent_chronologically(self):
+        """The parent line is the bench's summary: it freezes after every child, in run order."""
+        lines, handle = _tree_handle()
+        for child in range(4):
+            handle.start((0, child))
+            handle.done((0, child))
+        handle.skipped((0, 4), "nothing to do")
+        handle.done(0)
+        assert [line[:4] for line in lines[:4]] == ["   ✔"] * 4
+        assert lines[4] == "   −  republish the site map   (nothing to do)"  # noqa: RUF001 -- U+2212, the skip glyph
+        assert lines[5] == " ✔  a.localhost   v0.20.0 -> v1.0.0.dev0"
+
+    def test_a_skipped_parent_with_no_child_driven_freezes_one_line(self):
+        """A parked/busy bench keeps the approved one-line form; its never-entered steps stay silent."""
+        lines, handle = _tree_handle()
+        handle.skipped(1, "parked mid-switch to localhost/midswitch/app:v3")
+        assert lines == [" −  midswitch   (parked mid-switch to localhost/midswitch/app:v3)"]  # noqa: RUF001 -- U+2212
+
+    def test_a_failed_bench_backfills_its_never_run_children_before_the_parent(self):
+        """A failure mid-bench still leaves a complete transcript: remaining steps freeze as `·` above the ✖ parent."""
+        lines, handle = _tree_handle()
+        handle.done((0, 0))
+        handle.start((0, 1))
+        handle.failed((0, 1))
+        handle.failed(0)
+        glyphs = [line.strip().split()[0] for line in lines]
+        assert glyphs == ["✔", "✖", "·", "·", "·", "✖"]
+        assert all(line.startswith("   ") for line in lines[:5])
+        assert lines[5].startswith(" ✖  a.localhost")
+
+    def test_close_freezes_never_run_children_under_their_parents(self):
+        """With no chronology to honor, close prints the remaining plan: parent first, children indented beneath."""
+        lines, handle = _tree_handle()
+        handle.close()
+        assert len(lines) == 3 * (1 + len(BENCH_STEPS))
+        for parent in range(3):
+            block = lines[parent * 6 : parent * 6 + 6]
+            assert block[0].startswith(" ·  ")
+            assert [line[:4] for line in block[1:]] == ["   ·"] * 5
+
+    def test_a_childless_parent_freezes_byte_identical_to_the_flat_form(self):
+        """Empty-children 3-tuples are the flat checklist: the services tier's output cannot move."""
+        flat_lines: list[str] = []
+        flat = StepChecklist(ROWS, flat_lines.append)
+        tree_lines: list[str] = []
+        tree = StepChecklist([(text, annotation, []) for text, annotation in ROWS], tree_lines.append)
+        for handle in (flat, tree):
+            handle.start(0)
+            handle.done(0)
+            handle.skipped(1, "nothing to do")
+            handle.close()
+        assert tree_lines == flat_lines
+
+    def test_child_view_maps_int_indexes_and_its_close_is_a_noop(self):
+        """The per-bench drive sees flat int indexes; closing the view never closes the checklist."""
+        lines, handle = _tree_handle()
+        view = handle.child_view(2)
+        view.start(0)
+        view.done(0)
+        view.skipped(1, "nothing to do")
+        view.close()
+        handle.done(2)
+        assert lines[0] == "   ✔  bring admin tools and config up to date"
+        assert "(nothing to do)" in lines[1]
+        assert [line[:4] for line in lines[2:5]] == ["   ·"] * 3  # untouched steps backfill first
+        assert lines[5].startswith(" ✔  b.localhost")
+        handle.close()  # the real close still freezes the untouched benches
+        assert any(line.startswith(" ·  a.localhost") for line in lines)
+
+    def test_add_child_appends_mid_run_and_refuses_once_the_parent_is_terminal(self):
+        """Undo rows only exist at undo time: they append while the bench is open, never after."""
+        lines, handle = _tree_handle()
+        view = handle.child_view(0)
+        index = view.add("restore bench_config.toml")
+        assert index == len(BENCH_STEPS)
+        view.start(index)
+        view.done(index)
+        handle.failed(0)
+        assert lines[0] == "   ✔  restore bench_config.toml"
+        assert handle.add_child(0, "too late") == -1
+        handle.close()
+        assert handle.add_child(2, "after close") == -1
+
+
+class TestTreeRegion:
+    """The running bench expands in the region; pending benches stay collapsed behind the cap."""
+
+    def test_a_running_parent_expands_its_unfinished_children(self):
+        """Starting a child promotes its bench to a spinner row with the remaining steps under it."""
+        handler = _animated_handler()
+        handle = handler.step_checklist(
+            [
+                ("a.localhost", None, [("first step", None), ("second step", None), ("third step", None)]),
+                ("b.localhost", None, [("other bench step", None)]),
+            ]
+        )
+        handle.done((0, 0))
+        handle.start((0, 1))
+        rendered = _render(handler._region.region_renderable())
+        assert any(frame in rendered for frame in SPINNER_FRAMES)
+        assert "a.localhost" in rendered
+        assert "second step" in rendered  # the running child, beside its own spinner frame
+        assert "   ·  third step" in rendered  # a pending child, indented under its bench
+        assert "first step" not in rendered  # frozen above; the region never repeats it
+        assert " ·  b.localhost" in rendered  # collapsed: present without its steps
+        assert "other bench step" not in rendered
+        handle.close()
+
+    def test_the_pending_tail_collapses_past_the_cap_and_its_count_tracks_completion(self):
+        """On a 20-bench host the region stays short, and the summary count falls as benches finish."""
+        handler = _animated_handler()
+        rows = [(f"bench{i:02}.localhost", None, [("step", None)]) for i in range(20)]
+        handle = handler.step_checklist(rows)
+        handle.done(0)
+        handle.start(1)
+        rendered = _render(handler._region.region_renderable())
+        assert "...and 14 more benches" in rendered
+        assert "bench05" in rendered
+        assert "bench06" not in rendered
+        handle.done(1)
+        handle.start(2)
+        assert "...and 13 more benches" in _render(handler._region.region_renderable())
+        handle.close()
+
+    def test_the_tail_never_hides_fewer_than_two_benches(self):
+        """Five waiting benches all show; the tail appears at six and swallows at least two."""
+        handler = _animated_handler()
+        rows = [(f"bench{i}.localhost", None, [("step", None)]) for i in range(7)]
+        handle = handler.step_checklist(rows)
+        handle.start(0)
+        rendered = _render(handler._region.region_renderable())  # six waiting: tail hides two
+        assert "...and 2 more benches" in rendered
+        assert "bench4" in rendered
+        handle.done(0)
+        handle.start(1)
+        rendered = _render(handler._region.region_renderable())  # five waiting: no tail at all
+        assert "more benches" not in rendered
+        assert "bench6" in rendered
+        handle.close()
+
+    def test_a_flat_region_never_collapses(self):
+        """The cap is a tree behavior: the services tier's region shows every row, as always."""
+        handler = _animated_handler()
+        handle = handler.step_checklist([(f"row {i}", None) for i in range(20)])
+        handle.start(0)
+        rendered = _render(handler._region.region_renderable())
+        assert "more benches" not in rendered
+        assert "row 19" in rendered
+        handle.close()
+
+    def test_existing_calls_print_above_an_open_tree_region_in_emission_order(self):
+        """The open-region ordering invariant survives nesting: frozen child rows and prints interleave chronologically."""
+        handler = _animated_handler()
+        handle = handler.step_checklist(TREE_ROWS)
+        handle.done((0, 0))
+        handler.effect("alpha-marker")
+        handle.done((0, 1))
+        handler.print("beta-marker")
+        handle.done(0)
+        handle.close()
+        output = _stderr(handler)
+        positions = [
+            output.index("   ✔  bring admin tools"),
+            output.index("alpha-marker"),
+            output.index("   ✔  rename the web service"),
+            output.index("beta-marker"),
+            output.index(" ✔  a.localhost"),
+        ]
+        assert positions == sorted(positions)
+
+
+class TestTreeOtherHandlers:
+    """Degradation holds for trees: every frozen line is printed once, recorded, and forwarded."""
+
+    def test_non_animated_prints_each_frozen_child_line_once_indented(self):
+        handler = _handler(interactive=False)
+        handle = handler.step_checklist(TREE_ROWS)
+        handle.start((0, 0))
+        handle.done((0, 0))
+        handle.done(0)
+        output = _stderr(handler)
+        assert output.count("   ✔  bring admin tools and config up to date") == 1
+        handle.close()
+
+    def test_sink_records_child_rows_and_forwards_the_tree(self):
+        class Collect:
+            def __init__(self):
+                self.records = []
+
+            def emit(self, record):
+                self.records.append(record)
+
+        sink = Collect()
+        terminal = _handler(interactive=False)
+        output = SinkOutputHandler(terminal=terminal, sinks=[sink])
+        handle = output.step_checklist(TREE_ROWS)
+        handle.done((0, 0))
+        handle.add_child(0, "restore bench_config.toml")
+        handle.done((0, len(BENCH_STEPS)))
+        handle.done(0)
+        handle.close()
+        frozen = [record.text for record in sink.records if record.kind == "print"]
+        assert frozen[0] == "   ✔  bring admin tools and config up to date"
+        assert "   ✔  restore bench_config.toml" in frozen
+        assert "   ✔  restore bench_config.toml" in _stderr(terminal)  # add_child reached the forward too
+
+    def test_silent_handler_accepts_a_tree(self):
+        handle = SilentOutputHandler().step_checklist(TREE_ROWS)
+        handle.start((0, 0))
+        handle.done((0, 0))
+        handle.child_view(0).done(1)
+        handle.done(0)
+        handle.close()

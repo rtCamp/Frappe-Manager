@@ -64,6 +64,11 @@ class StepDeclaration:
     undo: str | None = None
     stops_benches: bool = False
     facts: str | None = None
+    # False only on a declaration that GROUPS already-declared member steps for the bench
+    # checklist's per-bench rows: the plan (and the services checklist projected from the same
+    # kept steps) already lists the members one by one, so listing the group too would count
+    # the same work twice.
+    in_plan: bool = True
 
 
 def step(
@@ -78,6 +83,7 @@ def step(
     undo: str | None = None,
     stops_benches: bool = False,
     facts: str | None = None,
+    in_plan: bool = True,
 ):
     """A step declares what it WOULD do, for the plan an operator reads before confirming --
     never when or whether it runs. Lives as a decorator so the declaration sits in the same
@@ -95,6 +101,7 @@ def step(
         undo=undo,
         stops_benches=stops_benches,
         facts=facts,
+        in_plan=in_plan,
     )
 
     def decorator(fn):
@@ -166,6 +173,7 @@ class ChecklistDrive:
             # since the rows were built. The body is not called -- a no-op shown as done is
             # the B149 lie; − with its reason is the honest glyph.
             self.handle.skipped(index, CHECKLIST_SKIP_REASON)
+            migration.output.step_noop(declaration.does, CHECKLIST_SKIP_REASON)
             return None
         self.handle.start(index)
         try:
@@ -177,6 +185,17 @@ class ChecklistDrive:
             raise
         self.handle.done(index)
         return result
+
+    def skip_step(self, migration, declaration: StepDeclaration) -> None:
+        """A step whose own call-site condition held it back: the row still resolves to − with
+        its reason instead of vanishing. A row appearing or disappearing mid-run changes the
+        list's shape while it is being read; one that resolves to skipped tells the truth that
+        the step existed and found no work -- the display reads what execution decided."""
+        index = self.step_rows.get(declaration)
+        if index is None:
+            return
+        self.handle.skipped(index, CHECKLIST_SKIP_REASON)
+        migration.output.step_noop(declaration.does, CHECKLIST_SKIP_REASON)
 
     def drive_migration(self, migration, call: Callable):
         index = self.migration_rows.get(id(migration))
@@ -195,6 +214,64 @@ class ChecklistDrive:
         self.handle.close()
 
 
+class BenchChecklist:
+    """The bench tier's tree checklist: one parent row per targeted bench, driven from the
+    bench loop (`MigrationBase.migrate_benches`); children are the per-bench step rows, driven
+    by the same @step wrapper through a `ChecklistDrive` scoped to one bench iteration
+    (`open_bench`). Same one-way arrow as the services drive: a parent freezes when its bench
+    actually completes or fails, never ahead of it.
+    """
+
+    def __init__(self, handle, parent_rows: dict[str, int], child_rows: dict[int, dict], final_migration, output):
+        self.handle = handle
+        self.parent_rows = parent_rows
+        # Keyed by id(migration), like the services drive's fallback rows: an upgrade chain's
+        # migrations share one per-bench child list, each driving only its own rows.
+        self.child_rows = child_rows
+        # Only the LAST migration's completion freezes the ✔: on a chain the same bench is
+        # migrated once per migration, and freezing after the first would claim the bench
+        # finished while later migrations still owe it work.
+        self.final_migration = final_migration
+        self.output = output
+        # Filled as benches resolve, read by the executor's --json result document: the failed
+        # bench's console reason, and what ITS inline undo actually put back -- a slice of the
+        # migration's own rollback_reverted/rollback_incomplete, delimited by the marks taken
+        # at open_bench so one migration's lists can serve several benches.
+        self.bench_reasons: dict[str, str] = {}
+        self.bench_rollbacks: dict[str, dict] = {}
+        self._rollback_marks: dict[str, tuple[int, int]] = {}
+
+    def open_bench(self, migration, bench_name: str) -> "ChecklistDrive | None":
+        parent = self.parent_rows.get(bench_name)
+        if parent is None:
+            return None
+        self._rollback_marks[bench_name] = (len(migration.rollback_reverted), len(migration.rollback_incomplete))
+        self.handle.start(parent)
+        return ChecklistDrive(self.handle.child_view(parent), self.child_rows.get(id(migration), {}))
+
+    def bench_done(self, migration, bench_name: str) -> None:
+        parent = self.parent_rows.get(bench_name)
+        if parent is not None and migration is self.final_migration:
+            self.handle.done(parent)
+
+    def bench_failed(self, bench_name: str, migration=None, reason: str | None = None) -> None:
+        parent = self.parent_rows.get(bench_name)
+        if parent is not None:
+            self.handle.failed(parent)
+        if reason:
+            self.bench_reasons[bench_name] = reason
+        if migration is not None:
+            reverted_mark, incomplete_mark = self._rollback_marks.get(bench_name, (0, 0))
+            reverted = list(migration.rollback_reverted)[reverted_mark:]
+            incomplete = list(migration.rollback_incomplete)[incomplete_mark:]
+            # The B149 three-way, named: everything back, some things back, nothing back.
+            outcome = "complete" if not incomplete else ("incomplete" if reverted else "failed")
+            self.bench_rollbacks[bench_name] = {"outcome": outcome, "reverted": reverted, "incomplete": incomplete}
+
+    def close(self) -> None:
+        self.handle.close()
+
+
 FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?")
 
 
@@ -208,10 +285,19 @@ class MigrationBase(ABC):
     # would be a promise made out of an omission.
     declares_every_step: bool = False
     migration_executor = None
-    # Set by the executor, services tier only, for the span of the live run: the @step wrapper
-    # reads it to drive the checklist. The bench tier (`fmx migrate`) never sets it, so the
-    # wrapper is inert there.
+    # Set by the executor for the span of the live run, one tier each: the @step wrapper reads
+    # `_checklist_drive` to drive its row. The services tier sets it once for the whole run;
+    # the bench tier sets it per bench iteration (`migrate_benches`), scoped to that bench's
+    # child rows through `BenchChecklist.open_bench`. With neither set the wrapper is inert.
     _checklist_drive: "ChecklistDrive | None" = None
+    # The bench tier's tree (`BenchChecklist`), set by the executor alongside the run; the
+    # bench loop drives parent rows from it and opens the per-bench child scope above.
+    _bench_checklist: "BenchChecklist | None" = None
+    # Method names of the steps `migrate_bench` calls, in CALL order -- the bench checklist's
+    # per-bench child rows. Row order comes from this tuple, never the declarations' `order`
+    # ints, which carry plan positions (a step shared with the services tier sits at its
+    # services call position there).
+    bench_checklist_steps: tuple[str, ...] = ()
     # (handle, {id(backup): row}) while this migration's own `down()` has its rollback
     # checklist open; `_restore_and_track` drives a row as its restore completes.
     _rollback_checklist = None
@@ -559,6 +645,10 @@ class MigrationBase(ABC):
                     main_error = True
                     continue
 
+            checklist = self._bench_checklist
+            scope = checklist.open_bench(self, bench_name) if checklist is not None else None
+            if scope is not None:
+                self._checklist_drive = scope
             self.migration_executor.set_bench_data(bench, migration_version=self.version)
             # Captured before anything below can touch the bench, and across however many retries
             # this migration takes: a failed attempt downs the bench (below), `fmx migrate` is run
@@ -593,6 +683,8 @@ class MigrationBase(ABC):
                     from frappe_manager.site_manager.modules.leftovers import clear_abandoned_maintenance_page
 
                     clear_abandoned_maintenance_page(bench.name, self.output)
+                if checklist is not None:
+                    checklist.bench_done(self, bench.name)
             except Exception as e:
                 traceback_str = capture_and_format_exception()
                 self.logger.error(f"{bench.name} [ EXCEPTION TRACEBACK ]:\n {traceback_str}")
@@ -600,11 +692,36 @@ class MigrationBase(ABC):
                 main_error = True
                 self.migration_executor.set_bench_data(bench, e, self.version)
 
-                for backup in self.backup_manager.backups:
-                    if backup.bench == bench.name:
-                        self.backup_manager.restore(backup, force=True)
+                restore_rows = None
+                if scope is not None:
+                    # Rows for what this bench's undo actually restores, nested under the still-
+                    # running parent; `_rollback_checklist` points `undo_bench_migrate`'s own
+                    # `_restore_and_track` calls at the SAME rows, so its deliberate repeat
+                    # restores land on already-frozen rows instead of opening a second list.
+                    restore_rows = {
+                        id(backup): scope.handle.add(f"restore {backup.src}")
+                        for backup in self.backup_manager.backups
+                        if backup.bench == bench.name
+                    }
+                    self._rollback_checklist = (scope.handle, restore_rows)
+                try:
+                    for backup in self.backup_manager.backups:
+                        if backup.bench != bench.name:
+                            continue
+                        row = restore_rows.get(id(backup)) if restore_rows is not None else None
+                        if row is not None and row >= 0:
+                            scope.handle.start(row)
+                        restored = self.backup_manager.restore(backup, force=True)
+                        if row is not None and row >= 0:
+                            if restored is None:
+                                scope.handle.failed(row)
+                            else:
+                                scope.handle.done(row)
 
-                self.undo_bench_migrate(bench)
+                    self.undo_bench_migrate(bench)
+                finally:
+                    if scope is not None:
+                        self._rollback_checklist = None
                 self.logger.info(f"Undo successfull for bench: {bench.name}")
 
                 # Only once migrate_bench() was actually reached: that step rewrites compose/
@@ -627,6 +744,17 @@ class MigrationBase(ABC):
                     except Exception:
                         # Never mask the migration error with a cleanup error; but log it.
                         self.logger.exception(f"{bench.name}: compose down after failed migration also failed")
+                if checklist is not None:
+                    checklist.bench_failed(bench.name, migration=self, reason=str(e))
+            except BaseException:
+                # Ctrl+C (and any other non-Exception) still freezes this bench's parent row as
+                # failed before it propagates into the executor's interrupt handling.
+                if checklist is not None:
+                    checklist.bench_failed(bench.name, migration=self)
+                raise
+            finally:
+                if scope is not None:
+                    self._checklist_drive = None
 
         if main_error:
             raise MigrationExceptionInBench("")
@@ -701,6 +829,15 @@ class MigrationBase(ABC):
 
     def migrate_bench(self, bench: MigrationBench):
         pass
+
+    def _skip_step(self, step_method) -> None:
+        """Resolve a declared step's checklist row as skipped when its call-site condition
+        held it back this run -- the row is always present because the step exists. No-op
+        without an open drive (the services tier, plain runs, tests)."""
+        drive = self._checklist_drive
+        declaration = getattr(step_method, "_step_declaration", None)
+        if drive is not None and declaration is not None:
+            drive.skip_step(self, declaration)
 
     def undo_bench_migrate(self, bench: MigrationBench):
         pass

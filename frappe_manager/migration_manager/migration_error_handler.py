@@ -258,6 +258,9 @@ class MigrationErrorHandler:
         """
         from frappe_manager.migration_manager.migration_orchestrator import MigrationOrchestrator
 
+        # The result document's rollback object exists only when a rollback RAN -- empty
+        # reverted/incomplete lists alone also describe a halt and a vacuously complete rollback.
+        self.executor.rollback_ran = True
         orchestrator = MigrationOrchestrator(self.executor)
         orchestrator.undo_stack = self.executor.undo_stack
         summary = orchestrator.rollback_migrations()

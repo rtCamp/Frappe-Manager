@@ -50,6 +50,10 @@ checkmark claims work that never happened (the B149 lie), so a skipped row alway
 minus plus its reason."""
 
 
+type ChecklistIndex = int | tuple[int, int | None]
+"""A top-level row by int; a child by `(parent, child)`. `(parent, None)` is the parent itself."""
+
+
 class StepChecklist:
     """A step checklist where every row freezes to one plain line per OUTCOME.
 
@@ -59,6 +63,13 @@ class StepChecklist:
     failed midway, or was a dry run that opened and closed without running anything. There is
     deliberately no state behind this display: it renders what the caller reports and persists
     nothing, so "already done?" stays a question answered from disk, never from a ledger.
+
+    A row may carry children (a bench and its per-bench steps): declare it as a 3-tuple
+    `(label, annotation, children)` and address a child as `(parent, child)`. Children freeze
+    indented two spaces, each ABOVE its parent's line as it completes -- chronological and
+    append-only, interleaved with the run's own effect lines -- and the parent freezes last,
+    carrying the bench's outcome glyph as the summary beneath its own steps. A flat list is the
+    degenerate tree and renders exactly as it always has.
 
     A row may be driven again (a step that runs once per bench reports start/done per pass).
     The scrollback is append-only, so "last signal wins" renders as: `start` re-opens the row in
@@ -73,49 +84,110 @@ class StepChecklist:
 
     def __init__(
         self,
-        rows: "Sequence[tuple[str, str | None]]",
+        rows: "Sequence[tuple[str, str | None] | tuple[str, str | None, Sequence[tuple[str, str | None]]]]",
         emit_line: "Callable[[str], None] | None" = None,
         forward: "StepChecklist | None" = None,
     ) -> None:
-        self._rows = [(text, annotation) for text, annotation in rows]
-        self._states = ["pending"] * len(self._rows)
-        self._frozen: list[str | None] = [None] * len(self._rows)
-        self._reasons: list[str | None] = [None] * len(self._rows)
+        self._rows: list[tuple[str, str | None]] = []
+        self._children: list[list[tuple[str, str | None]]] = []
+        for row in rows:
+            self._rows.append((row[0], row[1]))
+            self._children.append([(text, annotation) for text, annotation in row[2]] if len(row) > 2 else [])
+        self._states: dict[tuple[int, int | None], str] = dict.fromkeys(self._keys(), "pending")
+        self._frozen: dict[tuple[int, int | None], str | None] = dict.fromkeys(self._keys())
+        self._reasons: dict[tuple[int, int | None], str | None] = dict.fromkeys(self._keys())
         self._emit_line = emit_line
         self._forward = forward
         self._closed = False
 
-    def row_suffix(self, index: int) -> str:
+    @property
+    def is_tree(self) -> bool:
+        return any(self._children)
+
+    def _keys(self):
+        for parent in range(len(self._rows)):
+            yield (parent, None)
+            for child in range(len(self._children[parent])):
+                yield (parent, child)
+
+    def _key(self, index: ChecklistIndex) -> "tuple[int, int | None] | None":
+        if isinstance(index, tuple):
+            if len(index) != 2:
+                return None
+            parent, child = index
+        else:
+            parent, child = index, None
+        if not 0 <= parent < len(self._rows):
+            return None
+        if child is not None and not 0 <= child < len(self._children[parent]):
+            return None
+        return (parent, child)
+
+    def child_view(self, parent: int) -> "ChecklistChildView":
+        """This checklist scoped to one parent's children, int-indexed -- so the per-bench run
+        can reuse the same drive machinery the flat services tier uses, unchanged."""
+        return ChecklistChildView(self, parent)
+
+    def add_child(self, parent: int, text: str, annotation: str | None = None) -> int:
+        """Append a child under `parent` mid-run and return its index -- for rows whose labels
+        only exist once execution reaches them (what a failed bench's undo actually restores).
+        Ignored (returns -1) after close or once the parent is terminal: a closed sub-list has
+        already frozen its summary line, and a row nothing can ever drive would freeze as a `·`
+        lie at close."""
+        key = self._key(parent)
+        if self._closed or key is None or key[1] is not None or self._frozen[key] is not None:
+            return -1
+        self._children[key[0]].append((text, annotation))
+        child_key = (key[0], len(self._children[key[0]]) - 1)
+        self._states[child_key] = "pending"
+        self._frozen[child_key] = None
+        self._reasons[child_key] = None
+        self._refresh()
+        if self._forward is not None:
+            self._forward.add_child(parent, text, annotation)
+        return child_key[1]
+
+    def row_suffix(self, index: ChecklistIndex) -> str:
         """The row without its glyph: label, static annotation, then any skip reason."""
-        text, annotation = self._rows[index]
+        key = self._key(index)
+        parent, child = key
+        text, annotation = self._rows[parent] if child is None else self._children[parent][child]
         parts = [text]
         if annotation:
             parts.append(f"({annotation})")
-        if self._reasons[index]:
-            parts.append(f"({self._reasons[index]})")
+        if self._reasons[key]:
+            parts.append(f"({self._reasons[key]})")
         return "   ".join(parts)
 
-    def frozen_line(self, index: int) -> str:
-        glyph = CHECKLIST_GLYPHS.get(self._states[index], CHECKLIST_GLYPHS["pending"])
-        return f" {glyph}  {self.row_suffix(index)}"
+    def frozen_line(self, index: ChecklistIndex) -> str:
+        key = self._key(index)
+        glyph = CHECKLIST_GLYPHS.get(self._states[key], CHECKLIST_GLYPHS["pending"])
+        indent = "" if key[1] is None else "  "
+        return f"{indent} {glyph}  {self.row_suffix(key)}"
 
-    def start(self, index: int) -> None:
-        if self._closed or not self._in_range(index):
+    def start(self, index: ChecklistIndex) -> None:
+        key = self._key(index)
+        if self._closed or key is None:
             return
-        self._states[index] = "running"
+        self._states[key] = "running"
+        parent, child = key
+        if child is not None and self._states[(parent, None)] == "pending":
+            # A child starting means its bench is underway: promote the parent so the region
+            # expands even if the wiring never starts the parent row itself.
+            self._states[(parent, None)] = "running"
         self._refresh()
         if self._forward is not None:
             self._forward.start(index)
 
-    def done(self, index: int) -> None:
+    def done(self, index: ChecklistIndex) -> None:
         if self._finish(index, "done") and self._forward is not None:
             self._forward.done(index)
 
-    def skipped(self, index: int, reason: str) -> None:
+    def skipped(self, index: ChecklistIndex, reason: str) -> None:
         if self._finish(index, "skipped", reason) and self._forward is not None:
             self._forward.skipped(index, reason)
 
-    def failed(self, index: int) -> None:
+    def failed(self, index: ChecklistIndex) -> None:
         if self._finish(index, "failed") and self._forward is not None:
             self._forward.failed(index)
 
@@ -123,40 +195,93 @@ class StepChecklist:
         if self._closed:
             return
         self._closed = True
-        leftover = [i for i, frozen in enumerate(self._frozen) if frozen is None]
-        for index in leftover:
-            self._states[index] = "pending"
+        # Never-run rows freeze parent-first, children indented beneath: with no chronology to
+        # honor they read as the remaining plan, where a mid-run freeze reads as a log.
+        leftover = []
+        for parent in range(len(self._rows)):
+            for key in [(parent, None)] + [(parent, child) for child in range(len(self._children[parent]))]:
+                if self._frozen[key] is None:
+                    self._states[key] = "pending"
+                    leftover.append(key)
         self._freeze(leftover)
         if self._forward is not None:
             self._forward.close()
         self._on_close()
 
-    def _in_range(self, index: int) -> bool:
-        return 0 <= index < len(self._rows)
-
-    def _finish(self, index: int, state: str, reason: str | None = None) -> bool:
-        if self._closed or not self._in_range(index):
+    def _finish(self, index: ChecklistIndex, state: str, reason: str | None = None) -> bool:
+        key = self._key(index)
+        if self._closed or key is None:
             return False
         if reason:
-            self._reasons[index] = reason
-        self._states[index] = state
-        if self._frozen[index] != state:
-            self._frozen[index] = state
-            self._freeze([index])
+            self._reasons[key] = reason
+        self._states[key] = state
+        if self._frozen[key] != state:
+            parent, child = key
+            if child is None:
+                self._resolve_children(parent)
+            self._frozen[key] = state
+            self._freeze([key])
         self._refresh()
         return True
 
-    def _freeze(self, indices: "Sequence[int]") -> None:
+    def _resolve_children(self, parent: int) -> None:
+        """A parent's terminal transition closes its sub-list, children first. Children that
+        never ran freeze as `·` only when a sibling DID run (a failure mid-bench still leaves a
+        complete transcript); a bench skipped outright (parked, busy) keeps its one approved
+        line -- its steps were never entered, and five `·` rows under every parked bench would
+        bury the reason the operator actually needs."""
+        keys = [(parent, child) for child in range(len(self._children[parent]))]
+        unfrozen = [key for key in keys if self._frozen[key] is None]
+        if not unfrozen:
+            return
+        touched = any(self._frozen[key] is not None or self._states[key] != "pending" for key in keys)
+        for key in unfrozen:
+            self._states[key] = "pending"
+            self._frozen[key] = "pending"
+        if touched:
+            self._freeze(unfrozen)
+
+    def _freeze(self, keys: "Sequence[tuple[int, int | None]]") -> None:
         if self._emit_line is None:
             return
-        for index in indices:
-            self._emit_line(self.frozen_line(index))
+        for key in keys:
+            self._emit_line(self.frozen_line(key))
 
     def _refresh(self) -> None:
         """Animated renderers repaint their live region here; the frozen default has none."""
 
     def _on_close(self) -> None:
         """Animated renderers tear their live region down here; the frozen default has none."""
+
+
+class ChecklistChildView:
+    """One parent's children behind the four flat transition methods.
+
+    `close()` is a deliberate no-op: the view spans one bench inside a still-open checklist,
+    and leftover children are the parent's own terminal transition to resolve.
+    """
+
+    def __init__(self, checklist: StepChecklist, parent: int) -> None:
+        self._checklist = checklist
+        self._parent = parent
+
+    def start(self, index: int) -> None:
+        self._checklist.start((self._parent, index))
+
+    def done(self, index: int) -> None:
+        self._checklist.done((self._parent, index))
+
+    def skipped(self, index: int, reason: str) -> None:
+        self._checklist.skipped((self._parent, index), reason)
+
+    def failed(self, index: int) -> None:
+        self._checklist.failed((self._parent, index))
+
+    def add(self, text: str, annotation: str | None = None) -> int:
+        return self._checklist.add_child(self._parent, text, annotation)
+
+    def close(self) -> None:
+        pass
 
 
 class OutputHandler(ABC):
@@ -325,15 +450,23 @@ class OutputHandler(ABC):
             emoji_code: Optional emoji code (implementation-specific)
         """
 
-    def step_checklist(self, rows: "Sequence[tuple[str, str | None]]") -> StepChecklist:
+    def step_checklist(
+        self, rows: "Sequence[tuple[str, str | None] | tuple[str, str | None, Sequence[tuple[str, str | None]]]]"
+    ) -> StepChecklist:
         """A live step checklist; this default renders only its frozen lines.
 
         Rows are `(label, annotation|None)`, both bare text: the renderer supplies glyphs and
-        parentheses. Each terminal transition goes through `print`, so a handler with no live
-        region (and anything logging through one) still records every transition, one plain
-        line each, in the order they happened.
+        parentheses. A row declared as a 3-tuple carries children -- a bench and its per-bench
+        steps -- addressed as `(parent, child)`. Each terminal transition goes through `print`,
+        so a handler with no live region (and anything logging through one) still records every
+        transition, one plain line each, in the order they happened.
         """
         return StepChecklist(rows, self._checklist_line)
+
+    def step_noop(self, step: str, reason: str | None = None) -> None:  # noqa: B027 -- deliberately concrete: display is the checklist's job
+        """A step that ran its check and found nothing to do. Display already happened -- the
+        checklist froze the skip row -- so the default is a no-op; the sink facade overrides this
+        to put the fact on the event stream, where a skipped step would otherwise be invisible."""
 
     def _checklist_line(self, line: str) -> None:
         self.print(line, emoji_code="")
