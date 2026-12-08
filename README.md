@@ -12,7 +12,7 @@
 
 <br>
 
-<video src="https://github.com/user-attachments/assets/a61575da-c97a-4f59-a28d-a24f05cd1832" controls muted playsinline width="860"></video>
+<video src="https://github.com/user-attachments/assets/f0557df0-2b80-4802-b945-9f3166e4fc13" controls muted playsinline width="860"></video>
 
 <sub>42 seconds on a server, recorded live: <code>fmx bake</code> builds an image, <code>fmx create</code> runs a production bench and two more sites on it, <code>fmx ssl add</code> puts all three on HTTPS, <code>fmx switch</code> deploys the next image and <code>--previous</code> takes it back.</sub>
 

@@ -14,7 +14,7 @@ name: Deploy Documentation
 on:
   push:
     branches:
-      - develop
+      - main
     tags:
       - 'v*'
     paths:
@@ -118,7 +118,7 @@ jobs:
           NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
           NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
           NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
-          NEXT_PUBLIC_GITHUB_BRANCH: develop
+          NEXT_PUBLIC_GITHUB_BRANCH: main
         run: bun run build
 
       # GitHub Pages ignores any `_next/` directory (leading underscore)
@@ -153,7 +153,7 @@ jobs:
           NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
           NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
           NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
-          NEXT_PUBLIC_GITHUB_BRANCH: develop
+          NEXT_PUBLIC_GITHUB_BRANCH: main
         run: bun run build
 
       - name: Write .nojekyll (latest)
