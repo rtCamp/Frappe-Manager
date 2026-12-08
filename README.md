@@ -21,8 +21,8 @@
 ## Try it
 
 ```bash
-# installs fmx only; -y accepts the plan (a pipe has no terminal to confirm with)
-curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes
+# installs fmx only; shows a plan and asks before it changes anything
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 
 fmx create shop/erp.localhost --apps erpnext
 ```

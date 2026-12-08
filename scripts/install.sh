@@ -124,8 +124,9 @@ OPTIONS:
     --username <name>      User to create or configure when running as root (default: 'frappe').
                            Only valid when running as the root user.  Env: FMX_INSTALL_USERNAME
     --dry-run              Print the plan and change nothing. Never prompts; exits 0.
-    --yes, -y              Accept the plan without being asked. Required for a piped run,
-                           which has no terminal to confirm with: curl ... | bash -s -- --yes
+    --yes, -y              Accept the plan without being asked. A piped run still prompts,
+                           through your terminal; this is for CI, cron and Docker builds,
+                           which have none.  Env: FMX_INSTALL_YES
     --no-modify-path       Do not touch your shell rc file; the PATH line is printed instead.
                            Same opt-out rustup and uv offer.  Env: FMX_INSTALL_NO_MODIFY_PATH
     --non-interactive      Ask nothing that could be asked. A missing DECISION is refused,
@@ -262,12 +263,20 @@ confirm_plan() {
 	if [ "$NON_INTERACTIVE" = true ] || ! has_tty; then
 		info_red "This run cannot ask you to confirm the plan above (no terminal attached)."
 		echo "   Re-run with $(yellow '--yes') to accept it, or $(yellow '--dry-run') to see it and change nothing."
-		echo "   Piped:  curl ... | bash -s -- --yes"
+		echo "   In CI:  curl ... | bash -s -- --yes"
 		exit 1
 	fi
 	printf "  %s " "$(blue 'Proceed? [Y/n]:')"
 	local answer
-	read -r answer || true
+	# From the terminal, never stdin: under `curl ... | bash` stdin is the script itself, so
+	# reading it would consume the script and answer the question with its own source.
+	# EOF is NOT consent: a closed terminal stream means nobody answered, and the default may
+	# only stand for someone who pressed enter.
+	if ! read -r answer </dev/tty; then
+		echo ""
+		info_red "No answer arrived (terminal closed). Re-run with --yes to accept the plan."
+		exit 1
+	fi
 	case "$answer" in
 	"" | y | Y | yes | YES) return 0 ;;
 	*)
@@ -435,7 +444,7 @@ prompt_root_config() {
 	if [ "$USERNAME_GIVEN" = false ]; then
 		printf "  %s [%s]: " "$(blue 'Username')" "$(yellow "$USERNAME")"
 		local input
-		read -r input || true
+		read -r input </dev/tty || true
 		[ -n "$input" ] && USERNAME="$input"
 	fi
 
@@ -733,12 +742,15 @@ check_shell_completion() {
 	return 1
 }
 
+# A pipe replaces stdin with the script, but the CONTROLLING TERMINAL is still there, and
+# /dev/tty reaches it -- which is how rustup prompts under `curl ... | sh`. So "piped" is not
+# "unattended": only a context with no terminal at all (CI, cron, a Docker build) is.
 has_tty() {
+	[ -r /dev/tty ] && [ -w /dev/tty ] && exec 9<>/dev/tty 2>/dev/null && exec 9>&- && return 0
 	if [[ "$(/usr/bin/tty || true)" == "not a tty" ]]; then
 		return 1
-	else
-		return 0
 	fi
+	return 0
 }
 
 install_homebrew() {
@@ -777,7 +789,7 @@ offer_docker() {
 	fi
 	printf "  %s " "$(blue 'Install Docker Desktop now? [y/N]:')"
 	local answer
-	read -r answer || true
+	read -r answer </dev/tty || true
 	case "$answer" in
 	y | Y | yes | YES) return 0 ;;
 	*) return 1 ;;
