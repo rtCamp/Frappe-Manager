@@ -1083,7 +1083,23 @@ class ServicesManager:
             # downgrade a working HTTPS vhost to the challenge-only one on the next start.
             return os.path.lexists(certs_dir / f"{domain}.crt")
 
-        return reconcile_standalone_configs(manager, {entry.domain: certificate_linked(entry.domain) for entry in domains})
+        repaired = reconcile_standalone_configs(
+            manager, {entry.domain: certificate_linked(entry.domain) for entry in domains}
+        )
+
+        # The http01 challenge fragment rides vhost.d into docker-gen's own block, which is what
+        # keeps a renewal working once the external project serves the domain; a restored
+        # services directory must grow it back the same way it regrows the vhosts above.
+        from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+        from frappe_manager.ssl_manager.proxy_conf import acme_webroot_conf
+
+        dropins = ProxyDropins.for_services_path(self.path)
+        for entry in domains:
+            if entry.ssl_type == "letsencrypt" and (entry.challenge_type or "http01") == "http01":
+                if dropins.set(entry.domain, "acme-challenge", acme_webroot_conf(dirs.html.container)) and entry.domain not in repaired:
+                    repaired.append(entry.domain)
+
+        return repaired
 
     def configure_shared_networks(self) -> None:
         """Give both shared networks a subnet this host does not already use, and pin the proxy IP.

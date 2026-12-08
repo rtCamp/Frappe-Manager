@@ -1,6 +1,7 @@
 import re
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 
 import typer
 
@@ -8,16 +9,24 @@ from frappe_manager import CLI_BENCHES_DIRECTORY, SSL_RENEW_BEFORE_DAYS
 from frappe_manager.logger import get_logger, set_context
 from frappe_manager.output_manager import railcard, spinner
 from frappe_manager.output_manager.silent_output import SilentOutputHandler
+from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_url
 from frappe_manager.site_manager.site import Bench
-from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
-from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateNotDueForRenewalError
+from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
+from frappe_manager.ssl_manager.certificate import CustomCertificate, SSLCertificate
+from frappe_manager.ssl_manager.certificate_exceptions import (
+    SSLCertificateManualRenewalRequired,
+    SSLCertificateNotDueForRenewalError,
+    SSLDNSProviderNotConfigured,
+)
 from frappe_manager.ssl_manager.certificate_link_manager import CertificateLinkManager
 from frappe_manager.ssl_manager.external_domain_manager import ExternalDomainConfig, ExternalDomainConfigManager
 from frappe_manager.ssl_manager.letsencrypt_certificate import build_letsencrypt_certificate
+from frappe_manager.ssl_manager.proxy_conf import acme_webroot_conf
 from frappe_manager.ssl_manager.service_factory import create_certificate_service
 from frappe_manager.ssl_manager.ssl_certificate_manager import SSLCertificateManager
+from frappe_manager.ssl_manager.ssl_utils import resolve_dns_provider
 from frappe_manager.ssl_manager.standalone_nginx_config_manager import StandaloneNginxConfigManager
 from frappe_manager.ssl_manager.storage_config import SSLStorageConfig
 from frappe_manager.utils.helpers import get_certificate_expiry_date
@@ -123,8 +132,20 @@ def _add_external_certificate(
     test_ca: bool,
     skip_dns_check: bool = False,
     wait_for_dns: bool = False,
+    dev: bool = False,
+    dns_provider: str | None = None,
+    custom: bool = False,
+    cert_path: Path | None = None,
+    key_path: Path | None = None,
 ):
-    """Add SSL certificate for external (non-bench) domain."""
+    """Add an SSL certificate for an external (non-bench) domain.
+
+    Three issuers, one flow: Let's Encrypt (with optional --cname delegation and a
+    --dns-provider credential label resolved at GLOBAL scope, there being no bench),
+    fmx's local dev CA (--dev) and an operator-supplied import (--custom). The nginx
+    sequence is identical for all three -- http vhost, certificate, https vhost -- and
+    only the Let's Encrypt path runs DNS pre-checks, the others having no challenge.
+    """
 
     services_manager = ctx.obj["services"]
     set_context(operation="ssl-add-external")
@@ -147,12 +168,37 @@ def _add_external_certificate(
         output.data_raw(ctx.get_help())
         raise typer.Exit(2)
 
+    if dns_provider and challenge != LETSENCRYPT_PREFERRED_CHALLENGE.dns01:
+        output.display_error("A DNS credential label (--dns-provider) can only be used with DNS-01 challenge")
+        raise typer.Exit(2)
+
     output.change_head(f"Adding SSL certificate for {domain} (standalone mode)")
 
     try:
-        cert = build_letsencrypt_certificate(domain, challenge, cname)
+        if dev:
+            cert = SSLCertificate(domain=domain, ssl_type=SUPPORTED_SSL_TYPES.dev)
+        elif custom:
+            cert = CustomCertificate(
+                domain=domain,
+                ssl_type=SUPPORTED_SSL_TYPES.custom,
+                cert_source=cert_path,
+                key_source=key_path,
+            )
+        else:
+            cert = build_letsencrypt_certificate(domain, challenge, cname, dns_provider=dns_provider)
 
-        if cname:
+        if dns_provider:
+            # Resolve now: at issuance a mistyped label aborts the run after nginx work,
+            # whereas here the user is still sitting in front of the command. bench_config
+            # None: only the global [ssl.dns_providers] labels exist for an external domain.
+            try:
+                resolve_dns_provider(cert, None)
+            except SSLDNSProviderNotConfigured as e:
+                output.display_error(str(e))
+                raise typer.Exit(2) from None
+            output.info(f"Using DNS credentials '{dns_provider}'", emoji_code=":information:")
+
+        if cname and not (dev or custom):
             output.info(f"Using CNAME delegation: {cname}", emoji_code=":information:")
 
             if not skip_dns_check:
@@ -209,7 +255,7 @@ def _add_external_certificate(
                         raise typer.Exit(1)
 
                     output.info("CNAME record verified", emoji_code=":white_check_mark:")
-        elif not skip_dns_check and challenge == LETSENCRYPT_PREFERRED_CHALLENGE.http01:
+        elif not (dev or custom) and not skip_dns_check and challenge == LETSENCRYPT_PREFERRED_CHALLENGE.http01:
             from frappe_manager.ssl_manager.dns_validator import DNSValidator
 
             output.change_head(f"Checking DNS configuration for {domain}")
@@ -262,6 +308,14 @@ def _add_external_certificate(
             try:
                 standalone_nginx.create_https_config(domain)
 
+                # http01 renewals must outlive the moment the external project starts serving:
+                # docker-gen's block then proxies every path to the backend, so the challenge
+                # location rides vhost.d into that block too (see acme_webroot_conf). Standalone
+                # only, and only for the challenge that fetches over http.
+                if not (dev or custom) and challenge == LETSENCRYPT_PREFERRED_CHALLENGE.http01:
+                    dropins = ProxyDropins.for_services_path(services_manager.path)
+                    dropins.set(domain, "acme-challenge", acme_webroot_conf(standalone_nginx.webroot_dir))
+
                 nginx_controller.reload()
             except Exception as post_cert_error:
                 # HTTPS config or reload failed -- cert was already issued; clean up to avoid orphan
@@ -278,6 +332,7 @@ def _add_external_certificate(
                         f"{cert_cleanup_error}. Run 'fmx ssl remove --standalone {domain}' to clear it"
                     )
                 try:
+                    ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
                     standalone_nginx.remove_config(domain)
                     nginx_controller.reload()
                     output.effect("Cleaned up nginx configuration and certificate", emoji_code=":white_check_mark:")
@@ -299,14 +354,17 @@ def _add_external_certificate(
             output.effect("Removed temporary nginx configuration (test-CA rehearsal)", emoji_code=":white_check_mark:")
 
         if not test_ca:
+            ssl_type = "dev" if dev else "custom" if custom else "letsencrypt"
             external_manager.add_domain(
                 ExternalDomainConfig(
                     domain=domain,
-                    ssl_type="letsencrypt",
+                    ssl_type=ssl_type,
                     # No email: Let's Encrypt discontinued account notifications (June 2025).
                     added_at=datetime.now().isoformat(),
-                    challenge_type=challenge.lower(),
+                    # Only Let's Encrypt has an ACME challenge; dev and custom record none.
+                    challenge_type=challenge.lower() if ssl_type == "letsencrypt" else None,
                     delegation_cname=cname,
+                    dns_provider=dns_provider,
                     acme_client="acme.sh",
                 ),
             )
@@ -335,6 +393,11 @@ def _add_external_certificate(
             _, _http_port, https_port = host_proxy_state()
             output.print(f"3. Access your app at: {public_url(domain, 'https', https_port=https_port)}", emoji_code="")
 
+    # A refusal raised above (DNS validation, a label no scope configures) already reported
+    # itself and chose its exit code; click's Exit subclasses Exception, so without this the
+    # generic handler below would re-wrap it as "Failed to add" and flatten the code to 1.
+    except typer.Exit:
+        raise
     except ValueError as e:
         output.display_error(f"Failed to add certificate for {domain}: {e}")
         raise typer.Exit(1)
@@ -375,6 +438,7 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
                 if choice != "yes":
                     output.print("Cancelled.", emoji_code=":x:")
                     raise typer.Exit(1)
+            ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
             orphan.remove_config(domain)
             services_manager.nginx_controller.reload()
             output.effect(f"Removed leftover nginx configuration for {domain}", emoji_code=":white_check_mark:")
@@ -419,6 +483,9 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
             cert_manager.remove_certificate_by_domain(domain)
 
         output.change_head(f"Removing nginx configuration for {domain}")
+        # The challenge fragment is standalone-add's own write; the certificate manager only
+        # removes the concerns it owns.
+        ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
         standalone_nginx.remove_config(domain)
         output.info("Removed nginx configuration", emoji_code=":white_check_mark:")
 
@@ -559,8 +626,14 @@ def _external_certificate_rows(services_manager, output) -> list[dict]:
             status = "missing"
 
         served = serving(domain)
-        if served == "none" and (domain_config.challenge_type or "http01") == "http01":
+        # The no-vhost repair matters only to an http01 renewal, which needs the challenge
+        # path answering; dns01, dev and custom renew (or decline to) without a vhost.
+        if served == "none" and domain_config.ssl_type == "letsencrypt" and (domain_config.challenge_type or "http01") == "http01":
             renewal = "no_vhost"
+        # fm holds no bytes to renew a custom import from; "due" would promise a renewal
+        # that the renew command then refuses.
+        if domain_config.ssl_type == "custom" and renewal == "due":
+            renewal = "manual"
 
         rows.append(
             {
@@ -571,6 +644,7 @@ def _external_certificate_rows(services_manager, output) -> list[dict]:
                 "expiry": expiry,
                 "days_until_expiry": days_left,
                 "renewal": renewal,
+                "dns_provider": domain_config.dns_provider,
             }
         )
 
@@ -584,6 +658,7 @@ def _external_certificate_rows(services_manager, output) -> list[dict]:
                 "expiry": None,
                 "days_until_expiry": None,
                 "renewal": None,
+                "dns_provider": None,
             }
         )
 
@@ -597,6 +672,7 @@ def _external_certificate_rows(services_manager, output) -> list[dict]:
                 "expiry": None,
                 "days_until_expiry": None,
                 "renewal": None,
+                "dns_provider": None,
             }
         )
 
@@ -626,6 +702,8 @@ def _external_certificate_card(row: dict) -> railcard.Card:
         card.fact("days left", str(row["days_until_expiry"]))
     if row["renewal"] is not None:
         card.fact("renewal", row["renewal"].replace("_", " "))
+    if row.get("dns_provider"):
+        card.fact("dns account", row["dns_provider"])
 
     return card
 
@@ -704,6 +782,17 @@ def _renew_external_certificate(ctx: typer.Context, domain: str, test_ca: bool, 
     # `--all` reports every healthy domain as a failure.
     except SSLCertificateNotDueForRenewalError as e:
         output.warning(e.message)
+        return
+
+    # A custom certificate has no bytes fm could renew from; the bench path warns the same
+    # way. Exit 0: on a scheduled `ssl renew all --standalone` this is advice, not a failure.
+    except SSLCertificateManualRenewalRequired as e:
+        output.warning(e.message)
+        output.print(
+            f"  Re-import: fmx ssl remove --standalone {domain} --yes, then "
+            f"fmx ssl add {domain} --standalone --custom --cert <file> --key <file>",
+            emoji_code="",
+        )
         return
 
     except Exception as e:

@@ -14,7 +14,8 @@ setup_logfile() {
 
 	local logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
 	touch "$logname"
-	chmod 644 "$logname"
+	# 600: set -x traces sudo pipes into this file; it must never be world-readable.
+	chmod 600 "$logname"
 
 	echo "$logname"
 }
@@ -59,7 +60,15 @@ info_red() {
 }
 
 run_sudo() {
-	echo "$PASSWORD" | sudo -S "$@"
+	# Tracing off for the password pipe; restore to the caller's state, not
+	# blindly on — create_user runs whole inside a no-trace region.
+	local had_x=0
+	[[ $- == *x* ]] && had_x=1
+	{ set +x; } 2>/dev/null
+	local rc=0
+	echo "$PASSWORD" | sudo -S "$@" || rc=$?
+	[ "$had_x" = 1 ] && set -x
+	return $rc
 }
 
 cleanup() {
@@ -198,7 +207,9 @@ prompt_root_config() {
 		local input
 		read -r -s input || true
 		echo ""
+		{ set +x; } 2>/dev/null
 		[ -n "$input" ] && PASSWORD="$input"
+		set -x
 	fi
 
 	echo ""
@@ -222,7 +233,7 @@ create_user() {
 	run_sudo useradd -m -s /bin/bash "$username"
 	run_sudo usermod -aG sudo "$username"
 
-	# Handle chpasswd separately from run_sudo to properly pipe both passwords
+	# Piped outside run_sudo so both passwords flow; tracing already off (see call site).
 	echo "$PASSWORD" | sudo -S sh -c "echo '$username:$password' | chpasswd"
 
 	info_green "Created user $username with password: $password"
@@ -240,7 +251,11 @@ handle_root() {
 		local username=${1:-frappe}
 		info_blue "Running as root, creating user $username..."
 
+		# No trace across the call: xtrace would print the password argument,
+		# the local assignment, and the summary line into the logfile.
+		{ set +x; } 2>/dev/null
 		create_user "$username" "$PASSWORD"
+		set -x
 
 		local timestamp
 		timestamp=$(date +"%Y%m%d_%H%M%S")
@@ -267,6 +282,7 @@ handle_root() {
 		[ "$FORCE" = true ] && flags="$flags --force"
 
 		info_blue "Re-running script as user $username..."
+		{ set +x; } 2>/dev/null
 		echo "$PASSWORD" | FM_INSTALL_AS_USER=1 sudo -S -E -H -u "$username" \
 			env HOME="/home/$username" \
 			USER="$username" \
@@ -278,6 +294,7 @@ handle_root() {
 			FM_FORCE="" \
 			FM_NON_INTERACTIVE="" \
 			bash -c "FM_INSTALL_AS_USER=1 bash '$script_path' $flags"
+		set -x
 
 		rm -f "$script_path"
 		exit $?
@@ -416,9 +433,10 @@ install_docker_macos() {
 		info_blue "Installing Docker Desktop for macOS..."
 		install_homebrew
 		brew install --cask docker
+		INSTALLED_DOCKER_DESKTOP=true
 		info_green "Docker Desktop installed."
 	else
-		info_green "Docker Desktop is already installed."
+		info_green "Docker is already provided on this machine."
 	fi
 }
 
@@ -435,7 +453,9 @@ install_docker_ubuntu() {
 		run_sudo chmod a+r /etc/apt/keyrings/docker.asc
 
 		REPO_CONTENT="deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable"
+		{ set +x; } 2>/dev/null
 		echo "$PASSWORD" | sudo -S bash -c "echo \"$REPO_CONTENT\" > /etc/apt/sources.list.d/docker.list"
+		set -x
 		run_sudo apt-get update
 		run_sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin
 		info_green "Docker Engine installed"
@@ -491,13 +511,16 @@ install_uv() {
 
 handle_shell() {
 	local shellrc
-	if [ -n "$BASH_VERSION" ]; then
-		shellrc="${HOME}/.bashrc"
-	elif [ -n "$ZSH_VERSION" ]; then
+	# Pick by the user's login shell. $BASH_VERSION is useless here: it is always
+	# set inside this #!/bin/bash script, even when the user lives in zsh.
+	case "${SHELL##*/}" in
+	zsh)
 		shellrc="${HOME}/.zshrc"
-	else
+		;;
+	*)
 		shellrc="${HOME}/.bashrc"
-	fi
+		;;
+	esac
 
 	info_blue "Checking default tools dir in PATH"
 	if ! check_path_entry "$HOME/.local/bin" "$shellrc"; then
@@ -524,6 +547,9 @@ handle_shell() {
 	done
 }
 
+# Tracing off through arg parsing: xtrace would log expanded password values
+# from FM_PASSWORD probes and the --password arm.
+{ set +x; } 2>/dev/null
 USERNAME="${FM_USERNAME:-frappe}"
 PASSWORD="${FM_PASSWORD:-frappemanager}"
 # fm supports 3.13 and 3.14; install on the newest by default. uv fetches it if the host has no
@@ -604,6 +630,7 @@ done
 if [ "$PASSWORD_GIVEN" = false ] && [ -n "${FM_SUDO_PASSWORD:-}" ]; then
 	PASSWORD="$FM_SUDO_PASSWORD"
 fi
+set -x
 
 if { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]; }; then
 	if [ "$USERNAME_GIVEN" = true ]; then
@@ -625,13 +652,20 @@ fi
 
 handle_root "$USERNAME"
 if [ "$OS" == "Darwin" ]; then
+	INSTALLED_DOCKER_DESKTOP=false
 	install_docker_macos
 	install_uv
 	install_fm "$DEVELOPMENT"
 	handle_shell
-	info_yellow "🔴 Please complete docker desktop setup before using fmx."
-	osascript -e 'display notification "Please complete docker desktop setup before using fmx." with title "🔴 fmx - complete docker desktop setup."'
-	open -na /Applications/Docker.app
+	if [ "$INSTALLED_DOCKER_DESKTOP" = true ]; then
+		info_yellow "🔴 Please complete docker desktop setup before using fmx."
+		osascript -e 'display notification "Please complete docker desktop setup before using fmx." with title "🔴 fmx - complete docker desktop setup."'
+		open -na /Applications/Docker.app
+	elif [ -d /Applications/OrbStack.app ]; then
+		info_green "Docker provided by OrbStack — nothing to set up."
+	else
+		info_green "Docker already present — nothing to set up."
+	fi
 	info_green "Script execution completed."
 
 elif [ "$OS" == "Linux" ]; then

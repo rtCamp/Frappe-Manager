@@ -64,3 +64,27 @@ def hsts_conf(value: str) -> str:
             "add_header Strict-Transport-Security $fm_hsts_value always;",
         ]
     return "\n".join(lines) + "\n"
+
+
+def acme_webroot_conf(webroot_dir: str) -> str:
+    """Per-domain ACME-challenge location, for STANDALONE http01 domains only.
+
+    docker-gen's generated server block proxies every path to the backend container, so the
+    moment an external project starts serving the domain, an http01 renewal's token lands on
+    a backend that has never heard of acme.sh -- and the https-redirect fragment fires in
+    server context before location matching, so the http block cannot answer either. This
+    location serves the PROXY's own webroot (where acme.sh writes); the vhost.d include puts
+    it in both the 80 and 443 blocks, and Let's Encrypt follows the 301 to https and finds
+    the token there.
+
+    Bench domains must NEVER get this fragment: a bench's acme.sh writes into the BENCH's
+    webroot, served by the bench nginx template behind the same redirect, and this location
+    would shadow that with a directory the bench's tokens are not in.
+    """
+    return f"""location ^~ /.well-known/acme-challenge/ {{
+    auth_basic off;
+    allow all;
+    root {webroot_dir};
+    try_files $uri =404;
+}}
+"""

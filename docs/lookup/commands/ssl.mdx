@@ -236,10 +236,10 @@ fmx ssl add mybench/example.com --challenge dns01 --dns-provider acct-b
 <Option flag="--dns-provider" placeholder="TEXT">Label of the \[ssl.dns_providers] credential set that authenticates this domain, from fmx ssl dns-config cloudflare --name. Omit for the default account. dns01 only.</Option>
 <Option flag="--test-ca" default="false">Rehearse against Let's Encrypt staging. Nothing is kept: no certificate, no nginx change.</Option>
 <Option flag="--standalone" default="false">For an external Docker project on the fm-frontend-network network.</Option>
-<Option flag="--dev" default="false">Issue from fmx's local CA, so no internet or public DNS is needed. Bench mode only.</Option>
+<Option flag="--dev" default="false">Issue from fmx's local CA, so no internet or public DNS is needed.</Option>
 <Option flag="--skip-dns-check" default="false">Skip the DNS pre-check. Standalone mode, or a bench dns01 issuance with --cname.</Option>
 <Option flag="--wait-for-dns" default="false">Wait up to 5 min for the CNAME. Standalone mode, or a bench dns01 issuance with --cname.</Option>
-<Option flag="--custom" default="false">Import an operator-supplied certificate instead of issuing one. Needs --cert and --key. Bench mode only.</Option>
+<Option flag="--custom" default="false">Import an operator-supplied certificate instead of issuing one. Needs --cert and --key.</Option>
 <Option flag="--cert" placeholder="PATH">Certificate file (PEM). --custom only.</Option>
 <Option flag="--key" placeholder="PATH">Private key file (PEM), unencrypted. --custom only.</Option>
 <Option flag="--ca" placeholder="PATH">CA bundle file (PEM). Optional; when given, bench containers trust it for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose. --custom only.</Option>

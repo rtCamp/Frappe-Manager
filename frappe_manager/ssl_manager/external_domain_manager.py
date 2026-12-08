@@ -24,8 +24,8 @@ import tomlkit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from frappe_manager.output_manager import warn_or_log
-from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
-from frappe_manager.ssl_manager.certificate import SSLCertificate
+from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
+from frappe_manager.ssl_manager.certificate import CustomCertificate, SSLCertificate
 from frappe_manager.ssl_manager.letsencrypt_certificate import (
     build_letsencrypt_certificate,
 )
@@ -57,10 +57,15 @@ class ExternalDomainConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     domain: str = Field(description='The domain name (e.g., "myapp.example.com")')
-    ssl_type: str = Field(description='Certificate type (always "letsencrypt" for now)')
+    ssl_type: str = Field(description='Certificate type: "letsencrypt", "custom" or "dev"')
     added_at: str = Field(description="ISO 8601 timestamp when certificate was added")
-    challenge_type: str = Field(description='Challenge type ("http01" or "dns01")')
+    # None for custom and dev certificates, which have no ACME challenge.
+    challenge_type: str | None = Field(default=None, description='Challenge type ("http01" or "dns01"). Let\'s Encrypt only')
     delegation_cname: str | None = Field(default=None, description="Optional CNAME for DNS-01 delegation")
+    dns_provider: str | None = Field(
+        default=None,
+        description="Label of the [ssl.dns_providers] credential set that authenticates this domain's DNS-01 challenge. Absent means the default. Global scope only: an external domain has no bench",
+    )
     acme_client: str = Field(default="acme.sh", description='ACME client to use (currently only "acme.sh" is supported)')
 
 
@@ -175,14 +180,19 @@ class ExternalDomainConfigManager:
             domain_table["ssl_type"] = config.ssl_type
             # Email field removed - Let's Encrypt discontinued notifications (June 2025)
             domain_table["added_at"] = config.added_at
-            domain_table["challenge_type"] = config.challenge_type
+            # None for custom/dev (no ACME challenge); the key is simply absent then.
+            if config.challenge_type:
+                domain_table["challenge_type"] = config.challenge_type
             domain_table["acme_client"] = config.acme_client
 
             if config.delegation_cname:
                 domain_table["delegation_cname"] = config.delegation_cname
 
+            if config.dns_provider:
+                domain_table["dns_provider"] = config.dns_provider
+
             # Retained unknown keys (extra="allow"): fm never deletes a key it does not
-            # understand, so whatever this entry carried beyond the six known fields goes back
+            # understand, so whatever this entry carried beyond the known fields goes back
             # out unchanged instead of being pruned by this whole-document rebuild.
             for extra_key, extra_value in (config.model_extra or {}).items():
                 domain_table[extra_key] = extra_value
@@ -276,21 +286,24 @@ class ExternalDomainConfigManager:
         return domain in domains
 
     def to_ssl_certificate(self, domain: str) -> SSLCertificate | None:
-        """
-        Convert external domain config to SSLCertificate object.
+        """The certificate object for a stored domain, or None when the domain is unknown.
 
-        This method creates an SSLCertificate object from the stored configuration,
-        which can then be used with SSLCertificateManager for certificate operations.
-
-        Args:
-            domain: Domain name
-
-        Returns:
-            LetsencryptSSLCertificate or CustomDomainCertificate object, or None if domain not found
+        Branches on the STORED ssl_type: renew and remove hand this object to the service
+        factory, which dispatches on the object's own type -- so building a Let's Encrypt
+        certificate for a custom or dev entry would renew it against ACME and remove it
+        down the wrong path. A custom certificate built here carries no source files,
+        deliberately: fm does not remember the operator's original paths (same choice as
+        the bench variant), and renewal for it is a manual re-import by design.
         """
         config = self.get_domain(domain)
         if not config:
             return None
+
+        if config.ssl_type == "custom":
+            return CustomCertificate(domain=config.domain, ssl_type=SUPPORTED_SSL_TYPES.custom)
+
+        if config.ssl_type == "dev":
+            return SSLCertificate(domain=config.domain, ssl_type=SUPPORTED_SSL_TYPES.dev)
 
         if config.challenge_type == "dns01":
             challenge_type = LETSENCRYPT_PREFERRED_CHALLENGE.dns01
@@ -306,4 +319,5 @@ class ExternalDomainConfigManager:
             challenge_type,
             config.delegation_cname,
             acme_client=config.acme_client,
+            dns_provider=config.dns_provider,
         )

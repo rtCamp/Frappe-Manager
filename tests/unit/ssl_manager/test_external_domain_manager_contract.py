@@ -32,7 +32,7 @@ import pytest
 
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager import external_domain_manager as edm
-from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS
+from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS, CustomCertificate
 from frappe_manager.ssl_manager.external_domain_manager import ExternalDomainConfig, ExternalDomainConfigManager
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
 
@@ -174,8 +174,9 @@ class TestCertificateFields:
         assert cert.domain == "other.example.com"
 
     @pytest.mark.parametrize("cname", [None, "app-example-com.fm.com"])
-    def test_ssl_type_is_always_letsencrypt(self, tmp_path, cname):
-        """The stored `ssl_type` string is ignored; the enum member is hardcoded."""
+    def test_unrecognised_ssl_type_falls_back_to_letsencrypt(self, tmp_path, cname):
+        """Only the exact strings "custom" and "dev" select their branches; anything else keeps
+        the Let's Encrypt path, so an old registry with a typo still renews instead of crashing."""
         cert = _cert_for(tmp_path, _config(ssl_type="something-else", delegation_cname=cname))
 
         assert cert.ssl_type is SUPPORTED_SSL_TYPES.le
@@ -431,3 +432,46 @@ class TestMalformedEntryPreservation:
         assert manager.domain_exists("broken.example.com") is False
         assert manager.list_domains() == []
         assert any("broken_example_com" in message for message in calls)
+
+
+class TestIssuerBranching:
+    """`to_ssl_certificate` branches on the STORED ssl_type: renew and remove hand its result to
+    the service factory, which dispatches on the object's own type -- a Let's Encrypt object for a
+    custom or dev entry would renew it against ACME and remove it down the wrong path."""
+
+    def test_custom_entry_builds_a_custom_certificate_without_sources(self, tmp_path):
+        cert = _cert_for(tmp_path, _config(ssl_type="custom", challenge_type=None))
+
+        assert type(cert) is CustomCertificate
+        assert cert.ssl_type is SUPPORTED_SSL_TYPES.custom
+        assert cert.cert_source is None
+        assert cert.key_source is None
+
+    def test_dev_entry_builds_a_dev_typed_certificate(self, tmp_path):
+        cert = _cert_for(tmp_path, _config(ssl_type="dev", challenge_type=None))
+
+        assert cert.ssl_type is SUPPORTED_SSL_TYPES.dev
+
+    def test_dns_provider_label_reaches_the_certificate(self, tmp_path):
+        """The label is what renewal authenticates with; dropping it here is how a renewal would
+        silently fall back to the default account -- the exact failure the old refusal guarded."""
+        cert = _cert_for(tmp_path, _config(challenge_type="dns01", dns_provider="acct-b"))
+
+        assert cert.dns_provider == "acct-b"
+
+    def test_dns_provider_round_trips_through_storage(self, tmp_path):
+        manager = _manager(tmp_path)
+        manager.add_domain(_config(challenge_type="dns01", dns_provider="acct-b"))
+
+        stored = manager.get_domain(DOMAIN)
+        assert stored.dns_provider == "acct-b"
+        assert manager.to_ssl_certificate(DOMAIN).dns_provider == "acct-b"
+
+    def test_custom_entry_round_trips_without_a_challenge_key(self, tmp_path):
+        """custom/dev have no ACME challenge; the key is absent on disk, not null or faked."""
+        manager = _manager(tmp_path)
+        manager.add_domain(_config(ssl_type="custom", challenge_type=None))
+
+        text = manager.config_path.read_text()
+        assert "challenge_type" not in text
+        assert type(manager.to_ssl_certificate(DOMAIN)) is CustomCertificate

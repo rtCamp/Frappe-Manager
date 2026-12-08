@@ -60,13 +60,23 @@ class TestCustomMutualExclusivity:
         assert _errors(output) == ["--custom cannot be used with --dev"]
         issue.assert_not_called()
 
-    def test_custom_with_standalone_is_refused(self, add):
+    def test_custom_with_standalone_and_ca_is_refused(self, add):
+        """Standalone custom imports are supported; --ca is the one piece that stays bench-only,
+        because fmx has no containers of the external project to install the trust into."""
         output, issue = add
-        with pytest.raises(typer.Exit):
-            add_certificate(_ctx(), address=DOMAIN, custom=True, standalone=True)
+        with (
+            patch(f"{ADD_MODULE}._add_external_certificate") as external,
+            pytest.raises(typer.Exit) as exc,
+        ):
+            add_certificate(_ctx(), address=DOMAIN, custom=True, standalone=True, ca=MagicMock())
 
-        assert _errors(output) == ["--custom is bench mode only; --standalone is not supported yet"]
+        assert exc.value.exit_code == 2
+        assert _errors(output) == [
+            "--ca is bench mode only: fmx does not manage an external project's containers, so it "
+            "has nothing to install the trust into. Trust the CA inside your own project instead."
+        ]
         issue.assert_not_called()
+        external.assert_not_called()
 
     def test_custom_with_test_ca_is_refused(self, add):
         output, issue = add
@@ -228,3 +238,104 @@ class TestCustomHappyPath:
             wait_for_dns=False,
         )
         assert _errors(output) == []
+
+
+def _standalone_ctx():
+    """Standalone calls carry the whole domain as the address; ctx.obj['domain'] stays unset."""
+    ctx = MagicMock(name="ctx")
+    ctx.obj = {"services": MagicMock(name="services_manager"), "domain": None}
+    ctx.get_parameter_source.return_value = ParameterSource.DEFAULT
+    return ctx
+
+
+class TestStandaloneParity:
+    """Standalone mode accepts every issuer a bench does: --custom, --dev and --dns-provider all
+    dispatch to the external path instead of being refused (operator decision, 8 December 2026)."""
+
+    @pytest.fixture
+    def external(self):
+        with (
+            patch(f"{ADD_MODULE}._add_external_certificate") as external,
+            patch(f"{ADD_MODULE}._refuse_http01_on_a_moved_proxy"),
+        ):
+            yield external
+
+    def test_standalone_custom_dispatches_with_the_source_files(self, add, external, tmp_path):
+        output, issue = add
+        cert = tmp_path / "a.crt"
+        key = tmp_path / "a.key"
+        cert.touch()
+        key.touch()
+        ctx = _standalone_ctx()
+
+        add_certificate(ctx, address=DOMAIN, standalone=True, custom=True, cert=cert, key=key)
+
+        assert _errors(output) == []
+        issue.assert_not_called()
+        kwargs = external.call_args.kwargs
+        assert kwargs["custom"] is True
+        assert kwargs["cert_path"] == cert
+        assert kwargs["key_path"] == key
+
+    def test_standalone_dev_dispatches(self, add, external):
+        output, issue = add
+
+        add_certificate(_standalone_ctx(), address=DOMAIN, standalone=True, dev=True)
+
+        assert _errors(output) == []
+        issue.assert_not_called()
+        assert external.call_args.kwargs["dev"] is True
+
+    def test_standalone_dns_provider_dispatches(self, add, external):
+        output, issue = add
+
+        add_certificate(
+            _standalone_ctx(),
+            address=DOMAIN,
+            standalone=True,
+            challenge=LETSENCRYPT_PREFERRED_CHALLENGE.dns01,
+            dns_provider="acct-b",
+        )
+
+        assert _errors(output) == []
+        assert external.call_args.kwargs["dns_provider"] == "acct-b"
+
+    def test_standalone_dev_with_test_ca_is_refused(self, add, external):
+        output, issue = add
+        with pytest.raises(typer.Exit) as exc:
+            add_certificate(_standalone_ctx(), address=DOMAIN, standalone=True, dev=True, test_ca=True)
+
+        assert exc.value.exit_code == 2
+        assert _errors(output) == [
+            "--test-ca is not applicable to --dev (there is no staging CA for fmx's local CA)"
+        ]
+        external.assert_not_called()
+
+    @pytest.mark.parametrize("mode", ["dev", "custom"])
+    @pytest.mark.parametrize("flag", ["skip_dns_check", "wait_for_dns"])
+    def test_dns_check_flags_are_refused_without_a_challenge(self, add, external, mode, flag):
+        """--skip-dns-check/--wait-for-dns steer an ACME DNS pre-check; dev and custom have none."""
+        output, issue = add
+        with pytest.raises(typer.Exit) as exc:
+            add_certificate(_standalone_ctx(), address=DOMAIN, standalone=True, **{mode: True, flag: True})
+
+        assert exc.value.exit_code == 2
+        assert len(_errors(output)) == 1
+        assert "there is no ACME challenge, so no DNS pre-check" in _errors(output)[0]
+        external.assert_not_called()
+
+    def test_dev_with_cname_is_refused(self, add, external):
+        output, issue = add
+        with pytest.raises(typer.Exit):
+            add_certificate(_standalone_ctx(), address=DOMAIN, standalone=True, dev=True, cname="d.example.net")
+
+        assert _errors(output) == ["--cname is not applicable to dev certificates"]
+        external.assert_not_called()
+
+    def test_dev_with_dns_provider_is_refused(self, add, external):
+        output, issue = add
+        with pytest.raises(typer.Exit):
+            add_certificate(_standalone_ctx(), address=DOMAIN, standalone=True, dev=True, dns_provider="acct-b")
+
+        assert _errors(output) == ["--dns-provider is not applicable to dev certificates"]
+        external.assert_not_called()

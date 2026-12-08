@@ -72,6 +72,7 @@ from frappe_manager.utils.callbacks import (
     sites_autocompletion_callback,
     version_callback,
 )
+from frappe_manager.utils.docker import is_current_user_in_group
 from frappe_manager.utils.helpers import get_current_fm_version, redact_argv
 from frappe_manager.utils.site import missing_stock_images, pull_docker_images, validate_sitename
 
@@ -554,7 +555,12 @@ def app_callback(
             # host trust stores, and `self uninstall` reports the docker half as un-removable and
             # still deletes the files and the CA.
             if not tolerates_broken_host(ctx) and not DockerClient().server_running():
-                output.display_error("Docker daemon not running. Please start docker service")
+                # An unreachable socket is not always a dead daemon: to a user outside the
+                # docker group it answers exactly the same (B251). The group check prints
+                # the group fix itself; only a user who could reach the socket is told to
+                # start the service.
+                if is_current_user_in_group("docker"):
+                    output.display_error("Docker daemon not running. Please start docker service")
                 raise typer.Exit(1)
 
             invoked_command = ctx.invoked_subcommand or "no-command"
@@ -797,11 +803,17 @@ def app_callback(
                     # call outright; a command whose plan needs the mariadb manager gets it lazily
                     # from `_resolved_database_manager`, the same fallback `delete` already relies on.
                     if not services_manager.path.exists() or not services_manager.compose_path.exists():
-                        output.print(
+                        note = (
                             "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on "
-                            "this host; a real run would create them first",
-                            emoji_code="",
+                            "this host; a real run would create them first"
                         )
+                        # A --json run answers the envelope even here: this exit used to print
+                        # prose to stderr and NOTHING on stdout, which is exactly the shape the
+                        # one-envelope contract forbids. Found by the pytest gate's first CI run.
+                        if output.wants_structured_data:
+                            output.print_data({"kind": "plan", "status": "not_installed", "note": note})
+                        else:
+                            output.print(note, emoji_code="")
                         raise typer.Exit(0)
                 else:
                     try:

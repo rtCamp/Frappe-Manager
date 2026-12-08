@@ -35,7 +35,7 @@ from frappe_manager import SSL_RENEW_BEFORE_DAYS
 from frappe_manager.commands.ssl import external_helpers
 from frappe_manager.output_manager.silent_output import SilentOutputHandler
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
-from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS
+from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS, CustomCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateNotDueForRenewalError
 from frappe_manager.ssl_manager.external_domain_manager import ExternalDomainConfig
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
@@ -309,8 +309,6 @@ def test_add_cname_validation_failure_with_wrong_target_reports_current_value(h)
     assert exc.value.exit_code == 1
     assert [c.args[0] for c in h.output.display_error.call_args_list] == [
         "DNS validation failed",
-        f"Failed to add certificate for {DOMAIN}: 1. If this left an nginx configuration behind, "
-        f"'fmx ssl remove --standalone {DOMAIN}' cleans it up.",
     ]
     prints = h.prints()
     assert f"  _acme-challenge.{DOMAIN}  →  _acme-challenge.deleg.fm.com" in prints
@@ -372,12 +370,10 @@ def test_add_wait_for_dns_timeout_aborts_before_touching_nginx(h):
             )
 
     assert exc.value.exit_code == 1
-    # The Exit(1) is raised INSIDE the function's own try block, so `except Exception` catches
-    # it and appends a second, less useful error line. Pinned as-is (suspected wart).
+    # The refusal's own Exit passes through untouched: the wart where `except Exception`
+    # caught it and appended a second "Failed to add" line is fixed.
     assert [c.args[0] for c in h.output.display_error.call_args_list] == [
         "DNS propagation timeout",
-        f"Failed to add certificate for {DOMAIN}: 1. If this left an nginx configuration behind, "
-        f"'fmx ssl remove --standalone {DOMAIN}' cleans it up.",
     ]
     assert "CNAME record did not propagate within 5 minutes." in h.prints()
     h.StandaloneNginxConfigManager.assert_not_called()
@@ -1277,8 +1273,10 @@ def listing(h):
         )
 
 
-def _ssl_domain(domain: str, ssl_type: str = "letsencrypt", challenge_type: str = "http01") -> SimpleNamespace:
-    return SimpleNamespace(domain=domain, ssl_type=ssl_type, challenge_type=challenge_type)
+def _ssl_domain(
+    domain: str, ssl_type: str = "letsencrypt", challenge_type: str = "http01", dns_provider: str | None = None
+) -> SimpleNamespace:
+    return SimpleNamespace(domain=domain, ssl_type=ssl_type, challenge_type=challenge_type, dns_provider=dns_provider)
 
 
 def _facts(card) -> dict[str, str]:
@@ -1491,6 +1489,7 @@ def test_structured_data_unknown_expiry_has_null_values_not_na(h, listing):
         "expiry": None,
         "days_until_expiry": None,
         "renewal": None,
+        "dns_provider": None,
     }
     assert "N/A" not in str(row.values())
 
@@ -1543,6 +1542,7 @@ def test_structured_data_orphan_and_no_ssl_domains_carry_null_certificate_fields
         "expiry": None,
         "days_until_expiry": None,
         "renewal": None,
+        "dns_provider": None,
     }
 
 
@@ -1712,3 +1712,154 @@ def test_removing_an_orphan_still_asks_first(h):
     assert exc.value.exit_code == 1
     h.standalone_nginx.remove_config.assert_not_called()
     h.nginx_controller.reload.assert_not_called()
+
+
+class TestStandaloneIssuerParity:
+    """Standalone add issues through all three services (operator decision, 8 December 2026):
+    the certificate handed to the manager carries the ssl_type the factory dispatches on, and
+    the registry entry records that type so renew and remove walk the same branch later."""
+
+    def test_dev_builds_a_dev_certificate_and_records_it(self, h):
+        _add(h, dev=True)
+
+        cert = h.cert_manager.add_certificate.call_args.args[0]
+        assert cert.ssl_type is SUPPORTED_SSL_TYPES.dev
+        recorded = h.external_manager.add_domain.call_args.args[0]
+        assert recorded.ssl_type == "dev"
+        assert recorded.challenge_type is None
+
+    def test_custom_builds_a_custom_certificate_with_sources_and_records_it(self, h, tmp_path):
+        cert_file = tmp_path / "a.crt"
+        key_file = tmp_path / "a.key"
+
+        _add(h, custom=True, cert_path=cert_file, key_path=key_file)
+
+        cert = h.cert_manager.add_certificate.call_args.args[0]
+        assert cert.ssl_type is SUPPORTED_SSL_TYPES.custom
+        assert cert.cert_source == cert_file
+        assert cert.key_source == key_file
+        recorded = h.external_manager.add_domain.call_args.args[0]
+        assert recorded.ssl_type == "custom"
+        assert recorded.challenge_type is None
+
+    def test_dns_provider_is_resolved_up_front_and_recorded(self, h):
+        with patch(f"{MODULE}.resolve_dns_provider") as resolve:
+            _add(
+                h,
+                challenge=LETSENCRYPT_PREFERRED_CHALLENGE.dns01,
+                dns_provider="acct-b",
+                skip_dns_check=False,
+            )
+
+        cert = resolve.call_args.args[0]
+        assert cert.dns_provider == "acct-b"
+        # bench_config None: an external domain has no bench, so only global labels count.
+        assert resolve.call_args.args[1] is None
+        recorded = h.external_manager.add_domain.call_args.args[0]
+        assert recorded.dns_provider == "acct-b"
+
+    def test_a_label_no_scope_configures_refuses_before_any_nginx_work(self, h):
+        from frappe_manager.ssl_manager.certificate_exceptions import SSLDNSProviderNotConfigured
+
+        with (
+            patch(
+                f"{MODULE}.resolve_dns_provider",
+                side_effect=SSLDNSProviderNotConfigured("acct-b", ["cloudflare"]),
+            ),
+            pytest.raises(typer.Exit) as exc,
+        ):
+            _add(h, challenge=LETSENCRYPT_PREFERRED_CHALLENGE.dns01, dns_provider="acct-b")
+
+        assert exc.value.exit_code == 2
+        h.standalone_nginx.create_http_config.assert_not_called()
+        h.external_manager.add_domain.assert_not_called()
+
+    def test_dns_provider_without_dns01_is_refused(self, h):
+        with pytest.raises(typer.Exit) as exc:
+            _add(h, challenge=LETSENCRYPT_PREFERRED_CHALLENGE.http01, dns_provider="acct-b")
+
+        assert exc.value.exit_code == 2
+        h.external_manager.add_domain.assert_not_called()
+
+    def test_dev_and_custom_skip_every_dns_check(self, h, tmp_path):
+        """No ACME challenge, no DNS pre-check: the A-record warning path must not fire either."""
+        with patch("frappe_manager.ssl_manager.dns_validator.DNSValidator") as validator:
+            _add(h, dev=True, skip_dns_check=False)
+            _add(h, custom=True, cert_path=tmp_path / "a.crt", key_path=tmp_path / "a.key", skip_dns_check=False)
+
+        validator.assert_not_called()
+
+
+class TestExternalRenewManualImport:
+    def test_a_custom_domain_renewal_is_advice_not_a_failure(self, h):
+        """fm holds no bytes to renew a custom import from; a scheduled `renew all --standalone`
+        must report the re-import instruction and exit 0, not count the domain as failed."""
+        from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateManualRenewalRequired
+
+        h.external_manager.domain_exists.return_value = True
+        h.external_manager.to_ssl_certificate.return_value = CustomCertificate(
+            domain=DOMAIN, ssl_type=SUPPORTED_SSL_TYPES.custom
+        )
+        h.cert_manager.renew_certificate.side_effect = SSLCertificateManualRenewalRequired(DOMAIN)
+
+        external_helpers._renew_external_certificate(h.ctx, DOMAIN, test_ca=False)
+
+        h.output.display_error.assert_not_called()
+        h.output.warning.assert_called_once()
+        assert any("--custom" in line for line in h.prints())
+
+
+class TestAcmeChallengeFragment:
+    """B252: once an external project serves the domain, docker-gen's block proxies every path
+    to the backend and the https-redirect fires before location matching -- so an http01
+    renewal's token is unreachable unless the challenge location rides vhost.d into that block.
+    The fragment is standalone http01 only: a bench's tokens live in the BENCH's webroot."""
+
+    @pytest.fixture
+    def dropins(self):
+        with patch(f"{MODULE}.ProxyDropins") as cls:
+            yield cls.for_services_path.return_value
+
+    def test_http01_add_writes_the_challenge_fragment(self, h, dropins):
+        _add(h, challenge=LETSENCRYPT_PREFERRED_CHALLENGE.http01)
+
+        name = dropins.set.call_args.args[1]
+        body = dropins.set.call_args.args[2]
+        assert name == "acme-challenge"
+        assert "/.well-known/acme-challenge/" in body
+        assert str(h.standalone_nginx.webroot_dir) in body
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"challenge": LETSENCRYPT_PREFERRED_CHALLENGE.dns01},
+            {"dev": True},
+        ],
+        ids=["dns01", "dev"],
+    )
+    def test_no_fragment_without_an_http_fetch(self, h, dropins, kw):
+        _add(h, **kw)
+
+        dropins.set.assert_not_called()
+
+    def test_custom_writes_no_fragment(self, h, dropins, tmp_path):
+        _add(h, custom=True, cert_path=tmp_path / "a.crt", key_path=tmp_path / "a.key")
+
+        dropins.set.assert_not_called()
+
+    def test_remove_sweeps_the_fragment(self, h, dropins):
+        h.external_manager.domain_exists.return_value = True
+        h.external_manager.get_domain.return_value = MagicMock(ssl_type="letsencrypt")
+        h.external_manager.to_ssl_certificate.return_value = _cert()
+
+        external_helpers._remove_external_certificate(h.ctx, DOMAIN, yes=True)
+
+        dropins.remove.assert_called_once_with(DOMAIN, "acme-challenge")
+
+    def test_orphan_cleanup_sweeps_the_fragment_too(self, h, dropins):
+        h.external_manager.domain_exists.return_value = False
+        h.standalone_nginx.config_state.return_value = "http"
+
+        external_helpers._remove_external_certificate(h.ctx, DOMAIN, yes=True)
+
+        dropins.remove.assert_called_once_with(DOMAIN, "acme-challenge")

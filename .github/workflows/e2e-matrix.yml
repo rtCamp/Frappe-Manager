@@ -106,7 +106,7 @@ jobs:
             {"slice": "11-bake-switch-a", "cases": "E1 E2 E3 E4 E5 Z1 Z2 Z3", "ext_mariadb": true},
             {"slice": "12-bake-switch-b", "cases": "E6 E7 E8 E9 Z4 Z5 Z6 Z7"},
             {"slice": "13-update-flags", "cases": "F1 F2 F3 F5", "ext_redis": true},
-            {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 W4"},
+            {"slice": "14-ssl", "cases": "G1 G2 G3 G4 G6 G7 G8 G9 G10 G11 W4"},
             {"slice": "15a-surfaces-mount-dev", "cases": "H1 H2 H4 H5 H6 H7 H8 H9 H10 H11 I1 I2"},
             {"slice": "15b-surfaces-standalone", "cases": "H3 I3 I4 V6 V9 V10 W1"},
             {"slice": "16a-restart-deploy-a", "cases": "S1 S2 S3"},

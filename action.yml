@@ -155,9 +155,7 @@ runs:
       run: |
         set -euo pipefail
         uv tool install "$SPEC"
-        # fm stays here, not fmx: the fmx-version ref installed above may predate the
-        # fmx entry point, and the installed package still ships the fm name alongside it.
-        fm --version
+        fmx --version
 
     - name: Registry login
       if: inputs.registry-username != '' && inputs.registry-password != ''
@@ -293,10 +291,8 @@ runs:
           args+=(--no-push)
         fi
 
-        # fm stays here, not fmx: the fmx-version ref resolved above may predate the fmx
-        # entry point, and the installed package still ships the fm name alongside it.
-        printf 'fm'; printf ' %q' "${args[@]}"; printf '\n'
-        fm "${args[@]}"
+        printf 'fmx'; printf ' %q' "${args[@]}"; printf '\n'
+        fmx "${args[@]}"
 
     - name: Switch
       if: inputs.phase == 'switch' || inputs.phase == 'both'
@@ -316,7 +312,7 @@ runs:
         # The switch has to run where the bench lives: it rewrites that bench's config and
         # compose file, drains its workers, dumps its database into the bench's backups
         # directory and moves its traffic. All of that is local work on that host, which is
-        # why the target runs fm itself rather than being driven remotely.
+        # why the target runs fmx itself rather than being driven remotely.
         #
         # FMX_BIN is the absolute path the preflight already resolved and ran --version on,
         # so this does not depend on the non-interactive shell's PATH.

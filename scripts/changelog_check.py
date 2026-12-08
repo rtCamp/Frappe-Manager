@@ -48,6 +48,7 @@ COVERED = {
     "238ac761",  # domain: suggest the remove grammar
     "cc98e058",  # services: the blind-proxy wording, covered by the gid entry it rephrases
     "ed3eadbe",  # ssl: address check before the HTTP-01 port guard
+    "b7fe30db",  # cli: bare-host --json envelope, covered by the existing one-envelope entry; its trailer was malformed and the commit already pushed
     "03091fac",  # logs/apps list/Ctrl-C/nginx reload wording
     "257da990",  # bench: get_bench no longer starts containers
     "4122f22d",  # services: no empty external_domains.toml on read

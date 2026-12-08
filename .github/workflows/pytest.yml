@@ -54,6 +54,11 @@ jobs:
       # suite runs. A floor in the shared config fails every subset run a developer makes locally.
       # Ratchet it upwards as coverage climbs; never lower it to make a red build green.
       - name: Run pytest
+        env:
+          # typer forces ANSI color whenever GITHUB_ACTIONS is set (rich_utils.FORCE_TERMINAL),
+          # which lands escape codes inside captured CLI output and breaks message asserts that
+          # pass on every developer machine. This is typer's own switch for exactly that.
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
         run: |
           uv run pytest tests/ -v --cov=frappe_manager --cov-report=xml --cov-report=term-missing --cov-fail-under=44
 
