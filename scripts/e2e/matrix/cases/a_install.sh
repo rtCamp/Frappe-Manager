@@ -521,7 +521,7 @@ print(_schema_scope_text(json.loads(sys.argv[1])))
 
 # The installer script itself, not fmx: every behaviour below was first proven by hand on a
 # container the day it was built; these keep the proof alive when the script is next edited.
-A_INSTALL_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/install.sh"
+A_INSTALL_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)/scripts/install.sh"
 
 # A scratch HOME with the suite's uv linked in, so install_uv skips the astral fetch and
 # `uv tool install` lands everything inside the scratch, never in the runner's real home.
