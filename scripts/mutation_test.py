@@ -55,9 +55,10 @@ SEED = int(os.environ.get("MUT_SEED", "1337"))
 # code you are ABOUT to refactor, instead of a whole-repo average that hides which parts are weak.
 ONLY = os.environ.get("MUT_ONLY", "")
 
-# The suite runs in ~3s, so anything past this is a hang, not slowness. Kept well under
-# pytest-timeout's own per-test ceiling so a wedged run is cut off here first.
-RUN_TIMEOUT = 30
+# Set in main() from a clean run of the same suite: a fixed figure goes stale as the suite grows, and
+# once the suite outgrew it (30s against ~80s) every surviving mutant read as HUNG and the score
+# counted only the handful killed in time.
+RUN_TIMEOUT = 0
 
 # Operators chosen to imitate refactor slips: off-by-one, inverted condition, swapped boolean.
 MUTATIONS = [
@@ -254,6 +255,15 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _restore_all)
     os.chdir(ROOT)
     _acquire_lock()
+
+    global RUN_TIMEOUT
+    RUN_TIMEOUT = 10**6
+    baseline, detail, elapsed = run_suite()
+    if baseline != "SURVIVED":
+        print(f"the unmutated suite is not green ({baseline}: {detail}); fix that before mutating")
+        return 1
+    RUN_TIMEOUT = max(30, int(elapsed * 3))
+    print(f"clean suite took {elapsed:.0f}s; a mutant counts as HUNG after {RUN_TIMEOUT}s")
 
     candidates = build_candidates(ensure_coverage())
     print(f"{len(candidates)} mutable covered lines; sampling {SAMPLE_SIZE} (max {MAX_PER_FILE}/file, seed {SEED})")

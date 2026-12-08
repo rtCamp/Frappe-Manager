@@ -1,6 +1,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
+import typer
 
 from frappe_manager.migration_manager.migration_executor import MINIMUM_SUPPORTED_VERSION, MigrationExecutor
 from frappe_manager.migration_manager.version import Version
@@ -729,3 +730,38 @@ class TestDryRunJsonPlan:
         assert plan["migrations"] == ["apply the v0.20.0 migration"]
         assert plan["services"] is True
         assert plan["benches"] == []
+
+
+class TestParkedDatadirRefusalSkipsFailureHandling:
+    """A parked-datadir refusal (`ServicesManager._refuse_if_datadir_parked`, reached via
+    `start_service()` inside `execute_migrations()`'s own pre-check) already printed its reason
+    and touched nothing -- the undo stack is still empty. Routing it through
+    `handle_system_migration_failure` would print a second, generic "Migration failed" and
+    attempt a rollback of a run that never started, so `typer.Exit` must reach the caller
+    instead, the same way `MigrationExceptionInBench`/`KeyboardInterrupt` get their own lane."""
+
+    @pytest.mark.timeout(15)
+    def test_the_refusal_propagates_without_the_generic_failure_handler(self, mock_fm_config):
+        mock_fm_config.get_system_migration_version.return_value = Version("0.19.0")
+
+        with (
+            patch("frappe_manager.migration_manager.migration_executor.get_current_fm_version", return_value="0.20.0"),
+            patch("frappe_manager.migration_manager.migration_executor.get_logger"),
+        ):
+            executor = MigrationExecutor(
+                mock_fm_config,
+                rerun=True,
+                auto_proceed=True,
+                migrate_global_services=True,
+                output_handler=Mock(),
+            )
+
+            with (
+                patch.object(executor, "_check_benches_need_migration", return_value=False),
+                patch.object(executor.orchestrator, "execute_migrations", side_effect=typer.Exit(1)),
+                patch.object(executor.error_handler, "handle_system_migration_failure") as handler,
+                pytest.raises(typer.Exit),
+            ):
+                executor.execute()
+
+            handler.assert_not_called()

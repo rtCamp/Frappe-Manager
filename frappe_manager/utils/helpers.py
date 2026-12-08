@@ -301,13 +301,11 @@ def get_bench_connection_config(
 
 
 def random_password_generate(password_length=13, symbols=False):
-    symbols = "!@%_-+?"
-
     generated_password = secrets.token_urlsafe(password_length)
 
     if symbols:
-        password = "".join(c if secrets.choice([True, False]) else secrets.choice(symbols) for c in generated_password)
-        return password
+        punctuation = "!@%_-+?"
+        return "".join(c if secrets.choice([True, False]) else secrets.choice(punctuation) for c in generated_password)
 
     return generated_password
 

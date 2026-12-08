@@ -22,6 +22,7 @@ Shared containers are pinned by digest, not just a tag: the exact bytes a host r
 | `mariadb`/`postgres` schema | one schema (database) per site, dedicated user; naming under [`db_name`](/lookup/configuration/bench-basics#db-name); passwords generated at setup, mounted as Docker secrets |
 | `postgres` storage | bind mount `services/postgres/data/` |
 | `postgres` major upgrades | none: a datadir written by one major refuses to start under the next, so fmx refuses to start the container rather than crash-loop it; moving majors needs a dump and restore |
+| `mariadb` parked mid-rollback | a datadir or volume an engine-upgrade rollback moved aside and never finished blocks `fmx services start mariadb`, `fmx services restart mariadb` (with or without `--recreate`) and `fmx services migrate`, scoped to the named engine only: a sibling service still starts normally. Message and recovery: [Migration refuses to run](/troubleshoot#migration-refuses-to-run) |
 
 ```bash
 fmx services shell mariadb

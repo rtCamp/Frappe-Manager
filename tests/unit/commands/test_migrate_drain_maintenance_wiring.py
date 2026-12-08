@@ -67,6 +67,7 @@ def _run_migrate(benches_dir, *, guard, **kwargs):
         executor_cls.return_value.migrate_benches = {}
         executor_cls.return_value.migrations = []
         executor_cls.return_value.locked_out_benches = {}
+        executor_cls.return_value.parked_benches = {}
         with suppress(typer.Exit):
             migrate(ctx, **params)
     return executor_cls
@@ -143,6 +144,7 @@ def test_bench_tier_dry_run_spinner_never_announces_a_start():
             executor_cls.return_value.migrate_benches = {}
             executor_cls.return_value.migrations = []
             executor_cls.return_value.locked_out_benches = {}
+            executor_cls.return_value.parked_benches = {}
             with suppress(typer.Exit):
                 migrate(ctx, **params)
 

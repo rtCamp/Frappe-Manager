@@ -12,9 +12,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
+from frappe_manager.ssl_manager.nginx_controller import NGINX_WORKER_PROBE_COMMAND
 from frappe_manager.ssl_manager.storage_config import SSLStorageConfig
 
 
@@ -190,10 +192,25 @@ def mock_compose_file_manager(mocker):
 
 @pytest.fixture
 def mock_docker_client(mocker):
-    """Returns a mock DockerClient instance."""
+    """Returns a mock DockerClient instance.
+
+    ``compose.exec`` answers the nginx worker-PID probe (NGINX_WORKER_PROBE_COMMAND) with a
+    fresh PID every call, not a fixed one: NginxController.reload() confirms a reload by
+    comparing a pre- and post-signal PID set, and a fixed PID would make every test's "before"
+    and "after" probe identical -- i.e. every reload would look unconfirmed by default. Tests
+    about the confirmation decision itself (a stuck/never-reloaded proxy) override this.
+    """
     mock_client = MagicMock()
     mock_client.compose = MagicMock()
-    mock_client.compose.exec = MagicMock(return_value="OK")
+
+    probe_pids = iter(range(1, 10_000))
+
+    def _exec_side_effect(*args, **kwargs):
+        if kwargs.get("command") == NGINX_WORKER_PROBE_COMMAND:
+            return SubprocessOutput(stdout=[str(next(probe_pids))], stderr=[], combined=[], exit_code=0)
+        return "OK"
+
+    mock_client.compose.exec = MagicMock(side_effect=_exec_side_effect)
     mock_client.compose.restart = MagicMock(return_value="OK")
     mock_client.compose.is_service_running = MagicMock(return_value=True)
     mock_client.compose.get_all_services_status.return_value = [

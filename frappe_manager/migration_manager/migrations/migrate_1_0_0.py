@@ -3764,12 +3764,21 @@ class MigrationV100(MigrationBase):
     def _restore_headroom_inputs(self, target_image: str) -> tuple[bool, int]:
         """The two restore-headroom inputs the disk-tier decision alone cannot answer: whether
         `target_image` still needs pulling, and how large the engine's own redo log is
-        actually configured to grow. Either can legitimately fail (the engine may not answer,
-        a malformed reference refuses `inspect` outright); callers degrade the whole estimate
-        to "could not be measured" rather than show a figure built on half of it.
+        actually configured to grow. The second needs the CURRENT engine up to ask it -- checked
+        explicitly rather than let a doomed query discover it: a stopped global-db has no running
+        replica to resolve its own compose DNS name, so `docker compose run`'s fallback (the path
+        `_compose_exec_or_run` takes for a service `_is_service_running` already says is down)
+        fails on "Unknown server host", a confusing proxy for the real, nameable cause. Either
+        input can still legitimately fail for other reasons (a malformed reference refuses
+        `inspect` outright); callers degrade the whole estimate to a named reason rather than
+        show a figure built on half of it.
         """
         image_missing = not self._image_present_locally(target_image)
         compose_file_manager = self.services_manager.compose_file_manager
+        if not self.services_manager.docker.compose.is_service_running("global-db"):
+            raise FrappeManagerException(
+                "global-db is not running right now, so the redo log size a restart would need cannot be read"
+            )
         database_manager = MariaDBManager(
             DatabaseServerServiceInfo.import_from_compose_file("global-db", compose_file_manager),
             compose_file_manager,
@@ -3791,11 +3800,17 @@ class MigrationV100(MigrationBase):
         """
         free_bytes = decision["free_bytes"]
         if headroom is None:
+            # `str(error)` only, never a Hint with `action=None`: that renders in `document()`
+            # (the --json envelope) but `Hint.render()` returns None whenever `action` is falsy,
+            # so the card -- what every non-JSON caller, including a plain `--yes` run, prints --
+            # showed bare "could not be measured" with the actual reason visible nowhere an
+            # operator would see it. The first line only: `_restore_headroom_inputs`'s own
+            # checks raise a single short sentence, but an unanticipated exception type could
+            # still be a multi-line `DockerException` dump, which would wreck the card's layout.
             return [
                 Fact(
                     "restore headroom",
-                    "could not be measured",
-                    hints=(Hint(achieves="a safe rollback estimate", cost=str(error), action=None),),
+                    f"could not be measured: {str(error).splitlines()[0]}",
                 )
             ]
 
@@ -3937,6 +3952,10 @@ class MigrationV100(MigrationBase):
         except Exception as e:
             headroom_inputs = None
             headroom_error = e
+            # The card shows only `str(e)`'s first line (see `_restore_headroom_facts`); the
+            # full traceback still lands in fm.log, for an unanticipated exception type the
+            # first line alone doesn't explain.
+            self.logger.exception("restore headroom could not be measured")
 
         headroom: dict | None = None
         if headroom_inputs is not None:
@@ -4954,7 +4973,12 @@ class MigrationV100(MigrationBase):
             bench.compose.down(
                 remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
             )
-            self._start_bench(bench)
+            # `migrate_bench` calls `_republish_site_map` for this bench right after this
+            # returns whenever `_write_sites_table` flagged an unserved sibling site -- which
+            # recreates frappe/nginx again and is the first point the proxy can route here, so
+            # the external wait inside `_start_bench` would just burn its full deadline.
+            pending_republish = bool(getattr(self, "_newly_recorded_sites", {}).get(bench.name))
+            self._start_bench(bench, verify_externally=not pending_republish)
 
     def _check_bench_tier_images_pullable(self) -> None:
         """Abort the migration, with every bench still up, if the bench-tier images this
@@ -5423,7 +5447,7 @@ class MigrationV100(MigrationBase):
         self.output.info(f"Moved {bench.name}'s NewRelic settings to \\[telemetry.newrelic]")
         return True
 
-    def _start_bench(self, bench: MigrationBench) -> bool:
+    def _start_bench(self, bench: MigrationBench, *, verify_externally: bool = True) -> bool:
         """Bring a previously-running bench back on the renamed networks. Best-effort
         with a loud report: the cutover itself is complete at this point, and failing
         the whole migration because one bench would not start would roll back every
@@ -5431,6 +5455,13 @@ class MigrationV100(MigrationBase):
         never answering within the wait is reported (see `_wait_bench_answers`) but still
         counts as reverted, since "up" and "answering yet" are different claims and only the
         first is this method's own responsibility.
+
+        `verify_externally=False` skips the proxy-facing wait below: measured on real multi-site
+        CI runs (case M15), it always burns its full 90s there and never once succeeds, because
+        `_republish_site_map` is about to recreate this bench's frappe/nginx a second time and
+        reload the proxy again -- nothing before that second recreate can make the proxy route
+        here, so no deadline placed before it would ever return early. The caller passes False
+        exactly when `_republish_site_map` is pending for this bench.
         """
         # The nginx entrypoint renders `conf.d/default.conf` once, when it is missing, and
         # never again -- so whichever image this call is about to bring up (a freshly
@@ -5527,6 +5558,10 @@ class MigrationV100(MigrationBase):
         except DockerException as e:
             self.output.warning(f"Could not reload the global proxy for {bench.name} ({e}); it may answer stale routes.")
             self.rollback_incomplete.append("the global proxy (not reloaded; may answer stale routes)")
+
+        if not verify_externally:
+            self.rollback_reverted.append(bench.name)
+            return True
 
         if self._wait_bench_answers(bench):
             self.rollback_reverted.append(bench.name)

@@ -112,7 +112,7 @@ A crashed worker used to cause this with no job running at all: its last registr
 | What fmx says | Meaning | Fix |
 |---|---|---|
 | "fmx's global services & configuration are behind (vX < vY). Run 'fmx services migrate' first." | The bench tier never migrates the host-wide services tier as a side effect. | `fmx services migrate`, then `fmx migrate all` |
-| "The `<engine>` datadir is parked mid-rollback at `<path>`. Resolve that rollback (or restore the parked directory by hand) before migrating benches." | A previous engine-upgrade rollback (the shared database's datadir or volume, moved aside mid-recovery) never finished, so the data at that path is not reliably the live datadir yet. | Re-run `fmx services migrate` so the rollback ladder can finish and clear the marker itself, or restore the parked directory by hand, then retry `fmx migrate`. |
+| "The `<engine>` datadir is parked mid-rollback at `<path>`. Starting the engine now would create an empty database over the gap. Resolve the rollback (or restore the parked directory by hand) before starting services." from `fmx services start <engine>`, `fmx services restart <engine>` (with or without `--recreate`) and `fmx services migrate`; `fmx migrate` ends the opening sentence with "Resolve that rollback (or restore the parked directory by hand) before migrating benches." instead, since it never starts the engine itself | A previous engine-upgrade rollback (the shared database's datadir or volume, moved aside mid-recovery) never finished, so the data at that path is not reliably the live datadir yet. All four commands now refuse identically; a sibling service, or the host's other database engine, still starts, since the guard is scoped to the engine the marker names. Until now, `fmx services migrate`'s own refusal reached only `fm.log`, so the console just showed a bare failed command; it is printed there too now. | Restore the parked directory by hand, then retry. Re-running `fmx services migrate` only resumes the rollback when the parked engine is already running: if it is stopped, the ordinary case right after a parked rollback, `fmx services migrate` hits this exact refusal instead of starting it over the gap. |
 | "Run: `fmx migrate <bench>`" | That bench is behind the CLI you have installed. | `fmx migrate <bench>` |
 | A migration refuses, naming `[schema]` as unknown | A missing or unparseable `[schema].version` in `bench_config.toml` reads as version `0.0.0`; fmx will not guess rather than risk re-running migrations against a state that may already be current. | If you know the real version (for example, a bench restored from a partial backup), write it into `bench_config.toml` by hand and re-run. |
 | "Cannot migrate from v0.18.0. Minimum supported version is v0.19.0." | Migrations only reach back to v0.19.0; anything older needs the path the message prints. | No single command does this today: install each intermediate fmx version in turn (starting at v0.19.0) and run `fmx services migrate` / `fmx migrate all` at each stop before moving to the next. See [Migrations](/lookup/migrations#minimum-supported-version). |
@@ -140,6 +140,16 @@ BENCH: migration stopped with the maintenance page still up. Finish or recover t
 ```
 
 Finish or recover the migration first; `fmx maintenance disable BENCH` only removes the page, not whatever stopped the bench.
+
+A bench whose status fmx could not even read during the run is guarded all the same, but for a different reason, and the run says so three times, not once:
+
+```
+BENCH: could not read bench status (<error>); leaving it guarded rather than assuming it's safe.
+BENCH: could not set up the RQ drain (<error>). Continuing without draining it.
+BENCH: its state could not be read, so the maintenance page was left up rather than lowered over a bench nobody could check. Fix its compose file, then run 'fmx maintenance disable BENCH'
+```
+
+The first two print as the run goes: the first is why fmx raised the page for that bench anyway instead of skipping it, the second only fires if the same unreadable compose file also keeps fmx from draining its RQ queue. The third line is the exit line, and it means something different from the halted-run line above it: that one names a bench known to be down, so you finish or recover its migration before lowering the page. This one means fmx never found out either way, the bench may have migrated cleanly behind its own page, so fix whatever makes its compose file unreadable first, then run the same `fmx maintenance disable BENCH`.
 
 A rollback can itself fail, partly or entirely:
 

@@ -31,6 +31,8 @@ Run them in this order, every time. After all three, the installed CLI, the shar
 - Upgrading MariaDB's own system tables (`MARIADB_AUTO_UPGRADE`) does not scale with how much Frappe data you have: it touches about 26 fixed `mysql.*` tables and finishes in roughly 30ms, printing `Skipped` for every table that already matches.
 - What actually scales with data is InnoDB recovering the copied datadir on first boot of the new engine. That step reports real, shrinking progress: `docker logs fm_mariadb` shows repeated lines like `To recover: N pages`, with `N` falling as it works through them. If that count is moving, the migration is working, not stuck.
 
+fmx watches that same count. It waits about two and a half minutes for the engine to answer, then keeps extending only while the recovery backlog is still shrinking, up to an hour. A database large enough to need the extra time gets it; one that has genuinely stalled does not.
+
 (Measured on a live upgrade by the migrations team.)
 
 ## If something goes wrong [#if-something-goes-wrong]

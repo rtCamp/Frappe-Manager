@@ -469,6 +469,29 @@ def test_build_auth_card_reports_path_exemptions_only_while_web_is_protected(mon
     assert web_on.facts["exempt paths"] == "/api/method/ping"
 
 
+def test_tools_credentials_stay_hidden_while_tools_is_off_even_if_distinct(monkeypatch, tmp_path):
+    """A distinct tools_user/tools_password pair must not surface its own fact while tools is off
+    -- that pair is inert until tools is turned back on, same as any other tools-surface state."""
+    monkeypatch.setattr(railcard, "Card", _CardSpy)
+    bench = _auth_bench(tmp_path)
+    card = build_auth_card(
+        bench,
+        None,
+        None,
+        "scope",
+        AuthConfig(
+            user="alice",
+            password=PW,
+            web=True,
+            tools=False,
+            tools_user="toolsuser",
+            tools_password="toolspw",
+        ),
+        hint_when_off=False,
+    )
+    assert "tools user" not in card.facts
+
+
 # --- enable/disable are additive, not declarative --------------------------- #
 @pytest.mark.usefixtures("out")
 def test_naming_tools_alone_leaves_the_web_surface_on(tmp_path):
@@ -925,6 +948,7 @@ def _run_migrate(
         # A bare MagicMock attribute is neither falsy-empty nor iterable, and the busy-bench
         # report does `bench_name in migrations.locked_out_benches` -- must be a real dict.
         executor_cls.return_value.locked_out_benches = {}
+        executor_cls.return_value.parked_benches = {}
         # A bare MagicMock attribute is TRUTHY, and the dry-run report keys on whether the
         # executor showed a plan, so this has to be set explicitly or it always reads "plan shown".
         executor_cls.return_value.migrations = list(discovered)
@@ -974,6 +998,7 @@ def _migrate_cli(argv, benches_dir, monkeypatch, *, system_version="0.18.0", cur
         executor_cls.return_value.execute.return_value = True
         executor_cls.return_value.migrate_benches = {}
         executor_cls.return_value.locked_out_benches = {}
+        executor_cls.return_value.parked_benches = {}
         result = CliRunner().invoke(
             app, argv, obj={"fm_config_manager": fm_config_manager, "services": services_manager}
         )

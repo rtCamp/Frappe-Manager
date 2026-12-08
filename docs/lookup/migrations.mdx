@@ -130,6 +130,16 @@ Answering `no` prints the `uv tool install frappe-manager==<previous>` command t
 
 Full flag list: [`fmx migrate`](/lookup/commands/migrate), [`fmx services migrate`](/lookup/commands/services#fmx-services-migrate).
 
+## A parked bench is skipped, not migrated [#parked-mid-switch]
+
+`fmx migrate all` drops a bench parked mid-`fmx switch` (`[deployments.in_progress]`) from the run instead of migrating it: the generic bench-tier rename step would recreate its containers straight off whatever is on disk, and a parked bench's compose already names the switch's target image while its containers may still be on the switch's FROM image. The summary table marks it instead of migrating it, naming the three ways out:
+
+```
+🅿️  mybench.localhost   v1.0.0 (skipped: parked mid-switch to myapp:v3 (started 2025-01-01T00:00:00). Finish it (fmx switch mybench.localhost myapp:v3), go back (fmx switch mybench.localhost --previous), or accept it as-is (fmx switch mybench.localhost --dismiss) before migrating it.)
+```
+
+Every other targeted bench still migrates; the run exits 1 because this one was left behind. The same three options, and what each restores, are at [Recovering a parked switch](/tasks/roll-back-a-release#recovering-a-parked-switch).
+
 ## Backups [#backups]
 
 Every migration backs up what it is about to touch, per bench and per version, before that version's steps run; never deleted as a side effect. Layout, restoring by hand, troubleshooting: [fmx's own backups](/lookup/backups#before-a-migration). Version-specific extra artifacts: [Migration history](/lookup/migration-history#version-backups).

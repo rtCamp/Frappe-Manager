@@ -1110,6 +1110,19 @@ def test_start_service_waits_on_neither_name_when_only_nginx_was_touched(tmp_pat
     manager.docker_client.compose.run.assert_not_called()
 
 
+def test_start_service_refuses_while_the_datadir_is_parked(tmp_path):
+    """`_ensure_global_services_running` (migration_orchestrator.py) calls this directly,
+    with no marker check of its own -- this funnel is the only thing that can refuse it."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    write_marker(tmp_path, engine="mariadb", parked_to=tmp_path / "backups" / "mariadb-datadir-upgraded")
+
+    with pytest.raises(typer.Exit):
+        manager.start_service()
+
+    manager.docker_client.compose.up.assert_not_called()
+
+
 def test_stopping_uses_a_bounded_default_timeout_and_honours_an_override(tmp_path):
     manager = make_manager(tmp_path)
 
@@ -1227,6 +1240,34 @@ def test_restart_service_does_not_report_success_over_a_database_that_never_answ
 
     with pytest.raises(DatabaseServiceStartTimeout):
         manager.restart_service(["mariadb"])
+
+
+def test_restart_service_refuses_while_the_datadir_is_parked(tmp_path):
+    """Covers both branches below it (plain restart and --recreate): either one would
+    restart/recreate a container over a datadir a migration rollback has moved aside."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    write_marker(tmp_path, engine="mariadb", parked_to=tmp_path / "backups" / "mariadb-datadir-upgraded")
+
+    with pytest.raises(typer.Exit):
+        manager.restart_service(["mariadb"], force_recreate=True)
+
+    manager.docker_client.compose.up.assert_not_called()
+    manager.docker_client.compose.restart.assert_not_called()
+
+
+def test_a_parked_datadir_does_not_block_starting_a_sibling_service(tmp_path):
+    """The refusal is scoped to the engine whose datadir is parked. A host mid-rollback is
+    exactly where an operator needs the rest of the stack back, so refusing to start the proxy
+    would turn one stopped database into a whole dark host."""
+    write_compose(tmp_path)
+    manager = make_manager(tmp_path)
+    write_marker(tmp_path, engine="mariadb", parked_to=tmp_path / "backups" / "mariadb-datadir-upgraded")
+
+    manager.start_service(["nginx-proxy"])
+
+    manager.docker_client.compose.up.assert_called()
+
 
 def test_generate_compose_converts_user_dicts_into_uid_gid_pairs_and_commits_once(tmp_path):
     manager = make_manager(tmp_path)

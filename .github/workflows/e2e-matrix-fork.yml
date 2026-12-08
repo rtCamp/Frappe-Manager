@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       cases:
-        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M20) also narrows which migrations_ms/mb/disk job runs.'
+        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M21) also narrows which migrations_ms/mb/disk job runs.'
         required: false
         default: ""
       suite:
@@ -124,7 +124,7 @@ jobs:
           ]
           JSON
           cat >/tmp/m_ms_cases.json <<'JSON'
-          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19"]
+          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19", "M21"]
           JSON
           cat >/tmp/m_mb_cases.json <<'JSON'
           ["M2", "M4", "M6", "M16", "M17"]
@@ -1854,13 +1854,18 @@ jobs:
               with open(path) as f:
                   for line in f:
                       cols = line.rstrip("\n").split("\t")
-                      if not cols or not cols[0] or cols[0] in seen:
+                      if len(cols) < 2 or cols[1] != "SKIP" or cols[0] in seen:
                           continue
-                      reason = reasons.get(cols[0])
-                      if reason is None:
-                          continue
-                      print(f"| {cols[0]} | {reason} |")
+                      print(f"| {cols[0]} | {reasons.get(cols[0], 'not on the by-design list')} |")
                       seen.add(cols[0])
+          for path in sorted(glob.glob(f"{sys.argv[1]}/*/logs/*.log")):
+              case = path.rsplit("/", 1)[1][:-4]
+              with open(path, errors="replace") as f:
+                  for line in f:
+                      m = re.search(r"PARTIAL-SKIP: (.*)", line)
+                      if m and (case, m.group(1)) not in seen:
+                          print(f"| {case} | partial: {m.group(1).strip()} |")
+                          seen.add((case, m.group(1)))
           if not seen:
-              print("_none of this run's cases hit a known by-design skip_")
+              print("_no case skipped, in whole or in part_")
           PY

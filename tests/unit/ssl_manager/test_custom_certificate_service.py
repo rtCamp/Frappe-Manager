@@ -290,6 +290,20 @@ class TestGenerateCertificateImport:
 
         assert not (tmp_path / "ssl" / "custom" / "app.example.com" / "ca.pem").exists()
 
+    def test_reimporting_for_the_same_domain_succeeds(self, tmp_path, valid_pair):
+        """A second `--custom` import for a domain already imported must overwrite in place,
+        not refuse because the domain directory already exists."""
+        cert_path, key_path = valid_pair
+        svc = make_service(tmp_path)
+        cert = make_cert("app.example.com", cert_source=cert_path, key_source=key_path)
+        svc.generate_certificate(cert)
+
+        key_dest, fullchain_dest = svc.generate_certificate(cert)
+
+        assert key_dest.read_bytes() == key_path.read_bytes()
+        assert fullchain_dest.read_bytes() == cert_path.read_bytes()
+
+
 
 @pytest.mark.unit
 class TestRenewCertificate:

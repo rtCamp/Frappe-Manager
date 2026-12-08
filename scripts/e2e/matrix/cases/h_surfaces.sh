@@ -367,7 +367,7 @@ case_H11() {
     expect_not_out 'Waiting for VS Code'
 
     if [[ -z "${FM_E2E_NGROK_TOKEN:-}" ]]; then
-        log "$(c_dim 'FM_E2E_NGROK_TOKEN not set; skipping the ngrok tunnel itself')"
+        partial_skip "FM_E2E_NGROK_TOKEN not set -- the ngrok tunnel itself is not exercised"
     else
         fmx_t 20 ngrok "$bench" --auth-token "$FM_E2E_NGROK_TOKEN"
         expect_rc 0 "ngrok"

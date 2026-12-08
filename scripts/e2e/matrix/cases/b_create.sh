@@ -55,6 +55,18 @@ _b_drop_mariadb_schema() {
         -e "DROP DATABASE IF EXISTS \`$name\`; DROP USER IF EXISTS '$name'@'%';" 2>/dev/null || true
 }
 
+# B16's external-redis portion talks straight to the ext-redis container, the same "ask the
+# real server, not fmx's record of it" shape the mariadb/postgres helpers above already use.
+# Named "ext-redis" by e2e-matrix-fork.yml's `docker run --name ext-redis`; overridable so a
+# test host running its own (under its own scratch prefix) can point this at it instead.
+B_EXT_REDIS_CONTAINER="${FM_E2E_EXT_REDIS_CONTAINER:-ext-redis}"
+
+_b_ext_redis_cli() {
+    local db="$1"
+    shift
+    docker exec "$B_EXT_REDIS_CONTAINER" redis-cli -n "$db" "$@" 2>/dev/null
+}
+
 _b_drop_postgres_schema() {
     local host="$1" port="$2" user="$3" pass="$4" name="$5"
     command -v psql >/dev/null 2>&1 || { _b_skip "no psql client; left $name on $host for manual cleanup"; return 0; }
@@ -425,7 +437,7 @@ case_B16() {
         flags+=(--redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1")
         redis_ok=1
     else
-        _b_skip "FM_E2E_EXT_REDIS_URL not set; creating without external redis"
+        partial_skip "FM_E2E_EXT_REDIS_URL not set -- the external-redis create and its suppression checks"
     fi
 
     fmx create e2eb16 "${flags[@]}"
@@ -450,6 +462,54 @@ case_B16() {
         # neither per-bench redis container should be running (compose_shape.py:BENCH_REDIS_SERVICES).
         _b_not_running "fm__e2eb16__redis-cache"
         _b_not_running "fm__e2eb16__redis-queue"
+
+        # Cache side: a guest request never persists a session (sessions.py's Session.start
+        # only inserts/hsets when the user isn't "Guest"), so prove this with a REAL login --
+        # the exact HTTP path a_install.sh's J2 already uses to confirm a password landed.
+        # LoginManager.post_login's make_session->Session.start->insert_session_record HSETs
+        # a "session" hash keyed by the site's own db_name (redis_wrapper.py's make_key), so
+        # finding it on db 0 of the EXTERNAL container (not fmx's own, already proven absent
+        # above) is proof this site's real traffic is landing on the external redis, not just
+        # that fmx wrote the url into a config file.
+        local login_code=""
+        login_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+            -H "Host: e2eb16.localhost" -X POST -d "usr=Administrator" -d "pwd=E2eB16Admin!9" \
+            "http://127.0.0.1/api/method/login")"
+        [[ "$login_code" == "200" ]] || fail "login as Administrator returned $login_code"
+
+        local site_config db_name
+        site_config="$(_b_workspace e2eb16)/sites/e2eb16.localhost/site_config.json"
+        expect_file "$site_config"
+        db_name="$(json_get 'db_name' <"$site_config")"
+        [[ -n "$db_name" && "$db_name" != "<missing>" && "$db_name" != "<unparseable>" ]] ||
+            fail "could not read db_name to key the external cache check"
+        [[ "$(_b_ext_redis_cli 0 exists "${db_name}|session")" == "1" ]] ||
+            fail "no session cache key for $db_name on the external redis cache db -- the bench is not really using it"
+
+        # Queue side: enqueue a real job and read its outcome back straight off the
+        # EXTERNAL redis's own rq:job:<id> hash (python-rq's own key shape, same one
+        # u_update_restart.sh's _u_job_status reads on a bench's own redis-queue
+        # container) -- not through the bench's ORM, which would prove only that frappe
+        # believes it is talking to the external redis, not that it actually is.
+        fmx shell e2eb16 --bench-console -c \
+            "job = frappe.enqueue('frappe.utils.background_jobs.test_job', s=1, queue='default', timeout=30); print('B16_JOBID=' + job.id)"
+        expect_rc 0 "enqueue a real job"
+        local jobid
+        jobid="$(grep -o 'B16_JOBID=[^ ]*' <<<"$FM_OUT" | tail -1)"
+        jobid="${jobid#B16_JOBID=}"
+        if [[ -z "$jobid" ]]; then
+            fail "could not read the enqueued job id back from bench console"
+        else
+            local waited=0 status=""
+            while ((waited < 60)); do
+                status="$(_b_ext_redis_cli 1 hget "rq:job:$jobid" status)"
+                [[ "$status" == "finished" ]] && break
+                sleep 2
+                waited=$((waited + 2))
+            done
+            [[ "$status" == "finished" ]] ||
+                fail "job $jobid never reached status 'finished' on the external redis queue db (last seen: '$status')"
+        fi
     fi
 }
 

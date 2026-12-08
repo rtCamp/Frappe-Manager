@@ -200,6 +200,7 @@ def migrate(
     benches_skipped = []
     benches_failed = []
     benches_busy = []
+    benches_parked = []
 
     if not target_benches:
         if output.wants_structured_data:
@@ -253,6 +254,7 @@ def migrate(
             up_to_date = [
                 (bench_name, next((v for name, v in benches_checked if name == bench_name), None))
                 for bench_name in target_benches
+                if bench_name not in migrations.parked_benches
             ]
             # `result_emitted`: the executor itself already printed a plan document when discovery
             # found something to do but no step matched it -- a second one here would conflict.
@@ -274,6 +276,9 @@ def migrate(
 
     if target_benches:
         for bench_name in target_benches:
+            if bench_name in migrations.parked_benches:
+                benches_parked.append(bench_name)
+                continue
             if bench_name in migrations.locked_out_benches:
                 benches_busy.append(bench_name)
                 continue
@@ -324,6 +329,14 @@ def migrate(
                 "🔒", f"[fm.info]{bench_name}[/fm.info]", f"[fm.warn]v{orig_version}[/fm.warn] (busy, skipped: {reason})"
             )
 
+    if benches_parked:
+        for bench_name in benches_parked:
+            orig_version = next((v for n, v in benches_checked if n == bench_name), None)
+            reason = migrations.parked_benches.get(bench_name, "parked mid-switch")
+            table.add_row(
+                "🅿️ ", f"[fm.info]{bench_name}[/fm.info]", f"[fm.warn]v{orig_version}[/fm.warn] (skipped: {reason})"
+            )
+
     if benches_failed:
         for bench_name in benches_failed:
             table.add_row("❌", f"[fm.info]{bench_name}[/fm.info]", "[fm.error]Migration failed[/fm.error]")
@@ -334,5 +347,5 @@ def migrate(
         output.display_error(f"Check {CLI_LOG_DIRECTORY / 'fm.log'} for details", emoji_code=":warning:")
         raise typer.Exit(1)
 
-    if benches_busy:
+    if benches_busy or benches_parked:
         raise typer.Exit(1)
