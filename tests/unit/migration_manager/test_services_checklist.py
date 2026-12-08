@@ -81,6 +81,12 @@ def _executor(migrations, migrate_global_services=True, output=None):
     executor.migrations = migrations
     executor.migrate_global_services = migrate_global_services
     executor.output = output if output is not None else MagicMock()
+    executor.current_version = Version("9.9.9")
+    executor.parked_benches = {}
+    executor.locked_out_benches = {}
+    executor._parked_row_reasons = {}
+    executor._requested_bench_order = []
+    executor._bench_scope = []
     return executor
 
 
@@ -120,8 +126,9 @@ def test_services_tier_call_sequence_follows_declaration_order():
 
 def test_a_facts_none_step_is_skipped_with_the_reason_and_its_body_never_runs():
     """Facts are re-derived at CALL time; None means the handle hears `skipped` with the one
-    generic reason and the step body is not entered (a no-op shown as done is the B149 lie)."""
-    migration = _migration(_FactsStep, facts_value=None)
+    generic reason, the step body is not entered (a no-op shown as done is the B149 lie), and
+    the event stream hears the same fact -- a skipped step used to produce no events at all."""
+    migration = _migration(_FactsStep, facts_value=None, output=MagicMock())
     handle = _Handle()
     declaration = declared_steps(migration)[0][0]
     migration._checklist_drive = ChecklistDrive(handle, {declaration: 0})
@@ -131,6 +138,7 @@ def test_a_facts_none_step_is_skipped_with_the_reason_and_its_body_never_runs():
     assert handle.events == [("skipped", 0, CHECKLIST_SKIP_REASON)]
     assert CHECKLIST_SKIP_REASON == "nothing to do"
     assert migration.calls == []
+    migration.output.step_noop.assert_called_once_with(declaration.does, CHECKLIST_SKIP_REASON)
 
 
 def test_a_step_with_work_drives_start_then_done_around_its_body():
@@ -193,15 +201,28 @@ def test_a_step_whose_facts_said_no_work_at_plan_time_has_no_row_in_either():
     assert len(step_rows) == 1
 
 
-def test_the_bench_tier_never_opens_a_checklist_and_the_wrapper_is_inert():
-    """`fmx migrate` keeps today's output: no handle is opened, and without a drive the @step
-    wrapper runs the body untouched -- it does not even consult facts."""
-    executor = _executor([_migration(_PlainStep)], migrate_global_services=False)
-    assert executor._open_services_checklist() is None
+def test_the_bench_tier_drives_its_own_tree_and_the_wrapper_stays_inert_without_a_drive():
+    """Deliberate flip of the old "bench tier never opens a checklist" pin, which pinned the
+    v1 scope, not a property: `fmx migrate` now drives the per-bench TREE (its own opener,
+    never the services one), and the @step wrapper still runs the body untouched -- without a
+    drive it does not even consult facts."""
+    migration = _migration(_PlainStep)
+    migration.bench_checklist_steps = ("_rename",)
+    executor = _executor([migration], migrate_global_services=False)
+    executor._requested_bench_order = ["alpha"]
+    executor._bench_scope = [("alpha", Version("9.9.0"))]
 
-    migration = _migration(_FactsStep, facts_value=None)
-    migration._upgrade()
-    assert migration.calls == ["upgrade"]
+    assert executor._open_services_checklist() is None
+    checklist = executor._open_bench_checklist()
+    assert checklist is not None
+    assert migration._bench_checklist is checklist
+    assert executor.output.step_checklist.call_args[0][0] == [
+        ("alpha   v9.9.0 -> v9.9.9", None, [("rename shared services", None)])
+    ]
+
+    bare = _migration(_FactsStep, facts_value=None)
+    bare._upgrade()
+    assert bare.calls == ["upgrade"]
 
 
 def test_a_services_run_hands_every_migration_the_drive_and_a_fallback_row_spans_up():
