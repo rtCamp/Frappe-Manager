@@ -57,3 +57,32 @@ def test_a_dry_run_document_never_arrives_unlabelled():
     """The property a caller depends on: it can always branch, whatever it asked for."""
     for argv in SELF_CONTAINED:
         assert "kind" in _result(argv), argv
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not FMX.exists(), reason="needs the installed entry point")
+@pytest.mark.parametrize(
+    "argv",
+    [["services", "prune", "--dry-run"], ["services", "migrate", "--dry-run"]],
+    ids=lambda a: " ".join(a),
+)
+def test_a_bare_host_still_answers_the_envelope(argv, tmp_path):
+    """On a host with no shared services the dry run exits 0 with an envelope, never with an
+    empty stdout and prose on stderr -- the shape the gate's first CI run caught (bare runner,
+    no ~/frappe), invisible on any developer machine that has a real install."""
+    import os
+
+    done = subprocess.run(  # noqa: S603
+        [str(FMX), *argv, "--json"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+        env={**os.environ, "FRAPPE_MANAGER_HOME": str(tmp_path / "frappe")},
+    )
+    assert done.returncode == 0, done.stderr
+    envelope = json.loads(done.stdout)
+    assert envelope["ok"] is True
+    assert envelope["result"]["kind"] == "plan"
+    assert envelope["result"]["status"] == "not_installed"

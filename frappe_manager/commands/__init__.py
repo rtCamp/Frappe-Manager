@@ -803,11 +803,17 @@ def app_callback(
                     # call outright; a command whose plan needs the mariadb manager gets it lazily
                     # from `_resolved_database_manager`, the same fallback `delete` already relies on.
                     if not services_manager.path.exists() or not services_manager.compose_path.exists():
-                        output.print(
+                        note = (
                             "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on "
-                            "this host; a real run would create them first",
-                            emoji_code="",
+                            "this host; a real run would create them first"
                         )
+                        # A --json run answers the envelope even here: this exit used to print
+                        # prose to stderr and NOTHING on stdout, which is exactly the shape the
+                        # one-envelope contract forbids. Found by the pytest gate's first CI run.
+                        if output.wants_structured_data:
+                            output.print_data({"kind": "plan", "status": "not_installed", "note": note})
+                        else:
+                            output.print(note, emoji_code="")
                         raise typer.Exit(0)
                 else:
                     try:
