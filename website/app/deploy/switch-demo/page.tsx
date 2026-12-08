@@ -76,7 +76,7 @@ export default function Page() {
             <span
               aria-hidden
               className="block size-5 shrink-0 rounded-full"
-              style={{ background: 'linear-gradient(115deg, #ff6e42, #AB3A6C)' }}
+              style={{ background: 'var(--rt-brand-gradient)' }}
             />
           }
         >

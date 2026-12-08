@@ -63,14 +63,70 @@ html > body[data-scroll-locked] {
 
 /* =============================================================================
  * Frappe Manager docs theme
- * Built to match /tmp/fm-docs-fumadocs.html exactly: neutral stone surfaces,
- * one orange accent used only for the active sidebar item, links, the active
- * TOC marker and the card hover border. The orange/purple gradient appears in
- * exactly two places: the nav logo mark and the callout dot, both inline JSX,
- * not here. No content card, no shadows, no background pattern.
+ * Built to match /tmp/fm-docs-fumadocs.html exactly: neutral surfaces, one
+ * accent used only for the active sidebar item, links, the active TOC marker
+ * and the card hover border. The brand gradient (--rt-brand-gradient) appears
+ * in exactly two places: the nav logo mark and the callout dot, both inline
+ * JSX reading the var. No content card, no shadows, no background pattern.
+ *
+ * Palette switch: html[data-palette] on <html> (set in app/layout.tsx) is the
+ * SINGLE switch. :root/.dark below carry the default rtCamp palette (paper /
+ * ink / crimson, measured from rtcamp.com); the previous product-orange set
+ * survives verbatim under html[data-palette="orange"] further down. Components
+ * only ever use the --color-fd-* / --rt-* vars, never raw literals.
  * ========================================================================== */
 
 :root {
+  --color-fd-background: #faf8f5;
+  --color-fd-foreground: #1c1c1c;
+  --color-fd-card: #f3efe9;
+  --color-fd-card-foreground: #1c1c1c;
+  --color-fd-popover: #f3efe9;
+  --color-fd-popover-foreground: #1c1c1c;
+  --color-fd-muted: #f3efe9;
+  --color-fd-muted-foreground: #6f6a63;
+  --color-fd-border: #e7e1d8;
+  --color-fd-ring: #b3aca1;
+  --color-fd-accent: #efe9e1;
+  --color-fd-accent-foreground: #1c1c1c;
+  --color-fd-secondary: #f3efe9;
+  --color-fd-secondary-foreground: #6f6a63;
+  --color-fd-primary: #C63C51;
+  --color-fd-primary-foreground: #ffffff;
+
+  /* code block surface: one shade off --color-fd-card, matching the mock's
+     separate --code token rather than reusing the panel color */
+  --rt-code-bg: #f1ece4;
+  --rt-accent-bg: rgba(198, 60, 81, 0.08);
+  /* hero emphasis only, per rtcamp.com */
+  --rt-brand-gradient: linear-gradient(115deg, #AB3A6C, #E6533A);
+}
+
+.dark {
+  --color-fd-background: #151110;
+  --color-fd-foreground: #f5f1ea;
+  --color-fd-card: #1d1816;
+  --color-fd-card-foreground: #f5f1ea;
+  --color-fd-popover: #1d1816;
+  --color-fd-popover-foreground: #f5f1ea;
+  --color-fd-muted: #1d1816;
+  --color-fd-muted-foreground: #a89f94;
+  --color-fd-border: #2c2622;
+  --color-fd-ring: #6f6a63;
+  --color-fd-accent: #241e1b;
+  --color-fd-accent-foreground: #f5f1ea;
+  --color-fd-secondary: #1d1816;
+  --color-fd-secondary-foreground: #a89f94;
+  --color-fd-primary: #e8788d;
+  --color-fd-primary-foreground: #1c1c1c;
+
+  --rt-code-bg: #1a1614;
+  --rt-accent-bg: rgba(232, 120, 141, 0.14);
+}
+
+/* ---- previous product-orange palette, kept verbatim: flip the attribute in
+   app/layout.tsx to data-palette="orange" to restore it wholesale ---- */
+html[data-palette="orange"] {
   --color-fd-background: #ffffff;
   --color-fd-foreground: #1c1917;
   --color-fd-card: #fafaf9;
@@ -88,13 +144,12 @@ html > body[data-scroll-locked] {
   --color-fd-primary: #e8552f;
   --color-fd-primary-foreground: #ffffff;
 
-  /* code block surface: one shade off --color-fd-card, matching the mock's
-     separate --code token rather than reusing the panel color */
   --rt-code-bg: #f5f5f4;
   --rt-accent-bg: rgba(255, 110, 66, 0.09);
+  --rt-brand-gradient: linear-gradient(115deg, #ff6e42, #AB3A6C);
 }
 
-.dark {
+html[data-palette="orange"].dark {
   --color-fd-background: #0c0a09;
   --color-fd-foreground: #fafaf9;
   --color-fd-card: #121110;
@@ -114,6 +169,16 @@ html > body[data-scroll-locked] {
 
   --rt-code-bg: #161413;
   --rt-accent-bg: rgba(255, 110, 66, 0.14);
+}
+
+/* Hero emphasis: the rtCamp gradient clipped to the text. Scoped to the rtcamp
+   palette so the orange look stays exactly as it was. */
+html[data-palette="rtcamp"] .rt-hero-gradient,
+html:not([data-palette]) .rt-hero-gradient {
+  background: var(--rt-brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 /* ---- links: the accent, used sparingly, inside doc body copy only ----

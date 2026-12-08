@@ -39,7 +39,19 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
 
   return (
     <DocsPage toc={toc} full={page.data.full}>
-      <DocsTitle>{page.data.title}</DocsTitle>
+      {/* Landing page only: the title's last word gets the rtCamp hero gradient.
+          .rt-hero-gradient is palette-scoped in global.css, so under
+          data-palette="orange" the span renders as plain text. */}
+      <DocsTitle>
+        {page.slugs.length === 0 && page.data.title.includes(' ') ? (
+          <>
+            {page.data.title.slice(0, page.data.title.lastIndexOf(' ') + 1)}
+            <span className="rt-hero-gradient">{page.data.title.slice(page.data.title.lastIndexOf(' ') + 1)}</span>
+          </>
+        ) : (
+          page.data.title
+        )}
+      </DocsTitle>
       {/* No DocsDescription: the description is derived from the page's own first
           sentence, so rendering it here opened all 75 pages by saying the same
           sentence twice. It still feeds the sidebar, cards, search and llms.txt. */}

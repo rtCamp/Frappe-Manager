@@ -201,7 +201,7 @@ export default function LabPanel() {
         <span
           aria-hidden
           className="size-3 rounded-full"
-          style={{ background: 'linear-gradient(115deg, #ff6e42, #AB3A6C)' }}
+          style={{ background: 'var(--rt-brand-gradient)' }}
         />
         Theme lab
         {changed > 0 ? (

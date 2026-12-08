@@ -10,7 +10,7 @@ export function baseOptions(): BaseLayoutProps {
           <span
             aria-hidden
             className="flex size-[22px] items-center justify-center rounded-[7px] text-[10px] font-bold text-white not-italic"
-            style={{ background: 'linear-gradient(115deg, #ff6e42, #AB3A6C)' }}
+            style={{ background: 'var(--rt-brand-gradient)' }}
           >
             rt
           </span>

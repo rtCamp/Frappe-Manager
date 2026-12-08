@@ -29,7 +29,9 @@ const THEME_LAB_RESTORE = `(function(){try{var p=JSON.parse(localStorage.getItem
 
 export default function Layout({ children }: LayoutProps<'/'>) {
   return (
-    <html lang="en" className={inter.className} suppressHydrationWarning>
+    // data-palette is the single palette switch: the orange set survives in
+    // global.css under html[data-palette="orange"] — flip the value here to restore it.
+    <html lang="en" data-palette="rtcamp" className={inter.className} suppressHydrationWarning>
       <body className="flex flex-col min-h-screen">
         <script dangerouslySetInnerHTML={{ __html: THEME_LAB_RESTORE }} />
         <LabPanel />
