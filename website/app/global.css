@@ -652,9 +652,9 @@ html[data-palette="rtcamp"] .rt-page-grid {
 }
 
 /* rtCamp card cells (rtcamp palette only): a bottom bracket -- the lower 30%
-   of each side edge joined across the bottom, one continuous dashed line. No
-   fill of their own; the surface tint appears only on hover. The orange
-   palette keeps its baked look. */
+   of each side edge joined across the bottom -- whose verticals overshoot the
+   corners crop-mark style (::before carries the two overshoots below the
+   card). No fill; tint on hover. The orange palette keeps its baked look. */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   position: relative;
   background: transparent;
@@ -668,6 +668,17 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
   pointer-events: none;
   border: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
   border-top: none;
+}
+html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 10px;
+  pointer-events: none;
+  border-left: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  border-right: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
 }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
   background: color-mix(in srgb, var(--color-fd-card) 80%, var(--color-fd-primary) 20%);
