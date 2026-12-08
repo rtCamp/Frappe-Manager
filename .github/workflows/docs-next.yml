@@ -1,9 +1,8 @@
 name: Deploy Documentation
 
 # Publishes the Fumadocs/Next.js static export in website/ to the gh-pages
-# branch in the same shape mike used to (.github/workflows/pages.yml, now
-# retired as the publisher but not yet deleted -- see that file's history):
-# a directory per version, a `latest/` alias refreshed on every release, a
+# branch in the same shape the retired mike publisher used (pages.yml,
+# deleted; see git history): a directory per version, a `latest/` alias refreshed on every release, a
 # `versions.json` at the branch root in mike's own format so versions mike
 # already published stay selectable, and a root redirect into `latest/`.
 # `keep_files: true` on every publish step is what makes this additive: it is
@@ -34,8 +33,8 @@ on:
 permissions:
   contents: write
 
-# Same group as pages.yml on purpose: both workflows push to gh-pages, and
-# queuing (not cancelling) avoids two concurrent pushes racing the same ref.
+# One group for everything that pushes to gh-pages; queuing (not
+# cancelling) keeps two concurrent pushes from racing the same ref.
 concurrency:
   group: pages
   cancel-in-progress: false
