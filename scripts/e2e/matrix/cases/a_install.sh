@@ -638,6 +638,9 @@ case_A10() {
         skip_case "passwordless sudo unavailable; the root flow is proven by hand on test hosts"
         return 0
     fi
+    # sudo sets SUDO_USER, which install.sh deliberately reads as "an existing user installing
+    # for themselves" -- the root FLOW engages only for real root (ssh root@host). Clearing it
+    # puts these runs in that shape.
     local user="fma10usr" work out
     work="$(mktemp -d)"
     out="$work/out.txt"
@@ -645,14 +648,14 @@ case_A10() {
 
     # A bad GitHub username must refuse BEFORE the install: for a passwordless account those
     # keys are the only way in, and an empty authorized_keys would present as success.
-    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github fma10-no-such-user-zz >"$out" 2>&1)
+    (cd "$work" && sudo env SUDO_USER= bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github fma10-no-such-user-zz >"$out" 2>&1)
     [[ $? -ne 0 ]] || fail "a typo'd key username did not refuse"
     cat "$out" >>"$CURRENT_LOG"
     grep -q "only way in" "$out" || fail "the refusal does not say why the keys are required"
     [[ -z "$(sudo ls "/home/$user/.local/bin/fmx" 2>/dev/null)" ]] || fail "fmx was installed despite the refusal"
     pass "typo'd key user: refused with nothing installed"
 
-    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1)
+    (cd "$work" && sudo env SUDO_USER= bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1)
     local rc=$?
     cat "$out" >>"$CURRENT_LOG"
     [[ $rc -eq 0 ]] || fail "root flow exited $rc"
@@ -672,7 +675,7 @@ case_A10() {
     pass "fmx installed; keys landed with the right perms and provenance"
 
     # Idempotence: the re-run must recognise its own keys despite the label it added.
-    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1) || fail "re-run failed"
+    (cd "$work" && sudo env SUDO_USER= bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1) || fail "re-run failed"
     cat "$out" >>"$CURRENT_LOG"
     grep -q "Added 0 keys" "$out" || fail "the re-run appended keys again"
     pass "re-run added no duplicate keys"
