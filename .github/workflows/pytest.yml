@@ -101,7 +101,10 @@ jobs:
   # `frappe_manager/docker` package coexisted there and merged into one directory on macOS,
   # making fm unimportable on every Mac install while CI stayed green.
   macos-install:
-    runs-on: macos-latest
+    # Pinned, not `macos-latest`: four consecutive runs on the floating label were cancelled
+    # with no runner ever assigned, at a flat ~15 minutes, while both Linux jobs passed.
+    runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
