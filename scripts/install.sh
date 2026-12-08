@@ -1,8 +1,16 @@
 #!/bin/bash
 PS4='+\[\033[0;33m\](\[\033[0;36m\]${BASH_SOURCE##*/}:${LINENO}\[\033[0;33m\])\[\033[0m\] '
 
-# Function to setup log file with proper permissions
 setup_logfile() {
+	# A dry run must leave NOTHING behind, and a log file is something: the trace goes to
+	# /dev/null instead. Read from argv because this runs long before flags are parsed.
+	case " $* " in
+	*" --dry-run "*)
+		echo "/dev/null"
+		return
+		;;
+	esac
+
 	local log_dir
 	if [ -n "$FMX_INSTALL_AS_USER" ]; then
 		# Child process runs as the target user — write to their home dir (always writable)
@@ -20,7 +28,7 @@ setup_logfile() {
 	echo "$logname"
 }
 
-LOGFILE=$(setup_logfile)
+LOGFILE=$(setup_logfile "$@")
 
 exec {BASH_XTRACEFD}>>"$LOGFILE"
 set -ex
@@ -86,8 +94,11 @@ have_privilege() {
 
 cleanup() {
 	local exit_code=$?
-	info_green "Log: $LOGFILE"
-	if [ "$OS" == "Linux" ] && [ "$NAME" == "Ubuntu" ]; then
+	if [ "$LOGFILE" != /dev/null ]; then
+		info_green "Log: $LOGFILE"
+	fi
+	# The group-change notice belongs to a run that CHANGED a group; a plan changed nothing.
+	if [ "$OS" == "Linux" ] && [ "$NAME" == "Ubuntu" ] && [ "${DRY_RUN:-false}" != true ]; then
 		info_green "Please log out and log back from the current shell for linux group changes to take effect."
 	fi
 	exit $exit_code
@@ -112,8 +123,13 @@ DESCRIPTION:
 OPTIONS:
     --username <name>      User to create or configure when running as root (default: 'frappe').
                            Only valid when running as the root user.  Env: FMX_INSTALL_USERNAME
-    --non-interactive      Skip all prompts and use provided or default values.
-                           Implied when stdin is not a terminal (e.g. piped execution).  Env: FMX_INSTALL_NON_INTERACTIVE
+    --dry-run              Print the plan and change nothing. Never prompts; exits 0.
+    --yes, -y              Accept the plan without being asked. Required for a piped run,
+                           which has no terminal to confirm with: curl ... | bash -s -- --yes
+    --no-modify-path       Do not touch your shell rc file; the PATH line is printed instead.
+                           Same opt-out rustup and uv offer.  Env: FMX_INSTALL_NO_MODIFY_PATH
+    --non-interactive      Ask nothing that could be asked. A missing DECISION is refused,
+                           not guessed: a run with changes to make still needs --yes.  Env: FMX_INSTALL_NON_INTERACTIVE
     --ssh-key-from-github <user>
                            Append the public keys from https://github.com/<user>.keys to the
                            account's authorized_keys. Existing keys are kept and duplicates
@@ -158,51 +174,250 @@ EOF
 	exit 0
 }
 
-show_plan() {
-	local running_as_root=false
+# PyPI's own metadata, not `uv pip index versions`: that subcommand does not exist in current
+# uv, so the check built on it always answered "not latest" and reinstalled on every run.
+latest_fmx_version() {
+	curl --proto '=https' --tlsv1.2 -fsSL --max-time 10 https://pypi.org/pypi/frappe-manager/json 2>/dev/null |
+		grep -o '"version": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+# Runs a read-only probe as the account the run will act on. Empty user means "this one".
+probe_as() {
+	local as_user="$1" cmd="$2"
+	if [ -z "$as_user" ]; then
+		eval "$cmd" 2>/dev/null || true
+	else
+		su - "$as_user" -c "$cmd" 2>/dev/null || true
+	fi
+}
+
+installed_fmx_version() {
+	# sed, not `tr -d v`: a dev version is "v1.0.0.dev0" and tr would eat the v in "dev".
+	uv tool list 2>/dev/null | awk '$1 == "frappe-manager" {print $2}' | sed 's/^v//'
+}
+
+# Which implementation provides the daemon, for the state line. Absence of a known marker is
+# not "no Docker" -- it is Docker from somewhere we cannot name, so the field stays empty.
+docker_provider() {
+	if [ -d /Applications/OrbStack.app ]; then
+		echo "OrbStack"
+	elif [ -d /Applications/Docker.app ]; then
+		echo "Docker Desktop"
+	elif command -v colima >/dev/null 2>&1; then
+		echo "Colima"
+	fi
+}
+
+login_shell_rc() {
+	case "${SHELL##*/}" in
+	zsh) echo "$HOME/.zshrc" ;;
+	*) echo "$HOME/.bashrc" ;;
+	esac
+}
+
+# Fetched during inspection so the plan can say HOW MANY keys, and cached so the run that
+# follows does not ask GitHub twice.
+github_key_count() {
+	if [ -z "$GITHUB_KEYS_CACHE" ]; then
+		GITHUB_KEYS_CACHE="$(curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/${1}.keys" 2>/dev/null || true)"
+	fi
+	if [ -z "$GITHUB_KEYS_CACHE" ]; then
+		echo "no keys (none found — check the username)"
+		return
+	fi
+	local n
+	n="$(printf '%s\n' "$GITHUB_KEYS_CACHE" | grep -c .)"
+	if [ "$n" -eq 1 ]; then
+		echo "1 key"
+	else
+		echo "$n keys"
+	fi
+}
+
+# Every privileged command the run will issue, named in the plan rather than discovered by
+# the operator afterwards. '+' separates words so the caller can print them unsplit.
+privileged_commands() {
+	if [ "$OS" = Darwin ]; then
+		echo "brew+install+--cask+docker"
+		return
+	fi
+	echo "apt-get+install+-y+ca-certificates+curl"
+	echo "install+-m+0755+-d+/etc/apt/keyrings"
+	echo "curl+-fsSL+https://download.docker.com/linux/ubuntu/gpg+-o+/etc/apt/keyrings/docker.asc"
+	echo "apt-get+install+-y+docker-ce+docker-ce-cli+containerd.io+docker-buildx-plugin"
+	echo "groupadd+docker+(if+missing)"
+	echo "usermod+-aG+docker+${USERNAME}"
+	echo "systemctl+enable+--now+docker.service"
+}
+
+# The consent gate. A plan nobody can decline is a progress bar, so a run that cannot ask
+# REFUSES and names --yes, the way every other fmx refusal does.
+confirm_plan() {
+	if [ ${#CHANGES[@]} -eq 0 ]; then
+		return 0
+	fi
+	if [ "$ASSUME_YES" = true ]; then
+		return 0
+	fi
+	if [ "$NON_INTERACTIVE" = true ] || ! has_tty; then
+		info_red "This run cannot ask you to confirm the plan above (no terminal attached)."
+		echo "   Re-run with $(yellow '--yes') to accept it, or $(yellow '--dry-run') to see it and change nothing."
+		echo "   Piped:  curl ... | bash -s -- --yes"
+		exit 1
+	fi
+	printf "  %s " "$(blue 'Proceed? [Y/n]:')"
+	local answer
+	read -r answer || true
+	case "$answer" in
+	"" | y | Y | yes | YES) return 0 ;;
+	*)
+		info_yellow "Cancelled. Nothing was changed."
+		exit 0
+		;;
+	esac
+}
+
+# The plan is built from what this machine ACTUALLY has, not from what the flags asked for:
+# a destination list ("Install uv") cannot tell an operator whether anything will change.
+# Fills CHANGES and UNCHANGED; every entry is a transition or a skip with its reason.
+inspect_machine() {
+	# In the root flow fmx is installed FOR the target user, into that user's home -- so the
+	# state read here must be theirs. Reading root's (no fmx, no uv, /root/.bashrc) described
+	# a machine the run never touches and reported a reinstall that was not going to happen.
+	PROBE_USER=""
+	if [ "$(id -u)" -eq 0 ] && [ -z "$SUDO_USER" ] && id "$USERNAME" >/dev/null 2>&1; then
+		PROBE_USER="$USERNAME"
+	fi
+
+	# shellcheck disable=SC2016  # the $1/$2 belong to awk inside the probed shell, not to us
+	STATE_FMX="$(probe_as "$PROBE_USER" 'uv tool list 2>/dev/null | awk "\$1 == \"frappe-manager\" {print \$2}" | sed "s/^v//"')"
+	STATE_UV="$(probe_as "$PROBE_USER" 'uv --version 2>/dev/null | awk "{print \$2}"')"
+	STATE_DOCKER="$(docker --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1 || true)"
+	STATE_DOCKER_PROVIDER="$(docker_provider)"
+	STATE_SHELL="${SHELL##*/}"
+	STATE_SUDO=no
+
+	CHANGES=()
+	UNCHANGED=()
+
 	if [ "$(id -u)" -eq 0 ] && [ -z "$SUDO_USER" ]; then
-		running_as_root=true
+		if id "$USERNAME" >/dev/null 2>&1; then
+			UNCHANGED+=("user $USERNAME — already exists, left alone")
+		else
+			CHANGES+=("user         create $USERNAME         [docker group, no password]")
+		fi
 	fi
 
-	local fm_label
-	if [ "$DEVELOPMENT" = true ]; then
-		fm_label="frappe-manager $(yellow "@${BRANCH}") via uv tool"
-	else
-		fm_label="frappe-manager $(yellow 'latest') via uv tool"
-	fi
-
-	local mode_label
-	if [ "$FORCE" = true ]; then
-		mode_label="$(yellow 'force reinstall all')"
-	else
-		mode_label="$(green 'smart — skip steps already up-to-date')"
-	fi
-
-	echo ""
-	echo "  $(bold 'Frappe Manager Installer')"
-	echo "  $(cyan '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')"
-	echo ""
-	echo "  $(blue 'Mode:')  $mode_label"
-	if [ "$running_as_root" = true ]; then
-		echo "  $(blue 'User:')  $(yellow "$USERNAME")"
-	fi
-	echo ""
-	echo "  $(bold 'Steps:')"
-	if [ "$running_as_root" = true ]; then
-		echo "    $(cyan '›') Create user $(yellow "$USERNAME") $(cyan '(or configure if already exists)')"
-		echo "    $(cyan '›') Ensure $(yellow "$USERNAME") is in sudo + docker groups"
-	fi
+	DOCKER_WILL_INSTALL=false
 	if [ "$WITH_DOCKER" = true ]; then
-		echo "    $(cyan '›') Install Docker $(cyan '(sudo required)')"
+		if [ -n "$STATE_DOCKER" ] && [ "$FORCE" != true ]; then
+			UNCHANGED+=("Docker — already installed")
+		elif [ "$OS" = Darwin ]; then
+			DOCKER_WILL_INSTALL=true
+			CHANGES+=("Docker       none  →  Docker Desktop (brew)")
+		else
+			DOCKER_WILL_INSTALL=true
+			CHANGES+=("Docker       none  →  Docker Engine (apt, needs sudo)")
+		fi
 	fi
-	echo "    $(cyan '›') Install uv"
-	if [ "$running_as_root" = true ]; then
-		echo "    $(cyan '›') Install $fm_label for $(yellow "$USERNAME")"
+
+	[ "$DOCKER_WILL_INSTALL" = true ] && [ "$(id -u)" -ne 0 ] && STATE_SUDO=yes
+
+	if [ -n "$STATE_UV" ] && [ "$FORCE" != true ]; then
+		UNCHANGED+=("uv — already current")
 	else
-		echo "    $(cyan '›') Install $fm_label"
+		CHANGES+=("uv           none  →  latest (astral.sh)")
 	fi
-	echo "    $(cyan '›') Configure PATH and shell completion"
-	if [ "$WITH_DOCKER" = false ]; then
+
+	# The release PyPI would give us, resolved HERE so the plan states a transition instead of
+	# hedging ("reinstalled only if a newer release exists" is a fact the machine already knows).
+	# FMX_UPGRADE_NEEDED is what install_fm later acts on, so plan and action cannot disagree.
+	STATE_FMX_LATEST=""
+	if [ "$DEVELOPMENT" != true ]; then
+		STATE_FMX_LATEST="$(latest_fmx_version)"
+	fi
+
+	FMX_UPGRADE_NEEDED=true
+	if [ "$DEVELOPMENT" = true ]; then
+		CHANGES+=("fmx          ${STATE_FMX:-none}  →  @${BRANCH} (git)${STATE_FMX:+        [replaces your stable install]}")
+	elif [ -z "$STATE_FMX" ]; then
+		CHANGES+=("fmx          none  →  ${STATE_FMX_LATEST:-latest} (PyPI)")
+	elif [ "$FORCE" = true ]; then
+		CHANGES+=("fmx          v${STATE_FMX}  →  v${STATE_FMX_LATEST:-latest} (PyPI)        [--force: reinstalled either way]")
+	elif [ -z "$STATE_FMX_LATEST" ]; then
+		CHANGES+=("fmx          v${STATE_FMX}  →  unknown        [PyPI unreachable; will try]")
+	elif [ "$STATE_FMX" = "$STATE_FMX_LATEST" ]; then
+		UNCHANGED+=("fmx v${STATE_FMX} — already the latest release")
+		FMX_UPGRADE_NEEDED=false
+	else
+		CHANGES+=("fmx          v${STATE_FMX}  →  v${STATE_FMX_LATEST} (PyPI)")
+	fi
+
+	local shellrc target_home
+	if [ -n "$PROBE_USER" ]; then
+		target_home="$(getent passwd "$PROBE_USER" | cut -d: -f6)"
+		shellrc="$target_home/.bashrc"
+	else
+		target_home="$HOME"
+		shellrc="$(login_shell_rc)"
+	fi
+	if [ "$MODIFY_PATH" = false ]; then
+		UNCHANGED+=("PATH — ${shellrc/#$target_home/\~} left alone (--no-modify-path)")
+	elif check_path_entry "$target_home/.local/bin" "$shellrc"; then
+		UNCHANGED+=("PATH — ~/.local/bin already in ${shellrc/#$target_home/\~}")
+	else
+		CHANGES+=("PATH line    add to ${shellrc/#$target_home/\~}")
+	fi
+
+	if [ -n "$SSH_KEY_FROM_GITHUB" ]; then
+		CHANGES+=("keys         append $(github_key_count "$SSH_KEY_FROM_GITHUB") from github.com/${SSH_KEY_FROM_GITHUB} to ~/.ssh/authorized_keys")
+	fi
+}
+
+show_plan() {
+	local stamp=""
+	if [ -n "$SCRIPT_COMMIT" ]; then
+		stamp="                     $(cyan "(from commit $SCRIPT_COMMIT)")"
+	fi
+	echo ""
+	echo "  $(bold 'Frappe Manager Installer')$stamp"
+	echo "  $(cyan '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')"
+	echo ""
+	local facts="fmx ${STATE_FMX:+v}${STATE_FMX:-not installed} · uv ${STATE_UV:-not installed} · Docker ${STATE_DOCKER:-none}${STATE_DOCKER_PROVIDER:+ ($STATE_DOCKER_PROVIDER)} · ${STATE_SHELL}"
+	echo "  $(blue 'On this machine:')  $facts"
+	echo "  $(blue 'Needs sudo:')       $STATE_SUDO"
+	echo ""
+
+	if [ ${#CHANGES[@]} -eq 0 ]; then
+		echo "  $(green 'Nothing to change — this machine already has everything asked for.')"
+	else
+		echo "  $(bold 'Will change:')"
+		local line
+		for line in "${CHANGES[@]}"; do
+			echo "    $(cyan '›') $line"
+		done
+	fi
+
+	if [ ${#UNCHANGED[@]} -gt 0 ]; then
+		echo "  $(bold 'Unchanged:')"
+		local line
+		for line in "${UNCHANGED[@]}"; do
+			echo "    $(cyan '›') $line"
+		done
+	fi
+
+	# Only when the engine is actually going in: a machine that already has Docker runs none
+	# of these, and printing them would describe work that is not in the plan above.
+	if [ "$DOCKER_WILL_INSTALL" = true ]; then
+		echo ""
+		echo "  $(bold 'Privileged commands:')"
+		local cmd
+		for cmd in $(privileged_commands); do
+			echo "    $(yellow '#') ${cmd//+/ }"
+		done
+	fi
+
+	if [ "$WITH_DOCKER" = false ] && [ -z "$STATE_DOCKER" ]; then
 		echo ""
 		echo "  $(cyan 'Docker is not installed by default; pass --with-docker to add it.')"
 	fi
@@ -400,7 +615,13 @@ install_fm_dev() {
 install_fm() {
 	local dev=${1:-false}
 
-	if check_fm_version; then
+	# The plan already decided this against PyPI; re-deciding here is how a run ends up doing
+	# something the operator did not agree to. Unset means a path that never built a plan.
+	if [ "${FMX_UPGRADE_NEEDED:-unset}" = false ]; then
+		info_green "Frappe Manager $(bold "v${STATE_FMX}") is already at latest version."
+		return 0
+	fi
+	if [ "${FMX_UPGRADE_NEEDED:-unset}" = unset ] && check_fm_version; then
 		local version
 		version=$(uv tool list 2>/dev/null | grep "^frappe-manager" | awk '{print $2}')
 		info_green "Frappe Manager $(bold "$version") is already at latest version."
@@ -460,11 +681,11 @@ check_fm_version() {
 	fi
 
 	local current_version
-	current_version=$(uv tool list 2>/dev/null | grep "^frappe-manager" | awk '{print $2}' | tr -d 'v')
+	current_version="$(installed_fmx_version)"
 	if [ -n "$current_version" ]; then
 		local latest_version
-		latest_version=$(uv pip index versions frappe-manager 2>/dev/null | head -1 | awk -F'[()]' '{print $2}')
-		if [ "$current_version" = "$latest_version" ]; then
+		latest_version="$(latest_fmx_version)"
+		if [ -n "$latest_version" ] && [ "$current_version" = "$latest_version" ]; then
 			return 0
 		fi
 		return 1
@@ -472,14 +693,26 @@ check_fm_version() {
 	return 1
 }
 
+# True when THIS rc file already puts ~/.local/bin on PATH, in any spelling that gets it
+# there. The old check looked only for the expanded path, so it never matched its own
+# previous write (which stores a literal $HOME) and appended a second line on every run --
+# and it could not see uv's installer, which sources ~/.local/bin/env for the very directory
+# fmx installs into.
 check_path_entry() {
-	local entry="$1"
-	local shellrc="$2"
-	if grep -q "^export PATH=.*$entry" "$shellrc" 2>/dev/null; then
-		return 0
-	fi
+	local entry="$1" shellrc="$2" line
+	[ -f "$shellrc" ] || return 1
+	while IFS= read -r line; do
+		case "$line" in
+		\#*) continue ;;
+		esac
+		case "$line" in
+		# shellcheck disable=SC2016  # $HOME is matched LITERALLY: that is how rc files store it
+		*"$entry"* | *'$HOME/.local/bin'* | *'${HOME}/.local/bin'*) return 0 ;;
+		esac
+	done <"$shellrc"
 	return 1
 }
+
 
 check_shell_completion() {
 	local name="$1"
@@ -653,8 +886,10 @@ handle_shell() {
 		;;
 	esac
 
-	info_blue "Checking default tools dir in PATH"
-	if ! check_path_entry "$HOME/.local/bin" "$shellrc"; then
+	if [ "$MODIFY_PATH" = false ]; then
+		info_green "Leaving $shellrc alone (--no-modify-path). Add this yourself:"
+		echo "     export PATH=\"\$HOME/.local/bin:\$PATH\""
+	elif ! check_path_entry "$HOME/.local/bin" "$shellrc"; then
 		echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$shellrc"
 		export PATH="$HOME/.local/bin:$PATH"
 		info_green "Added $HOME/.local/bin to PATH using $shellrc file."
@@ -687,6 +922,13 @@ DEVELOPMENT=false
 WITH_DOCKER=false
 SSH_KEY_FROM_GITHUB="${FMX_INSTALL_SSH_KEY_FROM_GITHUB:-}"
 DOCKER_GUIDANCE=""
+ASSUME_YES=false
+MODIFY_PATH=true
+DRY_RUN=false
+SCRIPT_COMMIT="${FMX_INSTALL_COMMIT:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --short HEAD 2>/dev/null || true)}"
+GITHUB_KEYS_CACHE=""
+CHANGES=()
+UNCHANGED=()
 FORCE=false
 NON_INTERACTIVE=false
 USERNAME_GIVEN=false
@@ -698,6 +940,8 @@ BRANCH_GIVEN=false
 [[ -n "${FMX_INSTALL_BRANCH:-}" ]] && BRANCH_GIVEN=true && DEVELOPMENT=true
 [[ -n "${FMX_INSTALL_FORCE:-}" ]] && FORCE=true
 [[ -n "${FMX_INSTALL_WITH_DOCKER:-}" ]] && WITH_DOCKER=true
+[[ -n "${FMX_INSTALL_YES:-}" ]] && ASSUME_YES=true
+[[ -n "${FMX_INSTALL_NO_MODIFY_PATH:-}" ]] && MODIFY_PATH=false
 [[ -n "${FMX_INSTALL_NON_INTERACTIVE:-}" ]] && NON_INTERACTIVE=true
 [[ -n "${FMX_INSTALL_SSH_KEY_FROM_GITHUB:-}" ]] && SSH_KEY_FROM_GITHUB="$FMX_INSTALL_SSH_KEY_FROM_GITHUB"
 
@@ -729,6 +973,18 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--with-docker)
 		WITH_DOCKER=true
+		shift
+		;;
+	--yes | -y)
+		ASSUME_YES=true
+		shift
+		;;
+	--no-modify-path)
+		MODIFY_PATH=false
+		shift
+		;;
+	--dry-run)
+		DRY_RUN=true
 		shift
 		;;
 	--non-interactive)
@@ -766,7 +1022,8 @@ if [ "$USERNAME_GIVEN" = true ] && { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]
 	exit 1
 fi
 
-if [ "$WITH_DOCKER" = true ] && ! have_privilege; then
+# Not under --dry-run: a plan must always print, including one this machine cannot carry out.
+if [ "$WITH_DOCKER" = true ] && [ "$DRY_RUN" != true ] && ! have_privilege; then
 	info_red "--with-docker needs root, and this user cannot get it."
 	echo "   Ask someone who can, then re-run this script without --with-docker:"
 	echo "     $(bold 'Ubuntu')   curl -fsSL https://get.docker.com | sh"
@@ -776,9 +1033,16 @@ fi
 
 OS="$(uname)"
 
+# inspect -> plan -> (--dry-run stops here) -> consent -> act. The re-exec'd half skips it:
+# the operator consented once, to the whole run, before root did anything.
 if [ -z "${FMX_INSTALL_AS_USER:-}" ]; then
-	show_plan
 	prompt_root_config
+	inspect_machine
+	show_plan
+	if [ "$DRY_RUN" = true ]; then
+		exit 0
+	fi
+	confirm_plan
 fi
 
 handle_root "$USERNAME"
