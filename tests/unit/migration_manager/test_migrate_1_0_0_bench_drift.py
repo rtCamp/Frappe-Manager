@@ -199,3 +199,32 @@ class TestAdminToolsAdminerBump:
         migration._heal_adminer_mount.assert_called_once()
         assert "adminer:5" in (tmp_path / "docker-compose.admin-tools.yml").read_text()
 
+
+
+class TestRetagLineNamesItsBench:
+    """On a multi-bench host the retag block prints once per bench with identical text, so an
+    operator reading two consecutive blocks cannot tell whose compose each one describes (seen
+    live in M13: the same six lines twice, 55ms apart, two different benches). The line is the
+    behaviour here, which is what makes asserting its text legitimate rather than a pin."""
+
+    def test_the_retag_line_carries_the_bench_name(self, tmp_path, monkeypatch):
+        bench_path = tmp_path / "shop.localhost"
+        _write_legacy_bench_compose(bench_path)
+
+        migration = MigrationV100.__new__(MigrationV100)
+        migration.output = MagicMock()
+        migration.backup_manager = BackupManager(name="1.0.0", backup_dir=tmp_path / "backups")
+        migration._get_image_tag_for_migration = MagicMock(return_value="v1.0.0")
+        monkeypatch.setattr(
+            "frappe_manager.site_manager.modules.bench_docker.get_proxy_ip_on_frontend", lambda: None
+        )
+        bench = MagicMock()
+        bench.name = "shop.localhost"
+        bench.path = bench_path
+
+        migration._rewrite_bench_files(bench)
+
+        retag_lines = [
+            str(c.args[0]) for c in migration.output.print.call_args_list if "Re-tagged" in str(c.args[0])
+        ]
+        assert retag_lines == ["Re-tagged frappe in shop.localhost's docker-compose.yml: v0.20.0 -> v1.0.0"]

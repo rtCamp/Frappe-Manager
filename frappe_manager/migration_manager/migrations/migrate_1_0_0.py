@@ -5335,7 +5335,7 @@ class MigrationV100(MigrationBase):
             # In the SAME pass as the rename, after the backup above: nothing else moves a
             # bench off the 0.20.0 images, so without this a migrated bench runs 0.20.0
             # containers while fm reports 1.0.0.
-            retagged = self.retag_fm_images(compose_data.get("services", {}), compose_name)
+            retagged = self.retag_fm_images(compose_data.get("services", {}), f"{bench.name}'s {compose_name}")
             self._images_retagged |= retagged
             aliased = _add_site_network_aliases(compose_data.get("services", {}))
             attached = compose_name != "docker-compose.admin-tools.yml" and _attach_frontend_network(

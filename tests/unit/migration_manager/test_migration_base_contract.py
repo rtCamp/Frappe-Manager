@@ -2006,3 +2006,63 @@ def test_undoing_a_bench_that_was_never_backed_up_is_harmless(v100, v100_bench):
     v100.undo_bench_migrate(v100_bench)
 
     assert not (v100_bench.path / "docker-compose.admin-tools.yml").exists()
+
+
+def test_a_repeated_restore_of_one_backup_still_runs_but_reports_once(output, tmp_path):
+    """The defensive restores in `down()` and the per-step undo methods each restore the same
+    backup on purpose; the operator must see one line, not one per defensive call, while the
+    restore itself still happens every time (M14 printed 'Restored the services compose file'
+    twice from one rollback)."""
+    migration = _PlainMigration(output_handler=output)
+    migration.backup_manager = _backup_manager(tmp_path)
+    src = tmp_path / "services" / "docker-compose.yml"
+    src.parent.mkdir(parents=True)
+    src.write_text("original\n")
+    backup = migration.backup_manager.backup(src)
+    src.write_text("rewritten\n")
+
+    migration._restore_and_track(backup, "the services compose file")
+    src.write_text("rewritten again\n")
+    migration._restore_and_track(backup, "the services compose file")
+
+    assert src.read_text() == "original\n"  # the second restore genuinely ran
+    assert migration.rollback_reverted == ["the services compose file"] * 2
+    announcements = [c.args[0] for c in output.effect.call_args_list if "Restored" in str(c.args[0])]
+    assert announcements == ["Restored the services compose file"]
+
+
+def test_the_generic_loops_own_announcement_survives_the_deduplication(output, tmp_path):
+    """`down()`'s generic loop announces the same backup under its path string before any
+    labelled call runs. Keying the memory on the backup alone would let that first call claim
+    the slot and silently eat the labelled line; the (backup, label) pair keeps both."""
+    migration = _PlainMigration(output_handler=output)
+    migration.backup_manager = _backup_manager(tmp_path)
+    src = tmp_path / "services" / "docker-compose.yml"
+    src.parent.mkdir(parents=True)
+    src.write_text("original\n")
+    backup = migration.backup_manager.backup(src)
+
+    migration._restore_and_track(backup, str(backup.src))
+    migration._restore_and_track(backup, "the services compose file")
+
+    announcements = [str(c.args[0]) for c in output.effect.call_args_list if "Restored" in str(c.args[0])]
+    assert announcements == [f"Restored {backup.src}", "Restored the services compose file"]
+
+
+def test_two_backups_sharing_a_label_both_report(output, tmp_path):
+    """Deduplication is per backup, never per label text: two different files restored under
+    one label are two events the operator is owed two lines for."""
+    migration = _PlainMigration(output_handler=output)
+    migration.backup_manager = _backup_manager(tmp_path)
+    one = tmp_path / "a.yml"
+    two = tmp_path / "b.yml"
+    one.write_text("a\n")
+    two.write_text("b\n")
+    backup_one = migration.backup_manager.backup(one)
+    backup_two = migration.backup_manager.backup(two)
+
+    migration._restore_and_track(backup_one, "a config file")
+    migration._restore_and_track(backup_two, "a config file")
+
+    announcements = [c for c in output.effect.call_args_list if "Restored a config file" in str(c.args[0])]
+    assert len(announcements) == 2

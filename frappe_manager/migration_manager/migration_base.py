@@ -159,6 +159,20 @@ class MigrationBase(ABC):
             reverted = self.__dict__["_rollback_reverted"] = []
         return reverted
 
+    @property
+    def _announced_restores(self) -> set[tuple[int, str]]:
+        """Which (backup, label) pairs `_restore_and_track` has already announced this rollback.
+        The restores themselves are DELIBERATELY repeated -- the generic loop in `down()` and the
+        per-step undo methods each restore defensively, because none can afford to assume the
+        others ran -- and only the console echo is deduplicated. Keyed on the pair, not either
+        half alone: identity alone would let the generic loop's path-string announcement swallow
+        the labelled line, and label alone could hide a different file sharing label text.
+        Lazy for the same `__new__`-in-tests reason as the two lists above."""
+        announced = self.__dict__.get("_announced_restore_keys")
+        if announced is None:
+            announced = self.__dict__["_announced_restore_keys"] = set()
+        return announced
+
     def __init__(self, output_handler: OutputHandler | None = None):
         self.output = output_handler or get_global_output_handler()
         self.logger = get_logger(component="migration")
@@ -305,6 +319,7 @@ class MigrationBase(ABC):
         self.output.change_head(f"Working on v{self.version!s} rollback")
         self.rollback_incomplete.clear()
         self.rollback_reverted.clear()
+        self._announced_restores.clear()
 
         for bench_name, bench_data in self.migration_executor.migrate_benches.items():
             if not bench_data["exception"]:
@@ -347,12 +362,19 @@ class MigrationBase(ABC):
     def _restore_and_track(self, backup, label: str) -> None:
         """Restore `backup` and record what actually happened, rather than printing "restored"
         over whatever `BackupManager.restore` returns: it returns `None` for a backup that is
-        not where it was recorded, indistinguishable by shape alone from a restore that worked."""
+        not where it was recorded, indistinguishable by shape alone from a restore that worked.
+
+        A repeated restore of the same backup under the same label still RUNS (see
+        `_announced_restores` for why the repeats are deliberate) and still lands in
+        `rollback_reverted` and `fm.log`; only the console echo goes quiet the second time."""
         if self.backup_manager.restore(backup, force=True) is None:
             self.rollback_incomplete.append(label)
         else:
             self.rollback_reverted.append(label)
-            self.output.effect(f"Restored {label}")
+            key = (id(backup), label)
+            if key not in self._announced_restores:
+                self._announced_restores.add(key)
+                self.output.effect(f"Restored {label}")
 
     def on_migration_success(self) -> None:
         """Called once per selected migration, only after the WHOLE run (every bench and the

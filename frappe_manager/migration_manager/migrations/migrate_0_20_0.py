@@ -60,7 +60,9 @@ class MigrationV0200(MigrationBase):
         if not any(FM_IMAGE_PATTERN.search(str(svc.get("image", ""))) for svc in services.values()):
             return
 
-        if self.retag_fm_images(services, compose_path.name):
+        # The bench is the compose file's parent directory; this helper never sees the shared
+        # services compose, so the prefix is always a bench.
+        if self.retag_fm_images(services, f"{compose_path.parent.name}'s {compose_path.name}"):
             self._images_updated = True
 
         # Plain semver, no ``v`` prefix, matching v0.19.0.
