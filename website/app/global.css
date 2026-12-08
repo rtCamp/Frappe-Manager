@@ -660,8 +660,6 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   border: none;
   border-bottom: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
   border-radius: 0;
-  width: fit-content;
-  max-width: 100%;
 }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
   /* !important: two baked theme-lab variants pin the card hover to transparent with
