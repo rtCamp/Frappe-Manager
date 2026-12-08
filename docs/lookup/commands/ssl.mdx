@@ -237,8 +237,8 @@ fmx ssl add mybench/example.com --challenge dns01 --dns-provider acct-b
 <Option flag="--test-ca" default="false">Rehearse against Let's Encrypt staging. Nothing is kept: no certificate, no nginx change.</Option>
 <Option flag="--standalone" default="false">For an external Docker project on the fm-frontend-network network.</Option>
 <Option flag="--dev" default="false">Issue from fmx's local CA, so no internet or public DNS is needed. Bench mode only.</Option>
-<Option flag="--skip-dns-check" default="false">Skip the DNS pre-check. Standalone mode only.</Option>
-<Option flag="--wait-for-dns" default="false">Wait up to 5 min for the CNAME. Standalone only.</Option>
+<Option flag="--skip-dns-check" default="false">Skip the DNS pre-check. Standalone mode, or a bench dns01 issuance with --cname.</Option>
+<Option flag="--wait-for-dns" default="false">Wait up to 5 min for the CNAME. Standalone mode, or a bench dns01 issuance with --cname.</Option>
 <Option flag="--custom" default="false">Import an operator-supplied certificate instead of issuing one. Needs --cert and --key. Bench mode only.</Option>
 <Option flag="--cert" placeholder="PATH">Certificate file (PEM). --custom only.</Option>
 <Option flag="--key" placeholder="PATH">Private key file (PEM), unencrypted. --custom only.</Option>

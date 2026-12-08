@@ -224,5 +224,7 @@ class TestCustomHappyPath:
             key_path=key,
             ca_path=ca,
             yes=False,
+            skip_dns_check=False,
+            wait_for_dns=False,
         )
         assert _errors(output) == []

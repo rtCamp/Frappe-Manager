@@ -221,6 +221,9 @@ def _add(
     key_path=None,
     ca_path=None,
     yes=True,
+    # The delegation pre-check queries real DNS and is unit-tested on its own
+    # (test_ssl_add_dns_check_flags.py); these contract tests skip it.
+    skip_dns_check=True,
 ):
     return _add_bench_certificate(
         h.ctx,
@@ -235,6 +238,7 @@ def _add(
         key_path=key_path,
         ca_path=ca_path,
         yes=yes,
+        skip_dns_check=skip_dns_check,
     )
 
 

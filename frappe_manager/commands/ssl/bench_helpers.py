@@ -202,6 +202,36 @@ def _replace_existing_custom_certificate(
     bench.certificate_manager.remove_certificate_by_domain(domain)
 
 
+def _refuse_broken_delegation(output, domain: str, cname: str, wait_for_dns: bool) -> None:
+    """The dns01 delegation pre-check, before any ACME call: acme.sh writes the proof TXT at
+    `_acme-challenge.<delegate>`, so the domain's own `_acme-challenge` must CNAME to exactly
+    that name. A bare-delegate target passes a glance and fails issuance with 'No TXT record
+    found' only after an authorization is burned (measured on a real zone), which is why this
+    refuses first. A correct chain prints nothing: the issuance's own output follows at once.
+    """
+    from frappe_manager.ssl_manager.dns_validator import DNSValidator
+
+    validator = DNSValidator(output_handler=output)
+    if wait_for_dns:
+        propagation = validator.wait_for_cname_propagation(
+            domain=domain, challenge_alias=cname, timeout=300, check_interval=30
+        )
+        if propagation.propagated:
+            return
+        actual = None
+    else:
+        validation = validator.validate_cname_for_acme(domain, cname)
+        if validation.valid:
+            return
+        actual = (validation.actual_value or "").rstrip(".") or None
+    points = f"it points to {actual}" if actual else "no CNAME record exists"
+    output.display_error(
+        f"DNS validation failed: _acme-challenge.{domain} does not CNAME to _acme-challenge.{cname} "
+        f"({points}). Create that CNAME, or re-run with --skip-dns-check to let the CA try anyway."
+    )
+    raise typer.Exit(1)
+
+
 def _add_bench_certificate(
     ctx: typer.Context,
     benchname: str,
@@ -216,6 +246,8 @@ def _add_bench_certificate(
     key_path: Path | None = None,
     ca_path: Path | None = None,
     yes: bool = False,
+    skip_dns_check: bool = False,
+    wait_for_dns: bool = False,
 ):
     """Add SSL certificate for a bench domain (existing logic extracted)."""
 
@@ -284,6 +316,8 @@ def _add_bench_certificate(
             output.info(f"Using DNS credentials '{dns_provider}'", emoji_code=":information:")
         if cname:
             output.info(f"Using CNAME delegation: {cname}", emoji_code=":information:")
+            if not skip_dns_check:
+                _refuse_broken_delegation(output, domain, cname, wait_for_dns)
 
     _replace_existing_custom_certificate(output, bench, domain, cert, custom=custom, yes=yes)
 

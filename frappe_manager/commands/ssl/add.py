@@ -137,14 +137,14 @@ def add_certificate(
         bool,
         typer.Option(
             "--skip-dns-check",
-            help="Skip the DNS pre-check. Standalone mode only.",
+            help="Skip the DNS pre-check. Standalone mode, or a bench dns01 issuance with --cname.",
         ),
     ] = False,
     wait_for_dns: Annotated[
         bool,
         typer.Option(
             "--wait-for-dns",
-            help="Wait up to 5 min for the CNAME. Standalone only.",
+            help="Wait up to 5 min for the CNAME. Standalone mode, or a bench dns01 issuance with --cname.",
         ),
     ] = False,
     custom: Annotated[
@@ -204,21 +204,21 @@ def add_certificate(
         output.display_error("--dns-provider is bench mode only; external domains use the default DNS credentials")
         raise typer.Exit(2)
 
-    # Both of these steer the standalone branch's DNS pre-check. The bench branch has no such
-    # pre-check to skip or poll, and _add_bench_certificate takes neither, so accepting them here
-    # would drop them without a word.
-    if skip_dns_check and not standalone:
+    # Both steer a DNS pre-check. Standalone always has one; a bench run only has one when
+    # --cname names a delegation to verify, so without that there is still nothing to skip.
+    if skip_dns_check and not standalone and not cname:
         output = get_output_handler(ctx)
         output.display_error(
-            "--skip-dns-check is --standalone only; a bench certificate is issued without a DNS pre-check, "
-            "so there is nothing to skip"
+            "--skip-dns-check needs --standalone or --cname; a bench certificate without a delegation "
+            "has no DNS pre-check, so there is nothing to skip"
         )
         raise typer.Exit(2)
 
-    if wait_for_dns and not standalone:
+    if wait_for_dns and not standalone and not cname:
         output = get_output_handler(ctx)
         output.display_error(
-            "--wait-for-dns is --standalone only; a bench certificate is issued without waiting on DNS propagation"
+            "--wait-for-dns needs --standalone or --cname; a bench certificate without a delegation "
+            "has no DNS propagation to wait on"
         )
         raise typer.Exit(2)
 
@@ -365,6 +365,8 @@ def add_certificate(
                 key_path=key,
                 ca_path=ca,
                 yes=yes,
+                skip_dns_check=skip_dns_check,
+                wait_for_dns=wait_for_dns,
             )
 
     output = get_output_handler(ctx)

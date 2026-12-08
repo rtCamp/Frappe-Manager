@@ -283,19 +283,53 @@ case_G6() {
     fmx ssl remove "$bench/${FM_E2E_CF_DOMAIN}" --yes
     expect_rc 0 "ssl remove dns01 certificate"
 
+    # Wildcard: dns01 is the only challenge ACME allows for one, so this is the one place it
+    # can be proven. --test-ca keeps it off the zone's weekly production quota.
+    fmx domain add "$bench" "*.${FM_E2E_CF_DOMAIN}"
+    expect_rc 0 "domain add *.${FM_E2E_CF_DOMAIN}"
+    fmx_t 240 ssl add "$bench/*.${FM_E2E_CF_DOMAIN}" --challenge dns01 --dns-provider cloudflare --test-ca
+    expect_rc 0 "ssl add dns01 for the wildcard (staging rehearsal)"
+    expect_out 'Certificate validated'
+
+    # CNAME delegation, acme.sh's convention: the TXT is written at _acme-challenge.<delegate>,
+    # so the domain's own _acme-challenge must CNAME to exactly that name -- a bare-delegate
+    # target fails with 'No TXT record found' (measured). The record is created here through
+    # the same credential and removed after.
+    local cf_zone cf_rec
+    cf_zone="$(curl -s -H "Authorization: Bearer $FM_E2E_CF_TOKEN" \
+        "https://api.cloudflare.com/client/v4/zones?name=${FM_E2E_CF_DOMAIN}" |
+        python3 -c 'import json,sys;print(json.load(sys.stdin)["result"][0]["id"])')"
+    cf_rec="$(curl -s -X POST -H "Authorization: Bearer $FM_E2E_CF_TOKEN" -H "Content-Type: application/json" \
+        "https://api.cloudflare.com/client/v4/zones/${cf_zone}/dns_records" \
+        --data "{\"type\":\"CNAME\",\"name\":\"_acme-challenge.e2ecn.${FM_E2E_CF_DOMAIN}\",\"content\":\"_acme-challenge.e2edelegate.${FM_E2E_CF_DOMAIN}\",\"ttl\":60}" |
+        python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["result"]["id"] if d.get("success") else "")')"
+    [[ -n "$cf_rec" ]] || fail "could not create the delegation CNAME in ${FM_E2E_CF_DOMAIN}"
+    fmx domain add "$bench" "e2ecn.${FM_E2E_CF_DOMAIN}"
+    # --wait-for-dns: the CNAME was created seconds ago, and the bench path's delegation
+    # pre-check queries public DNS; waiting also exercises that flag's bench half live.
+    fmx_t 420 ssl add "$bench/e2ecn.${FM_E2E_CF_DOMAIN}" --challenge dns01 --dns-provider cloudflare --cname "e2edelegate.${FM_E2E_CF_DOMAIN}" --test-ca --wait-for-dns
+    local cname_rc=$FM_RC
+    curl -s -X DELETE -H "Authorization: Bearer $FM_E2E_CF_TOKEN" \
+        "https://api.cloudflare.com/client/v4/zones/${cf_zone}/dns_records/${cf_rec}" >/dev/null
+    [[ "$cname_rc" -eq 0 ]] || fail "ssl add dns01 via CNAME delegation failed (rc $cname_rc)"
+    expect_out 'Certificate validated'
+
     fmx ssl dns-config cloudflare --remove
     expect_rc 0 "dns-config cloudflare cleanup (real token)"
 }
 
-describe G7 "ssl add --skip-dns-check and --wait-for-dns are standalone's own DNS pre-check and nothing else"
+describe G7 "ssl add --skip-dns-check and --wait-for-dns gate the DNS pre-check: standalone's own, or a bench dns01 delegation"
 case_G7() {
+    # On a bench without --cname there is still no pre-check to steer: both refuse, naming --cname.
     fmx ssl add e2eg7/e2eg7.localhost --skip-dns-check
-    expect_rc 2 "--skip-dns-check without --standalone"
+    expect_rc 2 "--skip-dns-check on a bench without --cname"
     expect_out "skip-dns-check"
+    expect_out "cname"
 
     fmx ssl add e2eg7/e2eg7.localhost --wait-for-dns
-    expect_rc 2 "--wait-for-dns without --standalone"
+    expect_rc 2 "--wait-for-dns on a bench without --cname"
     expect_out "wait-for-dns"
+    expect_out "cname"
 
     local domain="e2eg7.invalid" confpath out rc
     confpath="$G_CONFD_DIR/zz-fm-standalone-${domain}.conf"
