@@ -668,7 +668,10 @@ case_A10() {
     [[ "$groups" != *sudo* ]] || fail "created user was put in sudo"
     pass "user is passwordless, docker-only, no sudo"
 
-    sudo test -x "/home/$user/.local/bin/fmx" || fail "fmx missing from the created user's home"
+    if ! sudo test -x "/home/$user/.local/bin/fmx"; then
+        sudo find /home /root -maxdepth 4 -name fmx -type f 2>/dev/null >>"$CURRENT_LOG"
+        fail "fmx missing from the created user's home (locations above)"
+    fi
     [[ "$(sudo stat -c %a "/home/$user/.ssh")" == 700 ]] || fail ".ssh is not 0700"
     [[ "$(sudo stat -c %a "/home/$user/.ssh/authorized_keys")" == 600 ]] || fail "authorized_keys is not 0600"
     sudo grep -q "fmx:github.com/torvalds" "/home/$user/.ssh/authorized_keys" || fail "keys carry no provenance label"

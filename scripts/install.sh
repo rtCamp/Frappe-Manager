@@ -594,9 +594,17 @@ handle_root() {
 		info_blue "Installing fmx as $username..."
 		# No --with-docker in the forwarded flags: the engine is already in, and the
 		# unprivileged half must never try a privileged step it cannot complete.
+		# XDG_* is cleared alongside HOME: uv resolves its tool and bin directories from
+		# XDG_DATA_HOME first, so a desktop root's leaked XDG pointed the child's install
+		# into ROOT'S home while every path printed looked right (caught by e2e case A10).
 		FMX_INSTALL_AS_USER=1 setpriv --reuid="$username" --regid="$username" --init-groups \
 			env HOME="/home/$username" \
 			USER="$username" \
+			XDG_DATA_HOME="" \
+			XDG_CONFIG_HOME="" \
+			XDG_CACHE_HOME="" \
+			XDG_STATE_HOME="" \
+			XDG_BIN_HOME="" \
 			FMX_INSTALL_AS_USER=1 \
 			FMX_INSTALL_USERNAME="" \
 			FMX_INSTALL_DEV="" \
