@@ -14,7 +14,7 @@ setup_logfile() {
 
 	local logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
 	touch "$logname"
-	# 600: set -x traces sudo pipes into this file; it must never be world-readable.
+	# 600: the log records every command this script runs, which is nobody else's business.
 	chmod 600 "$logname"
 
 	echo "$logname"
@@ -59,16 +59,29 @@ info_red() {
 	echo "$(red 'X') $(red "$*")"
 }
 
+# Root runs the command directly; anyone else goes through sudo and answers its own prompt.
+# No password is ever held or piped, which is what keeps this script free of a secret to leak.
 run_sudo() {
-	# Tracing off for the password pipe; restore to the caller's state, not
-	# blindly on — create_user runs whole inside a no-trace region.
-	local had_x=0
-	[[ $- == *x* ]] && had_x=1
-	{ set +x; } 2>/dev/null
-	local rc=0
-	echo "$PASSWORD" | sudo -S "$@" || rc=$?
-	[ "$had_x" = 1 ] && set -x
-	return $rc
+	if [ "$(id -u)" -eq 0 ]; then
+		"$@"
+	else
+		sudo "$@"
+	fi
+}
+
+# A privileged step the caller cannot complete is refused BEFORE anything is installed, with
+# the commands someone who has root can run, rather than failing halfway through.
+have_privilege() {
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
+	fi
+	if sudo -n true 2>/dev/null; then
+		return 0
+	fi
+	if [ "$NON_INTERACTIVE" = true ] || ! has_tty; then
+		return 1
+	fi
+	sudo -v 2>/dev/null
 }
 
 cleanup() {
@@ -87,25 +100,31 @@ show_help() {
 Frappe Manager Installation Script
 
 USAGE:
-    As root:     $(basename "$0") [--username <name>] [--password <pass>] [--dev] [--branch <name>] [--force] [--non-interactive] [--help]
-    As non-root: $(basename "$0") [--dev] [--branch <name>] [--force] [--non-interactive] [--help]
+    As root:     $(basename "$0") [--username <name>] [--ssh-key-from-github <user>] [--with-docker] [--dev] [--branch <name>] [--force] [--non-interactive] [--help]
+    As non-root: $(basename "$0") [--ssh-key-from-github <user>] [--with-docker] [--dev] [--branch <name>] [--force] [--non-interactive] [--help]
 
 DESCRIPTION:
-    Installs Frappe Manager (fmx) and all required dependencies including Docker,
-    Docker Compose, Python 3.10+, uv, and the fmx CLI tool. It also installs under the old
-    'fm' name, which still works but prints a deprecation warning and will be withdrawn in a later release.
+    Installs the fmx CLI (and the old 'fm' name, which still works but prints a deprecation
+    warning and will be withdrawn in a later release). Docker is NOT installed unless you ask
+    for it with --with-docker; without it, a machine that has no Docker is told which options
+    it has. Run as root on a fresh server to create the user fmx will run as.
 
 OPTIONS:
     --username <name>      User to create or configure when running as root (default: 'frappe').
                            Only valid when running as the root user.  Env: FMX_INSTALL_USERNAME
-    --password <password>  Password for the created user (default: 'frappemanager').
-                           Only valid when running as the root user. Alias: --pass  Env: FMX_INSTALL_PASSWORD
-    --pass <password>      Alias for --password.
     --non-interactive      Skip all prompts and use provided or default values.
                            Implied when stdin is not a terminal (e.g. piped execution).  Env: FMX_INSTALL_NON_INTERACTIVE
+    --ssh-key-from-github <user>
+                           Append the public keys from https://github.com/<user>.keys to the
+                           account's authorized_keys. Existing keys are kept and duplicates
+                           skipped. As root this targets the user being created, which is how
+                           you reach a server whose new account has no password. This trusts
+                           GitHub as the key source over TLS at install time, with no pinning.  Env: FMX_INSTALL_SSH_KEY_FROM_GITHUB
     --dev                  Install from the 'develop' branch instead of PyPI.
                            Re-running with --dev always replaces an existing stable install.  Env: FMX_INSTALL_DEV
     --branch <name>        Install fmx from a specific git branch (implies --dev, default: 'develop').  Env: FMX_INSTALL_BRANCH
+    --with-docker          Also install Docker (Docker Desktop on macOS, Docker Engine on Ubuntu).
+                           Omitted, the script installs fmx only and names your options.  Env: FMX_INSTALL_WITH_DOCKER
     --force                Force reinstall/update of all components, ignoring current versions.  Env: FMX_INSTALL_FORCE
     --help                 Show this help message.
 
@@ -115,14 +134,14 @@ NOTES:
     - Installation log: written to the current directory (root/non-root run), or to the user's home directory (child re-run).
 
 EXAMPLES:
-    # Interactive install as root (prompts for username/password)
+    # Interactive install as root (prompts for the username to create)
     $(basename "$0")
 
     # Non-interactive install as root with defaults
     $(basename "$0") --non-interactive
 
-    # Install as root with custom username and password
-    $(basename "$0") --username myuser --password mypass
+    # Install fmx and Docker together
+    $(basename "$0") --with-docker
 
     # Install development version (replaces stable if already installed)
     $(basename "$0") --dev
@@ -172,15 +191,20 @@ show_plan() {
 	if [ "$running_as_root" = true ]; then
 		echo "    $(cyan '›') Create user $(yellow "$USERNAME") $(cyan '(or configure if already exists)')"
 		echo "    $(cyan '›') Ensure $(yellow "$USERNAME") is in sudo + docker groups"
-		echo "    $(cyan '›') Install Docker Engine + Compose"
-		echo "    $(cyan '›') Install uv"
+	fi
+	if [ "$WITH_DOCKER" = true ]; then
+		echo "    $(cyan '›') Install Docker $(cyan '(sudo required)')"
+	fi
+	echo "    $(cyan '›') Install uv"
+	if [ "$running_as_root" = true ]; then
 		echo "    $(cyan '›') Install $fm_label for $(yellow "$USERNAME")"
-		echo "    $(cyan '›') Configure PATH and shell completion"
 	else
-		echo "    $(cyan '›') Install Docker Engine + Compose $(cyan '(sudo required)')"
-		echo "    $(cyan '›') Install uv"
 		echo "    $(cyan '›') Install $fm_label"
-		echo "    $(cyan '›') Configure PATH and shell completion"
+	fi
+	echo "    $(cyan '›') Configure PATH and shell completion"
+	if [ "$WITH_DOCKER" = false ]; then
+		echo ""
+		echo "  $(cyan 'Docker is not installed by default; pass --with-docker to add it.')"
 	fi
 	echo ""
 }
@@ -200,60 +224,124 @@ prompt_root_config() {
 		[ -n "$input" ] && USERNAME="$input"
 	fi
 
-	if [ "$PASSWORD_GIVEN" = false ]; then
-		printf "  %s [%s]: " "$(blue 'Password')" "$(yellow "$PASSWORD")"
-		local input
-		read -r -s input || true
-		echo ""
-		{ set +x; } 2>/dev/null
-		[ -n "$input" ] && PASSWORD="$input"
-		set -x
-	fi
-
 	echo ""
 }
 
 create_user() {
 	local username=${1:-frappe}
-	local password=${2:-frappemanager}
 
 	if id "$username" >/dev/null 2>&1; then
-		info_yellow "User $username already exists — skipping creation"
-		if ! id -nG "$username" | grep -qw sudo; then
-			info_blue "Adding $username to sudo group..."
-			usermod -aG sudo "$username"
-			info_green "$username added to sudo group."
-		fi
+		info_yellow "User $username already exists — leaving its groups and password alone"
 		return
 	fi
 
 	info_blue "Creating user $username..."
-	run_sudo useradd -m -s /bin/bash "$username"
-	run_sudo usermod -aG sudo "$username"
+	useradd -m -s /bin/bash "$username"
+	info_green "Created user $username."
+}
 
-	# Piped outside run_sudo so both passwords flow; tracing already off (see call site).
-	echo "$PASSWORD" | sudo -S sh -c "echo '$username:$password' | chpasswd"
+# The group alone, for the root flow that is NOT installing an engine: the created user still
+# needs to reach a socket somebody else's Docker will provide.
+ensure_docker_group() {
+	local username="$1"
+	if ! getent group docker >/dev/null; then
+		groupadd docker
+	fi
+	usermod -aG docker "$username"
+	info_green "$username added to the docker group."
+}
 
-	info_green "Created user $username with password: $password"
-	info_yellow "Please change this password after installation!"
+# Appends the GitHub user's public keys to one account's authorized_keys. APPEND, never
+# truncate, and skip a key already present: a re-run must add nothing twice and must never
+# cost somebody the key they are currently logged in with.
+# `required` ("yes"/"no") decides whether a failed or empty fetch is fatal: in the root flow
+# these keys are the ONLY way into a passwordless account, and an empty .keys means a typo'd
+# username, which a silently empty authorized_keys would present as success.
+install_github_keys() {
+	local gh_user="$1" target_user="$2" required="$3"
+	local home_dir fetched added=0 total
+	home_dir="$(getent passwd "$target_user" | cut -d: -f6)"
+	if [ -z "$home_dir" ]; then
+		info_red "Cannot place SSH keys: user $target_user has no home directory."
+		[ "$required" = yes ] && exit 1
+		return 1
+	fi
+
+	info_blue "Fetching SSH keys from github.com/${gh_user}..."
+	if ! fetched="$(curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/${gh_user}.keys")" || [ -z "$fetched" ]; then
+		info_red "No SSH keys found at github.com/${gh_user}.keys (is the username right?)."
+		if [ "$required" = yes ]; then
+			info_red "Refusing to finish: $target_user has no password, so these keys are its only way in."
+			exit 1
+		fi
+		return 1
+	fi
+
+	local ssh_dir="$home_dir/.ssh" keyfile="$home_dir/.ssh/authorized_keys"
+	mkdir -p "$ssh_dir"
+	touch "$keyfile"
+	while IFS= read -r key; do
+		[ -z "$key" ] && continue
+		# Dedupe on the key MATERIAL (type + base64), never the whole line: the line we write
+		# carries a provenance comment that the fetched key does not, so a whole-line compare
+		# would miss its own previous run and append a duplicate every time.
+		local material
+		material="$(printf '%s' "$key" | awk '{print $1, $2}')"
+		if ! awk '{print $1, $2}' "$keyfile" | grep -qxF "$material"; then
+			# GitHub serves .keys stripped of comments, so an appended key is anonymous unless
+			# we say where it came from -- the one thing a reader of this file needs later.
+			printf '%s fmx:github.com/%s\n' "$material" "$gh_user" >>"$keyfile"
+			added=$((added + 1))
+		fi
+	done <<<"$fetched"
+
+	# sshd ignores an authorized_keys file that anyone else could write to.
+	chmod 700 "$ssh_dir"
+	chmod 600 "$keyfile"
+	chown -R "$target_user" "$ssh_dir" 2>/dev/null || true
+
+	total="$(grep -c . "$keyfile" || true)"
+	info_green "Added $added keys from github.com/${gh_user} (authorized_keys now has $total)"
+}
+
+report_root_next_steps() {
+	local username="$1"
+	echo ""
+	if [ -n "$SSH_KEY_FROM_GITHUB" ]; then
+		info_green "Created user $username (docker group), reachable with your GitHub keys: ssh $username@<host>"
+		echo "   $(blue 'Make it admin:')  usermod -aG sudo $username"
+	else
+		info_green "Created user $username (docker group). No password is set, so password login is disabled."
+		echo "   $(blue 'Set one:')        passwd $username"
+		echo "   $(blue 'Add your keys:')  re-run with --ssh-key-from-github <your-github-user>"
+		echo "   $(blue 'Make it admin:')  usermod -aG sudo $username"
+		echo "   $(blue 'Work as them:')   su - $username"
+	fi
 }
 
 handle_root() {
-	# Add a flag to prevent recursive execution
 	if [ -n "$FMX_INSTALL_AS_USER" ]; then
 		return 0
 	fi
 
-	# Check if running as real root (not just sudo)
+	# Real root, not sudo: SUDO_USER means a user who already exists is driving this.
 	if [ "$(id -u)" -eq 0 ] && [ -z "$SUDO_USER" ]; then
 		local username=${1:-frappe}
-		info_blue "Running as root, creating user $username..."
 
-		# No trace across the call: xtrace would print the password argument,
-		# the local assignment, and the summary line into the logfile.
-		{ set +x; } 2>/dev/null
-		create_user "$username" "$PASSWORD"
-		set -x
+		create_user "$username"
+
+		if [ -n "$SSH_KEY_FROM_GITHUB" ]; then
+			install_github_keys "$SSH_KEY_FROM_GITHUB" "$username" yes
+		fi
+
+		# Root does every privileged step ITSELF, before dropping: the re-exec'd half runs
+		# with no way back to root, which is the point -- it holds no password and the user
+		# it runs as is not in sudo.
+		if [ "$WITH_DOCKER" = true ]; then
+			install_docker_ubuntu "$username"
+		else
+			ensure_docker_group "$username"
+		fi
 
 		local timestamp
 		timestamp=$(date +"%Y%m%d_%H%M%S")
@@ -270,32 +358,34 @@ handle_root() {
 			}
 		fi
 		chmod +x "$script_path"
+		chown "$username" "$script_path"
 
-		export SUDO_ASKPASS="/bin/false"
 		export DEBIAN_FRONTEND=noninteractive
 
-		local flags="--non-interactive"
-		[ "$DEVELOPMENT" = true ] && flags="$flags --dev"
-		[ "$BRANCH_GIVEN" = true ] && flags="$flags --branch $BRANCH"
-		[ "$FORCE" = true ] && flags="$flags --force"
+		local flags=(--non-interactive)
+		[ "$DEVELOPMENT" = true ] && flags+=(--dev)
+		[ "$BRANCH_GIVEN" = true ] && flags+=(--branch "$BRANCH")
+		[ "$FORCE" = true ] && flags+=(--force)
 
-		info_blue "Re-running script as user $username..."
-		{ set +x; } 2>/dev/null
-		echo "$PASSWORD" | FMX_INSTALL_AS_USER=1 sudo -S -E -H -u "$username" \
+		info_blue "Installing fmx as $username..."
+		# No --with-docker in the forwarded flags: the engine is already in, and the
+		# unprivileged half must never try a privileged step it cannot complete.
+		FMX_INSTALL_AS_USER=1 setpriv --reuid="$username" --regid="$username" --init-groups \
 			env HOME="/home/$username" \
 			USER="$username" \
-			FMX_INSTALL_SUDO_PASSWORD="$PASSWORD" \
+			FMX_INSTALL_AS_USER=1 \
 			FMX_INSTALL_USERNAME="" \
-			FMX_INSTALL_PASSWORD="" \
 			FMX_INSTALL_DEV="" \
 			FMX_INSTALL_BRANCH="" \
 			FMX_INSTALL_FORCE="" \
+			FMX_INSTALL_WITH_DOCKER="" \
 			FMX_INSTALL_NON_INTERACTIVE="" \
-			bash -c "FMX_INSTALL_AS_USER=1 bash '$script_path' $flags"
-		set -x
+			bash "$script_path" "${flags[@]}"
+		local rc=$?
 
 		rm -f "$script_path"
-		exit $?
+		report_root_next_steps "$username"
+		exit $rc
 	fi
 }
 
@@ -426,6 +516,41 @@ install_homebrew() {
 	fi
 }
 
+# What fmx needs Docker FOR is a daemon it can reach; which implementation provides it is the
+# operator's call, so the default run names the choices and installs none of them.
+docker_choices_macos() {
+	info_yellow "fmx needs Docker and this machine has none. Install one, then re-run this script:"
+	echo "     $(bold 'Docker Desktop')   brew install --cask docker"
+	echo "     $(bold 'OrbStack')         brew install --cask orbstack   $(cyan '(free for personal use only; a')"
+	echo "                       $(cyan "company or freelance seat is \$8/user/month)")"
+	echo "     $(bold 'Colima')           brew install colima            $(cyan '(MIT, free for any use)')"
+	echo "   Or re-run with $(yellow '--with-docker') to install Docker Desktop now."
+}
+
+docker_choices_ubuntu() {
+	info_yellow "fmx needs Docker and this machine has none. Install it, then re-run this script:"
+	echo "     $(bold 'Docker Engine')    curl -fsSL https://get.docker.com | sh"
+	echo "   Or re-run with $(yellow '--with-docker') to install it now (adds Docker's apt repository)."
+}
+
+# Asks once, defaults to No, and only where an answer can actually arrive. Returns 0 when the
+# caller should go on to install Docker.
+offer_docker() {
+	if [ "$WITH_DOCKER" = true ]; then
+		return 0
+	fi
+	if [ "$NON_INTERACTIVE" = true ] || ! has_tty; then
+		return 1
+	fi
+	printf "  %s " "$(blue 'Install Docker Desktop now? [y/N]:')"
+	local answer
+	read -r answer || true
+	case "$answer" in
+	y | Y | yes | YES) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 install_docker_macos() {
 	if ! type docker >/dev/null 2>&1; then
 		info_blue "Installing Docker Desktop for macOS..."
@@ -438,38 +563,24 @@ install_docker_macos() {
 	fi
 }
 
-install_docker_ubuntu() {
-	if check_docker_version; then
-		info_green "Docker $(docker --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1) is already installed."
-	else
-		info_blue "Installing Docker Engine for Ubuntu..."
-
-		run_sudo apt-get update
-		run_sudo apt-get install -y ca-certificates curl
-		run_sudo install -m 0755 -d /etc/apt/keyrings
-		run_sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-		run_sudo chmod a+r /etc/apt/keyrings/docker.asc
-
-		REPO_CONTENT="deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable"
-		{ set +x; } 2>/dev/null
-		echo "$PASSWORD" | sudo -S bash -c "echo \"$REPO_CONTENT\" > /etc/apt/sources.list.d/docker.list"
-		set -x
-		run_sudo apt-get update
-		run_sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin
-		info_green "Docker Engine installed"
-	fi
-
+# Everything an EXISTING engine still needs checked: the group that decides whether this user
+# can reach the socket at all, the compose plugin, and the service being up. Separate from the
+# install so a machine that already has Docker is repaired without the engine being touched.
+ensure_docker_access() {
+	# Defaults to the caller, but the root flow names the user it just created: as root,
+	# $USER is root, and adding root to the docker group grants nothing and means nothing.
+	local target="${1:-$USER}"
 	if ! getent group docker >/dev/null; then
 		info_green "Docker group does not exist. Creating docker group..."
 		run_sudo groupadd docker
 	fi
 
-	if id -nG "$USER" | grep -qw docker; then
-		info_green "$USER is already a member of the docker group."
+	if id -nG "$target" | grep -qw docker; then
+		info_green "$target is already a member of the docker group."
 	else
-		info_blue "$USER is not a member of the docker group. Adding $USER to the docker group..."
-		run_sudo usermod -aG docker "$USER"
-		info_green "$USER has been added to the docker group."
+		info_blue "$target is not a member of the docker group. Adding $target to the docker group..."
+		run_sudo usermod -aG docker "$target"
+		info_green "$target has been added to the docker group."
 	fi
 
 	if ! has_docker_compose; then
@@ -488,6 +599,28 @@ install_docker_ubuntu() {
 	else
 		info_green "Docker service is already running."
 	fi
+}
+
+install_docker_ubuntu() {
+	if check_docker_version; then
+		info_green "Docker $(docker --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1) is already installed."
+	else
+		info_blue "Installing Docker Engine for Ubuntu..."
+
+		run_sudo apt-get update
+		run_sudo apt-get install -y ca-certificates curl
+		run_sudo install -m 0755 -d /etc/apt/keyrings
+		run_sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+		run_sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+		REPO_CONTENT="deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable"
+		run_sudo bash -c "echo \"$REPO_CONTENT\" > /etc/apt/sources.list.d/docker.list"
+		run_sudo apt-get update
+		run_sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin
+		info_green "Docker Engine installed"
+	fi
+
+	ensure_docker_access "$1"
 }
 
 install_uv() {
@@ -545,28 +678,28 @@ handle_shell() {
 	done
 }
 
-# Tracing off through arg parsing: xtrace would log expanded password values
-# from FMX_INSTALL_PASSWORD probes and the --password arm.
-{ set +x; } 2>/dev/null
 USERNAME="${FMX_INSTALL_USERNAME:-frappe}"
-PASSWORD="${FMX_INSTALL_PASSWORD:-frappemanager}"
 # fm supports 3.13 and 3.14; install on the newest by default. uv fetches it if the host has no
 # such interpreter, so this never depends on what the distro ships. Override to pin an older one.
 PYTHON_VERSION="${FMX_INSTALL_PYTHON_VERSION:-3.14}"
 DEVELOPMENT=false
+# Docker is opt-in: the default run installs fmx and nothing else.
+WITH_DOCKER=false
+SSH_KEY_FROM_GITHUB="${FMX_INSTALL_SSH_KEY_FROM_GITHUB:-}"
+DOCKER_GUIDANCE=""
 FORCE=false
 NON_INTERACTIVE=false
 USERNAME_GIVEN=false
-PASSWORD_GIVEN=false
 BRANCH="${FMX_INSTALL_BRANCH:-develop}"
 BRANCH_GIVEN=false
 
 [[ -n "${FMX_INSTALL_USERNAME:-}" ]] && USERNAME_GIVEN=true
-[[ -n "${FMX_INSTALL_PASSWORD:-}" ]] && PASSWORD_GIVEN=true
 [[ -n "${FMX_INSTALL_DEV:-}" ]] && DEVELOPMENT=true
 [[ -n "${FMX_INSTALL_BRANCH:-}" ]] && BRANCH_GIVEN=true && DEVELOPMENT=true
 [[ -n "${FMX_INSTALL_FORCE:-}" ]] && FORCE=true
+[[ -n "${FMX_INSTALL_WITH_DOCKER:-}" ]] && WITH_DOCKER=true
 [[ -n "${FMX_INSTALL_NON_INTERACTIVE:-}" ]] && NON_INTERACTIVE=true
+[[ -n "${FMX_INSTALL_SSH_KEY_FROM_GITHUB:-}" ]] && SSH_KEY_FROM_GITHUB="$FMX_INSTALL_SSH_KEY_FROM_GITHUB"
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -594,8 +727,21 @@ while [[ $# -gt 0 ]]; do
 		FORCE=true
 		shift
 		;;
+	--with-docker)
+		WITH_DOCKER=true
+		shift
+		;;
 	--non-interactive)
 		NON_INTERACTIVE=true
+		shift
+		;;
+	--ssh-key-from-github)
+		if [[ -z "$2" || "$2" == --* ]]; then
+			info_red "Error: --ssh-key-from-github requires a GitHub username."
+			exit 1
+		fi
+		SSH_KEY_FROM_GITHUB="$2"
+		shift
 		shift
 		;;
 	--username)
@@ -608,16 +754,6 @@ while [[ $# -gt 0 ]]; do
 		shift
 		shift
 		;;
-	--password | --pass)
-		if [[ -z "$2" || "$2" == --* ]]; then
-			info_red "Error: $1 requires a value."
-			exit 1
-		fi
-		PASSWORD="$2"
-		PASSWORD_GIVEN=true
-		shift
-		shift
-		;;
 	*)
 		info_red "Unknown option: $1"
 		exit 1
@@ -625,20 +761,17 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-if [ "$PASSWORD_GIVEN" = false ] && [ -n "${FMX_INSTALL_SUDO_PASSWORD:-}" ]; then
-	PASSWORD="$FMX_INSTALL_SUDO_PASSWORD"
+if [ "$USERNAME_GIVEN" = true ] && { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]; }; then
+	info_red "Error: --username is only valid when running as the root user."
+	exit 1
 fi
-set -x
 
-if { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]; }; then
-	if [ "$USERNAME_GIVEN" = true ]; then
-		info_red "Error: --username is only valid when running as the root user."
-		exit 1
-	fi
-	if [ "$PASSWORD_GIVEN" = true ]; then
-		info_red "Error: --password / --pass is only valid when running as the root user."
-		exit 1
-	fi
+if [ "$WITH_DOCKER" = true ] && ! have_privilege; then
+	info_red "--with-docker needs root, and this user cannot get it."
+	echo "   Ask someone who can, then re-run this script without --with-docker:"
+	echo "     $(bold 'Ubuntu')   curl -fsSL https://get.docker.com | sh"
+	echo "     $(bold 'then')     sudo usermod -aG docker $USER   $(cyan '(log out and back in)')"
+	exit 1
 fi
 
 OS="$(uname)"
@@ -649,9 +782,22 @@ if [ -z "${FMX_INSTALL_AS_USER:-}" ]; then
 fi
 
 handle_root "$USERNAME"
+
+# Not required here (unlike the root flow): this user is already logged in, so a bad GitHub
+# username costs a warning, not the only way into the account.
+if [ -n "$SSH_KEY_FROM_GITHUB" ] && [ -z "${FMX_INSTALL_AS_USER:-}" ] && [ "$(id -u)" -ne 0 ]; then
+	install_github_keys "$SSH_KEY_FROM_GITHUB" "$USER" no || true
+fi
+
 if [ "$OS" == "Darwin" ]; then
 	INSTALLED_DOCKER_DESKTOP=false
-	install_docker_macos
+	if type docker >/dev/null 2>&1; then
+		info_green "Docker is already provided on this machine."
+	elif offer_docker; then
+		install_docker_macos
+	else
+		DOCKER_GUIDANCE=macos
+	fi
 	install_uv
 	install_fm "$DEVELOPMENT"
 	handle_shell
@@ -659,6 +805,8 @@ if [ "$OS" == "Darwin" ]; then
 		info_yellow "🔴 Please complete docker desktop setup before using fmx."
 		osascript -e 'display notification "Please complete docker desktop setup before using fmx." with title "🔴 fmx - complete docker desktop setup."'
 		open -na /Applications/Docker.app
+	elif [ -n "$DOCKER_GUIDANCE" ]; then
+		docker_choices_macos
 	elif [ -d /Applications/OrbStack.app ]; then
 		info_green "Docker provided by OrbStack — nothing to set up."
 	else
@@ -669,10 +817,24 @@ if [ "$OS" == "Darwin" ]; then
 elif [ "$OS" == "Linux" ]; then
 	. /etc/os-release
 	if [ "$NAME" == "Ubuntu" ]; then
-		install_docker_ubuntu
+		if check_docker_version; then
+			info_green "Docker $(docker --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1) is already installed."
+			# Group membership and the compose plugin still get checked for an existing engine:
+			# a machine WITH docker that cannot reach it is the common first-run failure (B251).
+			ensure_docker_access
+		elif offer_docker; then
+			install_docker_ubuntu "$USER"
+		else
+			DOCKER_GUIDANCE=ubuntu
+		fi
 		install_uv
 		install_fm "$DEVELOPMENT"
 		handle_shell
+		# An `if`, not `[ … ] && …`: under `set -e` a false test as the last command of an
+		# AND-list is an error, and "no guidance needed" is the normal case here.
+		if [ -n "$DOCKER_GUIDANCE" ]; then
+			docker_choices_ubuntu
+		fi
 		info_green "Script execution completed."
 	else
 		info_red "Unsupported Linux distribution. This script supports macOS and Ubuntu."

@@ -21,8 +21,8 @@
 ## Try it
 
 ```bash
-# installs fmx, and Docker too if this machine has none
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+# installs fmx only; add --with-docker if this machine has no Docker yet
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 
 fmx create shop/erp.localhost --apps erpnext
 ```
