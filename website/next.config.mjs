@@ -27,6 +27,16 @@ const config = {
   images: {
     unoptimized: true,
   },
+  // Dev-only: the Next devtools button docks bottom-left, exactly over the
+  // sidebar's theme toggle at common widths, and eats its clicks. Static
+  // exports never render it, so this moves it only where it exists.
+  devIndicators: {
+    position: 'top-right',
+  },
+  // Dev-only: lets a cloudflared quick tunnel serve the dev server with
+  // working hydration; Next otherwise rejects dev-asset and action requests
+  // from an origin it does not know, and interactivity dies silently there.
+  allowedDevOrigins: ['*.trycloudflare.com'],
   env: {
     // fumadocs-core's client search helper (components/search.tsx) and the
     // OG-image URL builder (lib/shared.ts) both need the basePath at runtime
