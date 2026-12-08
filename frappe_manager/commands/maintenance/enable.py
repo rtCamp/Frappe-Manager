@@ -112,7 +112,7 @@ def enable(
         bool,
         typer.Option(
             "--rotate-token",
-            help="Mint a fresh bypass token, invalidating every bypass URL and cookie already handed out.",
+            help="Mint a fresh bypass token, invalidating every bypass URL and cookie already handed out once fmx confirms the proxy is serving it (up to 10s); past that it warns instead of claiming the old one is gone.",
         ),
     ] = False,
     yes: Annotated[

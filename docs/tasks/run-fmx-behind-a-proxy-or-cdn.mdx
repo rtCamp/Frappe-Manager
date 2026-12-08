@@ -24,6 +24,8 @@ fmx services trusted-proxies status
 
 A correct redirect no longer loops: `curl -I http://example.com` through the front answers a single 301 to `https://`, not a repeating one.
 
+`fmx services trusted-proxies set` prints "Trusted proxies active" only once the proxy is confirmed serving the new trust set, waiting up to 10 seconds for a new nginx worker to come up. Past that bound it warns "Trusted proxies written and validated (...), but the proxy did not reload; run 'fmx services restart nginx-proxy' to apply it" instead, so a request can still reach fmx with the OLD trust in force (or none at all) until you run that command: do not treat the write alone as the edge or front being trusted yet.
+
 ## Which shape you have [#which-shape-you-have]
 
 | | Nothing in front | A local front (nginx, Caddy, another reverse proxy on this machine) | An edge or CDN (Cloudflare, a cloud load balancer) |
