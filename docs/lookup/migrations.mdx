@@ -73,8 +73,8 @@ Migration path: v0.18.0 → v0.19.0 → v1.0.0
 
 | Command | Does | `--dry-run` |
 |---|---|---|
-| `fmx services migrate` | migrates shared services + fmx's own config; drains every running bench first (`--no-drain` opts out), maintenance page during the run (`--no-maintenance` opts out); already-current says so, exits 0 | prints the plan (or "already at vX"), exits 0, never prompts; scriptable "is a migration pending?" probe: check the printed line, not the exit code |
-| `fmx migrate BENCH` / `fmx migrate all` | refused while services are behind. Drains the running target, maintenance page for the run (page drops once the bench answers, or stays with a notice if the run stops with the bench down). `--no-drain`/`--no-maintenance` opt out; `--yes` answers the confirmation; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target | same probe, per bench; empty output means "not migrated", not "exit code lies" |
+| `fmx services migrate` | migrates shared services + fmx's own config; drains every running bench first (`--no-drain` opts out), maintenance page during the run (`--no-maintenance` opts out); already-current says so, exits 0 | prints the plan card with the step checklist rendered static (every row `·`), then `Dry run: nothing migrated`; already-current prints `✓ Global services & configuration already at vX.Y.Z`; exits 0 either way, never prompts; scriptable "is a migration pending?" probe: check the printed line, not the exit code |
+| `fmx migrate BENCH` / `fmx migrate all` | refused while services are behind. Drains the running target, maintenance page for the run (page drops once the bench answers, or stays with a notice if the run stops with the bench down). `--no-drain`/`--no-maintenance` opt out; `--yes` answers the confirmation; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target | same probe, per bench, keeping the numbered steps list; an already-current bench prints `BENCH: nothing to migrate (vX.Y.Z)` instead of a plan |
 
 ```
 migration plan   v0.19.0 → v1.0.0.dev0 · 35 steps · may take a while
@@ -130,6 +130,32 @@ Answering `no` prints the `uv tool install frappe-manager==<previous>` command t
 
 Full flag list: [`fmx migrate`](/lookup/commands/migrate), [`fmx services migrate`](/lookup/commands/services#fmx-services-migrate).
 
+## What a run looks like [#live-checklist]
+
+Both commands render their steps as a live checklist. The running row is a spinner; every other state freezes to a plain line the moment it happens, so the scrollback keeps every row, in order, whether the run finished, failed midway, or never reached a step:
+
+| Glyph | State | Meaning |
+|---|---|---|
+| spinner | running | executing now |
+| `✔` | done | ran and completed |
+| `−` | skipped | the step checked and found no work; always carries its reason, in the generic case `(nothing to do)` |
+| `✖` | failed | raised; the failure output continues below the list, and a Ctrl+C freezes the running row the same way |
+| `·` | pending | not reached yet; a run that ends early freezes its unreached rows as `·` so the list stays complete |
+
+The skip glyph is U+2212 MINUS SIGN, deliberately not the done checkmark: a no-op rendered as `✔` would claim work that never happened. Whether a step has work is re-derived from disk at the moment it is called, never read from the printed plan, so a step an earlier step already satisfied resolves to `−` even though the plan listed it. Warnings and effect lines print above the moving region and stay in the scrollback.
+
+`fmx services migrate` shows one flat row per planned step, every row visible.
+
+`fmx migrate` shows one row per targeted bench, in the order asked for, labelled `BENCH   vFROM -> vTO`. The bench being migrated expands to its per-release step rows (five in v1.0.0); each freezes above the bench's own line as it completes, and the bench line freezes last as the summary. A parked or busy bench freezes immediately as a one-line `−` with its reason: `busy: held by another command`, or the parked reason's first clause (`parked mid-switch to <image>`). A failed bench freezes `✖` on its running step and its bench line, with the steps it never reached as `·` rows. Past five benches still waiting, the pending tail collapses to one row whose count tracks completion live:
+
+```
+ ·  ...and N more benches
+```
+
+Four pending rows stay visible above it, so the hidden count is never 1. (`output_manager/rich_output.py`; the glyphs: `output_manager/base.py`.)
+
+The same rows, outcome by outcome, land in the `--json` closing document and on the `--events json` stream: [Driving fmx from a script or an agent](/lookup/scripting).
+
 ## A parked bench is skipped, not migrated [#parked-mid-switch]
 
 `fmx migrate all` drops a bench parked mid-`fmx switch` (`[deployments.in_progress]`) from the run instead of migrating it: the generic bench-tier rename step would recreate its containers straight off whatever is on disk, and a parked bench's compose already names the switch's target image while its containers may still be on the switch's FROM image. The summary table marks it instead of migrating it, naming the three ways out:
@@ -138,7 +164,7 @@ Full flag list: [`fmx migrate`](/lookup/commands/migrate), [`fmx services migrat
 🅿️  mybench.localhost   v1.0.0 (skipped: parked mid-switch to myapp:v3 (started 2025-01-01T00:00:00). Finish it (fmx switch mybench.localhost myapp:v3), go back (fmx switch mybench.localhost --previous), or accept it as-is (fmx switch mybench.localhost --dismiss) before migrating it.)
 ```
 
-Every other targeted bench still migrates; the run exits 1 because this one was left behind. The same three options, and what each restores, are at [Recovering a parked switch](/tasks/roll-back-a-release#recovering-a-parked-switch).
+Every other targeted bench still migrates; the run exits 1 because this one was left behind. During the run itself the bench's [checklist row](#live-checklist) freezes at once as `−` with the reason's first clause. The same three options, and what each restores, are at [Recovering a parked switch](/tasks/roll-back-a-release#recovering-a-parked-switch).
 
 ## Backups [#backups]
 

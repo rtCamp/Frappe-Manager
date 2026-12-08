@@ -106,7 +106,38 @@ $ fmx self uninstall --dry-run --json 2>/dev/null
 }}}
 ```
 
-Every plan names its own `kind` so a reader branches on the answer: `"plan"` lists what would change, `fmx create` answers `"kind": "config"` since nothing exists yet for a before/after. A real (non-dry-run) result carries no `kind`; `ok` already says the run finished. Prose (✦/⚠ lines) goes to stderr; stdout is clean JSON.
+Every plan names its own `kind` so a reader branches on the answer: `"plan"` lists what would change, `fmx create` answers `"kind": "config"` since nothing exists yet for a before/after. Most real (non-dry-run) results carry no `kind`; `ok` already says the run finished. The migration commands are the exception: their closing `"kind": "result"` document is next. Prose (✦/⚠ lines) goes to stderr; stdout is clean JSON.
+
+## What a migration run answers: `steps`, `benches`, `rollback` [#migration-result-documents]
+
+`fmx services migrate --json` and `fmx migrate --json` close a real run with a `"kind": "result"` document read off the same checklist the operator watched, never a second computation. `--dry-run` documents are unchanged: a dry run still answers the plan (`"kind": "plan"`), with none of the fields below.
+
+The services tier's document carries `from_version`, `to_version` and a flat `steps` array. Each step is `{"step": ..., "outcome": ...}` with `outcome` one of `ran`, `skipped`, `failed`, `not_run` (`not_run`: the run ended before the row resolved, the screen's backfilled `·`). `reason` appears only on `skipped` (the skip's own reason, e.g. `nothing to do`) and `failed` (the same sentence the console prints), never on `ran` or `not_run`:
+
+```json
+{"kind": "result", "ok": false,
+ "from_version": "0.20.0", "to_version": "1.0.0.dev0",
+ "steps": [{"step": "apply the v0.9.0 migration", "outcome": "failed", "reason": "engine died"}],
+ "rollback": {"outcome": "complete", "reverted": ["services compose"], "incomplete": []}}
+```
+
+`fmx migrate`'s document is `benches`, one entry per bench, `outcome` one of `migrated`, `skipped`, `failed`, `not_run`. A migrated or failed bench carries its own `steps` array (same vocabulary as above); a bench whose steps were never entered (parked, busy, or waiting when the run ended) carries no `steps` at all, same as its one-line row on screen. `to_version` appears only on `migrated`; `reason` only on `skipped` (the verbatim parked or busy sentence) and `failed`:
+
+```json
+{"kind": "result", "ok": false, "benches": [
+  {"bench": "good", "from_version": "0.9.0", "to_version": "1.0.0.dev0", "outcome": "migrated",
+   "steps": [{"step": "prepare the bench", "outcome": "ran"},
+             {"step": "apply the bench change", "outcome": "ran"}]},
+  {"bench": "parked", "from_version": "0.0.0", "outcome": "skipped",
+   "reason": "parked mid-switch to x/y:v3"},
+  {"bench": "bad", "from_version": "0.9.0", "outcome": "failed", "reason": "boom in bad",
+   "steps": [{"step": "prepare the bench", "outcome": "ran"},
+             {"step": "apply the bench change", "outcome": "failed", "reason": "boom in bad"}],
+   "rollback": {"outcome": "complete", "reverted": ["admin tools compose for bad"], "incomplete": []}}
+]}
+```
+
+`rollback` appears only when a rollback actually ran (`--on-failure halt` produces none; empty lists alone could not say that). Its `outcome` names the three-way: `complete` (everything back), `incomplete` (`reverted` lists what came back, `incomplete` what did not), `failed` (nothing could be reverted). On the services tier it sits at the top of the document; on the bench tier, on the failed bench's own entry.
 
 ## Watching a run: `--events json` [#watching-a-run-events-json]
 
@@ -140,6 +171,7 @@ $ fmx --events json info 2>&1
 | Schema version | the first line declares it; fields may be added, none already emitted is renamed or re-meaning; event types are additive too: a reader must ignore an unrecognised type, never bump the version itself |
 | `expected: true` | fmx ran that child knowing it might fail and does not mind (a readiness poll's `curl` exiting 7, a database probe reading non-zero as the answer). A poll fmx has not marked still reads as a failure: the safe direction to be wrong in |
 | `changed: false` | on a deliberate non-change a program still needs (DB left in place, backup skipped because nothing changed, a `--test-ca` rehearsal). Absence can't say that, since absence is also what a crash looks like |
+| `noop: true` | on `step.finished` for a step that ran its check and found nothing to do, with the skip's `reason` (the checklist's `−` row, a skipped migration step, a parked or busy bench with its verbatim reason). A skipped step never opens a scope of its own, so without the pair the stream showed nothing at all for it; `noop` and `reason` appear only here, never on a step that ran |
 | `level` | `info`/`warn`/`error` on every event |
 | `ts` | UTC, written moment; tells a live reader nothing their own clock doesn't, but is the only way to see where a saved multi-minute run spent its time |
 | `run`, `cmd` | same correlation id as `fm.log`'s `corr=`/`cmd=`, so a stream and the log file cross-reference |

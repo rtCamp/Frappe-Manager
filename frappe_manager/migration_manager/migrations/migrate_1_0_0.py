@@ -605,6 +605,17 @@ class MigrationV100(MigrationBase):
     # which is what lets the plan's steps list name what each step does, and the `untouched`
     # section claim an area nothing here touches.
     declares_every_step = True
+    # The bench checklist's per-bench child rows: `migrate_bench`'s calls, in CALL order
+    # (pinned by test_bench_checklist). Row order comes from this tuple, not the declarations'
+    # `order` ints -- those carry plan positions, and `_cap_container_logs` sits at 11 there,
+    # between the services steps that share its other call site.
+    bench_checklist_steps = (
+        "_admin_tools_and_config_bench",
+        "_service_rename_bench",
+        "_cap_container_logs",
+        "_apply_bench_compose_drift",
+        "_republish_site_map",
+    )
 
     def init(self):
         super().init()
@@ -666,6 +677,10 @@ class MigrationV100(MigrationBase):
         # would start one the operator stopped on purpose.
         if getattr(self, "_newly_recorded_sites", {}).get(bench.name) and bench.running:
             self._republish_site_map(bench)
+        else:
+            # The checklist row still resolves (− nothing to do): the row exists because the
+            # step exists; execution decides, the display reports.
+            self._skip_step(self._republish_site_map)
 
     @step(
         area="benches",
@@ -724,6 +739,9 @@ class MigrationV100(MigrationBase):
         site_bench.republish_site_map()
 
     def migrate_services(self):
+        # This call sequence IS the checklist's row order: each step's declared `order` must
+        # agree with its position here (pinned by test_services_checklist), because the live
+        # checklist renders rows in declaration order and drives them in call order.
         # `_admin_tools_and_config_services` reaches `_upgrade_global_db_engine`, which takes
         # the pre-upgrade datadir/volume copy itself -- cold, right after its own engine stop
         # and before rewriting the image -- ahead of `_service_rename_services`'s own volume
@@ -944,7 +962,11 @@ class MigrationV100(MigrationBase):
 
     @step(
         area="config",
-        order=11,
+        # Shares `order` 10 with `_seed_network_config` on purpose: declaration ties resolve
+        # in definition order (`declared_steps`), which puts this row after seed and BEFORE
+        # the log-cap step -- matching the call sequence above, where the cap must stay
+        # adjacent to the drift apply that reconciles its rewrite.
+        order=10,
         does="warn when a shared network's subnet collides with one of the host's own routes",
     )
     def _warn_network_host_route_overlap(self) -> None:
@@ -1347,6 +1369,16 @@ class MigrationV100(MigrationBase):
         adminer_plugin = bench.path / "configs" / "adminer" / "000-fm-login.php"
         adminer_plugin.unlink(missing_ok=True)
 
+    @step(
+        area="benches",
+        # `in_plan=False`: this declaration GROUPS the member steps `_place_realip_conf`
+        # through `_bump_admin_tools_adminer` (plan orders 13-31) into the bench checklist's
+        # one "admin tools and config" row; the plan already lists the members one by one, so
+        # a plan row here would count the same work twice. `order` is inert for it.
+        order=13,
+        does="bring the bench's admin tools and config files up to the 1.0.0 shape",
+        in_plan=False,
+    )
     def _admin_tools_and_config_bench(self, bench: MigrationBench):
         # Bench nginx config applies to every bench, before the admin-tools
         # early returns below.

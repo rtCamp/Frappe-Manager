@@ -262,6 +262,15 @@ class EventSink:
                 subject=record.fields.get("subject"),
                 path=record.fields.get("path"),
             )
+        elif record.kind == "step_noop":
+            # A skipped step never opens a scope (its body never runs), so without this the
+            # stream showed nothing at all for it -- a reader could not tell RAN from
+            # SKIPPED-no-op, the same B149 distinction the − glyph makes on screen. The pair is
+            # emitted whole: `noop` (and the reason) appear only here, never on a step that ran.
+            self._settle_pending(ok=True)
+            self._close_step(ok=True)
+            self._write("step.started", step=record.text)
+            self._write("step.finished", step=record.text, ok=True, noop=True, reason=record.fields.get("reason"))
         elif record.kind.startswith("command."):
             self._write(record.kind, **record.fields)
 

@@ -190,6 +190,66 @@ class TestMarkupNeverReachesTheStream:
 
 
 @pytest.mark.unit
+class TestASkippedStepIsVisibleAsANoop:
+    """A step the checklist skips never opens a scope (its body never runs), so the stream used
+    to carry nothing for it -- a reader could not tell RAN from SKIPPED-no-op, the distinction
+    the − glyph makes on screen. `noop` and `reason` are added fields; nothing is renamed and
+    the schema version stays 1, per the stream's own declared contract."""
+
+    def test_a_skipped_step_emits_the_pair_with_noop_and_its_reason(self, stream):
+        sink, buf = stream
+        sink.emit(OutputRecord(kind="step_noop", text="re-publish the site map", fields={"reason": "nothing to do"}))
+
+        started, finished = _events(buf)
+        assert (started["event"], started["step"]) == ("step.started", "re-publish the site map")
+        assert finished["event"] == "step.finished"
+        assert finished["step"] == "re-publish the site map"
+        assert finished["ok"] is True
+        assert finished["noop"] is True
+        assert finished["reason"] == "nothing to do"
+
+    def test_a_step_that_ran_carries_no_noop_field_at_all(self, stream):
+        """Absent, not false: the new field appears only where it means something."""
+        sink, buf = stream
+        sink.emit(OutputRecord(kind="start", text="apply the bench change"))
+        sink.emit(OutputRecord(kind="start", text="next"))
+
+        finished = next(e for e in _events(buf) if e["event"] == "step.finished")
+        assert finished["ok"] is True
+        assert "noop" not in finished
+        assert "reason" not in finished
+
+    def test_a_parked_bench_row_carries_the_approved_reason_verbatim(self, stream):
+        """Screen and stream agree word for word: the row's wording IS the event's reason."""
+        sink, buf = stream
+        sink.emit(
+            OutputRecord(
+                kind="step_noop",
+                text="midswitch",
+                fields={"reason": "parked mid-switch to localhost/midswitch/app:v3"},
+            )
+        )
+
+        _, finished = _events(buf)
+        assert finished["noop"] is True
+        assert finished["reason"] == "parked mid-switch to localhost/midswitch/app:v3"
+
+    def test_a_noop_settles_the_open_step_before_the_pair(self, stream):
+        """Same closing rule as a scope opening: the step running when the skip lands is closed
+        ok first, so the pair never nests inside another step."""
+        sink, buf = stream
+        sink.emit(OutputRecord(kind="start", text="first"))
+        sink.emit(OutputRecord(kind="step_noop", text="second", fields={"reason": "nothing to do"}))
+
+        assert [(e["event"], e.get("step")) for e in _events(buf)] == [
+            ("step.started", "first"),
+            ("step.finished", "first"),
+            ("step.started", "second"),
+            ("step.finished", "second"),
+        ]
+
+
+@pytest.mark.unit
 class TestTheSurfacesDoNotDriftApart:
     def test_a_menu_choice_is_recorded_like_a_typed_answer(self):
         """`prompt_ask` always recorded its answer and `prompt_fuzzy` did not, so the file knew

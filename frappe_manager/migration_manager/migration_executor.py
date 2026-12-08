@@ -8,6 +8,8 @@ from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
 from frappe_manager.migration_manager.migration_base import (
     PLAN_AREAS,
+    BenchChecklist,
+    ChecklistDrive,
     StepDeclaration,
     declared_steps,
 )
@@ -43,6 +45,16 @@ _ON_FAILURE_OUTCOMES = {
 # later rather than instantly.
 _HOST_LOCK_WAIT_SECONDS = 5.0
 
+# The engine step's checklist annotation: with the skip reason
+# (`migration_base.CHECKLIST_SKIP_REASON`), the only text the checklist adds beyond the
+# steps' own `does` labels.
+ONE_WAY_ANNOTATION = "one-way: the datadir is upgraded in place; the route back is the pre-upgrade backup"
+
+# The approved wording for a busy bench's frozen row -- deliberately generic: the full
+# `busy_reason` (operation and PID) was already printed when the lock was refused, and the row
+# is a standing list entry, not the place to repeat a PID that may be gone by the time it is read.
+BENCH_BUSY_ROW_REASON = "busy: held by another command"
+
 
 def _parked_switch_reason(bench_name: str) -> str | None:
     """Why `bench_name` must be dropped from this migration run: an `fmx switch` parked mid-flight
@@ -77,6 +89,109 @@ def _parked_switch_reason(bench_name: str) -> str | None:
         f"(fmx switch {bench_name} {in_progress.app_image}), go back (fmx switch {bench_name} --previous), "
         f"or accept it as-is (fmx switch {bench_name} --dismiss) before migrating it."
     )
+
+
+# Recorder state -> the result document's step outcome vocabulary. `running` maps to the same
+# word the screen's backfilled `·` carries: the run ended before this row resolved.
+_STEP_OUTCOMES = {"ran": "ran", "skipped": "skipped", "failed": "failed", "not_run": "not_run", "running": "not_run"}
+
+
+class _RecordedChecklist:
+    """Forwards every transition to the display handle while recording it, so the --json
+    result document's rows ARE the rows the operator watched -- nothing recomputed, and the
+    screen and the document can only agree, by construction."""
+
+    def __init__(self, inner, rows):
+        self.inner = inner
+        self.rows = []
+        for row in rows:
+            children = row[2] if len(row) > 2 else None
+            self.rows.append(
+                {
+                    "label": row[0],
+                    "state": "not_run",
+                    "reason": None,
+                    "children": None
+                    if children is None
+                    else [
+                        {"label": label, "state": "not_run", "reason": None, "synthetic": False}
+                        for label, _annotation in children
+                    ],
+                }
+            )
+
+    def _entry(self, index):
+        if isinstance(index, tuple):
+            parent, child = index
+            children = self.rows[parent]["children"] if 0 <= parent < len(self.rows) else None
+            return children[child] if children is not None and 0 <= child < len(children) else None
+        return self.rows[index] if 0 <= index < len(self.rows) else None
+
+    def mark(self, index, state, reason=None):
+        entry = self._entry(index)
+        # First terminal state wins, like the display's own frozen rows.
+        if entry is not None and entry["state"] not in ("ran", "skipped", "failed"):
+            entry["state"] = state
+            entry["reason"] = reason
+
+    def start(self, index):
+        self.mark(index, "running")
+        self.inner.start(index)
+
+    def done(self, index):
+        self.mark(index, "ran")
+        self.inner.done(index)
+
+    def skipped(self, index, reason):
+        self.mark(index, "skipped", reason)
+        self.inner.skipped(index, reason)
+
+    def failed(self, index):
+        self.mark(index, "failed")
+        self.inner.failed(index)
+
+    def child_view(self, parent):
+        return _RecordedChildView(self, parent, self.inner.child_view(parent))
+
+    def close(self):
+        self.inner.close()
+
+
+class _RecordedChildView:
+    """The per-bench view the drive and the bench loop hold: int child indexes, recorded on the
+    shared recorder. Rows `add`ed at undo time are synthetic -- they belong to the rollback
+    object, never the steps array."""
+
+    def __init__(self, recorder, parent, inner_view):
+        self.recorder = recorder
+        self.parent = parent
+        self.inner = inner_view
+
+    def start(self, index):
+        self.recorder.mark((self.parent, index), "running")
+        self.inner.start(index)
+
+    def done(self, index):
+        self.recorder.mark((self.parent, index), "ran")
+        self.inner.done(index)
+
+    def skipped(self, index, reason):
+        self.recorder.mark((self.parent, index), "skipped", reason)
+        self.inner.skipped(index, reason)
+
+    def failed(self, index):
+        self.recorder.mark((self.parent, index), "failed")
+        self.inner.failed(index)
+
+    def add(self, text, annotation=None):
+        index = self.inner.add(text, annotation)
+        children = self.recorder.rows[self.parent]["children"]
+        if children is not None:
+            children.append({"label": text, "state": "not_run", "reason": None, "synthetic": True})
+        return index
+
+    def close(self):
+        pass
 
 
 class MigrationExecutor:
@@ -139,6 +254,23 @@ class MigrationExecutor:
         # migrate/health-check for the switch's target image and never updates `deployments.current`,
         # silently "finishing" the switch out from under its own ledger (B7's shape).
         self.parked_benches: dict[str, str] = {}
+        # The originally requested target order: `_execute_with_bench_grips` rebinds
+        # `target_benches` to drop parked/busy benches, but the bench checklist still shows
+        # every requested bench, frozen or migrating, in the order the operator asked for.
+        self._requested_bench_order: list[str] = list(target_benches) if target_benches else []
+        # Row wording for a parked bench (the reason's first clause); the full sentence with
+        # the three ways out stays in `parked_benches` for the refusal and the results table.
+        self._parked_row_reasons: dict[str, str] = {}
+        # (name, from_version) rows `_execute` resolves; `_open_bench_checklist` reads it.
+        self._bench_scope: list[tuple[str, Version]] = []
+        # (tier, recorder, bench checklist|None, bench meta|None) once a live checklist opened;
+        # the --json closing result document is built from it and from nothing else.
+        self._run_record = None
+        # Set by the error handler's `_rollback_all`: tells the result document a rollback RAN,
+        # which "nothing reverted, nothing incomplete" alone cannot (that is also what a halt
+        # and a vacuously complete rollback look like).
+        self.rollback_ran = False
+        self._effective_prev_version = self.prev_version
 
         bench_filter = BenchFilter(target_benches=target_benches, exclude_benches=self.exclude_benches)
         self.validator = MigrationValidator(
@@ -236,6 +368,7 @@ class MigrationExecutor:
                     parked_reason = _parked_switch_reason(bench_name)
                     if parked_reason is not None:
                         self.parked_benches[bench_name] = parked_reason
+                        self._parked_row_reasons[bench_name] = parked_reason.split(" (started", 1)[0]
                         self.output.display_error(f"Bench {bench_name} is {parked_reason}")
                         continue
                     bench_path = process_lock.bench_lock_path(bench_name)
@@ -293,9 +426,13 @@ class MigrationExecutor:
         effective_prev_version: Version,
         bench_scope: list[tuple[str, Version]],
         running: list[str],
+        numbered_steps: bool = True,
     ) -> Plan:
         """The one `Plan` behind both the pre-migration card and `--dry-run --json`: a fact
         added here reaches both, so the two can never show something the other forgot.
+        `numbered_steps=False` leaves the numbered list out of the CARD only -- the services
+        dry run renders the checklist in its place -- while the headline count comes from the
+        same rows either way; the `--json` document always keeps them.
         """
         step_rows = self._plan_step_rows()
         steps = len(step_rows)
@@ -329,8 +466,9 @@ class MigrationExecutor:
             )
             labelled = True
 
-        for description, cost in step_rows:
-            plan.step(description, cost)
+        if numbered_steps:
+            for description, cost in step_rows:
+                plan.step(description, cost)
 
         if running:
             warning = plan.section("warning")
@@ -342,28 +480,245 @@ class MigrationExecutor:
         plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
         return plan
 
-    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
-        """(description, cost) rows for the plan's numbered steps list: every declared step
-        THIS run's own `facts` check kept, for a migration that declares every one of them --
-        else one row naming the migration itself, so a partial per-step list never reads as
-        the whole plan (the same reasoning `declares_every_step` already applies to
-        `untouched`), and never a bare version number standing in for an action. The headline
-        above is built from `len()` of what this returns, so the two can never disagree on
-        what "step" counts.
-        """
-        rows: list[tuple[str, str | None]] = []
+    def _kept_steps(self) -> list[tuple]:
+        """(migration, declaration) for every row the plan's numbered list and the checklist
+        both show, in display order: each declared step THIS run's own `facts` check kept
+        (the same check `_add_step_declarations` makes for `will change`/`untouched` -- a step
+        whose facts say it will not run this time must not be listed as something this run
+        does), or one fallback pair (declaration None) for a migration that does not declare
+        every step."""
+        kept = []
         for migration in self.migrations:
             if not getattr(migration, "declares_every_step", False):
-                rows.append((f"apply the v{migration.version} migration", None))
+                kept.append((migration, None))
                 continue
             for declaration, facts_fn in declared_steps(migration):
-                # Same check `_add_step_declarations` makes for `will change`/`untouched`: a
-                # step whose own facts say it will not run this time (e.g. the engine is
-                # already on the target tag) must not be listed as something this run does.
+                if not declaration.in_plan:
+                    continue
                 if facts_fn is not None and facts_fn() is None:
                     continue
+                kept.append((migration, declaration))
+        return kept
+
+    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
+        """(description, cost) rows for the plan's numbered steps list: a migration declaring
+        every step contributes each kept step's `does` -- else one row naming the migration
+        itself, so a partial per-step list never reads as the whole plan (the same reasoning
+        `declares_every_step` already applies to `untouched`), and never a bare version number
+        standing in for an action. The headline above is built from `len()` of what this
+        returns, so the two can never disagree on what "step" counts.
+        """
+        rows: list[tuple[str, str | None]] = []
+        for migration, declaration in self._kept_steps():
+            if declaration is None:
+                rows.append((f"apply the v{migration.version} migration", None))
+            else:
                 rows.append((declaration.does, declaration.cost))
         return rows
+
+    def _checklist_rows(self) -> tuple[list[tuple[str, str | None]], dict[StepDeclaration, int], dict[int, int]]:
+        """The checklist's (label, annotation) rows: the SAME kept steps `_plan_step_rows`
+        projects, so the dry run's static checklist, the live run's and the plan can never
+        disagree -- plus the row-index maps the drive needs (by declaration, and by instance
+        id for a non-declaring migration's one fallback row)."""
+        rows: list[tuple[str, str | None]] = []
+        step_rows: dict[StepDeclaration, int] = {}
+        migration_rows: dict[int, int] = {}
+        for migration, declaration in self._kept_steps():
+            if declaration is None:
+                migration_rows[id(migration)] = len(rows)
+                rows.append((f"apply the v{migration.version} migration", None))
+                continue
+            step_rows[declaration] = len(rows)
+            annotation = ONE_WAY_ANNOTATION if declaration.irreversible and declaration.area == "database" else None
+            rows.append((declaration.does, annotation))
+        return rows, step_rows, migration_rows
+
+    def _open_services_checklist(self) -> ChecklistDrive | None:
+        """Open the live checklist and hand every selected migration the drive. Services tier
+        only: the bench tier opens its own tree instead (`_open_bench_checklist`)."""
+        if not self.migrate_global_services:
+            return None
+        step_checklist = getattr(self.output, "step_checklist", None)
+        if step_checklist is None:
+            return None
+        rows, step_rows, migration_rows = self._checklist_rows()
+        if not rows:
+            return None
+        recorded = _RecordedChecklist(step_checklist(rows), rows)
+        drive = ChecklistDrive(recorded, step_rows, migration_rows)
+        self._run_record = ("services", recorded, None, None)
+        for migration in self.migrations:
+            migration._checklist_drive = drive
+        return drive
+
+    def _bench_child_rows(self) -> tuple[list[tuple[str, str | None]], dict[int, dict[StepDeclaration, int]]]:
+        """One shared child-row list every migrating bench's parent repeats, plus the
+        declaration -> row map per migration (keyed by id, an upgrade chain's migrations each
+        drive only their own children). Row order is each migration's `bench_checklist_steps`
+        -- its `migrate_bench` call order -- never the declarations' plan `order` ints."""
+        children: list[tuple[str, str | None]] = []
+        child_rows: dict[int, dict[StepDeclaration, int]] = {}
+        for migration in self.migrations:
+            names = getattr(migration, "bench_checklist_steps", ())
+            # Same defensive read as the orchestrator's `_outcome_list`: a bare Mock() migration
+            # auto-vivifies the attribute as a Mock, which is truthy and not iterable.
+            if not isinstance(names, (tuple, list)) or not names:
+                continue
+            rows_for = child_rows.setdefault(id(migration), {})
+            for name in names:
+                declaration = getattr(getattr(migration, name), "_step_declaration", None)
+                if declaration is None:
+                    continue
+                rows_for[declaration] = len(children)
+                children.append((declaration.does, None))
+        return children, child_rows
+
+    def _open_bench_checklist(self) -> BenchChecklist | None:
+        """The bench tier's tree: parent rows in the originally requested order -- a migrating
+        bench carries its version arrow and the per-bench child steps, a parked or busy bench
+        freezes − at once with the approved reason -- so the list's shape is settled before the
+        first bench runs, and the bench loop only ever resolves rows that already exist."""
+        if self.migrate_global_services or not self.migrations or not self._requested_bench_order:
+            return None
+        step_checklist = getattr(self.output, "step_checklist", None)
+        if step_checklist is None:
+            return None
+        children, child_rows = self._bench_child_rows()
+        scope_versions = dict(self._bench_scope)
+        rows: list[tuple] = []
+        parent_rows: dict[str, int] = {}
+        frozen: list[tuple[int, str, str]] = []
+        # One meta entry per row, same order: the --json result document walks the two together.
+        bench_meta: list[dict] = []
+        for name in self._requested_bench_order:
+            if name in self.parked_benches:
+                frozen.append((len(rows), name, self._parked_row_reasons.get(name, "parked mid-switch")))
+                rows.append((name, None))
+                bench_meta.append(
+                    {"bench": name, "from_version": str(get_bench_migration_version(CLI_BENCHES_DIRECTORY / name))}
+                )
+            elif name in self.locked_out_benches:
+                frozen.append((len(rows), name, BENCH_BUSY_ROW_REASON))
+                rows.append((name, None))
+                bench_meta.append(
+                    {"bench": name, "from_version": str(get_bench_migration_version(CLI_BENCHES_DIRECTORY / name))}
+                )
+            elif name in scope_versions:
+                parent_rows[name] = len(rows)
+                rows.append((f"{name}   v{scope_versions[name]} -> v{self.current_version}", None, children))
+                bench_meta.append({"bench": name, "from_version": str(scope_versions[name])})
+        if not parent_rows:
+            return None
+        recorded = _RecordedChecklist(step_checklist(rows), rows)
+        for index, name, reason in frozen:
+            recorded.skipped(index, reason)
+            self.output.step_noop(name, reason)
+        checklist = BenchChecklist(recorded, parent_rows, child_rows, self.migrations[-1], self.output)
+        self._run_record = ("bench", recorded, checklist, bench_meta)
+        for migration in self.migrations:
+            migration._bench_checklist = checklist
+        return checklist
+
+    def _run_migrations(self):
+        """`execute_migrations` under the live checklist its tier owns -- the services tier's
+        flat step list, the bench tier's per-bench tree -- or bare for a handler without the
+        capability."""
+        drive = self._open_services_checklist()
+        checklist = self._open_bench_checklist() if drive is None else None
+        if drive is None and checklist is None:
+            self.orchestrator.execute_migrations()
+            return
+        try:
+            self.orchestrator.execute_migrations()
+        finally:
+            # Detach and close BEFORE the error handler can run: frozen rows (including a ✖)
+            # stay as plain text, failure output continues below them, and the rollback opens
+            # its own checklist (`MigrationBase.down`).
+            for migration in self.migrations:
+                migration._checklist_drive = None
+                migration._bench_checklist = None
+            (drive if drive is not None else checklist).close()
+
+    @staticmethod
+    def _step_document_entry(row: dict, failed_reason: str | None) -> dict:
+        """One recorded row as a document step. `reason` only where it means something: the
+        skip's own reason, or the failure's exception message (the same sentence the console
+        prints) -- never on `ran` or `not_run`."""
+        outcome = _STEP_OUTCOMES[row["state"]]
+        entry = {"step": row["label"], "outcome": outcome}
+        if outcome == "skipped" and row["reason"]:
+            entry["reason"] = row["reason"]
+        elif outcome == "failed" and failed_reason:
+            entry["reason"] = failed_reason
+        return entry
+
+    def checklist_result_document(self, ok: bool, failure: Exception | None = None) -> dict | None:
+        """The closing `--json` document, read off the checklist's own recorded transitions --
+        the rows the operator watched, never a second computation. None when no live checklist
+        opened (dry runs keep their plan document; nothing-to-do runs print nothing new)."""
+        if self._run_record is None:
+            return None
+        tier, recorded, checklist, bench_meta = self._run_record
+        failed_reason = str(failure) if failure is not None and str(failure) else None
+        if tier == "services":
+            document = {
+                "kind": "result",
+                "ok": ok,
+                "from_version": str(self._effective_prev_version),
+                "to_version": str(self.current_version),
+                "steps": [self._step_document_entry(row, failed_reason) for row in recorded.rows],
+            }
+            if not ok and self.rollback_ran:
+                reverted: list[str] = []
+                incomplete: list[str] = []
+                for migration in self.undo_stack:
+                    for source, target in (("rollback_reverted", reverted), ("rollback_incomplete", incomplete)):
+                        value = getattr(migration, source, None)
+                        if isinstance(value, list):
+                            target.extend(value)
+                outcome = "complete" if not incomplete else ("incomplete" if reverted else "failed")
+                document["rollback"] = {"outcome": outcome, "reverted": reverted, "incomplete": incomplete}
+            return document
+
+        benches = []
+        for row, meta in zip(recorded.rows, bench_meta, strict=True):
+            state = row["state"]
+            outcome = {"ran": "migrated", "skipped": "skipped", "failed": "failed"}.get(state, "not_run")
+            entry: dict = {"bench": meta["bench"], "from_version": meta["from_version"]}
+            if outcome == "migrated":
+                entry["to_version"] = str(self.current_version)
+            entry["outcome"] = outcome
+            if outcome == "skipped" and row["reason"]:
+                entry["reason"] = row["reason"]
+            elif outcome == "failed":
+                bench_reason = checklist.bench_reasons.get(meta["bench"])
+                if bench_reason:
+                    entry["reason"] = bench_reason
+            # A bench whose steps were never entered carries NO steps array, same as the
+            # screen's one-line parked/busy/pending rows.
+            if row["children"] is not None and outcome in ("migrated", "failed"):
+                bench_reason = checklist.bench_reasons.get(meta["bench"]) if outcome == "failed" else None
+                entry["steps"] = [
+                    self._step_document_entry(child, bench_reason)
+                    for child in row["children"]
+                    if not child["synthetic"]
+                ]
+            if outcome == "failed":
+                rollback = checklist.bench_rollbacks.get(meta["bench"])
+                if rollback is not None:
+                    entry["rollback"] = rollback
+            benches.append(entry)
+        return {"kind": "result", "ok": ok, "benches": benches}
+
+    def _emit_result_document(self, ok: bool, failure: Exception | None = None) -> None:
+        """Live `--json` runs only: the dry run's document is the plan, and the live plan path
+        never prints a data document, so this is the run's single one."""
+        if not self.output.wants_structured_data or self.dry_run:
+            return
+        document = self.checklist_result_document(ok, failure)
+        if document is not None:
+            self.output.print_data(document)
 
     def _add_step_declarations(self, plan: Plan, running: list[str]) -> None:
         """One pass over every selected migration's `@step` declarations, building the
@@ -375,6 +730,8 @@ class MigrationExecutor:
         contributions: list[tuple[StepDeclaration, list]] = []
         for migration in self.migrations:
             for declaration, facts_fn in declared_steps(migration):
+                if not declaration.in_plan:
+                    continue
                 if facts_fn is None:
                     # No `changes`/`cost` beyond `does`: that text is already the row `will
                     # change` prints for this area, so a second row here would just repeat the
@@ -475,6 +832,7 @@ class MigrationExecutor:
         if self.rerun and effective_prev_version >= self.current_version:
             floor = Version(f"{self.current_version.base_version}.dev0")
             effective_prev_version = min(effective_prev_version, floor)
+        self._effective_prev_version = effective_prev_version
 
         # 0.0.0 (unknown) refuses exactly like below-minimum does: the validator prints the
         # message that names what to fix. It is checked HERE, before discovery, because
@@ -498,10 +856,20 @@ class MigrationExecutor:
                 if bench_version >= self.current_version:
                     continue
                 bench_scope.append((bench_name, bench_version))
+            self._bench_scope = bench_scope
 
         if self.migrations:
             running = self._running_target_benches()
-            plan = self._build_plan(effective_prev_version, bench_scope, running)
+            # The services dry run swaps the plan's numbered list for the same checklist the
+            # live run drives, rendered static: rows from the same source (`_checklist_rows`),
+            # so the two can never disagree. Bench-tier dry runs keep the numbered list.
+            static_checklist = (
+                self.dry_run
+                and self.migrate_global_services
+                and not self.output.wants_structured_data
+                and getattr(self.output, "step_checklist", None) is not None
+            )
+            plan = self._build_plan(effective_prev_version, bench_scope, running, numbered_steps=not static_checklist)
 
             # The caller wraps this whole run in a spinner, and a spinner is a LIVE region: it
             # repaints over whatever is beneath it. Rendered inside one, the card's first rows
@@ -520,6 +888,8 @@ class MigrationExecutor:
                     # The scriptable plan viewer: the plan above IS the output, and the
                     # non-interactive path without --yes is a refusal by design, so this is the
                     # only way automation can see it. Exit clean, touch nothing, never prompt.
+                    if static_checklist:
+                        self.output.step_checklist(self._checklist_rows()[0]).close()
                     self.output.print("Dry run: nothing migrated", emoji_code="")
                     return True
 
@@ -561,10 +931,12 @@ class MigrationExecutor:
         # "Rollback complete." was printed with every backup unrestored and the half-migrated
         # state left in place.
         try:
-            self.orchestrator.execute_migrations()
+            self._run_migrations()
         except MigrationExceptionInBench as e:
             self.undo_stack = self.orchestrator.undo_stack
-            return self.error_handler.handle_bench_migration_failure(e)
+            ok = self.error_handler.handle_bench_migration_failure(e)
+            self._emit_result_document(ok, failure=e)
+            return ok
         except KeyboardInterrupt:
             # KeyboardInterrupt is a BaseException, so `except Exception` above never sees it --
             # this handler exists so Ctrl+C mid-migration still gets a rollback, halt and record
@@ -584,10 +956,13 @@ class MigrationExecutor:
             raise
         except Exception as e:
             self.undo_stack = self.orchestrator.undo_stack
-            return self.error_handler.handle_system_migration_failure(e)
+            ok = self.error_handler.handle_system_migration_failure(e)
+            self._emit_result_document(ok, failure=e)
+            return ok
 
         self.undo_stack = self.orchestrator.undo_stack
         self.error_handler.finalize_success()
+        self._emit_result_document(ok=True)
         # A HINT, never a prune: fm cleanup is command-triggered only (`fm prune`,
         # `fm services prune`). Migrations never delete backups as a side effect --
         # the operator decides when history goes.

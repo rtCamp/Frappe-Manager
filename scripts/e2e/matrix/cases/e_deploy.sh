@@ -577,7 +577,8 @@ case_F3() {
     expect_rc 0 "--no-redis returns both sides to fmx's own redis"
     expect_container_running "$rcache"
     expect_container_running "$rqueue"
-    expect_http "$site" 200
+    # The --no-redis recreate replaces all 8 containers; the web tier needs a moment to answer.
+    expect_http_until "$site" 200
 }
 
 # Mirrors scripts/e2e/fmx.sh's InjectFailingMigration/RemoveFailingMigration: a real migration

@@ -190,15 +190,19 @@ class TestRichOutputHandlerAdvancedOperations:
             mock_update.assert_called_once()
 
     def test_update_live_with_no_renderable_defers_the_actual_refresh(self):
-        """With no `renderable`, `update_live()` must still update the spinner through Live's
-        own deferred path (`refresh=False`); an immediate refresh there would redraw before the
-        caller's own `refresh` flag -- checked right after -- gets to decide."""
+        """With no `renderable`, `update_live()` must still update through Live's own deferred
+        path (`refresh=False`); an immediate refresh there would redraw before the caller's own
+        `refresh` flag -- checked right after -- gets to decide. The active spinner rides the
+        shared `_live_renderable()` assembly, so an open checklist region cannot be dropped."""
         handler = RichOutputHandler()
         handler._interactive = True
+        with patch.object(handler.live, "start"), patch.object(handler.live, "stop"):
+            handler.start("Working on it")
 
-        with patch.object(handler.live, "update") as mock_update:
-            handler.update_live()
-            mock_update.assert_called_once_with(handler.spinner, refresh=False)
+            with patch.object(handler.live, "update") as mock_update:
+                handler.update_live()
+                mock_update.assert_called_once_with(handler.spinner, refresh=False)
+            handler.stop()
 
 
 

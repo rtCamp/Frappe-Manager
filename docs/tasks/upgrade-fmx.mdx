@@ -14,8 +14,8 @@ Run them in this order, every time. After all three, the installed CLI, the shar
 ## How to tell it worked [#how-to-tell-it-worked]
 
 - `fmx --version` shows the version you just installed.
-- `fmx services migrate --dry-run` prints `already at vX.Y.Z` instead of a plan.
-- `fmx migrate all --dry-run` prints nothing and exits 0. Empty output means nothing is pending, not that the check failed.
+- `fmx services migrate --dry-run` prints `✓ Global services & configuration already at vX.Y.Z` instead of a plan.
+- `fmx migrate all --dry-run` prints `BENCH: nothing to migrate (vX.Y.Z)` for each bench and exits 0.
 
 ## Before you start [#before-you-start]
 
