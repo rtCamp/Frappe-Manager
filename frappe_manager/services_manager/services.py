@@ -326,6 +326,7 @@ class ServicesManager:
         genuinely unrelated container squatting on the name is to ask docker who holds it -- so
         the conflict is resolved by re-checking that container's state, not by ignoring the error.
         """
+        self._refuse_if_datadir_parked([service])
         self._pull_missing_images([service])
         try:
             self.docker_client.compose.up(services=[service], detach=True, pull="never")
@@ -399,14 +400,20 @@ class ServicesManager:
         )
         raise typer.Exit(1)
 
-    def _refuse_if_datadir_parked(self) -> None:
+    def _refuse_if_datadir_parked(self, services: list[str] | None = None) -> None:
         """Refuse to start (or recreate) the engine while a migration rollback has the datadir
         moved aside. Starting over the gap is exactly how an empty bind-mount path gets a fresh,
         empty database created over it -- the migration itself clears this marker once the
         rollback resolves, successfully or not.
+
+        Scoped to the parked engine: an empty list means the whole stack and always covers it,
+        while starting a named sibling like the proxy is harmless and must stay possible, since
+        a host mid-rollback is exactly where an operator needs the rest of the stack back.
         """
         marker = read_marker(self.path)
         if marker is None:
+            return
+        if services and marker.engine not in services:
             return
         self.output.display_error(
             f"The {marker.engine} datadir is parked mid-rollback at {marker.parked_to}. Starting the "
@@ -1513,6 +1520,7 @@ class ServicesManager:
         return False
 
     def start_service(self, services: list[str] | None = None, force_recreate: bool = False):
+        self._refuse_if_datadir_parked(services)
         services = services or []
         # Before the proxy reads conf.d, not after: a vhost written afterwards needs an extra
         # reload, and a missing one would already have served 503 in the meantime.
@@ -1549,6 +1557,7 @@ class ServicesManager:
         self.docker_client.compose.stop(services=services, timeout=timeout)
 
     def restart_service(self, services: list[str] | None = None, force_recreate: bool = False):
+        self._refuse_if_datadir_parked(services)
         services = services or []
         if force_recreate:
             # Same call shape as the proxy recreate in `services ports`: a restart alone never

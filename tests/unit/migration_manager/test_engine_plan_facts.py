@@ -90,6 +90,30 @@ def test_a_declared_engine_move_names_both_images_and_the_copy_tier(step, tmp_pa
     assert by_label["restore headroom"].level == "fact"
 
 
+def test_a_stopped_engine_names_itself_as_the_reason_instead_of_a_bare_could_not(step, tmp_path, monkeypatch):
+    """A stopped global-db has no running replica to answer its own compose DNS name, so the
+    naive query used to fail on a confusing `docker compose run` "Unknown server host" instead
+    of the real, nameable cause (measured live: CI run 47880077652, M5). `_restore_headroom_inputs`
+    must catch this itself with a short, specific reason, and that reason -- not a blank
+    "could not be measured" -- must reach the plan card every `--yes` run actually shows.
+    """
+    datadir = _datadir(tmp_path, os.urandom(4096))
+    _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
+    monkeypatch.setattr(migrate_mod, "CLI_DIR", tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=10**12))
+    monkeypatch.setattr(step, "_probe_reflink", lambda *_a: True)
+    step.services_manager.docker.compose.is_service_running.return_value = False
+
+    facts = step._engine_plan_facts()
+
+    by_label = {f.label: f for f in facts}
+    assert by_label["restore headroom"].value == (
+        "could not be measured: global-db is not running right now, so the redo log size a "
+        "restart would need cannot be read"
+    )
+    step.logger.exception.assert_called_once()
+
+
 class TestAirgappedEngineImagePresence:
     """`docker load` restores the engine's bytes but drops RepoDigests, so the digest-pinned
     reference `upstream_images()["mariadb"]` names fails a direct lookup even on a host that

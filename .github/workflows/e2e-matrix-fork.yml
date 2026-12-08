@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       cases:
-        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M20) also narrows which migrations_ms/mb/disk job runs.'
+        description: 'Space-separated case ids or group letters to run (e.g. "B S" or "B8 C1" or "S1"). Empty runs every case. An M id (M1-M21) also narrows which migrations_ms/mb/disk job runs.'
         required: false
         default: ""
       suite:
@@ -124,7 +124,7 @@ jobs:
           ]
           JSON
           cat >/tmp/m_ms_cases.json <<'JSON'
-          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19"]
+          ["M20", "M1", "M3", "M5", "M7", "M10", "M11", "M12", "M13", "M14", "M15", "M18", "M19", "M21"]
           JSON
           cat >/tmp/m_mb_cases.json <<'JSON'
           ["M2", "M4", "M6", "M16", "M17"]

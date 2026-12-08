@@ -554,12 +554,13 @@ class DockerComposeWrapper:
         until: None | int = None,
         timestamps: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
 
         logs_cmd: list[str] = ["logs"]
 
-        remove_parameters = ["self", "services", "stream"]
+        remove_parameters = ["self", "services", "stream", "exec_timeout"]
 
         logs_cmd += parameters_to_options(parameters, exclude=remove_parameters)
 

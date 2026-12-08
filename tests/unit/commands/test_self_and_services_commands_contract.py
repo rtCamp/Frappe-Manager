@@ -1213,6 +1213,34 @@ def test_services_migrate_distrusts_a_ledger_that_disagrees_with_the_compose_fil
     assert any("global-db" in t for t in texts(out.warning))
 
 
+def test_a_compose_carrying_both_names_is_not_the_legacy_shape(out):
+    """Both services present is a rename caught half-done, not a pre-rename install. Reading it
+    as legacy would drive a fresh migration over a host that is already partway through one,
+    which is the opposite of what a half-applied rename needs."""
+    r = _run_services_migrate(
+        system_version="1.0.0",
+        current_version="1.0.0",
+        service_names=("global-db", "mariadb", "nginx-proxy"),
+    )
+
+    assert r.exit.exit_code == 0
+    r.executor_cls.assert_not_called()
+    assert not any("global-db" in t for t in texts(out.warning))
+
+
+def test_a_compose_carrying_neither_name_is_not_the_legacy_shape(out):
+    """Neither name present means the file is something fmx did not write, or is unreadable in
+    the way that matters here. Guessing legacy from an absence would migrate a host on no
+    evidence at all; the legacy claim needs the old name actually there."""
+    r = _run_services_migrate(
+        system_version="1.0.0", current_version="1.0.0", service_names=("nginx-proxy",)
+    )
+
+    assert r.exit.exit_code == 0
+    r.executor_cls.assert_not_called()
+    assert not any("global-db" in t for t in texts(out.warning))
+
+
 def test_services_migrate_stays_quiet_on_an_ordinary_upgrade_from_before_the_rename(out):
     """The boundary: on a plain 0.20.0 to 1.0.0 upgrade the compose legitimately still says
     `global-db` and the ledger is telling the truth about it, so the contradiction warning must

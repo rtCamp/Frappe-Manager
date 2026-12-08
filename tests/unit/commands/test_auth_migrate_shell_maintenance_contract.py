@@ -948,6 +948,7 @@ def _run_migrate(
         # A bare MagicMock attribute is neither falsy-empty nor iterable, and the busy-bench
         # report does `bench_name in migrations.locked_out_benches` -- must be a real dict.
         executor_cls.return_value.locked_out_benches = {}
+        executor_cls.return_value.parked_benches = {}
         # A bare MagicMock attribute is TRUTHY, and the dry-run report keys on whether the
         # executor showed a plan, so this has to be set explicitly or it always reads "plan shown".
         executor_cls.return_value.migrations = list(discovered)
@@ -997,6 +998,7 @@ def _migrate_cli(argv, benches_dir, monkeypatch, *, system_version="0.18.0", cur
         executor_cls.return_value.execute.return_value = True
         executor_cls.return_value.migrate_benches = {}
         executor_cls.return_value.locked_out_benches = {}
+        executor_cls.return_value.parked_benches = {}
         result = CliRunner().invoke(
             app, argv, obj={"fm_config_manager": fm_config_manager, "services": services_manager}
         )

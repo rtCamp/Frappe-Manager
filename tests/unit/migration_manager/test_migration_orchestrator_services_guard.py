@@ -11,6 +11,10 @@ contract that check must honour:
 2. A programming error raised inside that block (AttributeError, TypeError, ImportError,
    KeyError) PROPAGATES. Relabelling it as a services problem would hide a real bug and
    send the operator to ``fm services start`` for something unrelated to services.
+3. ``DatabaseServiceStartTimeout`` PROPAGATES too (B243), same as a programming error --
+   every step that actually touches the engine later in the same run fails un-caught on
+   that exact exception, so warning past it here only delays the same failure deeper into
+   the run, after fm has already started acting on a half-migrated host.
 
 Everything is driven through the public ``execute_migrations()`` entry point, and the
 ``ServicesManager`` boundary is stubbed, so no test can reach docker or the real
@@ -21,6 +25,7 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+import typer
 from ruamel.yaml import YAMLError
 
 from frappe_manager.docker.compose_exceptions import ComposeSecretNotFoundError, ComposeServiceNotFound
@@ -196,23 +201,6 @@ class TestDatabaseReadinessWait:
         assert order == ["start_service", "wait_for_database_services", "migration.up"]
 
     @pytest.mark.timeout(15)
-    def test_a_mariadb_that_never_answers_after_starting_is_tolerated_like_any_other_service_failure(self):
-        """Same contract as `TestToleratedServiceFailures`: the operator gets the identical
-        warning, the real cause (the clear "DB failed to start, waited for Xs" message) is
-        logged, and the migration still proceeds."""
-        orchestrator = make_orchestrator()
-
-        with stub_services(
-            wait_for_database_services=Mock(side_effect=DatabaseServiceStartTimeout(150, "mariadb")),
-        ):
-            assert orchestrator.execute_migrations() is True
-
-        matched = warning_calls(orchestrator.executor.output)
-        assert len(matched) == 1
-        logged = orchestrator.logger.error.call_args.args[0]
-        assert "DB failed to start, waited for 150s" in logged
-
-    @pytest.mark.timeout(15)
     def test_the_freshly_created_path_also_waits_before_announcing_started(self):
         """The 'services not initialized yet' branch calls `entrypoint_checks(start=True)`
         directly rather than `start_service()`; it must get the same readiness wait."""
@@ -228,6 +216,44 @@ class TestDatabaseReadinessWait:
             assert orchestrator.execute_migrations() is True
 
         assert order == ["entrypoint_checks", "wait_for_database_services"]
+
+
+class TestDatabaseStartTimeoutPropagates:
+    """B243: unlike every other entry in `tolerated_service_failures`, a mariadb that never
+    answers within its own (now progress-aware) wait is not something to warn past -- see the
+    module docstring and `_ensure_global_services_running`'s own."""
+
+    @pytest.mark.timeout(15)
+    def test_a_mariadb_that_never_answers_propagates_instead_of_being_tolerated(self):
+        orchestrator = make_orchestrator()
+
+        with (
+            stub_services(
+                wait_for_database_services=Mock(side_effect=DatabaseServiceStartTimeout(150, "mariadb")),
+            ),
+            pytest.raises(DatabaseServiceStartTimeout, match="DB failed to start, waited for 150s"),
+        ):
+            orchestrator.execute_migrations()
+
+        assert warning_calls(orchestrator.executor.output) == []
+        orchestrator.logger.error.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_a_mariadb_that_never_answers_aborts_before_any_migration_runs(self):
+        migration = Mock()
+        migration.version = Version("0.19.0")
+
+        orchestrator = make_orchestrator([migration])
+
+        with (
+            stub_services(
+                wait_for_database_services=Mock(side_effect=DatabaseServiceStartTimeout(150, "mariadb")),
+            ),
+            pytest.raises(DatabaseServiceStartTimeout),
+        ):
+            orchestrator.execute_migrations()
+
+        migration.up.assert_not_called()
 
 
 class TestProgrammingErrorsPropagate:
@@ -272,3 +298,60 @@ class TestProgrammingErrorsPropagate:
 
         migration.up.assert_not_called()
         assert warning_calls(orchestrator.executor.output) == []
+
+
+class TestParkedDatadirRefusalPropagates:
+    """`start_service()` refuses outright (typer.Exit) while a migration rollback has mariadb's
+    datadir parked (`ServicesManager._refuse_if_datadir_parked`). That refusal is not a services
+    problem to warn past -- `typer.Exit` is deliberately absent from `tolerated_service_failures`,
+    same as a programming error, so it reaches the caller instead of being swallowed here."""
+
+    @pytest.mark.timeout(15)
+    def test_the_refusal_propagates_and_never_warns(self, tmp_path):
+        orchestrator = make_orchestrator()
+
+        with (
+            stub_services(start_service=Mock(side_effect=typer.Exit(1)), path=tmp_path),
+            pytest.raises(typer.Exit),
+        ):
+            orchestrator.execute_migrations()
+
+        assert warning_calls(orchestrator.executor.output) == []
+        orchestrator.logger.error.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_the_refusal_aborts_before_any_migration_runs(self, tmp_path):
+        migration = Mock()
+        migration.version = Version("0.19.0")
+
+        orchestrator = make_orchestrator([migration])
+
+        with (
+            stub_services(start_service=Mock(side_effect=typer.Exit(1)), path=tmp_path),
+            pytest.raises(typer.Exit),
+        ):
+            orchestrator.execute_migrations()
+
+        migration.up.assert_not_called()
+
+    @pytest.mark.timeout(15)
+    def test_the_real_refusal_message_is_displayed_not_swallowed(self, tmp_path):
+        """The ServicesManager this precheck builds uses a SilentOutputHandler (so the ordinary
+        happy path stays quiet), which means `_refuse_if_datadir_parked`'s own `display_error`
+        call is recorded to fm.log only -- measured live: an unfixed caller sees exit 1 with
+        NOTHING printed. The marker is re-read here and shown through the REAL output handler
+        instead, so the operator learns why the migration stopped."""
+        from frappe_manager.utils.datadir_park import write_marker
+
+        write_marker(tmp_path, engine="mariadb", parked_to=tmp_path / "parked")
+        orchestrator = make_orchestrator()
+
+        with (
+            stub_services(start_service=Mock(side_effect=typer.Exit(1)), path=tmp_path),
+            pytest.raises(typer.Exit),
+        ):
+            orchestrator.execute_migrations()
+
+        message = orchestrator.executor.output.display_error.call_args.args[0]
+        assert "mariadb datadir is parked mid-rollback" in message
+        assert str(tmp_path / "parked") in message

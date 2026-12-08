@@ -22,6 +22,7 @@ import typer
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.services_manager.services import ServicesManager
+from frappe_manager.utils.datadir_park import write_marker
 
 # A config that validates: `BenchConfig` is strict, and an incomplete one would answer through the
 # unreadable branch rather than the branch each test means to exercise.
@@ -215,6 +216,19 @@ class TestReconciling:
         manager.compose_file_manager.set_service_disabled.assert_not_called()
         manager.docker_client.compose.up.assert_not_called()
 
+    def test_refuses_to_start_a_needed_engine_while_the_datadir_is_parked(self, tmp_path):
+        """Reached from every `fmx create`/`fmx start` entrypoint check (migration commands
+        skip this call) -- starting the newly-needed engine here is the same empty-database
+        hazard `start_service` is guarded against."""
+        manager = self._manager(tmp_path, disabled={"mariadb"})
+        manager.path.mkdir(parents=True, exist_ok=True)
+        write_marker(manager.path, engine="mariadb", parked_to=manager.path / "parked")
+
+        with pytest.raises(typer.Exit):
+            manager.reconcile_database_services({"mariadb"})
+
+        manager.docker_client.compose.up.assert_not_called()
+
 
 class TestStartingADisabledServiceExplicitly:
     """An explicit `fmx services start <service>` for a database service the `disabled` profile
@@ -258,6 +272,19 @@ class TestStartingADisabledServiceExplicitly:
         manager.start_disabled_database_service("postgres")
 
         manager.check_postgres_datadir_major.assert_called_once()
+
+    def test_refuses_while_the_datadir_is_parked(self, tmp_path):
+        """A migration rollback moved mariadb's datadir aside and left this marker; an operator
+        running `fmx services start mariadb` next is exactly the empty-database hazard B132
+        named -- this must refuse instead of starting over the gap."""
+        manager = self._manager(tmp_path)
+        manager.path.mkdir(parents=True, exist_ok=True)
+        write_marker(manager.path, engine="mariadb", parked_to=manager.path / "parked")
+
+        with pytest.raises(typer.Exit):
+            manager.start_disabled_database_service("mariadb")
+
+        manager.docker_client.compose.up.assert_not_called()
 
 
 class TestSharedServiceStartRace:
