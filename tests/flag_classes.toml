@@ -328,10 +328,10 @@
 "--fields" = { class = "unit", owner = "missing" }
 "--json" = { class = "unit", owner = "missing" }
 "--key" = { class = "both", test = "tests/unit/commands/test_ssl_add_custom_guards.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G3" }
-"--skip-dns-check" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7" }
+"--skip-dns-check" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7 (standalone and bench-without-cname halves; the bench delegation pre-check itself is unit-tested and proven live on a real zone)" }
 "--standalone" = { class = "both", test = "tests/unit/commands/test_ssl_all_selector_contract.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G4" }
 "--test-ca" = { class = "both", test = "tests/unit/commands/test_ssl_all_selector_contract.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G5" }
-"--wait-for-dns" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7" }
+"--wait-for-dns" = { class = "both", test = "tests/unit/commands/test_ssl_add_dns_check_flags.py", case = "scripts/e2e/matrix/cases/g_ssl.sh:G7 (standalone and bench-without-cname halves)" }
 "--yes" = { class = "unit", owner = "missing" }
 
 ["ssl ca remove"]
