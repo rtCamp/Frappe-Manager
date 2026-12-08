@@ -8,7 +8,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/frappe-manager?style=flat-square&color=ff6e42&label=pypi)](https://pypi.org/project/frappe-manager/) [![Python](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue?style=flat-square)](https://www.python.org/downloads/) [![Tests](https://img.shields.io/github/actions/workflow/status/rtCamp/Frappe-Manager/pytest.yml?style=flat-square&label=tests)](../../actions/workflows/pytest.yml) [![License](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](https://opensource.org/licenses/MIT)
 
-[**Documentation**](https://opensource.rtcamp.com/Frappe-Manager/dev/) · [Guides](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/) · [Reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/) · [Changelog](https://opensource.rtcamp.com/Frappe-Manager/dev/changelog/) · [Discussions](../../discussions)
+[**Documentation**](https://opensource.rtcamp.com/Frappe-Manager/latest/) · [Guides](https://opensource.rtcamp.com/Frappe-Manager/latest/tasks/) · [Reference](https://opensource.rtcamp.com/Frappe-Manager/latest/lookup/) · [Changelog](https://opensource.rtcamp.com/Frappe-Manager/latest/changelog/) · [Discussions](../../discussions)
 
 <br>
 
@@ -42,7 +42,7 @@ uvx --python 3.14 --from frappe-manager fmx --help
 uv tool install --python 3.14 git+https://github.com/rtCamp/Frappe-Manager
 ```
 
-[Installing fmx](https://opensource.rtcamp.com/Frappe-Manager/dev/start/install-fmx/) covers pip, WSL 2, dev builds and upgrades.
+[Installing fmx](https://opensource.rtcamp.com/Frappe-Manager/latest/start/install-fmx/) covers pip, WSL 2, dev builds and upgrades.
 
 > [!IMPORTANT]
 > The CLI installs under two names, `fmx` and `fm`, which run the same program. Write `fmx` in scripts and cron jobs. `fm` still works but prints a deprecation warning on every run and will be withdrawn in a later release, because macOS 27 ships Apple's own `/usr/bin/fm`.
@@ -55,13 +55,13 @@ uv tool install --python 3.14 git+https://github.com/rtCamp/Frappe-Manager
 <tr>
 <td width="50%" valign="top">
 
-<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/start/deploy-to-a-server/">Put it on a server</a></h4>
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/start/deploy-to-a-server/">Put it on a server</a></h4>
 One domain, HTTPS, immutable deploys. The tutorial above, written down.
 
 </td>
 <td width="50%" valign="top">
 
-<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/">Do one specific thing</a></h4>
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/tasks/">Do one specific thing</a></h4>
 Add an app, issue a certificate, attach an external database, roll back a release.
 
 </td>
@@ -69,20 +69,20 @@ Add an app, issue a certificate, attach an external database, roll back a releas
 <tr>
 <td width="50%" valign="top">
 
-<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/troubleshoot/">Something is broken</a></h4>
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/troubleshoot/">Something is broken</a></h4>
 Symptom first: find what you are seeing, then the fix.
 
 </td>
 <td width="50%" valign="top">
 
-<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/dev/understand/">How fmx works</a></h4>
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/understand/">How fmx works</a></h4>
 The model behind the commands: runtimes, environments, deploys.
 
 </td>
 </tr>
 </table>
 
-Every command, flag and config key lives in the [reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/), generated from the live CLI. Docs are versioned: [`/latest/`](https://opensource.rtcamp.com/Frappe-Manager/latest/) matches the release on PyPI, [`/dev/`](https://opensource.rtcamp.com/Frappe-Manager/dev/) matches `develop`.
+Every command, flag and config key lives in the [reference](https://opensource.rtcamp.com/Frappe-Manager/latest/lookup/), generated from the live CLI. Docs are versioned: [`/latest/`](https://opensource.rtcamp.com/Frappe-Manager/latest/) matches the release on PyPI, [`/dev/`](https://opensource.rtcamp.com/Frappe-Manager/dev/) matches `main`.
 
 ---
 
