@@ -1,0 +1,88 @@
+<template>
+  <link rel="stylesheet" href="vendor/asciinema-player.css" />
+  <style>
+    #root { font-family: "Inter", -apple-system, sans-serif; }
+    #count {
+      position: absolute; top: 70px; left: 96px;
+      font: 600 26px "JetBrains Mono", monospace;
+      color: #b5aea2; letter-spacing: 0.3em;
+    }
+    #hero { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    #heroline { white-space: nowrap; }
+    #heroline .p { color: #c63c51; font: 60px "JetBrains Mono", monospace; margin-right: 26px; }
+    #heroline .c { color: #1c1c1c; font: 700 60px "JetBrains Mono", monospace; }
+    #cursor { display: inline-block; width: 30px; height: 64px; background: #c63c51; vertical-align: -8px; margin-left: 8px; }
+    #herosub { margin-top: 46px; font-size: 29px; color: #8a8378; }
+    #termwrap { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center; opacity: 0; }
+    #term-window {
+      margin-top: 110px; width: 1280px; border-radius: 16px; overflow: hidden;
+      background: #ffffff; box-shadow: 0 40px 120px rgba(0, 0, 0, 0.3);
+    }
+    #term-chrome { display: flex; align-items: center; height: 50px; padding: 0 22px; background: #f0ebe4; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; margin-right: 9px; }
+    #term-title { margin-left: 14px; color: #1c1c1c; font: 22px "JetBrains Mono", monospace; }
+    .ap-player .ap-control-bar, .ap-player .ap-overlay { display: none !important; }
+    #screen *, #screen *::before, #screen *::after {
+      transition: none !important; animation: none !important;
+      font-family: "JetBrains Mono", monospace !important;
+    }
+    #screen { padding: 22px 26px 28px; font-size: 21px; }
+    #stamp { position: absolute; bottom: 110px; width: 100%; text-align: center; opacity: 0; }
+    #stamp .big { font-size: 104px; font-weight: 800; color: #1c1c1c; letter-spacing: -0.02em; }
+    #stamp .big em {
+      font-style: normal;
+      background: linear-gradient(90deg, #ab3a6c, #e6533a);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+  </style>
+
+  <div id="root" data-composition-id="step_s1bake" data-width="1920" data-height="1080">
+    <div id="count">1 / 6</div>
+    <div id="hero">
+      <div id="heroline"><span class="p">$</span><span class="c" id="typed"></span><span id="cursor"></span></div>
+      <div id="herosub">one image, built once</div>
+    </div>
+    <div id="termwrap">
+      <div id="term-window">
+        <div id="term-chrome">
+          <div class="dot" style="background: #ff5a54"></div>
+          <div class="dot" style="background: #e6bf29"></div>
+          <div class="dot" style="background: #52c12b"></div>
+          <div id="term-title">frappe@prod</div>
+        </div>
+        <div id="screen" data-hold></div>
+      </div>
+    </div>
+    <div id="stamp"><div class="big"><em>One image.</em> Every deploy ships it.</div></div>
+  </div>
+
+  <script src="vendor/asciinema-player.min.js"></script>
+  <script>
+    const CMD = "fmx bake --apps erpnext";
+    const SPAN = 6.0;      /* whole step */
+    const TYPE_T = 1.7;         /* hero typing */
+    const CAST_T = SPAN - TYPE_T - 0.1;
+
+    const player = AsciinemaPlayer.create("casts/s1bake.cast", document.getElementById("screen"), {
+      autoPlay: false, controls: false,
+      terminalFontFamily: '"JetBrains Mono", monospace',
+      terminalFontSize: "21px", terminalLineHeight: 1.4,
+      theme: "solarized-light", fit: false, cols: 110, rows: 20,
+    });
+
+    const typed = document.getElementById("typed");
+    const state = { n: 0, t: 0 };
+    const tl = gsap.timeline({ paused: true });
+    tl.to(state, { n: CMD.length, duration: TYPE_T - 0.35, ease: "none",
+      onUpdate: () => { typed.textContent = CMD.slice(0, Math.round(state.n)); } }, 0.15);
+    tl.to("#hero", { opacity: 0, duration: 0.3, ease: "power2.in" }, TYPE_T);
+    tl.to("#count", { opacity: 0.35, duration: 0.3 }, TYPE_T);
+    tl.to("#termwrap", { opacity: 1, duration: 0.35, ease: "power2.out" }, TYPE_T + 0.05);
+    tl.to(state, { t: CAST_T, duration: CAST_T, ease: "none",
+      onUpdate: () => { try { player.seek(state.t); } catch (e) {} } }, TYPE_T + 0.1);
+    tl.fromTo("#stamp", { opacity: 0, y: 46 }, { opacity: 1, y: 0, duration: 0.45, ease: "back.out(1.6)" }, SPAN - 1.55);
+    tl.to("#termwrap", { opacity: 0.45, duration: 0.4 }, SPAN - 1.55);
+    tl.set({}, {}, SPAN);
+    window.__timelines["step_s1bake"] = tl;
+  </script>
+</template>
