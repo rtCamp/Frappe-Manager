@@ -54,6 +54,19 @@ type ChecklistIndex = int | tuple[int, int | None]
 """A top-level row by int; a child by `(parent, child)`. `(parent, None)` is the parent itself."""
 
 
+def plain_label(text: str) -> str:
+    """Step labels are written for markup surfaces (the plan card renders them through rich),
+    so literal brackets arrive escaped as `\\[`. Every checklist surface is plain text; decode
+    once at intake so no renderer or result document ever shows the backslash. Only labels
+    carrying the escape are decoded: an unescaped `[word]` was never written for markup, and
+    `Text.from_markup` would eat it as a style tag."""
+    if "\\[" not in text:
+        return text
+    from rich.text import Text
+
+    return Text.from_markup(text).plain
+
+
 class StepChecklist:
     """A step checklist where every row freezes to one plain line per OUTCOME.
 
@@ -91,8 +104,10 @@ class StepChecklist:
         self._rows: list[tuple[str, str | None]] = []
         self._children: list[list[tuple[str, str | None]]] = []
         for row in rows:
-            self._rows.append((row[0], row[1]))
-            self._children.append([(text, annotation) for text, annotation in row[2]] if len(row) > 2 else [])
+            self._rows.append((plain_label(row[0]), row[1]))
+            self._children.append(
+                [(plain_label(text), annotation) for text, annotation in row[2]] if len(row) > 2 else []
+            )
         self._states: dict[tuple[int, int | None], str] = dict.fromkeys(self._keys(), "pending")
         self._frozen: dict[tuple[int, int | None], str | None] = dict.fromkeys(self._keys())
         self._reasons: dict[tuple[int, int | None], str | None] = dict.fromkeys(self._keys())
@@ -137,7 +152,7 @@ class StepChecklist:
         key = self._key(parent)
         if self._closed or key is None or key[1] is not None or self._frozen[key] is not None:
             return -1
-        self._children[key[0]].append((text, annotation))
+        self._children[key[0]].append((plain_label(text), annotation))
         child_key = (key[0], len(self._children[key[0]]) - 1)
         self._states[child_key] = "pending"
         self._frozen[child_key] = None

@@ -25,6 +25,7 @@ from frappe_manager.migration_manager.migration_validator import BenchFilter, Mi
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.output_manager.context_managers import temporary_stop
+from frappe_manager.output_manager.base import plain_label
 from frappe_manager.output_manager.plan import Fact, Plan, Section
 from frappe_manager.site_manager.bench_config import BenchConfig
 from frappe_manager.utils.helpers import get_current_fm_version
@@ -108,13 +109,13 @@ class _RecordedChecklist:
             children = row[2] if len(row) > 2 else None
             self.rows.append(
                 {
-                    "label": row[0],
+                    "label": plain_label(row[0]),
                     "state": "not_run",
                     "reason": None,
                     "children": None
                     if children is None
                     else [
-                        {"label": label, "state": "not_run", "reason": None, "synthetic": False}
+                        {"label": plain_label(label), "state": "not_run", "reason": None, "synthetic": False}
                         for label, _annotation in children
                     ],
                 }
