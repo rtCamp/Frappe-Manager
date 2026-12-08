@@ -10,7 +10,7 @@ import { DynamicCodeBlock } from 'fumadocs-ui/components/dynamic-codeblock';
  *  branch with it. */
 const TEMPLATES: Record<string, string> = {
   script:
-    "curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --branch {branch}",
+    "curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --branch {branch}",
   uv: 'uv tool install --python 3.14 --force --reinstall git+https://github.com/rtcamp/frappe-manager@{branch}',
   pipx: 'pipx install --python 3.14 --force git+https://github.com/rtcamp/frappe-manager@{branch}',
 };

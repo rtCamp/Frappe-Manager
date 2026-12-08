@@ -4,7 +4,7 @@ description: "What curl | bash actually runs: every option, its environment vari
 ---
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
 ```
 
 One copy of the script, served by this site. It installs `uv` and the fmx CLI, and the old `fm` name, which still works but prints a deprecation warning and will be withdrawn in a later release. Docker is **not** installed by default; see [Docker is opt-in](#docker-is-opt-in) below. Compare with [installing with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip), where Docker, Git and Python are already yours.
@@ -12,7 +12,7 @@ One copy of the script, served by this site. It installs `uv` and the fmx CLI, a
 Options go after `bash -s --`:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --non-interactive
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --with-docker
 ```
 
 ## Docker is opt-in [#docker-is-opt-in]
@@ -57,7 +57,7 @@ Created user frappe (docker group). No password is set, so password login is dis
 ## Reaching the account with `--ssh-key-from-github` [#ssh-key-from-github]
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --ssh-key-from-github octocat
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --ssh-key-from-github octocat
 ```
 
 Fetches `https://github.com/<user>.keys` and **appends** every key to the account's `authorized_keys`; a key already present (matched on its type and material, not the whole line) is skipped, so re-running never duplicates and never drops a key you are currently logged in with. Each appended line gets an origin comment, `fmx:github.com/<user>`, since GitHub serves `.keys` stripped of comments and an anonymous key is unreadable later. The script sets `~/.ssh` to `700` and `authorized_keys` to `600`, since sshd ignores a file anyone else could write to.
@@ -71,8 +71,8 @@ Trust posture, stated by `--help` itself: this trusts GitHub as the key source o
 | Flag | Environment | What it does |
 | --- | --- | --- |
 | `--dry-run` | | Prints the plan and changes nothing, not even a log file. Never prompts; exits 0. See [The plan](#the-plan). |
-| `--yes`, `-y` | `FMX_INSTALL_YES` | Accepts the plan without being asked. Required for any piped run that has changes to make, since a pipe has no terminal to confirm with. |
-| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Asks nothing that could be asked. It no longer doubles as consent: a run with changes to make and no terminal to ask on refuses and names `--yes`, the same way every other fmx refusal does. |
+| `--yes`, `-y` | `FMX_INSTALL_YES` | Accepts the plan without being asked. For runs with no terminal at all: CI, cron, a Docker build. A run there that has changes to make refuses and names this flag; a pipe you run by hand needs nothing, since the question still reaches your terminal. |
+| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Asks nothing that could be asked. It no longer doubles as consent: with changes to make and no `--yes`, the run refuses and names `--yes`, the same way every other fmx refusal does. A plain pipe does not need it. |
 | `--no-modify-path` | `FMX_INSTALL_NO_MODIFY_PATH` | Leaves your shell rc file alone; the `PATH` line is printed instead, for you to add by hand. The same opt-out rustup and uv's own installer offer. |
 | `--username NAME` | `FMX_INSTALL_USERNAME` | User to create or configure. Root only; default `frappe`. |
 | `--with-docker` | `FMX_INSTALL_WITH_DOCKER` | Also installs Docker (Docker Desktop on macOS, Docker Engine on Ubuntu). Omitted, the script installs fmx only and names your options. |
@@ -94,7 +94,7 @@ In a provisioning tool, prefer the environment variables over flags; both reach 
 
 ## The plan [#the-plan]
 
-Before touching anything, the script reads the machine it is actually going to change (the target user's home in the root flow, not root's own), prints what it found and what it will do, then asks `Proceed? [Y/n]:`. `--yes` answers that question up front; `--dry-run` prints the same plan and stops there, exiting 0 without prompting, without installing, and without writing even a log file.
+Before touching anything, the script reads the machine it is actually going to change (the target user's home in the root flow, not root's own), prints what it found and what it will do, then asks `Proceed? [Y/n]:`. The question reaches your terminal even when the script arrives through a pipe, the way rustup's installer asks, so a hand-run `curl | bash` is still a conversation. Only a run with no terminal at all (CI, cron, a Docker build), or one passed `--non-interactive`, refuses instead and names `--yes`. `--yes` answers the question up front; `--dry-run` prints the same plan and stops there, exiting 0 without prompting, without installing, and without writing even a log file.
 
 A real run on a machine that already had fmx, current `uv` and `PATH` set up printed:
 
@@ -121,4 +121,3 @@ Two things this fixes that older behavior didn't:
 - [Install fmx](/start/install-fmx): the tutorial that runs this script and verifies the result
 - [Deploying your first bench to a server](/start/deploy-to-a-server): the root flow on a fresh server, with `--with-docker` and `--ssh-key-from-github`
 - [Installing fmx with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip): when Docker, Git and Python are already on the machine
-</content>
