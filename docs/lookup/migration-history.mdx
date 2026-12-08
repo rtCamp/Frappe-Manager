@@ -56,7 +56,7 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
 | Telemetry | NewRelic settings → `[telemetry.newrelic]`, from either the unreleased `[monitoring]` shape or v0.19.0's flat keys; neither old shape was ever read, so a bench on v0.19.0 silently stopped reporting until this step runs; old keys deleted, never left beside the new table |
 | Global proxy | access-log format brought up to the version this fmx ships (a container reads its env once, at creation, so a template change alone would only reach newly created hosts) |
 
-**Service rename, applied to every bench:** before any bench comes down, fmx checks the frappe/nginx images this version retags benches onto can actually be pulled (honouring `FM_DOCKER_IMAGE_TAG`). That preflight is a pure refusal, nothing touched and every bench still running:
+**Service rename, applied to every bench:** before any bench comes down, fmx checks the frappe/nginx images this version retags benches onto can actually be pulled (honouring `FMX_DOCKER_IMAGE_TAG`). That preflight is a pure refusal, nothing touched and every bench still running:
 
 ```
 ⛔ The fmx 1.0.0 images are not available (ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0:

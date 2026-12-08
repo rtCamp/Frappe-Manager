@@ -51,7 +51,7 @@ shows the new tag as current. `fmx bake --push --json` also reports the pushed d
 
 `image` is the repository; `tag` is separate and defaults to the short commit sha. The action composes them, so it always knows the exact ref and never reads it back out of fmx's output; the ref it shipped is available afterwards as the `image` output.
 
-It installs `fmx` on the runner from a **git ref**, not PyPI (the released version predates the current bake/switch surface); `fmx-version` takes any branch, tag or sha, and `FM_VERSION` overrides it without editing the workflow.
+It installs `fmx` on the runner from a **git ref**, not PyPI (the released version predates the current bake/switch surface); `fmx-version` takes any branch, tag or sha, and `FMX_VERSION` overrides it without editing the workflow.
 
 On the **switch target** it installs nothing: it checks PATH, then `~/.local/bin`, `/usr/local/bin` and `/usr/bin`, trying `fmx` before the retired `fm` name at each, then runs `--version` on what it found. `fmx-remote-path` names it explicitly when it lives somewhere else. That check runs **before the bake**, deliberately: a bake is minutes of build plus a registry push, and finding out afterwards that the switch can't start wastes all of it.
 
@@ -78,18 +78,18 @@ Paths are relative to the workspace, so the job needs `actions/checkout` first; 
 
 ### Secrets in a committed config [#secrets-in-a-committed-config]
 
-Every overlay the action passes is run through `FM_ACTION_*` environment expansion first, so a config file can live in the repo while its secrets live in the environment:
+Every overlay the action passes is run through `FMX_ACTION_*` environment expansion first, so a config file can live in the repo while its secrets live in the environment:
 
 ```toml
 # ci/prod.toml, committed
 [build]
-base_image = "ghcr.io/acme/frappe-private:${FM_ACTION_BASE_TAG}"
+base_image = "ghcr.io/acme/frappe-private:${FMX_ACTION_BASE_TAG}"
 ```
 
 ```yaml
 - uses: rtCamp/Frappe-Manager@main
   env:
-    FM_ACTION_BASE_TAG: ${{ vars.BASE_TAG }}
+    FMX_ACTION_BASE_TAG: ${{ vars.BASE_TAG }}
   with:
     image: ghcr.io/acme/mybench
     config-files: ci/prod.toml
@@ -97,17 +97,17 @@ base_image = "ghcr.io/acme/frappe-private:${FM_ACTION_BASE_TAG}"
 
 Three rules, each deliberate:
 
-- Only names starting with `FM_ACTION_` are substituted, so `$HOME` or `$PATH` inside a config value stays exactly as written.
-- A referenced `FM_ACTION_*` variable that isn't set is an **error**, not an empty string and not the literal text.
+- Only names starting with `FMX_ACTION_` are substituted, so `$HOME` or `$PATH` inside a config value stays exactly as written.
+- A referenced `FMX_ACTION_*` variable that isn't set is an **error**, not an empty string and not the literal text.
 - Only the variable **names** are logged, never the values.
 
-Shell default syntax like `${FM_ACTION_TOKEN:-fallback}` is refused rather than passed through. The expanded result is written to a mode-600 file and fmx is given the path, so the secret never appears in a command line.
+Shell default syntax like `${FMX_ACTION_TOKEN:-fallback}` is refused rather than passed through. The expanded result is written to a mode-600 file and fmx is given the path, so the secret never appears in a command line.
 
 ## If it goes wrong [#if-it-goes-wrong]
 
 - **The target's fmx can't be found.** The action's pre-flight check fails before the bake runs, so you don't burn build minutes and a registry push on a deploy that can't land. Set `fmx-remote-path`, or install `fmx` on the target first.
 - **A `config-files` path doesn't exist.** The action reports it instead of silently skipping it; check the path is relative to the checked-out repo and that `actions/checkout` ran first.
-- **An `FM_ACTION_*` variable is missing.** The action errors rather than substituting an empty string or the literal `${FM_ACTION_...}` text; a typo would otherwise survive as a literal credential and fail much later and much more confusingly.
+- **An `FMX_ACTION_*` variable is missing.** The action errors rather than substituting an empty string or the literal `${FMX_ACTION_...}` text; a typo would otherwise survive as a literal credential and fail much later and much more confusingly.
 
 ## Go deeper [#go-deeper]
 

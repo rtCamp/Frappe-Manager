@@ -5,29 +5,37 @@ description: "fmx reads a handful of environment variables: some locate fmx itse
 
 fmx also reads a handful of environment variables: some locate fmx itself, others override a config value for one run without editing the file.
 
-### `FRAPPE_MANAGER_HOME` [#env-frappe-manager-home]
+<Callout type="info" title="FM_ names are gone, not aliased">
+
+Every variable fmx reads now carries the `FMX_` prefix. An `FM_`-named variable left over from an older setup is silently ignored rather than silently working, so the rename below is spelled out loudly instead of a leftover name quietly doing nothing.
+
+</Callout>
+
+### `FMX_HOME` [#env-fmx-home]
 
 <PropertyMeta defaultValue="`~/frappe`" type="directory path" />
 
 Root directory for all fmx data (benches, services, logs, configs). Must be set before any `fmx` command.
 
 ```bash
-export FRAPPE_MANAGER_HOME=/srv/frappe
+export FMX_HOME=/srv/frappe
 fmx create shop/erp.localhost
 ```
 
 Everything moves with it; [Workspace layout](/lookup/workspace) shows the tree it produces. Export it from your shell profile to make it stick across sessions.
 
+`FRAPPE_MANAGER_HOME` still works: every published version before this one read that name, and it sits in people's cron entries and CI. `FMX_HOME` wins when both are set.
+
 ---
 
-### `FM_LETSENCRYPT_STAGING` [#env-fm-letsencrypt-staging]
+### `FMX_LETSENCRYPT_STAGING` [#env-fmx-letsencrypt-staging]
 
 <PropertyMeta defaultValue="unset (off)" type="`1`, `true` or `yes` enables staging; any other value, including unset, leaves it off" />
 
 Force staging Let's Encrypt server for testing. Prevents hitting production rate limits.
 
 ```bash
-export FM_LETSENCRYPT_STAGING=1
+export FMX_LETSENCRYPT_STAGING=1
 fmx ssl add mybench/example.com
 ```
 
@@ -80,12 +88,12 @@ Detecting one flips fmx to `--non-interactive` and plain `--progress` automatica
 
 | Variable | Effect |
 |---|---|
-| `FM_THEME` | Output color theme override (`default`, `mono`, `high-contrast`); wins over `[output] theme` |
-| `FM_STYLE` | Output layout override (`rail`, `box`, `flat`, `ascii`); wins over `[output] style` |
+| `FMX_THEME` | Output color theme override (`default`, `mono`, `high-contrast`); wins over `[output] theme` |
+| `FMX_STYLE` | Output layout override (`rail`, `box`, `flat`, `ascii`); wins over `[output] style` |
 | `NO_COLOR` | Disables colored output entirely |
 | `GITHUB_TOKEN`, `GIT_TOKEN` | GitHub token for private app repos (`fmx create` / `fmx bake`); either name works, and whichever is set is forwarded into the containers that provision apps |
 | `NGROK_AUTHTOKEN` | ngrok auth token for `fmx ngrok` |
-| `FM_DOCKER_IMAGE_TAG` | Override the fmx stack image tag (testing only) |
+| `FMX_DOCKER_IMAGE_TAG` | Override the fmx stack image tag (testing only) |
 | `DOCKER_DEFAULT_PLATFORM` | Forwarded during `fmx bake`, same as `GIT_TOKEN` above; also set for the duration of a cross-arch bake to steer the provisioning containers, which take no `--platform` of their own, then restored to whatever it was before |
 | `UV_LINK_MODE` | Forwarded into the provisioning containers unchanged, same as `GIT_TOKEN` above |
 | `SSH_AUTH_SOCK` | Host ssh-agent socket; required for `fmx shell --ssh-agent` on Linux (macOS reaches the host agent through the container runtime instead, and never reads this variable) |

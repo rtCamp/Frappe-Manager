@@ -19,13 +19,15 @@ curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- 
 
 | Flag | Environment | What it does |
 | --- | --- | --- |
-| `--non-interactive` | `FM_NON_INTERACTIVE` | Skips every prompt, taking provided or default values. Implied when stdin is not a terminal, so a plain `curl \| bash` is already non-interactive. |
-| `--username NAME` | `FM_USERNAME` | User to create or configure. Root only; default `frappe`. |
-| `--password PASS` | `FM_PASSWORD` | Password for that created user. Root only; alias `--pass`. |
-| `--dev` | `FM_DEV` | Installs from the `develop` branch instead of PyPI. Re-running with it replaces an existing stable install. |
-| `--branch NAME` | `FM_BRANCH` | Installs from that git branch; implies `--dev`. |
-| `--force` | `FM_FORCE` | Reinstalls every component regardless of what is already present. |
+| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Skips every prompt, taking provided or default values. Implied when stdin is not a terminal, so a plain `curl \| bash` is already non-interactive. |
+| `--username NAME` | `FMX_INSTALL_USERNAME` | User to create or configure. Root only; default `frappe`. |
+| `--password PASS` | `FMX_INSTALL_PASSWORD` | Password for that created user. Root only; alias `--pass`. |
+| `--dev` | `FMX_INSTALL_DEV` | Installs from the `develop` branch instead of PyPI. Re-running with it replaces an existing stable install. |
+| `--branch NAME` | `FMX_INSTALL_BRANCH` | Installs from that git branch; implies `--dev`. |
+| `--force` | `FMX_INSTALL_FORCE` | Reinstalls every component regardless of what is already present. |
 | `--help` | | Prints the script's own reference. |
+
+These carry their own `FMX_INSTALL_` prefix, separate from the `FMX_` names fmx itself reads, so a setting meant for the installer can never be mistaken for one the CLI reads.
 
 In a provisioning tool, prefer the environment variables over flags; both reach the same switches.
 
