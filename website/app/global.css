@@ -650,3 +650,27 @@ html[data-palette="rtcamp"] .rt-landing-grid, html[data-palette="rtcamp"] .rt-pa
 html[data-palette="rtcamp"] .rt-page-grid {
   mask-image: linear-gradient(to bottom, black 0%, transparent 320px);
 }
+
+/* rtCamp card cells (rtcamp palette only): rtcamp.com's logo-wall treatment on
+   fumadocs Cards. Dashed warm border, solid card surface so the landing grid
+   stops at the cell edge, and a small + at two corners. The orange palette
+   keeps its baked borderless look. */
+html[data-palette="rtcamp"] article [class~='bg-fd-card'] {
+  position: relative;
+  background: var(--color-fd-card);
+  border: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 24%, transparent);
+  border-radius: 0;
+}
+html[data-palette="rtcamp"] article [class~='bg-fd-card']:hover {
+  background: color-mix(in srgb, var(--color-fd-card) 86%, var(--color-fd-primary) 14%);
+}
+html[data-palette="rtcamp"] article [class~='bg-fd-card']::before,
+html[data-palette="rtcamp"] article [class~='bg-fd-card']::after {
+  content: '+';
+  position: absolute;
+  font: 400 15px/1 var(--font-mono, monospace);
+  color: color-mix(in srgb, var(--color-fd-foreground) 38%, transparent);
+  pointer-events: none;
+}
+html[data-palette="rtcamp"] article [class~='bg-fd-card']::before { top: -8px; left: -5px; }
+html[data-palette="rtcamp"] article [class~='bg-fd-card']::after { bottom: -8px; right: -5px; }
