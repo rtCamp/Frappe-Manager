@@ -292,7 +292,7 @@ class AcmeShCertificateService:
         """
         self.output.change_head(f"Generating SSL certificate for {certificate.domain}")
 
-        use_staging = os.getenv("FM_LETSENCRYPT_STAGING", "").lower() in ("1", "true", "yes")
+        use_staging = os.getenv("FMX_LETSENCRYPT_STAGING", "").lower() in ("1", "true", "yes")
         if use_staging:
             self.output.print(
                 "[fm.warn]Using Let's Encrypt STAGING server (test certificates)[/fm.warn]",
@@ -434,7 +434,7 @@ class AcmeShCertificateService:
                 )
                 raise
 
-        use_staging = os.getenv("FM_LETSENCRYPT_STAGING", "").lower() in ("1", "true", "yes")
+        use_staging = os.getenv("FMX_LETSENCRYPT_STAGING", "").lower() in ("1", "true", "yes")
         if use_staging:
             self.output.print(
                 "[fm.warn]Using Let's Encrypt STAGING server for renewal (test certificates)[/fm.warn]",
@@ -443,7 +443,7 @@ class AcmeShCertificateService:
 
         ca_server = LETSENCRYPT_STAGING_SERVER if use_staging else LETSENCRYPT_PRODUCTION_SERVER
         # Same line as the issue path. Renewals are where it matters MOST: a leaked
-        # FM_LETSENCRYPT_STAGING quietly replaces a working certificate with an untrusted one.
+        # FMX_LETSENCRYPT_STAGING quietly replaces a working certificate with an untrusted one.
         self.output.info(f"CA: {ca_server}")
 
         args = [

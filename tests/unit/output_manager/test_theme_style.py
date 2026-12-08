@@ -22,8 +22,8 @@ from frappe_manager.output_manager.theme import DEFAULT_TOKENS, THEMES, build_th
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
-    monkeypatch.delenv("FM_THEME", raising=False)
-    monkeypatch.delenv("FM_STYLE", raising=False)
+    monkeypatch.delenv("FMX_THEME", raising=False)
+    monkeypatch.delenv("FMX_STYLE", raising=False)
     set_output_style("rail")
     yield
     set_output_style("rail")
@@ -39,7 +39,7 @@ def test_default_theme_resolves_every_token():
 
 
 def test_env_theme_wins_over_config(monkeypatch):
-    monkeypatch.setenv("FM_THEME", "mono")
+    monkeypatch.setenv("FMX_THEME", "mono")
     theme = build_theme("high-contrast")
     color = theme.styles["fm.status.running"].color
     assert color is None or color.name == "default"  # mono won
@@ -111,7 +111,7 @@ def test_unknown_style_fails_loudly():
 
 
 def test_env_style_wins(monkeypatch):
-    monkeypatch.setenv("FM_STYLE", "ascii")
+    monkeypatch.setenv("FMX_STYLE", "ascii")
     set_output_style("box")
     assert get_output_style().name == "ascii"
 

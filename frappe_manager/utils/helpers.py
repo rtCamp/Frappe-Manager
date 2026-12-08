@@ -193,14 +193,14 @@ def get_docker_image_tag():
         - '0.19.1.dev0' -> 'v0.19.1.dev0'
         - '0.20.0.dev1' -> 'v0.20.0.dev1'
 
-    Environment variable FM_DOCKER_IMAGE_TAG can override for testing.
+    Environment variable FMX_DOCKER_IMAGE_TAG can override for testing.
 
     Returns:
         str: The Docker image tag (e.g., 'v0.19.0' or 'v0.19.1.dev0').
     """
     import os
 
-    if override_tag := os.getenv("FM_DOCKER_IMAGE_TAG"):
+    if override_tag := os.getenv("FMX_DOCKER_IMAGE_TAG"):
         return override_tag
 
     version = get_current_fm_version()

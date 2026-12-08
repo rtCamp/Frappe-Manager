@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 def _letsencrypt_staging(enabled: bool) -> Iterator[None]:
     """Point acme.sh at the Let's Encrypt staging CA for the block, then restore.
 
-    ``FM_LETSENCRYPT_STAGING`` is read by the acme.sh service to select the staging
+    ``FMX_LETSENCRYPT_STAGING`` is read by the acme.sh service to select the staging
     directory. Restoring the prior value (or unsetting it) is the point of this
     helper: leaking staging mode into a real issuance would mint untrusted
     certificates. No-op when ``enabled`` is False.
@@ -53,15 +53,15 @@ def _letsencrypt_staging(enabled: bool) -> Iterator[None]:
         yield
         return
 
-    original_staging = os.environ.get("FM_LETSENCRYPT_STAGING")
-    os.environ["FM_LETSENCRYPT_STAGING"] = "1"
+    original_staging = os.environ.get("FMX_LETSENCRYPT_STAGING")
+    os.environ["FMX_LETSENCRYPT_STAGING"] = "1"
     try:
         yield
     finally:
         if original_staging is not None:
-            os.environ["FM_LETSENCRYPT_STAGING"] = original_staging
+            os.environ["FMX_LETSENCRYPT_STAGING"] = original_staging
         else:
-            os.environ.pop("FM_LETSENCRYPT_STAGING", None)
+            os.environ.pop("FMX_LETSENCRYPT_STAGING", None)
 
 
 class SSLCertificateManager:

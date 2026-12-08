@@ -2,7 +2,10 @@ import os
 from enum import Enum
 from pathlib import Path
 
-_home_env = os.environ.get("FRAPPE_MANAGER_HOME", "")
+# FMX_HOME is the current spelling; FRAPPE_MANAGER_HOME is kept because every published
+# version read it and an operator's scripts, cron entries and CI still set it. FMX_HOME wins
+# when both are set, so a host moving to the new name needs no flag day.
+_home_env = os.environ.get("FMX_HOME", "") or os.environ.get("FRAPPE_MANAGER_HOME", "")
 CLI_DIR = Path(_home_env) if _home_env else Path.home() / "frappe"
 CLI_FM_CONFIG_PATH = CLI_DIR / "fm_config.toml"
 CLI_SITES_ARCHIVE = CLI_DIR / "archived"

@@ -337,7 +337,7 @@ class TestSSLCertificateManagerAddCertificate:
         new_cert = mock_letsencrypt_certificate_http01
         new_cert.domain = "test.com"
 
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
         ssl_certificate_manager.add_certificate(new_cert, test_ca=True)
 
@@ -619,8 +619,8 @@ class TestSSLCertificateManagerRenewCertificate:
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        # Clear any existing FM_LETSENCRYPT_STAGING
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        # Clear any existing FMX_LETSENCRYPT_STAGING
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
         ssl_certificate_manager.renew_certificate(test_ca=True)
 
@@ -903,7 +903,7 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
         ssl_certificate_manager.renew_all_certificates(test_ca=True)
 

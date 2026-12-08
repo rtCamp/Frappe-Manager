@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Substitute `FM_ACTION_*` environment variables into a config file, for CI.
+"""Substitute `FMX_ACTION_*` environment variables into a config file, for CI.
 
 The problem this solves is a committed config file that needs a secret. You want to keep
 `ci/build.toml` in the repo, but not the registry token in it:
 
     [registry]
     username = "acme-ci"
-    password = "${FM_ACTION_REGISTRY_TOKEN}"
+    password = "${FMX_ACTION_REGISTRY_TOKEN}"
 
 The workflow puts the real value in the environment, this expands it, and fm reads a file
 that never existed in git.
@@ -16,9 +16,9 @@ Deliberately narrow, for three reasons learned from the expansion already in fm
 
 - **Only names starting with the prefix.** `os.path.expandvars` rewrites anything, so a
   perfectly reasonable `$HOME` or `$PATH` in a config value silently becomes a host path.
-  Here only `FM_ACTION_*` is touched and everything else is left exactly as written.
-- **An unset reference is an error.** `expandvars` leaves `${FM_ACTION_TOKENN}` as literal text,
-  so a typo becomes a password of `${FM_ACTION_TOKENN}` and the failure surfaces later as a
+  Here only `FMX_ACTION_*` is touched and everything else is left exactly as written.
+- **An unset reference is an error.** `expandvars` leaves `${FMX_ACTION_TOKENN}` as literal text,
+  so a typo becomes a password of `${FMX_ACTION_TOKENN}` and the failure surfaces later as a
   registry rejection. A missing variable stops the job instead.
 - **Values are never printed.** Only the names that were substituted are logged.
 
@@ -71,7 +71,7 @@ def expand(text: str, prefix: str, environ: dict[str, str]) -> tuple[str, list[s
     def braced(match: re.Match[str]) -> str:
         inner = match.group(1)
         if not NAME.match(inner):
-            # e.g. ${FM_ACTION_TOKEN:-fallback}. Shell default syntax is NOT supported, and
+            # e.g. ${FMX_ACTION_TOKEN:-fallback}. Shell default syntax is NOT supported, and
             # leaving it alone would look like it worked until the value reached fm.
             if inner.startswith(prefix) and inner not in malformed:
                 malformed.append(inner)
@@ -101,12 +101,12 @@ def expand(text: str, prefix: str, environ: dict[str, str]) -> tuple[str, list[s
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Substitute FM_ACTION_* environment variables into a config file.",
+        description="Substitute FMX_ACTION_* environment variables into a config file.",
     )
     parser.add_argument("--in", dest="source", required=True, help="input file, or - for stdin")
     parser.add_argument("--out", dest="dest", required=True, help="output file, or - for stdout")
     parser.add_argument(
-        "--prefix", default="FM_ACTION_", help="only expand names with this prefix (default FM_ACTION_)"
+        "--prefix", default="FMX_ACTION_", help="only expand names with this prefix (default FMX_ACTION_)"
     )
     args = parser.parse_args(argv)
 

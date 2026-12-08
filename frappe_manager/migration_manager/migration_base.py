@@ -368,9 +368,9 @@ class MigrationBase(ABC):
         # mirroring images under a custom tag got the retag writing the stock `vX.Y.Z` tag while
         # `fmx start`'s own preflight (and everything else `fm_image()` touches) checked the
         # override -- the two halves of one escape hatch disagreeing.
-        if os.getenv("FM_DOCKER_IMAGE_TAG"):
+        if os.getenv("FMX_DOCKER_IMAGE_TAG"):
             tag = self.effective_image_tag
-            self.logger.info(f"FM_DOCKER_IMAGE_TAG override: using image tag {tag}")
+            self.logger.info(f"FMX_DOCKER_IMAGE_TAG override: using image tag {tag}")
             return tag
         if self.is_dev_environment:
             tag = self.effective_image_tag

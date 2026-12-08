@@ -30,7 +30,7 @@ from frappe_manager.commands import app
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.base import OutputHandler
 
-FM_VERSION = "0.99.0"
+FMX_VERSION = "0.99.0"
 
 APPROVED_LINE = (
     "fmx's shared services (mariadb, postgres, nginx-proxy) aren't installed on this host; "
@@ -65,7 +65,7 @@ class Harness:
         # early exit down its --json branch; the real handler defaults False.
         self.output.wants_structured_data = False
         self.config = MagicMock(name="fm_config_manager")
-        self.config.get_system_migration_version.return_value = Version(FM_VERSION)
+        self.config.get_system_migration_version.return_value = Version(FMX_VERSION)
         self.config.logs.file_level = "DEBUG"
 
         self.pull = MagicMock(name="pull_docker_images", return_value=True)
@@ -109,7 +109,7 @@ def cli_env(tmp_path, monkeypatch, *, services_installed: bool):
         p(patch("frappe_manager.commands.DockerClient", docker_client))
         p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
         p(patch("frappe_manager.commands.SinkOutputHandler", logging_handler_cls))
-        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FMX_VERSION))
         p(patch("frappe_manager.commands.pull_docker_images", harness.pull))
         p(patch("frappe_manager.commands.missing_stock_images", harness.images_missing))
         p(patch("frappe_manager.commands.ServicesManager", harness.services_manager_cls))

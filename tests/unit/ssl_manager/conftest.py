@@ -312,11 +312,11 @@ def reset_env_vars(monkeypatch):
     """
     Automatically resets environment variables after each test.
 
-    This ensures FM_LETSENCRYPT_STAGING and other env vars don't leak between tests.
+    This ensures FMX_LETSENCRYPT_STAGING and other env vars don't leak between tests.
     """
     # Store original values
     original_env = {}
-    env_vars = ["FM_LETSENCRYPT_STAGING"]
+    env_vars = ["FMX_LETSENCRYPT_STAGING"]
 
     for var in env_vars:
         import os

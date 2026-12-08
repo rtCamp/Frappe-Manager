@@ -4,7 +4,7 @@ Orthogonal to the color theme (``output_manager.theme``): the theme decides
 what semantic tokens look like; the style decides the LAYOUT and glyphs a
 view renders with (rail cards, boxed panels, flat indentation, pure ascii).
 
-Selection: ``FM_STYLE`` env var wins over ``fm_config.toml [output] style``
+Selection: ``FMX_STYLE`` env var wins over ``fm_config.toml [output] style``
 wins over "rail". Views build ``railcard.Card`` objects and never branch on
 the style themselves.
 """
@@ -42,7 +42,7 @@ def set_output_style(name: str | None = None) -> None:
     """Resolve and pin the process-wide style (env > config > default)."""
     global _active  # noqa: PLW0603 -- process-wide render mode, set at bootstrap
 
-    resolved = os.environ.get("FM_STYLE") or name or "rail"
+    resolved = os.environ.get("FMX_STYLE") or name or "rail"
     if resolved not in STYLES:
         raise ValueError(f"Unknown output style '{resolved}'. Available: {', '.join(sorted(STYLES))}.")
     _active = STYLES[resolved]

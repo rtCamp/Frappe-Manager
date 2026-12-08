@@ -26,7 +26,7 @@ from frappe_manager.commands import app
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.base import OutputHandler
 
-FM_VERSION = "0.99.0"
+FMX_VERSION = "0.99.0"
 
 
 @contextmanager
@@ -49,7 +49,7 @@ class Harness:
         # now, so a mocked handler cannot silently swallow a guard.
         self.output = MagicMock(spec=OutputHandler)
         self.config = MagicMock(name="fm_config_manager")
-        self.config.get_system_migration_version.return_value = Version(FM_VERSION)
+        self.config.get_system_migration_version.return_value = Version(FMX_VERSION)
         self.config.logs.file_level = "DEBUG"
         self.pull = MagicMock(name="pull_docker_images", return_value=True)
         # Whether the stock images are already here is now asked of docker rather than inferred
@@ -89,7 +89,7 @@ def cli(tmp_path, monkeypatch):
         p(patch("frappe_manager.commands.DockerClient", docker_client))
         p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
         p(patch("frappe_manager.commands.SinkOutputHandler", logging_handler_cls))
-        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FMX_VERSION))
         p(patch("frappe_manager.commands.pull_docker_images", harness.pull))
         p(patch("frappe_manager.commands.missing_stock_images", harness.images_missing))
         # Stop each command before it does real work; the callback has already run by then.
@@ -211,7 +211,7 @@ class TestAFailedFirstInstallLeavesNothingBehind:
 
         output = MagicMock(spec=OutputHandler)
         config = MagicMock(name="fm_config_manager")
-        config.get_system_migration_version.return_value = Version(FM_VERSION)
+        config.get_system_migration_version.return_value = Version(FMX_VERSION)
         config.logs.file_level = "DEBUG"
 
         docker_client = MagicMock(name="DockerClient")
@@ -236,7 +236,7 @@ class TestAFailedFirstInstallLeavesNothingBehind:
             p(patch("frappe_manager.commands.DockerClient", docker_client))
             p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
             p(patch("frappe_manager.commands.SinkOutputHandler", make_handler))
-            p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+            p(patch("frappe_manager.commands.get_current_fm_version", return_value=FMX_VERSION))
             p(patch("frappe_manager.commands.pull_docker_images", return_value=False))
             p(patch("frappe_manager.commands.missing_stock_images", return_value=["mariadb:11.8"]))
             CliRunner().invoke(app, ["start", "mybench"])
@@ -269,7 +269,7 @@ class TestAPortTakenFirstInstallNamesTheWayOutAndLeavesNothingBehind:
 
         output = MagicMock(spec=OutputHandler)
         config = MagicMock(name="fm_config_manager")
-        config.get_system_migration_version.return_value = Version(FM_VERSION)
+        config.get_system_migration_version.return_value = Version(FMX_VERSION)
         config.logs.file_level = "DEBUG"
 
         docker_client = MagicMock(name="DockerClient")
@@ -301,7 +301,7 @@ class TestAPortTakenFirstInstallNamesTheWayOutAndLeavesNothingBehind:
             p(patch("frappe_manager.commands.DockerClient", docker_client))
             p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
             p(patch("frappe_manager.commands.SinkOutputHandler", make_handler))
-            p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+            p(patch("frappe_manager.commands.get_current_fm_version", return_value=FMX_VERSION))
             p(patch("frappe_manager.commands.pull_docker_images", return_value=True))
             p(patch("frappe_manager.commands.missing_stock_images", return_value=[]))
             p(patch("frappe_manager.commands.ServicesManager", services_manager_cls))

@@ -529,7 +529,7 @@ def app_callback(
                 fm_config_manager = FMConfigManager.defaults()
             file_level = fm_config_manager.logs.file_level
 
-            # Theme (colors) + style (layout) from config; env FM_THEME/FM_STYLE win.
+            # Theme (colors) + style (layout) from config; env FMX_THEME/FMX_STYLE win.
             from frappe_manager.output_manager.style import set_output_style
             from frappe_manager.output_manager.theme import apply_output_theme
 

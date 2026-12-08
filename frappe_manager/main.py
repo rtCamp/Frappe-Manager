@@ -392,8 +392,8 @@ def cli_entrypoint():
         set_output_style()
     except Exception as e:  # cosmetic subsystem: NEVER brick the CLI
         basic_handler.warning(f"Output theme/style: {e} -- using defaults.")
-        os.environ.pop("FM_THEME", None)
-        os.environ.pop("FM_STYLE", None)
+        os.environ.pop("FMX_THEME", None)
+        os.environ.pop("FMX_STYLE", None)
         apply_output_theme()
         set_output_style()
 

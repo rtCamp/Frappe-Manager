@@ -4,7 +4,7 @@ PS4='+\[\033[0;33m\](\[\033[0;36m\]${BASH_SOURCE##*/}:${LINENO}\[\033[0;33m\])\[
 # Function to setup log file with proper permissions
 setup_logfile() {
 	local log_dir
-	if [ -n "$FM_INSTALL_AS_USER" ]; then
+	if [ -n "$FMX_INSTALL_AS_USER" ]; then
 		# Child process runs as the target user — write to their home dir (always writable)
 		log_dir="$HOME"
 	else
@@ -97,16 +97,16 @@ DESCRIPTION:
 
 OPTIONS:
     --username <name>      User to create or configure when running as root (default: 'frappe').
-                           Only valid when running as the root user.  Env: FM_USERNAME
+                           Only valid when running as the root user.  Env: FMX_INSTALL_USERNAME
     --password <password>  Password for the created user (default: 'frappemanager').
-                           Only valid when running as the root user. Alias: --pass  Env: FM_PASSWORD
+                           Only valid when running as the root user. Alias: --pass  Env: FMX_INSTALL_PASSWORD
     --pass <password>      Alias for --password.
     --non-interactive      Skip all prompts and use provided or default values.
-                           Implied when stdin is not a terminal (e.g. piped execution).  Env: FM_NON_INTERACTIVE
+                           Implied when stdin is not a terminal (e.g. piped execution).  Env: FMX_INSTALL_NON_INTERACTIVE
     --dev                  Install from the 'develop' branch instead of PyPI.
-                           Re-running with --dev always replaces an existing stable install.  Env: FM_DEV
-    --branch <name>        Install fmx from a specific git branch (implies --dev, default: 'develop').  Env: FM_BRANCH
-    --force                Force reinstall/update of all components, ignoring current versions.  Env: FM_FORCE
+                           Re-running with --dev always replaces an existing stable install.  Env: FMX_INSTALL_DEV
+    --branch <name>        Install fmx from a specific git branch (implies --dev, default: 'develop').  Env: FMX_INSTALL_BRANCH
+    --force                Force reinstall/update of all components, ignoring current versions.  Env: FMX_INSTALL_FORCE
     --help                 Show this help message.
 
 NOTES:
@@ -240,7 +240,7 @@ create_user() {
 
 handle_root() {
 	# Add a flag to prevent recursive execution
-	if [ -n "$FM_INSTALL_AS_USER" ]; then
+	if [ -n "$FMX_INSTALL_AS_USER" ]; then
 		return 0
 	fi
 
@@ -281,17 +281,17 @@ handle_root() {
 
 		info_blue "Re-running script as user $username..."
 		{ set +x; } 2>/dev/null
-		echo "$PASSWORD" | FM_INSTALL_AS_USER=1 sudo -S -E -H -u "$username" \
+		echo "$PASSWORD" | FMX_INSTALL_AS_USER=1 sudo -S -E -H -u "$username" \
 			env HOME="/home/$username" \
 			USER="$username" \
-			FM_SUDO_PASSWORD="$PASSWORD" \
-			FM_USERNAME="" \
-			FM_PASSWORD="" \
-			FM_DEV="" \
-			FM_BRANCH="" \
-			FM_FORCE="" \
-			FM_NON_INTERACTIVE="" \
-			bash -c "FM_INSTALL_AS_USER=1 bash '$script_path' $flags"
+			FMX_INSTALL_SUDO_PASSWORD="$PASSWORD" \
+			FMX_INSTALL_USERNAME="" \
+			FMX_INSTALL_PASSWORD="" \
+			FMX_INSTALL_DEV="" \
+			FMX_INSTALL_BRANCH="" \
+			FMX_INSTALL_FORCE="" \
+			FMX_INSTALL_NON_INTERACTIVE="" \
+			bash -c "FMX_INSTALL_AS_USER=1 bash '$script_path' $flags"
 		set -x
 
 		rm -f "$script_path"
@@ -546,27 +546,27 @@ handle_shell() {
 }
 
 # Tracing off through arg parsing: xtrace would log expanded password values
-# from FM_PASSWORD probes and the --password arm.
+# from FMX_INSTALL_PASSWORD probes and the --password arm.
 { set +x; } 2>/dev/null
-USERNAME="${FM_USERNAME:-frappe}"
-PASSWORD="${FM_PASSWORD:-frappemanager}"
+USERNAME="${FMX_INSTALL_USERNAME:-frappe}"
+PASSWORD="${FMX_INSTALL_PASSWORD:-frappemanager}"
 # fm supports 3.13 and 3.14; install on the newest by default. uv fetches it if the host has no
 # such interpreter, so this never depends on what the distro ships. Override to pin an older one.
-PYTHON_VERSION="${FM_PYTHON_VERSION:-3.14}"
+PYTHON_VERSION="${FMX_INSTALL_PYTHON_VERSION:-3.14}"
 DEVELOPMENT=false
 FORCE=false
 NON_INTERACTIVE=false
 USERNAME_GIVEN=false
 PASSWORD_GIVEN=false
-BRANCH="${FM_BRANCH:-develop}"
+BRANCH="${FMX_INSTALL_BRANCH:-develop}"
 BRANCH_GIVEN=false
 
-[[ -n "${FM_USERNAME:-}" ]] && USERNAME_GIVEN=true
-[[ -n "${FM_PASSWORD:-}" ]] && PASSWORD_GIVEN=true
-[[ -n "${FM_DEV:-}" ]] && DEVELOPMENT=true
-[[ -n "${FM_BRANCH:-}" ]] && BRANCH_GIVEN=true && DEVELOPMENT=true
-[[ -n "${FM_FORCE:-}" ]] && FORCE=true
-[[ -n "${FM_NON_INTERACTIVE:-}" ]] && NON_INTERACTIVE=true
+[[ -n "${FMX_INSTALL_USERNAME:-}" ]] && USERNAME_GIVEN=true
+[[ -n "${FMX_INSTALL_PASSWORD:-}" ]] && PASSWORD_GIVEN=true
+[[ -n "${FMX_INSTALL_DEV:-}" ]] && DEVELOPMENT=true
+[[ -n "${FMX_INSTALL_BRANCH:-}" ]] && BRANCH_GIVEN=true && DEVELOPMENT=true
+[[ -n "${FMX_INSTALL_FORCE:-}" ]] && FORCE=true
+[[ -n "${FMX_INSTALL_NON_INTERACTIVE:-}" ]] && NON_INTERACTIVE=true
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -625,8 +625,8 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-if [ "$PASSWORD_GIVEN" = false ] && [ -n "${FM_SUDO_PASSWORD:-}" ]; then
-	PASSWORD="$FM_SUDO_PASSWORD"
+if [ "$PASSWORD_GIVEN" = false ] && [ -n "${FMX_INSTALL_SUDO_PASSWORD:-}" ]; then
+	PASSWORD="$FMX_INSTALL_SUDO_PASSWORD"
 fi
 set -x
 
@@ -643,7 +643,7 @@ fi
 
 OS="$(uname)"
 
-if [ -z "${FM_INSTALL_AS_USER:-}" ]; then
+if [ -z "${FMX_INSTALL_AS_USER:-}" ]; then
 	show_plan
 	prompt_root_config
 fi

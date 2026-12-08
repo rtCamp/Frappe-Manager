@@ -306,14 +306,14 @@ markers = [
     "slow: Slow running tests",
 ]
 env = [
-    "FM_LETSENCRYPT_STAGING=0",
+    "FMX_LETSENCRYPT_STAGING=0",
 ]
 ```
 
 - `testpaths = ["tests"]` means bare `pytest` already runs the whole suite; `just test` (justfile:13-14) relies on this, and a partial path such as `pytest tests/unit` reports a smaller, easy-to-misread count.
 - `--strict-markers` turns an unregistered `@pytest.mark.foo` into a collection error, so only the three markers below are usable.
 - `timeout = 60` / `timeout_method = "signal"` is a per-test ceiling, not a suite budget: it only fires on a real hang and prints the offending test's traceback.
-- `env = ["FM_LETSENCRYPT_STAGING=0"]` (via `pytest-env`) keeps `acmesh_certificate_service` off Let's Encrypt's staging endpoint unless a test explicitly overrides it.
+- `env = ["FMX_LETSENCRYPT_STAGING=0"]` (via `pytest-env`) keeps `acmesh_certificate_service` off Let's Encrypt's staging endpoint unless a test explicitly overrides it.
 - There is no `--cov-fail-under` here. A floor in the shared config would fail every partial run (e.g. `pytest tests/unit/ssl_manager` measures a slice of the package and would exit 1 despite every test passing). The floor lives in CI only, in `.github/workflows/pytest.yml`, currently `--cov-fail-under=44`, and only ever ratchets up (see the comment on `[tool.coverage.report]` in `pyproject.toml`).
 
 ### Markers
@@ -328,7 +328,7 @@ env = [
 
 ## Environment Variables
 
-`FM_LETSENCRYPT_STAGING` is the one environment variable the suite itself sets, via `pytest-env` in `pyproject.toml` (`env = ["FM_LETSENCRYPT_STAGING=0"]`). It keeps `acmesh_certificate_service` off Let's Encrypt's staging endpoint by default. Override it per test with `monkeypatch.setenv(...)` rather than exporting it for a whole run.
+`FMX_LETSENCRYPT_STAGING` is the one environment variable the suite itself sets, via `pytest-env` in `pyproject.toml` (`env = ["FMX_LETSENCRYPT_STAGING=0"]`). It keeps `acmesh_certificate_service` off Let's Encrypt's staging endpoint by default. Override it per test with `monkeypatch.setenv(...)` rather than exporting it for a whole run.
 
 ## Troubleshooting
 

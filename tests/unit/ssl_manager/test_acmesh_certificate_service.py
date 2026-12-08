@@ -315,7 +315,7 @@ class TestAcmeShCertificateServiceGenerateCertificate:
         monkeypatch,
     ):
         """Test that staging flag is used when environment variable is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -1042,8 +1042,8 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
     def test_generate_certificate_uses_letsencrypt_staging_with_env(
         self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch
     ):
-        """Test that staging Let's Encrypt server is used when FM_LETSENCRYPT_STAGING is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+        """Test that staging Let's Encrypt server is used when FMX_LETSENCRYPT_STAGING is set."""
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -1113,8 +1113,8 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
     def test_renew_certificate_uses_letsencrypt_staging_with_env(
         self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch
     ):
-        """Test that staging Let's Encrypt server is used for renewal when FM_LETSENCRYPT_STAGING is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+        """Test that staging Let's Encrypt server is used for renewal when FMX_LETSENCRYPT_STAGING is set."""
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"

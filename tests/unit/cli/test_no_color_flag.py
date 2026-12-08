@@ -13,7 +13,7 @@ from frappe_manager.commands import app
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager.base import OutputHandler
 
-FM_VERSION = "0.99.0"
+FMX_VERSION = "0.99.0"
 
 
 @contextmanager
@@ -28,7 +28,7 @@ def _run(tmp_path, monkeypatch, *, no_color: bool):
 
     output = MagicMock(spec=OutputHandler)
     config = MagicMock(name="fm_config_manager")
-    config.get_system_migration_version.return_value = Version(FM_VERSION)
+    config.get_system_migration_version.return_value = Version(FMX_VERSION)
     config.logs.file_level = "DEBUG"
     config.output.theme = "default"
     config.output.colors = None
@@ -52,7 +52,7 @@ def _run(tmp_path, monkeypatch, *, no_color: bool):
         p(patch("frappe_manager.commands.DockerClient", docker_client))
         p(patch("frappe_manager.commands.FMConfigManager", fm_config_cls))
         p(patch("frappe_manager.commands.SinkOutputHandler", lambda *a, **k: output))
-        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FM_VERSION))
+        p(patch("frappe_manager.commands.get_current_fm_version", return_value=FMX_VERSION))
         p(patch("frappe_manager.commands.pull_docker_images", return_value=True))
         p(patch("frappe_manager.commands.missing_stock_images", return_value=[]))
         p(patch("frappe_manager.commands.ServicesManager", MagicMock()))

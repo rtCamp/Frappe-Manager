@@ -7,7 +7,7 @@ This directory contains helper scripts for installing and maintaining Frappe Man
 | [`install.sh`](#installation-script-installsh) | Install Frappe Manager and all its dependencies |
 | [`update_cli_docs.py`](#cli-documentation-generator-update_cli_docspy) | Generate Markdown CLI docs from the live Typer app |
 | [`deploy-preflight.sh`](#deploy-preflight-deploy-preflightsh) | Check a host can receive `fmx switch`, before anything is built |
-| [`expand-config.py`](#config-expansion-expand-configpy) | Substitute `FM_ACTION_*` environment variables into a config file, for CI |
+| [`expand-config.py`](#config-expansion-expand-configpy) | Substitute `FMX_ACTION_*` environment variables into a config file, for CI |
 | `docslint.py` | Docs checks mkdocs does not do: dash style, link hygiene, flags that no longer exist. Run via `just docs-lint` |
 | `mutation_test.py` | Mutation testing: does a bug in covered code get CAUGHT. Run via `just mutate` |
 | `deadcode.py` | Dead-code radar: vulture over the Python packages plus a never-called-function scan over the container shell scripts. Run via `just deadcode` |
@@ -109,12 +109,12 @@ Every flag has an equivalent environment variable. CLI flags take precedence ove
 
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
-| `--username <name>` | `FM_USERNAME` | `frappe` | User to create or configure (root only) |
-| `--password <pass>` | `FM_PASSWORD` | `frappemanager` | Password for the user (root only). Alias: `--pass` |
-| `--dev` | `FM_DEV` | - | Install from the `develop` branch instead of PyPI |
-| `--branch <name>` | `FM_BRANCH` | `develop` | Install from a specific git branch (implies `--dev`). Also controls which branch the install script is downloaded from on pipe execution |
-| `--force` | `FM_FORCE` | - | Force reinstall/update of all components |
-| `--non-interactive` | `FM_NON_INTERACTIVE` | - | Skip all prompts, use provided or default values |
+| `--username <name>` | `FMX_INSTALL_USERNAME` | `frappe` | User to create or configure (root only) |
+| `--password <pass>` | `FMX_INSTALL_PASSWORD` | `frappemanager` | Password for the user (root only). Alias: `--pass` |
+| `--dev` | `FMX_INSTALL_DEV` | - | Install from the `develop` branch instead of PyPI |
+| `--branch <name>` | `FMX_INSTALL_BRANCH` | `develop` | Install from a specific git branch (implies `--dev`). Also controls which branch the install script is downloaded from on pipe execution |
+| `--force` | `FMX_INSTALL_FORCE` | - | Force reinstall/update of all components |
+| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | - | Skip all prompts, use provided or default values |
 | `--help` | - | - | Show help message |
 
 ---
@@ -262,16 +262,16 @@ process on the machine.
 
 ## Config expansion (`expand-config.py`)
 
-Substitutes `FM_ACTION_*` environment variables into a config file, so a file committed to the
+Substitutes `FMX_ACTION_*` environment variables into a config file, so a file committed to the
 repo can reference a secret instead of carrying it.
 
 ```bash
-FM_ACTION_REGISTRY_TOKEN=... scripts/expand-config.py --in ci/prod.toml --out /tmp/prod.toml
+FMX_ACTION_REGISTRY_TOKEN=... scripts/expand-config.py --in ci/prod.toml --out /tmp/prod.toml
 ```
 
 ```toml
 # before
-password = "${FM_ACTION_REGISTRY_TOKEN}"
+password = "${FMX_ACTION_REGISTRY_TOKEN}"
 # after
 password = "ghp_..."
 ```
@@ -279,15 +279,15 @@ password = "ghp_..."
 Used by the GitHub Action on every overlay it passes to `fmx bake`. Three rules, each one a
 reaction to how `os.path.expandvars` behaves:
 
-- **Only `FM_ACTION_*` names.** `expandvars` rewrites anything, so a legitimate `$HOME` or `$PATH`
+- **Only `FMX_ACTION_*` names.** `expandvars` rewrites anything, so a legitimate `$HOME` or `$PATH`
   in a config value would silently become a host path. Everything without the prefix is
   left exactly as written.
-- **An unset reference is an error.** `expandvars` leaves `${FM_ACTION_TOKENN}` as literal text,
-  so a typo becomes a password of `${FM_ACTION_TOKENN}` and surfaces much later as a registry
+- **An unset reference is an error.** `expandvars` leaves `${FMX_ACTION_TOKENN}` as literal text,
+  so a typo becomes a password of `${FMX_ACTION_TOKENN}` and surfaces much later as a registry
   rejection. Every missing name is listed at once.
 - **Values are never printed.** Only the names that were substituted.
 
-`${FM_ACTION_TOKEN:-fallback}` is refused rather than passed through: shell defaults are not
+`${FMX_ACTION_TOKEN:-fallback}` is refused rather than passed through: shell defaults are not
 supported, and forwarding the text verbatim would look like it worked. Output is written
 mode 600.
 

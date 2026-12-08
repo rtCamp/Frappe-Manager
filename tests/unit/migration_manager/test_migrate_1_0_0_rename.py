@@ -827,7 +827,7 @@ class TestBenchTierImagePreflight:
         return m
 
     def test_an_unpullable_image_aborts_before_any_bench_is_enumerated(self, monkeypatch):
-        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
         m = self._migration()
         manifest_error = DockerException(
             ["docker", "manifest", "inspect", "x"],
@@ -855,7 +855,7 @@ class TestBenchTierImagePreflight:
         assert any("Try again once they are published" in line for line in continuation)
 
     def test_pullable_images_proceed_past_the_preflight(self, monkeypatch):
-        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
         m = self._migration()
         m.benches_manager.get_all_benches.side_effect = _StopHereError()
 
@@ -896,7 +896,7 @@ class TestNamedVolumeCopyIsNotMacOnly:
         return m
 
     def test_the_copy_runs_on_linux_once_the_stack_is_down(self, monkeypatch):
-        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
         m = self._migration()
         m._copy_data_volume = MagicMock(side_effect=_StopHereError())
 
@@ -919,7 +919,7 @@ class TestNamedVolumeCopyIsNotMacOnly:
     def test_the_copy_also_runs_on_darwin(self, monkeypatch):
         """Same call, same place -- the fix removes a platform branch, it does not add one
         the other way around."""
-        monkeypatch.delenv("FM_DOCKER_IMAGE_TAG", raising=False)
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
         m = self._migration()
         m._copy_data_volume = MagicMock(side_effect=_StopHereError())
 

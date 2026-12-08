@@ -217,7 +217,7 @@ markers = [
     "docker: Needs a real Docker daemon; excluded from the default run",
 ]
 env = [
-    "FM_LETSENCRYPT_STAGING=0",
+    "FMX_LETSENCRYPT_STAGING=0",
 ]
 
 [tool.coverage.report]

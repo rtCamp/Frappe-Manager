@@ -92,7 +92,7 @@ def test_non_root_is_not_refused(euid: int):
 def test_guard_survives_a_broken_output_theme():
     """Theme setup runs first and is deliberately non-fatal; the refusal must still fire.
 
-    The failure the fallback exists for is a bad FM_THEME/FM_STYLE in the environment: the first
+    The failure the fallback exists for is a bad FMX_THEME/FMX_STYLE in the environment: the first
     call raises, the vars are dropped, the retry succeeds. So this fails once, not forever.
     """
     calls = {"n": 0}
@@ -101,7 +101,7 @@ def test_guard_survives_a_broken_output_theme():
     def fail_first(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("bad FM_THEME")
+            raise RuntimeError("bad FMX_THEME")
         return real_theme(*args, **kwargs)
 
     with (

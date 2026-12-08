@@ -12,7 +12,7 @@ markup at call sites:
     [output.styles]
     "fm.env.prod" = "bold magenta"
 
-- environment: ``FM_THEME=mono fm list`` (wins over config)
+- environment: ``FMX_THEME=mono fm list`` (wins over config)
 - ``NO_COLOR`` is honored by rich automatically.
 
 Rules for call sites: use tokens (``[fm.status.running]running[/]``), never
@@ -75,11 +75,11 @@ THEMES: dict[str, dict[str, str]] = {
 def build_theme(name: str | None = None, overrides: dict[str, str] | None = None) -> Theme:
     """Resolve a named theme + per-token overrides into a rich Theme.
 
-    ``FM_THEME`` (env) wins over ``name`` (config) wins over "default".
+    ``FMX_THEME`` (env) wins over ``name`` (config) wins over "default".
     Unknown theme names or invalid style strings fail loudly -- a silently
     wrong theme is a debugging trap.
     """
-    resolved_name = os.environ.get("FM_THEME") or name or "default"
+    resolved_name = os.environ.get("FMX_THEME") or name or "default"
     if resolved_name not in THEMES:
         raise ValueError(f"Unknown output theme '{resolved_name}'. Available: {', '.join(sorted(THEMES))}.")
 

@@ -49,7 +49,7 @@ done
 # this container reads `SITES_PATH`, so `bench watch`'s own process tree is untouched.
 SERVE_ENV=()
 if [ "${#real_sites[@]}" -gt 1 ]; then
-	MULTISITE_SITES_PATH="${FM_DEV_MULTISITE_SITES_PATH:-/tmp/fm-multisite-sites}"
+	MULTISITE_SITES_PATH="${FMX_DEV_MULTISITE_SITES_PATH:-/tmp/fm-multisite-sites}"
 	rm -rf "$MULTISITE_SITES_PATH"
 	mkdir -p "$MULTISITE_SITES_PATH"
 	python3 -c "

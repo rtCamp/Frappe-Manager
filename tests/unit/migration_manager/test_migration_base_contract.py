@@ -245,7 +245,7 @@ def test_stable_environment_migrates_with_the_migration_version_tag(output):
 def test_stable_environment_honours_the_fm_docker_image_tag_override(output, monkeypatch):
     # An operator mirroring images under a custom tag must get that tag in the retag too --
     # not the stock `vX.Y.Z` a stable build used to hardcode regardless of the override.
-    monkeypatch.setenv("FM_DOCKER_IMAGE_TAG", "custom-registry/mirror:pinned")
+    monkeypatch.setenv("FMX_DOCKER_IMAGE_TAG", "custom-registry/mirror:pinned")
     migration = _PlainMigration(output_handler=output)
     migration.is_dev_environment = False
     migration.effective_image_tag = "custom-registry/mirror:pinned"

@@ -5,11 +5,11 @@ author: rtCamp
 # Installs from a git ref, not PyPI. PyPI is behind: the released version predates the
 # current bake/switch surface, so an action installing from PyPI would get a different CLI
 # from the one this file drives. `fmx-version` takes any ref (branch, tag, sha), and the
-# FM_VERSION environment variable overrides it without touching the workflow.
+# FMX_VERSION environment variable overrides it without touching the workflow.
 
 inputs:
   fmx-version:
-    description: 'Git ref of Frappe Manager to install (branch, tag or sha). Defaults to the ref this action was called with. The FM_VERSION environment variable overrides this.'
+    description: 'Git ref of Frappe Manager to install (branch, tag or sha). Defaults to the ref this action was called with. The FMX_VERSION environment variable overrides this.'
     required: false
     default: ''
   phase:
@@ -123,9 +123,9 @@ runs:
           *) echo "::error::phase must be bake, switch or both (got '$INPUT_PHASE')"; exit 1 ;;
         esac
 
-        # Precedence: FM_VERSION env, then the input, then the ref this action was called
+        # Precedence: FMX_VERSION env, then the input, then the ref this action was called
         # with. A local `uses: ./` leaves action_ref empty, hence the final fallback.
-        ref="${FM_VERSION:-}"
+        ref="${FMX_VERSION:-}"
         [ -n "$ref" ] || ref="$INPUT_FMX_VERSION"
         [ -n "$ref" ] || ref="$ACTION_REF"
         [ -n "$ref" ] || ref="main"
@@ -246,9 +246,9 @@ runs:
           if [ -n "$app" ]; then args+=(--apps "$app"); fi
         done <<< "$APPS"
 
-        # Every overlay goes through the expander, which substitutes FM_ACTION_* environment
+        # Every overlay goes through the expander, which substitutes FMX_ACTION_* environment
         # variables so a config file committed to the repo can reference a secret instead of
-        # carrying it. Only FM_ACTION_* names are touched, an unset one is an error rather than a
+        # carrying it. Only FMX_ACTION_* names are touched, an unset one is an error rather than a
         # literal, and the result lands in a mode-600 file. Passing the expanded TOML as an
         # argument instead would put the secret in argv, which any process can read.
         #

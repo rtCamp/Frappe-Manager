@@ -12,7 +12,7 @@ at it, so frappe's dev server leaves its site pin unset and resolves each reques
 own Host header instead.
 
 These tests run the real script under `bash`, with a stub `bench` recording what it was
-invoked with and `SITES_DIR`/`FM_DEV_MULTISITE_SITES_PATH`/`BENCH_BIN` pointed at a
+invoked with and `SITES_DIR`/`FMX_DEV_MULTISITE_SITES_PATH`/`BENCH_BIN` pointed at a
 sandbox, so a regression here is caught on the actual shipped artifact rather than a
 reimplementation of it.
 """
@@ -71,7 +71,7 @@ def _run_dev_server(tmp_path: Path, sites_dir: Path) -> tuple[dict[str, str], Pa
         {
             "BENCH_BIN": str(bench_bin),
             "SITES_DIR": str(sites_dir),
-            "FM_DEV_MULTISITE_SITES_PATH": str(farm_path),
+            "FMX_DEV_MULTISITE_SITES_PATH": str(farm_path),
         }
     )
     # exe from shutil.which, the script is a fixed repo path: nothing here is user input.

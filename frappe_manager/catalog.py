@@ -106,7 +106,7 @@ CONCEPTS: dict[str, Any] = {
         "2": "the command line was wrong",
         "130": "interrupted (Ctrl-C or Ctrl-D), on every command, including fmx ngrok",
     },
-    "home": "~/frappe, moved with FRAPPE_MANAGER_HOME; fmx's log is logs/fm.log under it; no command renders it",
+    "home": "~/frappe, moved with FMX_HOME; fmx's log is logs/fm.log under it; no command renders it",
     "channels": {
         "--events json": "the run, as it happens: one JSON line per event",
         "command --json": "the answer: one document on clean stdout",

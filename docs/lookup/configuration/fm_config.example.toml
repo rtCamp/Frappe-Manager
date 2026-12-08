@@ -74,10 +74,10 @@
 
 # Terminal output appearance: color THEME + layout STYLE + token overrides.
 # [output]
-# Output color theme: default, mono (color-blind safe), high-contrast. Env: FM_THEME. [default:
+# Output color theme: default, mono (color-blind safe), high-contrast. Env: FMX_THEME. [default:
 # 'default']
 # theme = ...
-# Output layout style: rail, box, flat, ascii. Env: FM_STYLE. [default: 'rail']
+# Output layout style: rail, box, flat, ascii. Env: FMX_STYLE. [default: 'rail']
 # style = ...
 # Per-token style overrides, e.g. 'fm.env.prod' = 'bold magenta'. [optional, empty by default]
 # colors = ...
