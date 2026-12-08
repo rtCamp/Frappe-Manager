@@ -651,27 +651,24 @@ html[data-palette="rtcamp"] .rt-page-grid {
   mask-image: linear-gradient(to bottom, black 0%, transparent 320px);
 }
 
-/* rtCamp card cells (rtcamp palette only): no fill of their own (the landing
-   grid shows through), marked by short vertical dashed ticks centered on the
-   left and right edges; a fill appears only on hover. The orange palette keeps
-   its baked look. */
+/* rtCamp card cells (rtcamp palette only): a bottom bracket -- the lower 30%
+   of each side edge joined across the bottom, one continuous dashed line. No
+   fill of their own; the surface tint appears only on hover. The orange
+   palette keeps its baked look. */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   position: relative;
   background: transparent;
   border: none;
   border-radius: 0;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before,
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
   content: '';
   position: absolute;
-  top: 35%;
-  bottom: 35%;
+  inset: 70% 0 0 0;
   pointer-events: none;
-  border-left: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 32%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  border-top: none;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before { left: 0; }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after { right: 0; }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
   background: color-mix(in srgb, var(--color-fd-card) 80%, var(--color-fd-primary) 20%);
 }
