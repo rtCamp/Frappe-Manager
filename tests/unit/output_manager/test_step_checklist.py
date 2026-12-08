@@ -438,6 +438,22 @@ class TestTreeRegion:
         assert "...and 13 more benches" in _render(handler._region.region_renderable())
         handle.close()
 
+    def test_the_tail_never_hides_fewer_than_two_benches(self):
+        """Five waiting benches all show; the tail appears at six and swallows at least two."""
+        handler = _animated_handler()
+        rows = [(f"bench{i}.localhost", None, [("step", None)]) for i in range(7)]
+        handle = handler.step_checklist(rows)
+        handle.start(0)
+        rendered = _render(handler._region.region_renderable())  # six waiting: tail hides two
+        assert "...and 2 more benches" in rendered
+        assert "bench4" in rendered
+        handle.done(0)
+        handle.start(1)
+        rendered = _render(handler._region.region_renderable())  # five waiting: no tail at all
+        assert "more benches" not in rendered
+        assert "bench6" in rendered
+        handle.close()
+
     def test_a_flat_region_never_collapses(self):
         """The cap is a tree behavior: the services tier's region shows every row, as always."""
         handler = _animated_handler()
