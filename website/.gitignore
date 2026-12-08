@@ -24,3 +24,6 @@ yarn-error.log*
 .env*.local
 .vercel
 next-env.d.ts
+# generated at build by scripts/sync-content.mjs (copied from scripts/ and docs/)
+/public/install.sh
+/public/reference/
