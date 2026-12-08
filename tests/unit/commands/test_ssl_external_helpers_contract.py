@@ -1807,3 +1807,59 @@ class TestExternalRenewManualImport:
         h.output.display_error.assert_not_called()
         h.output.warning.assert_called_once()
         assert any("--custom" in line for line in h.prints())
+
+
+class TestAcmeChallengeFragment:
+    """B252: once an external project serves the domain, docker-gen's block proxies every path
+    to the backend and the https-redirect fires before location matching -- so an http01
+    renewal's token is unreachable unless the challenge location rides vhost.d into that block.
+    The fragment is standalone http01 only: a bench's tokens live in the BENCH's webroot."""
+
+    @pytest.fixture
+    def dropins(self):
+        with patch(f"{MODULE}.ProxyDropins") as cls:
+            yield cls.for_services_path.return_value
+
+    def test_http01_add_writes_the_challenge_fragment(self, h, dropins):
+        _add(h, challenge=LETSENCRYPT_PREFERRED_CHALLENGE.http01)
+
+        name = dropins.set.call_args.args[1]
+        body = dropins.set.call_args.args[2]
+        assert name == "acme-challenge"
+        assert "/.well-known/acme-challenge/" in body
+        assert str(h.standalone_nginx.webroot_dir) in body
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"challenge": LETSENCRYPT_PREFERRED_CHALLENGE.dns01},
+            {"dev": True},
+        ],
+        ids=["dns01", "dev"],
+    )
+    def test_no_fragment_without_an_http_fetch(self, h, dropins, kw):
+        _add(h, **kw)
+
+        dropins.set.assert_not_called()
+
+    def test_custom_writes_no_fragment(self, h, dropins, tmp_path):
+        _add(h, custom=True, cert_path=tmp_path / "a.crt", key_path=tmp_path / "a.key")
+
+        dropins.set.assert_not_called()
+
+    def test_remove_sweeps_the_fragment(self, h, dropins):
+        h.external_manager.domain_exists.return_value = True
+        h.external_manager.get_domain.return_value = MagicMock(ssl_type="letsencrypt")
+        h.external_manager.to_ssl_certificate.return_value = _cert()
+
+        external_helpers._remove_external_certificate(h.ctx, DOMAIN, yes=True)
+
+        dropins.remove.assert_called_once_with(DOMAIN, "acme-challenge")
+
+    def test_orphan_cleanup_sweeps_the_fragment_too(self, h, dropins):
+        h.external_manager.domain_exists.return_value = False
+        h.standalone_nginx.config_state.return_value = "http"
+
+        external_helpers._remove_external_certificate(h.ctx, DOMAIN, yes=True)
+
+        dropins.remove.assert_called_once_with(DOMAIN, "acme-challenge")

@@ -9,6 +9,7 @@ from frappe_manager import CLI_BENCHES_DIRECTORY, SSL_RENEW_BEFORE_DAYS
 from frappe_manager.logger import get_logger, set_context
 from frappe_manager.output_manager import railcard, spinner
 from frappe_manager.output_manager.silent_output import SilentOutputHandler
+from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_url
 from frappe_manager.site_manager.site import Bench
@@ -22,6 +23,7 @@ from frappe_manager.ssl_manager.certificate_exceptions import (
 from frappe_manager.ssl_manager.certificate_link_manager import CertificateLinkManager
 from frappe_manager.ssl_manager.external_domain_manager import ExternalDomainConfig, ExternalDomainConfigManager
 from frappe_manager.ssl_manager.letsencrypt_certificate import build_letsencrypt_certificate
+from frappe_manager.ssl_manager.proxy_conf import acme_webroot_conf
 from frappe_manager.ssl_manager.service_factory import create_certificate_service
 from frappe_manager.ssl_manager.ssl_certificate_manager import SSLCertificateManager
 from frappe_manager.ssl_manager.ssl_utils import resolve_dns_provider
@@ -306,6 +308,14 @@ def _add_external_certificate(
             try:
                 standalone_nginx.create_https_config(domain)
 
+                # http01 renewals must outlive the moment the external project starts serving:
+                # docker-gen's block then proxies every path to the backend, so the challenge
+                # location rides vhost.d into that block too (see acme_webroot_conf). Standalone
+                # only, and only for the challenge that fetches over http.
+                if not (dev or custom) and challenge == LETSENCRYPT_PREFERRED_CHALLENGE.http01:
+                    dropins = ProxyDropins.for_services_path(services_manager.path)
+                    dropins.set(domain, "acme-challenge", acme_webroot_conf(standalone_nginx.webroot_dir))
+
                 nginx_controller.reload()
             except Exception as post_cert_error:
                 # HTTPS config or reload failed -- cert was already issued; clean up to avoid orphan
@@ -322,6 +332,7 @@ def _add_external_certificate(
                         f"{cert_cleanup_error}. Run 'fmx ssl remove --standalone {domain}' to clear it"
                     )
                 try:
+                    ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
                     standalone_nginx.remove_config(domain)
                     nginx_controller.reload()
                     output.effect("Cleaned up nginx configuration and certificate", emoji_code=":white_check_mark:")
@@ -427,6 +438,7 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
                 if choice != "yes":
                     output.print("Cancelled.", emoji_code=":x:")
                     raise typer.Exit(1)
+            ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
             orphan.remove_config(domain)
             services_manager.nginx_controller.reload()
             output.effect(f"Removed leftover nginx configuration for {domain}", emoji_code=":white_check_mark:")
@@ -471,6 +483,9 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
             cert_manager.remove_certificate_by_domain(domain)
 
         output.change_head(f"Removing nginx configuration for {domain}")
+        # The challenge fragment is standalone-add's own write; the certificate manager only
+        # removes the concerns it owns.
+        ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
         standalone_nginx.remove_config(domain)
         output.info("Removed nginx configuration", emoji_code=":white_check_mark:")
 
