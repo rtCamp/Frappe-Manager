@@ -41,6 +41,7 @@ BASELINE = "2d748a09"
 # commit someone could still have written an entry for.
 COVERED = {
     "39fc71ab",  # migrate: render the plan outside the spinner
+    "e056d6bc",  # migrate: checklist escape decode, entry written in the merging commit
     "82baee18",  # cli: operator suggestions on the exception base
     "868b32d1",  # create: announce dotted bench names
     "69269fb3",  # bake: warn mount benches
