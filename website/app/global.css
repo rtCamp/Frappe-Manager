@@ -651,49 +651,28 @@ html[data-palette="rtcamp"] .rt-page-grid {
   mask-image: linear-gradient(to bottom, black 0%, transparent 320px);
 }
 
-/* rtCamp card cells (rtcamp palette only): a crop-mark underline that hugs
-   the card's CONTENT width, not the column -- the card shrinks to its text via
-   width:fit-content, so the bracket never trails past a short line. Lower 30%
-   of each content edge joined across the bottom, verticals overshooting 10px
-   down, line overshooting 6px out, darker + on the intersections. No fill;
-   tint on hover. The orange palette keeps its baked look. */
+/* rtCamp card cells (rtcamp palette only): one dashed bottom line hugging
+   the content width, a darker + on its two ends. Fill and crimson line on
+   hover. The orange palette keeps its baked look. */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   position: relative;
   background: transparent;
   border: none;
+  border-bottom: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
   border-radius: 0;
   width: fit-content;
   max-width: 100%;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
-  content: '';
-  position: absolute;
-  top: 70%;
-  bottom: -10px;
-  left: 16px;
-  right: 16px;
-  pointer-events: none;
-  border-left: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
-  border-right: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
-}
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  pointer-events: none;
-  border-bottom: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
-}
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
-  background: color-mix(in srgb, var(--color-fd-card) 80%, var(--color-fd-primary) 20%);
+  background: color-mix(in srgb, var(--color-fd-card) 72%, var(--color-fd-primary) 28%);
+  border-bottom-color: var(--color-fd-primary);
+  transition: background 120ms ease;
 }
-/* Darker + stamped on the two intersections. */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before,
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after {
   content: '';
   position: absolute;
-  bottom: -6px;
+  bottom: -8px;
   width: 13px;
   height: 13px;
   pointer-events: none;
@@ -701,8 +680,8 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after 
     linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 2px 100% no-repeat,
     linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 100% 2px no-repeat;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: 10px; }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: 10px; }
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: -8px; }
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: -8px; }
 
 /* Card grids breathe: the baked gap is 12px, which left neighbouring cards'
    marks nearly touching. Scoped to grids that actually hold link cards. */
