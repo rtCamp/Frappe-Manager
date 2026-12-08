@@ -92,7 +92,7 @@ jobs:
         run: |
           cat >/tmp/slices.json <<'JSON'
           [
-            {"slice": "01-bare-host", "cases": "A1 A2 A3 A4 A5 A6 J5"},
+            {"slice": "01-bare-host", "cases": "A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 J5"},
             {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
             {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
             {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},
@@ -279,6 +279,87 @@ jobs:
           # records the tag half of each pin for docker-load-verify.sh to restore after load.
           digest_ids="$(scripts/e2e/docker-save-digest-manifest.sh /tmp/docker-images/images-manifest.txt)"
           docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | sort -u) $digest_ids >/tmp/docker-images/images.tar
+
+  # The composite action's own wiring, executed rather than linted: nothing else ever does
+  # `uses: ./`, so install-from-ref, the resolve step, the FMX_ACTION_* config expander and
+  # the fmx invocation were provable only by someone's real deploy breaking. The switch
+  # phase is deliberately absent: it needs an SSH target holding a bench, its preflight is
+  # unit-tested, and the CLI under it is E-case-proven.
+  action-bake:
+    name: composite action (bake)
+    needs: [prepare, prewarm]
+    if: >-
+      github.repository_owner == 'Xieyt' &&
+      needs.prepare.outputs.run_ay == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Restore cached Docker images
+        id: cache-docker-images
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/docker-images
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+
+      - name: Load cached Docker images
+        id: load-docker-images
+        if: steps.cache-docker-images.outputs.cache-hit == 'true'
+        run: scripts/e2e/docker-load-verify.sh /tmp/docker-images/images.tar --degrade
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Build fm's own frappe/nginx images from this commit's Docker/
+        if: steps.cache-docker-images.outputs.cache-hit != 'true' || steps.load-docker-images.outputs.usable == 'false'
+        run: |
+          uv sync --frozen
+          uv run bash Docker/build.sh
+
+      # The bake's FROM must be the image THIS run holds; the registry tag for a dev version
+      # does not exist, which is the same reason the slices build from Docker/ themselves.
+      - name: Resolve the base image
+        id: base
+        run: |
+          tag="$(docker images ghcr.io/rtcamp/frappe-manager-frappe --format '{{.Tag}}' | head -1)"
+          [ -n "$tag" ] || { echo "::error::no frappe base image on this runner"; exit 1; }
+          echo "ref=ghcr.io/rtcamp/frappe-manager-frappe:$tag" >>"$GITHUB_OUTPUT"
+
+      - name: Bake through the composite action
+        id: bake
+        uses: ./
+        env:
+          FMX_ACTION_PLATFORM: linux/amd64
+        with:
+          fmx-version: ${{ github.sha }}
+          phase: bake
+          image: local/action-proof
+          tag: a${{ github.run_number }}
+          apps: frappe
+          base-image: ${{ steps.base.outputs.ref }}
+          push: "false"
+          config: |
+            [build]
+            platform = "${FMX_ACTION_PLATFORM}"
+
+      # The output must name an image the daemon actually holds, with its nginx companion
+      # labelled beside it -- the whole point of baking a PAIR.
+      - name: The baked pair exists under the action's own output
+        run: |
+          ref="${{ steps.bake.outputs.image }}"
+          [ "$ref" = "local/action-proof:a${{ github.run_number }}" ] || { echo "::error::output ref is '$ref'"; exit 1; }
+          docker image inspect "$ref" >/dev/null
+          docker image inspect "local/action-proof-nginx:a${{ github.run_number }}" >/dev/null
+          echo "baked: $ref + nginx companion"
 
   matrix:
     name: e2e (${{ matrix.slice }})

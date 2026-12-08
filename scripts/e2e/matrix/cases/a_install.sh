@@ -517,3 +517,166 @@ print(_schema_scope_text(json.loads(sys.argv[1])))
     fmx delete "$bench" --all-sites --delete-fm-managed-db --delete-backups --yes
     expect_rc 0 "clean up $bench"
 }
+
+
+# The installer script itself, not fmx: every behaviour below was first proven by hand on a
+# container the day it was built; these keep the proof alive when the script is next edited.
+A_INSTALL_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/install.sh"
+
+# A scratch HOME with the suite's uv linked in, so install_uv skips the astral fetch and
+# `uv tool install` lands everything inside the scratch, never in the runner's real home.
+_a_scratch_home() {
+    local home
+    home="$(mktemp -d "${TMPDIR:-/tmp}/fm-a-home.XXXXXX")"
+    mkdir -p "$home/.local/bin"
+    local uv_bin
+    uv_bin="$(command -v uv || true)"
+    [[ -n "$uv_bin" ]] && ln -s "$uv_bin" "$home/.local/bin/uv"
+    printf '%s\n' "$home"
+}
+
+describe A7 "install.sh --dry-run prints a resolved plan and changes nothing: no log, no home, no install, exit 0"
+case_A7() {
+    local home work out rc
+    home="$(_a_scratch_home)"
+    work="$(mktemp -d)"
+    out="$work/plan.txt"
+
+    (cd "$work" && HOME="$home" SHELL=/bin/bash bash "$A_INSTALL_SH" --dry-run >"$out" 2>&1)
+    rc=$?
+    cat "$out" >>"$CURRENT_LOG"
+    [[ $rc -eq 0 ]] || fail "--dry-run exited $rc, wanted 0"
+    pass "--dry-run exits 0"
+
+    grep -q "On this machine:" "$out" || fail "the plan does not state the machine's facts"
+    grep -q "Will change:" "$out" || fail "the plan lists no transitions"
+    # The fmx line must be a resolved transition, never the old hedge.
+    grep -qE "fmx +none +→" "$out" || fail "the fmx line is not a none→target transition"
+    pass "the plan states facts and transitions"
+
+    # Purity: the old run always wrote a log; a plan that leaves files behind is not a plan.
+    [[ -z "$(find "$work" "$home" -name 'fm-install-*.log' -print -quit)" ]] ||
+        fail "--dry-run wrote a log file"
+    expect_absent "$home/.local/bin/fmx"
+    [[ ! -e "$home/.bashrc" ]] || fail "--dry-run touched the rc file"
+    pass "--dry-run left nothing behind"
+
+    rm -rf "$home" "$work"
+}
+
+describe A8 "install.sh consent: a run with no terminal refuses naming --yes; a terminal-backed pipe prompts, and n cancels with nothing changed"
+case_A8() {
+    local home work out rc
+    home="$(_a_scratch_home)"
+    work="$(mktemp -d)"
+    out="$work/out.txt"
+
+    # setsid detaches the controlling terminal, which is the one thing that makes this the
+    # CI/cron shape rather than merely a pipe: a pipe alone still reaches /dev/tty.
+    (cd "$work" && HOME="$home" setsid bash "$A_INSTALL_SH" </dev/null >"$out" 2>&1)
+    rc=$?
+    cat "$out" >>"$CURRENT_LOG"
+    [[ $rc -eq 1 ]] || fail "no-terminal run exited $rc, wanted 1"
+    grep -q -- "--yes" "$out" || fail "the refusal does not name --yes"
+    expect_absent "$home/.local/bin/fmx"
+    pass "no terminal: refused, named --yes, installed nothing"
+
+    # script(1) allocates a pty, so /dev/tty answers -- the `curl | bash` human path.
+    (cd "$work" && printf 'n\n' | HOME="$home" script -qec "bash '$A_INSTALL_SH'" /dev/null >"$out" 2>&1) || true
+    cat "$out" >>"$CURRENT_LOG"
+    grep -qa "Proceed?" "$out" || fail "a terminal-backed run never prompted"
+    grep -qa "Cancelled. Nothing was changed." "$out" || fail "declining did not cancel"
+    expect_absent "$home/.local/bin/fmx"
+    pass "terminal: prompted, and n cancelled with nothing changed"
+
+    # EOF is not consent: the Y default may only stand for someone who pressed enter.
+    (cd "$work" && printf '' | HOME="$home" script -qec "bash '$A_INSTALL_SH'" /dev/null >"$out" 2>&1) || true
+    cat "$out" >>"$CURRENT_LOG"
+    grep -qa "No answer arrived" "$out" || fail "EOF on the prompt did not refuse"
+    expect_absent "$home/.local/bin/fmx"
+    pass "EOF refused instead of defaulting to yes"
+
+    rm -rf "$home" "$work"
+}
+
+describe A9 "install.sh is PATH-idempotent: two full runs leave one PATH line, and --no-modify-path writes none"
+case_A9() {
+    local home work rc lines
+    home="$(_a_scratch_home)"
+    work="$(mktemp -d)"
+
+    (cd "$work" && HOME="$home" SHELL=/bin/bash bash "$A_INSTALL_SH" --yes >"$work/r1.txt" 2>&1)
+    rc=$?
+    cat "$work/r1.txt" >>"$CURRENT_LOG"
+    [[ $rc -eq 0 ]] || fail "first run exited $rc"
+    expect_file "$home/.local/bin/fmx"
+    lines="$(grep -c 'local/bin' "$home/.bashrc" 2>/dev/null || echo 0)"
+    [[ "$lines" -eq 1 ]] || fail "first run left $lines PATH lines, wanted 1"
+    pass "first run: fmx installed, one PATH line"
+
+    (cd "$work" && HOME="$home" SHELL=/bin/bash bash "$A_INSTALL_SH" --yes >"$work/r2.txt" 2>&1) || fail "second run failed"
+    cat "$work/r2.txt" >>"$CURRENT_LOG"
+    lines="$(grep -c 'local/bin' "$home/.bashrc" 2>/dev/null || echo 0)"
+    [[ "$lines" -eq 1 ]] || fail "second run grew the rc file to $lines PATH lines"
+    pass "second run added no duplicate PATH line"
+
+    local home2
+    home2="$(_a_scratch_home)"
+    (cd "$work" && HOME="$home2" SHELL=/bin/bash bash "$A_INSTALL_SH" --yes --no-modify-path >"$work/r3.txt" 2>&1) || fail "--no-modify-path run failed"
+    cat "$work/r3.txt" >>"$CURRENT_LOG"
+    grep -q 'export PATH="$HOME/.local/bin:$PATH"' "$work/r3.txt" || fail "--no-modify-path did not print the line to add"
+    [[ ! -e "$home2/.bashrc" || "$(grep -c 'local/bin' "$home2/.bashrc")" -eq 0 ]] ||
+        fail "--no-modify-path wrote to the rc file anyway"
+    pass "--no-modify-path printed the line and wrote nothing"
+
+    rm -rf "$home" "$home2" "$work"
+}
+
+describe A10 "install.sh root flow: creates a passwordless docker-only user reachable by GitHub keys; a typo'd key user refuses before anything is installed"
+case_A10() {
+    if ! sudo -n true 2>/dev/null; then
+        skip_case "passwordless sudo unavailable; the root flow is proven by hand on test hosts"
+        return 0
+    fi
+    local user="fma10usr" work out
+    work="$(mktemp -d)"
+    out="$work/out.txt"
+    sudo userdel -r "$user" 2>/dev/null || true
+
+    # A bad GitHub username must refuse BEFORE the install: for a passwordless account those
+    # keys are the only way in, and an empty authorized_keys would present as success.
+    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github fma10-no-such-user-zz >"$out" 2>&1)
+    [[ $? -ne 0 ]] || fail "a typo'd key username did not refuse"
+    cat "$out" >>"$CURRENT_LOG"
+    grep -q "only way in" "$out" || fail "the refusal does not say why the keys are required"
+    [[ -z "$(sudo ls "/home/$user/.local/bin/fmx" 2>/dev/null)" ]] || fail "fmx was installed despite the refusal"
+    pass "typo'd key user: refused with nothing installed"
+
+    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1)
+    local rc=$?
+    cat "$out" >>"$CURRENT_LOG"
+    [[ $rc -eq 0 ]] || fail "root flow exited $rc"
+
+    local shadow groups
+    shadow="$(sudo awk -F: -v u="$user" '$1==u {print $2}' /etc/shadow)"
+    [[ "$shadow" == "!" || "$shadow" == "*" || "$shadow" == "!!" ]] || fail "created user has a password hash: '$shadow'"
+    groups="$(id -nG "$user")"
+    [[ "$groups" == *docker* ]] || fail "created user is not in docker: $groups"
+    [[ "$groups" != *sudo* ]] || fail "created user was put in sudo"
+    pass "user is passwordless, docker-only, no sudo"
+
+    sudo test -x "/home/$user/.local/bin/fmx" || fail "fmx missing from the created user's home"
+    [[ "$(sudo stat -c %a "/home/$user/.ssh")" == 700 ]] || fail ".ssh is not 0700"
+    [[ "$(sudo stat -c %a "/home/$user/.ssh/authorized_keys")" == 600 ]] || fail "authorized_keys is not 0600"
+    sudo grep -q "fmx:github.com/torvalds" "/home/$user/.ssh/authorized_keys" || fail "keys carry no provenance label"
+    pass "fmx installed; keys landed with the right perms and provenance"
+
+    # Idempotence: the re-run must recognise its own keys despite the label it added.
+    (cd "$work" && sudo bash "$A_INSTALL_SH" --non-interactive --yes --username "$user" --ssh-key-from-github torvalds >"$out" 2>&1) || fail "re-run failed"
+    cat "$out" >>"$CURRENT_LOG"
+    grep -q "Added 0 keys" "$out" || fail "the re-run appended keys again"
+    pass "re-run added no duplicate keys"
+
+    sudo userdel -r "$user" 2>/dev/null || true
+    rm -rf "$work"
+}
