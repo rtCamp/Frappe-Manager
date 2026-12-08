@@ -10,9 +10,9 @@ import { DynamicCodeBlock } from 'fumadocs-ui/components/dynamic-codeblock';
  *  branch with it. */
 const TEMPLATES: Record<string, string> = {
   script:
-    'curl -fsSL https://raw.githubusercontent.com/rtCamp/Frappe-Manager/{branch}/scripts/install.sh | bash -s -- --branch {branch}',
-  uv: 'uv tool install --python 3.13 --force --reinstall git+https://github.com/rtcamp/frappe-manager@{branch}',
-  pipx: 'pipx install --python 3.13 --force git+https://github.com/rtcamp/frappe-manager@{branch}',
+    "curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --branch {branch}",
+  uv: 'uv tool install --python 3.14 --force --reinstall git+https://github.com/rtcamp/frappe-manager@{branch}',
+  pipx: 'pipx install --python 3.14 --force git+https://github.com/rtcamp/frappe-manager@{branch}',
 };
 
 const BRANCHES_URL = 'https://api.github.com/repos/rtCamp/Frappe-Manager/branches?per_page=100';

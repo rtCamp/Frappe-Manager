@@ -26,11 +26,11 @@ Nothing else on the server is a prerequisite: the installer in the next step bri
 SSH in as `root` and run the installer, naming your own GitHub username:
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | \
-  bash -s -- --with-docker --ssh-key-from-github YOUR-GITHUB-USER
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | \
+  bash -s -- --yes --with-docker --ssh-key-from-github YOUR-GITHUB-USER
 ```
 
-As root on a fresh server this creates a `frappe` user to own the benches, puts it in the `docker` group, installs Docker Engine and Compose (`--with-docker`), installs `uv` and `fmx` for that user, and sets up its `PATH` and shell completion. `--ssh-key-from-github` fetches your public keys from `https://github.com/YOUR-GITHUB-USER.keys` and appends them to `frappe`'s `authorized_keys`; the account has no password, so those keys are the only way in, and a failed or empty fetch refuses the whole install rather than leaving you locked out. Piped like this it takes the defaults without prompting; [The install script](/lookup/installer) has every option.
+As root on a fresh server this creates a `frappe` user to own the benches, puts it in the `docker` group, installs Docker Engine and Compose (`--with-docker`), installs `uv` and `fmx` for that user, and sets up its `PATH` and shell completion. `--ssh-key-from-github` fetches your public keys from `https://github.com/YOUR-GITHUB-USER.keys` and appends them to `frappe`'s `authorized_keys`; the account has no password, so those keys are the only way in, and a failed or empty fetch refuses the whole install rather than leaving you locked out. `--yes` accepts the plan the script prints first, for `frappe`'s own state (not root's); piped like this there is no terminal to confirm with, so the run would otherwise refuse and ask for it. [The install script](/lookup/installer) has every option.
 
 Then SSH in directly as that user and check it answers:
 

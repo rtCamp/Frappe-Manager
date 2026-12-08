@@ -4,7 +4,7 @@ description: "What curl | bash actually runs: every option, its environment vari
 ---
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes
 ```
 
 One copy of the script, served by this site. It installs `uv` and the fmx CLI, and the old `fm` name, which still works but prints a deprecation warning and will be withdrawn in a later release. Docker is **not** installed by default; see [Docker is opt-in](#docker-is-opt-in) below. Compare with [installing with uv, pipx or pip](/tasks/installing-fmx-with-uv-pipx-or-pip), where Docker, Git and Python are already yours.
@@ -12,7 +12,7 @@ One copy of the script, served by this site. It installs `uv` and the fmx CLI, a
 Options go after `bash -s --`:
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --non-interactive
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --non-interactive
 ```
 
 ## Docker is opt-in [#docker-is-opt-in]
@@ -57,7 +57,7 @@ Created user frappe (docker group). No password is set, so password login is dis
 ## Reaching the account with `--ssh-key-from-github` [#ssh-key-from-github]
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --ssh-key-from-github octocat
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --ssh-key-from-github octocat
 ```
 
 Fetches `https://github.com/<user>.keys` and **appends** every key to the account's `authorized_keys`; a key already present (matched on its type and material, not the whole line) is skipped, so re-running never duplicates and never drops a key you are currently logged in with. Each appended line gets an origin comment, `fmx:github.com/<user>`, since GitHub serves `.keys` stripped of comments and an anonymous key is unreadable later. The script sets `~/.ssh` to `700` and `authorized_keys` to `600`, since sshd ignores a file anyone else could write to.
@@ -70,7 +70,10 @@ Trust posture, stated by `--help` itself: this trusts GitHub as the key source o
 
 | Flag | Environment | What it does |
 | --- | --- | --- |
-| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Skips every prompt, taking provided or default values. Implied when stdin is not a terminal, so a plain `curl \| bash` is already non-interactive. |
+| `--dry-run` | | Prints the plan and changes nothing, not even a log file. Never prompts; exits 0. See [The plan](#the-plan). |
+| `--yes`, `-y` | `FMX_INSTALL_YES` | Accepts the plan without being asked. Required for any piped run that has changes to make, since a pipe has no terminal to confirm with. |
+| `--non-interactive` | `FMX_INSTALL_NON_INTERACTIVE` | Asks nothing that could be asked. It no longer doubles as consent: a run with changes to make and no terminal to ask on refuses and names `--yes`, the same way every other fmx refusal does. |
+| `--no-modify-path` | `FMX_INSTALL_NO_MODIFY_PATH` | Leaves your shell rc file alone; the `PATH` line is printed instead, for you to add by hand. The same opt-out rustup and uv's own installer offer. |
 | `--username NAME` | `FMX_INSTALL_USERNAME` | User to create or configure. Root only; default `frappe`. |
 | `--with-docker` | `FMX_INSTALL_WITH_DOCKER` | Also installs Docker (Docker Desktop on macOS, Docker Engine on Ubuntu). Omitted, the script installs fmx only and names your options. |
 | `--ssh-key-from-github USER` | `FMX_INSTALL_SSH_KEY_FROM_GITHUB` | Appends that GitHub user's public keys to the account's `authorized_keys`. See [above](#ssh-key-from-github). |
@@ -89,9 +92,29 @@ In a provisioning tool, prefer the environment variables over flags; both reach 
 
 </Callout>
 
-## Dev builds and upgrades [#dev-builds-and-upgrades]
+## The plan [#the-plan]
 
-A `--dev` or `--branch` install is ahead of the release on PyPI, so [`fmx self upgrade`](/lookup/commands/self) reports it up to date and leaves it alone rather than downgrade the CLI under benches a newer fmx wrote. To move a dev build, re-run the install command.
+Before touching anything, the script reads the machine it is actually going to change (the target user's home in the root flow, not root's own), prints what it found and what it will do, then asks `Proceed? [Y/n]:`. `--yes` answers that question up front; `--dry-run` prints the same plan and stops there, exiting 0 without prompting, without installing, and without writing even a log file.
+
+A real run on a machine that already had fmx, current `uv` and `PATH` set up printed:
+
+```
+On this machine:  fmx v1.0.0.dev0 · uv 0.13.13 · Docker 29.8 (OrbStack) · bash
+Needs sudo:       no
+
+Will change:
+  › fmx          v1.0.0.dev0  →  v0.20.0 (PyPI)
+Unchanged:
+  › uv — already current
+  › PATH — ~/.local/bin already in ~/.bashrc
+```
+
+Each line under "Will change" is a transition the script resolved against the real state (here, the actual latest release on PyPI, not a guess); each line under "Unchanged" names why nothing happens, including every skip. With `--with-docker` set and Docker not yet installed, the plan also lists every privileged command it will run, spelled out rather than left for you to discover afterward.
+
+Two things this fixes that older behavior didn't:
+
+- **No reinstall just because you re-ran it.** The plan asks PyPI directly for the latest release and compares it to what's installed; `fmx` only appears under "Will change" when a newer version actually exists (or `--force` is given). Running the installer again against an already-current fmx is a no-op, shown under "Unchanged" as `fmx vX.Y.Z` already being the latest release.
+- **No duplicate `PATH` line.** If `uv`'s own installer already put `~/.local/bin` on `PATH`, the plan shows that as unchanged and the script adds nothing further. Pass `--no-modify-path` to opt out of this step entirely; the line to add by hand is printed instead.
 
 ## See also [#see-also]
 

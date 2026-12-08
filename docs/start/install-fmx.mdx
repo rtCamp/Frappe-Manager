@@ -16,7 +16,7 @@ Ports 80 and 443 need to be free: fmx's shared proxy binds both.
 On Ubuntu or macOS:
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes
 ```
 
 On Windows, run this same command inside a WSL 2 distro.
@@ -24,7 +24,7 @@ On Windows, run this same command inside a WSL 2 distro.
 This installs `uv` and `fmx`. It does **not** install Docker: if the machine has none, it prints the options (Docker Desktop, OrbStack, Colima on macOS; Docker Engine on Ubuntu) and stops short of installing one. Already have Docker running? The script only checks it is reachable. Want the script to install Docker Desktop/Engine for you:
 
 ```bash
-curl -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --with-docker
+curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash -s -- --yes --with-docker
 ```
 
 Already have `uv`? This installs fmx on its own, leaving Docker to you:

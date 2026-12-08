@@ -74,8 +74,14 @@ FOREIGN = {
     "--non-interactive",
     "--with-docker",
     "--ssh-key-from-github",
+    "--dry-run",
+    "--yes",
+    "-y",
+    "--no-modify-path",
     "--pass",
     "--cask",  # brew install --cask
+    "--proto",  # curl --proto '=https'
+    "--tlsv1",  # curl --tlsv1.2 (parsed up to the dot)
     # generic, or ours-by-coincidence across many tools
     "--help",
     "--version",
