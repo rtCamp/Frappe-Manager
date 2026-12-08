@@ -469,6 +469,29 @@ def test_build_auth_card_reports_path_exemptions_only_while_web_is_protected(mon
     assert web_on.facts["exempt paths"] == "/api/method/ping"
 
 
+def test_tools_credentials_stay_hidden_while_tools_is_off_even_if_distinct(monkeypatch, tmp_path):
+    """A distinct tools_user/tools_password pair must not surface its own fact while tools is off
+    -- that pair is inert until tools is turned back on, same as any other tools-surface state."""
+    monkeypatch.setattr(railcard, "Card", _CardSpy)
+    bench = _auth_bench(tmp_path)
+    card = build_auth_card(
+        bench,
+        None,
+        None,
+        "scope",
+        AuthConfig(
+            user="alice",
+            password=PW,
+            web=True,
+            tools=False,
+            tools_user="toolsuser",
+            tools_password="toolspw",
+        ),
+        hint_when_off=False,
+    )
+    assert "tools user" not in card.facts
+
+
 # --- enable/disable are additive, not declarative --------------------------- #
 @pytest.mark.usefixtures("out")
 def test_naming_tools_alone_leaves_the_web_surface_on(tmp_path):

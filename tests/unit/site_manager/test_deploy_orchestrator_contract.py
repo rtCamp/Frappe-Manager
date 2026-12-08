@@ -1669,6 +1669,14 @@ class TestSwapSelection:
         r.orch._rolling_swap.assert_not_called()
         r.orch.docker.compose.up.assert_called_once()
 
+    def test_recreate_swap_runs_compose_up_unstreamed(self, rig):
+        """`stream=False` makes this call return a `SubprocessOutput` the retry/health logic can
+        inspect immediately; `stream=True` hands back an unconsumed generator nothing here reads,
+        so the swap would never actually start."""
+        r = rig()
+        r.orch.deploy(NEW_TAG, rolling=False)
+        r.orch.docker.compose.up.assert_called_once_with(services=[], detach=True, pull="never", stream=False)
+
     def test_rolling_override_forces_rolling_for_a_bare_migrate(self, rig):
         r = rig(switch=SwitchConfig(migrate=True))
         r.orch.deploy(NEW_TAG, rolling=True)

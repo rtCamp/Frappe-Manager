@@ -1557,6 +1557,18 @@ class TestParkedBench:
         assert ship.effects == [f"{BENCH} has no unfinished switch; nothing to dismiss."]
         ship.orchestrator_cls.assert_not_called()
 
+    def test_dismiss_on_a_bench_that_is_not_parked_reports_no_change(self, ship):
+        """The `--dismiss` no-op must mark itself unchanged, not just print a message: a
+        `--json` reader tells a routine no-op from a real state change by this flag alone."""
+        ship.config.deployments = _deploy_state(in_progress=None)
+
+        with pytest.raises(typer.Exit):
+            ship.switch(dismiss=True)
+
+        ship.output.effect.assert_called_once_with(
+            f"{BENCH} has no unfinished switch; nothing to dismiss.", changed=False
+        )
+
     def test_dismiss_with_an_image_is_refused_as_a_usage_error(self, ship):
         with pytest.raises(typer.Exit) as exc:
             ship.switch(dismiss=True, image="local/mybench:t9")
@@ -2433,6 +2445,25 @@ class TestExternalRedis:
     def test_the_two_intents_cannot_be_combined(self, world):
         with pytest.raises(typer.BadParameter) as exc:
             world.run(no_redis=True, redis_cache=self.CACHE, redis_queue=self.QUEUE)
+
+        assert "--no-redis already covers both sides" in exc.value.message
+        assert world.saves == 0
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"redis_cache": CACHE},
+            {"redis_queue": QUEUE},
+            {"no_redis_cache": True},
+            {"no_redis_queue": True},
+        ],
+    )
+    def test_no_redis_is_refused_with_any_single_per_side_flag(self, world, kwargs):
+        """Each per-side flag alone already contradicts `--no-redis`, not only all four at once:
+        a single `--redis-cache` or `--no-redis-queue` must be caught just as surely as handing
+        over every flag together."""
+        with pytest.raises(typer.BadParameter) as exc:
+            world.run(no_redis=True, **kwargs)
 
         assert "--no-redis already covers both sides" in exc.value.message
         assert world.saves == 0
