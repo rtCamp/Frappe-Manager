@@ -42,7 +42,7 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
       {/* Landing only: rtCamp's faint square grid, the same texture the launch
           film's background carries. Scoped to the rtcamp palette in global.css,
           so data-palette="orange" removes it with everything else. */}
-      {page.slugs.length === 0 ? <div className="rt-landing-grid" aria-hidden /> : null}
+      {<div className={page.slugs.length === 0 ? "rt-landing-grid" : "rt-page-grid"} aria-hidden />}
       {/* Landing page only: the title's last word gets the rtCamp hero gradient.
           .rt-hero-gradient is palette-scoped in global.css, so under
           data-palette="orange" the span renders as plain text. */}
