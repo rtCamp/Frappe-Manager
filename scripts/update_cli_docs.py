@@ -944,7 +944,11 @@ def parse_skill_frontmatter(text: str) -> tuple[dict[str, str], str]:
     meta: dict[str, str] = {}
     for line in m.group(1).splitlines():
         key, _, value = line.partition(":")
-        meta[key.strip()] = value.strip()
+        value = value.strip()
+        # A value with ": " must be quoted in SKILL.md for real YAML parsers; unquote it here.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        meta[key.strip()] = value
     return meta, m.group(2)
 
 
