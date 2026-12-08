@@ -8,6 +8,7 @@ from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
 from frappe_manager.migration_manager.migration_base import (
     PLAN_AREAS,
+    ChecklistDrive,
     StepDeclaration,
     declared_steps,
 )
@@ -42,6 +43,11 @@ _ON_FAILURE_OUTCOMES = {
 # does -- a holder that is genuinely still running is still refused, just a few seconds
 # later rather than instantly.
 _HOST_LOCK_WAIT_SECONDS = 5.0
+
+# The engine step's checklist annotation: with the skip reason
+# (`migration_base.CHECKLIST_SKIP_REASON`), the only text the checklist adds beyond the
+# steps' own `does` labels.
+ONE_WAY_ANNOTATION = "one-way: the datadir is upgraded in place; the route back is the pre-upgrade backup"
 
 
 def _parked_switch_reason(bench_name: str) -> str | None:
@@ -293,9 +299,13 @@ class MigrationExecutor:
         effective_prev_version: Version,
         bench_scope: list[tuple[str, Version]],
         running: list[str],
+        numbered_steps: bool = True,
     ) -> Plan:
         """The one `Plan` behind both the pre-migration card and `--dry-run --json`: a fact
         added here reaches both, so the two can never show something the other forgot.
+        `numbered_steps=False` leaves the numbered list out of the CARD only -- the services
+        dry run renders the checklist in its place -- while the headline count comes from the
+        same rows either way; the `--json` document always keeps them.
         """
         step_rows = self._plan_step_rows()
         steps = len(step_rows)
@@ -329,8 +339,9 @@ class MigrationExecutor:
             )
             labelled = True
 
-        for description, cost in step_rows:
-            plan.step(description, cost)
+        if numbered_steps:
+            for description, cost in step_rows:
+                plan.step(description, cost)
 
         if running:
             warning = plan.section("warning")
@@ -342,28 +353,90 @@ class MigrationExecutor:
         plan.section("docs").fact("manual", MIGRATION_DOCS_URL)
         return plan
 
-    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
-        """(description, cost) rows for the plan's numbered steps list: every declared step
-        THIS run's own `facts` check kept, for a migration that declares every one of them --
-        else one row naming the migration itself, so a partial per-step list never reads as
-        the whole plan (the same reasoning `declares_every_step` already applies to
-        `untouched`), and never a bare version number standing in for an action. The headline
-        above is built from `len()` of what this returns, so the two can never disagree on
-        what "step" counts.
-        """
-        rows: list[tuple[str, str | None]] = []
+    def _kept_steps(self) -> list[tuple]:
+        """(migration, declaration) for every row the plan's numbered list and the checklist
+        both show, in display order: each declared step THIS run's own `facts` check kept
+        (the same check `_add_step_declarations` makes for `will change`/`untouched` -- a step
+        whose facts say it will not run this time must not be listed as something this run
+        does), or one fallback pair (declaration None) for a migration that does not declare
+        every step."""
+        kept = []
         for migration in self.migrations:
             if not getattr(migration, "declares_every_step", False):
-                rows.append((f"apply the v{migration.version} migration", None))
+                kept.append((migration, None))
                 continue
             for declaration, facts_fn in declared_steps(migration):
-                # Same check `_add_step_declarations` makes for `will change`/`untouched`: a
-                # step whose own facts say it will not run this time (e.g. the engine is
-                # already on the target tag) must not be listed as something this run does.
                 if facts_fn is not None and facts_fn() is None:
                     continue
+                kept.append((migration, declaration))
+        return kept
+
+    def _plan_step_rows(self) -> list[tuple[str, str | None]]:
+        """(description, cost) rows for the plan's numbered steps list: a migration declaring
+        every step contributes each kept step's `does` -- else one row naming the migration
+        itself, so a partial per-step list never reads as the whole plan (the same reasoning
+        `declares_every_step` already applies to `untouched`), and never a bare version number
+        standing in for an action. The headline above is built from `len()` of what this
+        returns, so the two can never disagree on what "step" counts.
+        """
+        rows: list[tuple[str, str | None]] = []
+        for migration, declaration in self._kept_steps():
+            if declaration is None:
+                rows.append((f"apply the v{migration.version} migration", None))
+            else:
                 rows.append((declaration.does, declaration.cost))
         return rows
+
+    def _checklist_rows(self) -> tuple[list[tuple[str, str | None]], dict[StepDeclaration, int], dict[int, int]]:
+        """The checklist's (label, annotation) rows: the SAME kept steps `_plan_step_rows`
+        projects, so the dry run's static checklist, the live run's and the plan can never
+        disagree -- plus the row-index maps the drive needs (by declaration, and by instance
+        id for a non-declaring migration's one fallback row)."""
+        rows: list[tuple[str, str | None]] = []
+        step_rows: dict[StepDeclaration, int] = {}
+        migration_rows: dict[int, int] = {}
+        for migration, declaration in self._kept_steps():
+            if declaration is None:
+                migration_rows[id(migration)] = len(rows)
+                rows.append((f"apply the v{migration.version} migration", None))
+                continue
+            step_rows[declaration] = len(rows)
+            annotation = ONE_WAY_ANNOTATION if declaration.irreversible and declaration.area == "database" else None
+            rows.append((declaration.does, annotation))
+        return rows, step_rows, migration_rows
+
+    def _open_services_checklist(self) -> ChecklistDrive | None:
+        """Open the live checklist and hand every selected migration the drive. Services tier
+        only: the bench tier never gets one, so the @step wrapper stays inert there."""
+        if not self.migrate_global_services:
+            return None
+        step_checklist = getattr(self.output, "step_checklist", None)
+        if step_checklist is None:
+            return None
+        rows, step_rows, migration_rows = self._checklist_rows()
+        if not rows:
+            return None
+        drive = ChecklistDrive(step_checklist(rows), step_rows, migration_rows)
+        for migration in self.migrations:
+            migration._checklist_drive = drive
+        return drive
+
+    def _run_migrations(self):
+        """`execute_migrations` under the services tier's live checklist; the bench tier (or a
+        handler without the capability) runs it bare."""
+        drive = self._open_services_checklist()
+        if drive is None:
+            self.orchestrator.execute_migrations()
+            return
+        try:
+            self.orchestrator.execute_migrations()
+        finally:
+            # Detach and close BEFORE the error handler can run: frozen rows (including a ✖)
+            # stay as plain text, failure output continues below them, and the rollback opens
+            # its own checklist (`MigrationBase.down`).
+            for migration in self.migrations:
+                migration._checklist_drive = None
+            drive.close()
 
     def _add_step_declarations(self, plan: Plan, running: list[str]) -> None:
         """One pass over every selected migration's `@step` declarations, building the
@@ -501,7 +574,16 @@ class MigrationExecutor:
 
         if self.migrations:
             running = self._running_target_benches()
-            plan = self._build_plan(effective_prev_version, bench_scope, running)
+            # The services dry run swaps the plan's numbered list for the same checklist the
+            # live run drives, rendered static: rows from the same source (`_checklist_rows`),
+            # so the two can never disagree. Bench-tier dry runs keep the numbered list.
+            static_checklist = (
+                self.dry_run
+                and self.migrate_global_services
+                and not self.output.wants_structured_data
+                and getattr(self.output, "step_checklist", None) is not None
+            )
+            plan = self._build_plan(effective_prev_version, bench_scope, running, numbered_steps=not static_checklist)
 
             # The caller wraps this whole run in a spinner, and a spinner is a LIVE region: it
             # repaints over whatever is beneath it. Rendered inside one, the card's first rows
@@ -520,6 +602,8 @@ class MigrationExecutor:
                     # The scriptable plan viewer: the plan above IS the output, and the
                     # non-interactive path without --yes is a refusal by design, so this is the
                     # only way automation can see it. Exit clean, touch nothing, never prompt.
+                    if static_checklist:
+                        self.output.step_checklist(self._checklist_rows()[0]).close()
                     self.output.print("Dry run: nothing migrated", emoji_code="")
                     return True
 
@@ -561,7 +645,7 @@ class MigrationExecutor:
         # "Rollback complete." was printed with every backup unrestored and the half-migrated
         # state left in place.
         try:
-            self.orchestrator.execute_migrations()
+            self._run_migrations()
         except MigrationExceptionInBench as e:
             self.undo_stack = self.orchestrator.undo_stack
             return self.error_handler.handle_bench_migration_failure(e)
