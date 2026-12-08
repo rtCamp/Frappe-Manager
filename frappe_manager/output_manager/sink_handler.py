@@ -155,10 +155,17 @@ class SinkOutputHandler(OutputHandler):
         if self.terminal is not None:
             self.terminal.warning(text, emoji_code=emoji_code)
 
-    def step_checklist(self, rows: Sequence[tuple[str, str | None]]) -> StepChecklist:
+    def step_checklist(
+        self, rows: Sequence[tuple[str, str | None] | tuple[str, str | None, Sequence[tuple[str, str | None]]]]
+    ) -> StepChecklist:
         rows = list(rows)
         forward = self.terminal.step_checklist(rows) if self.terminal is not None else None
         return StepChecklist(rows, self._checklist_record, forward=forward)
+
+    def step_noop(self, step: str, reason: str | None = None) -> None:
+        # Sinks only: the checklist already froze the skip row, so a terminal call here would
+        # render the same fact twice.
+        self._emit("step_noop", step, reason=reason)
 
     def _checklist_record(self, line: str) -> None:
         # Kind "print": the file sink records every frozen row; the event sink drops the kind on
