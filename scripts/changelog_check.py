@@ -31,7 +31,7 @@ RECORD_PATHS = ("docs/changelog.mdx", "docs/changelog.md")
 # branch under audit: an unresolvable sha falls back to the last release tag, which drags the
 # range back years and reports hundreds of ancient commits as unaccounted. The earlier value
 # (60efd717) was rewritten out of existence and resolved only on clones still holding the orphan.
-BASELINE = "2d748a09"
+BASELINE = "9fd4edad"
 
 # Commits whose entry was written after the fact, in one later pass over docs/changelog.mdx.
 # The three normal verdicts are all properties of the commit OBJECT, so a commit that shipped
@@ -40,23 +40,23 @@ BASELINE = "2d748a09"
 # same diff that adds the sha. Prefer moving BASELINE only for a whole prehistory, never for a
 # commit someone could still have written an entry for.
 COVERED = {
-    "39fc71ab",  # migrate: render the plan outside the spinner
-    "e056d6bc",  # migrate: checklist escape decode, entry written in the merging commit
-    "82baee18",  # cli: operator suggestions on the exception base
-    "868b32d1",  # create: announce dotted bench names
-    "69269fb3",  # bake: warn mount benches
-    "98ec71aa",  # domain: suggest the remove grammar
-    "78e8f49c",  # services: the blind-proxy wording, covered by the gid entry it rephrases
-    "b550ed92",  # ssl: address check before the HTTP-01 port guard
-    "9b51a9ba",  # logs/apps list/Ctrl-C/nginx reload wording
-    "7bdcfbbb",  # bench: get_bench no longer starts containers
-    "25d63ab1",  # services: no empty external_domains.toml on read
-    "23520c18",  # services: trusted-proxies writes the gunicorn wrapper
-    "77274d44",  # services: trusted-proxies writes the gunicorn wrapper
-    "56ee040c",  # nginx: log the visitor's scheme
-    "e28c0272",  # prune: include the benches root in teardown
-    "a4ae81c6",  # prune: include the benches root in teardown
-    "d673b822",  # stop: workers before services, entry written in the next commit
+    "c7aab7e4",  # migrate: render the plan outside the spinner
+    "5d6f0f46",  # migrate: checklist escape decode, entry written in the merging commit
+    "a9c08d52",  # cli: operator suggestions on the exception base
+    "65c651df",  # create: announce dotted bench names
+    "b204508b",  # bake: warn mount benches
+    "238ac761",  # domain: suggest the remove grammar
+    "cc98e058",  # services: the blind-proxy wording, covered by the gid entry it rephrases
+    "ed3eadbe",  # ssl: address check before the HTTP-01 port guard
+    "03091fac",  # logs/apps list/Ctrl-C/nginx reload wording
+    "257da990",  # bench: get_bench no longer starts containers
+    "4122f22d",  # services: no empty external_domains.toml on read
+    "4b53e0a5",  # services: trusted-proxies writes the gunicorn wrapper
+    "f4265171",  # services: trusted-proxies writes the gunicorn wrapper
+    "f4191dde",  # nginx: log the visitor's scheme
+    "f35c49b9",  # prune: include the benches root in teardown
+    "d0fcdd4e",  # prune: include the benches root in teardown
+    "67993359",  # stop: workers before services, entry written in the next commit
     # Merged in from develop, where the entries live in that branch's own release notes.
     # A merged commit can never touch THIS changelog, so the entry covering each was written
     # in the merge: see "Bug Fixes" (migration/migrate/deps) and "Features" (cli: fmx).
@@ -71,10 +71,10 @@ COVERED = {
     "cabad977",  # deps: require typer-examples 1.1.2 and declare rich
     "12e4ffaf",  # deps: resolve typer-examples from PyPI
     "1d42f4df",  # deps: Node.js patched for CVE-2026-111497
-    "61546fcf",  # info: keep markup out of the JSON payload
-    "4172015f",  # info: name the upload limit on a plain bench's card
-    "78e8f49c",  # services: blind-proxy wording, covered by the blind-proxy entry
-    "d0bc7132",  # cli: --help points an agent at the catalogue and the skill
+    "c3a06827",  # info: keep markup out of the JSON payload
+    "fe4c9542",  # info: name the upload limit on a plain bench's card
+    "cc98e058",  # services: blind-proxy wording, covered by the blind-proxy entry
+    "f232a62a",  # cli: --help points an agent at the catalogue and the skill
 }
 
 # Paths that cannot change what a user observes. Deliberately generous.
