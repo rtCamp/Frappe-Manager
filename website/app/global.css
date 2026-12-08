@@ -651,35 +651,56 @@ html[data-palette="rtcamp"] .rt-page-grid {
   mask-image: linear-gradient(to bottom, black 0%, transparent 320px);
 }
 
-/* rtCamp card cells (rtcamp palette only): a bottom bracket -- the lower 30%
-   of each side edge joined across the bottom -- whose verticals overshoot the
-   corners crop-mark style (::before carries the two overshoots below the
-   card). No fill; tint on hover. The orange palette keeps its baked look. */
+/* rtCamp card cells (rtcamp palette only): a bottom bracket whose strokes
+   CROSS at the corners -- the verticals (lower 30% of each side) run 10px past
+   the bottom, and the bottom line runs 10px past each side -- so every corner is a +, the mark rtcamp.com paints at its grid intersections. No fill;
+   tint on hover. The orange palette keeps its baked look. */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   position: relative;
   background: transparent;
   border: none;
   border-radius: 0;
 }
-html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
-  content: '';
-  position: absolute;
-  inset: 70% 0 0 0;
-  pointer-events: none;
-  border: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
-  border-top: none;
-}
+/* the two verticals, overshooting downward */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
   content: '';
   position: absolute;
-  top: 100%;
+  top: 70%;
+  bottom: -10px;
   left: 0;
   right: 0;
-  height: 10px;
   pointer-events: none;
   border-left: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
   border-right: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
 }
+/* the bottom line, overshooting sideways */
+html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
+  content: '';
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  bottom: 0;
+  pointer-events: none;
+  border-bottom: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+}
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
   background: color-mix(in srgb, var(--color-fd-card) 80%, var(--color-fd-primary) 20%);
 }
+
+/* Darker + stamped where the strokes cross: drawn on the card's last child's
+   pseudos (the card's own two are spent on the strokes), positioned against
+   the card, solid and ~2x the stroke darkness so the intersection reads. */
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before,
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after {
+  content: '';
+  position: absolute;
+  bottom: -6px;
+  width: 13px;
+  height: 13px;
+  pointer-events: none;
+  background:
+    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 1px 100% no-repeat,
+    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 100% 1px no-repeat;
+}
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: -6px; }
+html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: -6px; }
