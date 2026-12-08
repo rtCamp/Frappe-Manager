@@ -670,8 +670,8 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card']::before {
   left: 0;
   right: 0;
   pointer-events: none;
-  border-left: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
-  border-right: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  border-left: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  border-right: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
 }
 /* the bottom line, overshooting sideways */
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
@@ -681,7 +681,7 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card']::after {
   right: -10px;
   bottom: 0;
   pointer-events: none;
-  border-bottom: 1px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
+  border-bottom: 2px dashed color-mix(in srgb, var(--color-fd-foreground) 30%, transparent);
 }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
   background: color-mix(in srgb, var(--color-fd-card) 80%, var(--color-fd-primary) 20%);
@@ -699,8 +699,8 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after 
   height: 13px;
   pointer-events: none;
   background:
-    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 1px 100% no-repeat,
-    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 100% 1px no-repeat;
+    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 2px 100% no-repeat,
+    linear-gradient(color-mix(in srgb, var(--color-fd-foreground) 55%, transparent) 0 0) center / 100% 2px no-repeat;
 }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::before { left: -6px; }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card'] > :last-child::after { right: -6px; }
