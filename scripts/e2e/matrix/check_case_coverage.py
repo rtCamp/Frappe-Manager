@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Every `describe ID` in cases/*.sh must be reachable from a slice's "cases" string or an M
-group's own list in .github/workflows/e2e-matrix-fork.yml -- otherwise it is defined, counted
+group's own list in .github/workflows/e2e-matrix.yml -- otherwise it is defined, counted
 in notes/e2e-matrix.md's case total, and never actually run by any CI dispatch. Measured twice
 in one day (2026-12-07): V11 and Z7 both landed with no slice naming them, each passing review
 because nothing re-derives the wired set from the workflow the way this script does.
@@ -10,7 +10,7 @@ gate a check (like docs-lint) is an open decision, not assumed by adding the scr
 
 ALLOWED_UNWIRED carries ids that permanently never run here for a reason stated where they're
 skipped, not invented here: G5 needs a public domain / real Cloudflare zone this fork has no
-credential for (e2e-matrix-fork.yml's own header comment says the same).
+credential for (e2e-matrix.yml's own header comment says the same).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent.parent
-WORKFLOW = REPO_ROOT / ".github/workflows/e2e-matrix-fork.yml"
+WORKFLOW = REPO_ROOT / ".github/workflows/e2e-matrix.yml"
 
 ALLOWED_UNWIRED = {"G5"}
 
@@ -61,7 +61,7 @@ def main() -> int:
     wired = wired_ids()
     missing = sorted((defined - wired) - ALLOWED_UNWIRED, key=lambda i: (i.rstrip("0123456789"), int(re.sub(r"\D", "", i) or 0)))
     if missing:
-        print("defined but wired into no slice or M group in e2e-matrix-fork.yml:", file=sys.stderr)
+        print("defined but wired into no slice or M group in e2e-matrix.yml:", file=sys.stderr)
         for i in missing:
             print(f"  {i}", file=sys.stderr)
         return 1

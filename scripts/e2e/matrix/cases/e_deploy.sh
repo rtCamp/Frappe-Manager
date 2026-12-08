@@ -438,7 +438,7 @@ case_F2() {
 }
 
 # _f3_ext_redis_container -- the external redis container's name. Fixed as "ext-redis" by the
-# CI workflow (.github/workflows/e2e-matrix-fork.yml); overridable for a test host that started
+# CI workflow (.github/workflows/e2e-matrix.yml); overridable for a test host that started
 # its own under a different (e.g. scratch-prefixed) name.
 _f3_ext_redis_container() { printf '%s' "${FM_E2E_EXT_REDIS_CONTAINER:-ext-redis}"; }
 

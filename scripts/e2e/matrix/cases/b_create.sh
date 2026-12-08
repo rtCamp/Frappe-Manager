@@ -57,7 +57,7 @@ _b_drop_mariadb_schema() {
 
 # B16's external-redis portion talks straight to the ext-redis container, the same "ask the
 # real server, not fmx's record of it" shape the mariadb/postgres helpers above already use.
-# Named "ext-redis" by e2e-matrix-fork.yml's `docker run --name ext-redis`; overridable so a
+# Named "ext-redis" by e2e-matrix.yml's `docker run --name ext-redis`; overridable so a
 # test host running its own (under its own scratch prefix) can point this at it instead.
 B_EXT_REDIS_CONTAINER="${FM_E2E_EXT_REDIS_CONTAINER:-ext-redis}"
 

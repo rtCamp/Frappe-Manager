@@ -21,11 +21,11 @@
 # datadir and the case would be measuring a host that never existed.
 #
 # This file's own snapshot/restore shape -- _m_snapshot/_m_restore's tar layout,
-# _mb_snapshot/_mb_restore's dump format, or e2e-matrix-fork.yml's image-save filter -- is NOT
+# _mb_snapshot/_mb_restore's dump format, or e2e-matrix.yml's image-save filter -- is NOT
 # in the migrations-fixture cache KEY: a file hash there busted the cache on nearly every
 # harness commit that never touched any of this, so it was dropped for a hand-bumped version
 # instead. Changing any of those four means bumping E2E_MIGRATIONS_FIXTURE_CACHE_VERSION in
-# e2e-matrix-fork.yml, or a later run restores a fixture built the OLD way under this NEW code.
+# e2e-matrix.yml, or a later run restores a fixture built the OLD way under this NEW code.
 
 # The last published release: what an operator actually upgrades from. M5 overrides this with
 # 0.19.0, the oldest version fmx will migrate at all.

@@ -657,7 +657,7 @@ _snapshot_add_second_site() {
 }
 
 # E2E_CI-only, called only for a case that has already recorded a failure: the job-level
-# debug-bundle step (e2e-matrix-fork.yml) collects every bench's own logs/config and every
+# debug-bundle step (e2e-matrix.yml) collects every bench's own logs/config and every
 # container's `docker logs` once, at the end of the whole job -- after every case's own
 # cleanup, pass or fail, has already deleted its bench and removed its containers, so a
 # FAILING case's own evidence is gone before that step ever runs (measured: S1's hung
@@ -748,7 +748,7 @@ _case_bench_collision() {
 }
 
 # CI_REQUIRED_CASES -- ids whose external fixture (a real external MariaDB/Postgres, or
-# FM_E2E_DESTRUCTIVE) is ALWAYS configured on the GitHub-hosted CI runner (e2e-matrix-fork.yml
+# FM_E2E_DESTRUCTIVE) is ALWAYS configured on the GitHub-hosted CI runner (e2e-matrix.yml
 # sets it for every slice these ids live in), so a SKIP of one of these on CI is never the
 # ordinary "no server configured" shrug -- it is the runner's own setup broken, and must fail
 # the job the same as a real assertion failure. Off CI (a human's own host, which may genuinely
@@ -763,7 +763,7 @@ declare -A CI_REQUIRED_CASES=(
 
 # SKIP_BY_DESIGN -- ids whose SKIP is a known, permanent shape of this matrix, never a
 # regression: no credential/fixture this fork can supply will ever make them run. Consumed
-# two ways: the e2e-matrix-fork.yml summary job lists these by name with their reason instead
+# two ways: the e2e-matrix.yml summary job lists these by name with their reason instead
 # of burying them in an undifferentiated SKIP count, and run.sh's explicit-skip rule (an id
 # NAMED on the command line that SKIPs normally fails that run) exempts exactly these ids, so
 # a proof run naming e.g. "G6" is not failed by the very skip it expects. The summary lists an

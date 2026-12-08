@@ -1,4 +1,4 @@
-name: E2E matrix (fork)
+name: E2E matrix
 
 # Runs the scripts/e2e/matrix case groups (A-Y) on throwaway GitHub-hosted runners, one job
 # per slice, in parallel with the same matrix running on the project's own test hosts. Every
