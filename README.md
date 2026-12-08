@@ -14,7 +14,7 @@
 
 <video src="https://github.com/user-attachments/assets/a61575da-c97a-4f59-a28d-a24f05cd1832" controls muted playsinline width="860"></video>
 
-<sub>27 seconds on a server: <code>fmx bake</code> builds an image, <code>fmx create</code> runs a production bench on it, <code>fmx ssl add</code> puts it on HTTPS, <code>fmx switch</code> deploys the next image and <code>--previous</code> takes it back.</sub>
+<sub>42 seconds on a server, recorded live: <code>fmx bake</code> builds an image, <code>fmx create</code> runs a production bench and two more sites on it, <code>fmx ssl add</code> puts all three on HTTPS, <code>fmx switch</code> deploys the next image and <code>--previous</code> takes it back.</sub>
 
 </div>
 
