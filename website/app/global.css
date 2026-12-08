@@ -664,7 +664,9 @@ html[data-palette="rtcamp"] article a[class~='bg-fd-card'] {
   max-width: 100%;
 }
 html[data-palette="rtcamp"] article a[class~='bg-fd-card']:hover {
-  background: color-mix(in srgb, var(--color-fd-card) 72%, var(--color-fd-primary) 28%);
+  /* !important: two baked theme-lab variants pin the card hover to transparent with
+     !important (global.css:218,516); this palette must outrank them. */
+  background: color-mix(in srgb, var(--color-fd-card) 72%, var(--color-fd-primary) 28%) !important;
   border-bottom-color: var(--color-fd-primary);
   transition: background 120ms ease;
 }
