@@ -42,12 +42,13 @@ def _toml_safe(value: Any) -> Any:
     (`Table`, `AoT`, `Array`, an `Item` straight off a parsed document, ...), which is TOML-safe
     by construction and must keep its own identity untouched.
 
-    tomlkit 0.15.3+ stopped unwrapping a `(str, Enum)` member on assignment, writing its Python
-    repr ("ClassName.member") instead of the plain string it mixes in (see the tomlkit pin in
-    pyproject.toml). `apply` is the one place an ordinary config save hands a freshly
-    `model_dump()`-ed value to tomlkit, so normalising here protects every Enum-typed field a
-    model writes through it, not only the ones a reader also happens to accept back
-    (`coerce_enum_repr`, `utils/config_keys.py`). A value already built by hand into a tomlkit
+    tomlkit 0.15.3 stopped unwrapping a `(str, Enum)` member on assignment, writing its Python
+    repr ("ClassName.member") instead of the plain string it mixes in -- which made every bench
+    a 0.20.0 install wrote unreadable to 1.0.0. This normalisation is why that version is safe
+    to take and why no upper pin guards it. `apply` is the one place an ordinary config save
+    hands a freshly `model_dump()`-ed value to tomlkit, so normalising here protects every
+    Enum-typed field a model writes through it, not only the ones a reader also happens to accept
+    back (`coerce_enum_repr`, `utils/config_keys.py`). A value already built by hand into a tomlkit
     document (`[[ssl.certificates]]`, a DNS provider's `get_toml_doc()`) never reaches `apply`
     through this path and carries its own fix at the point it is built.
     """
