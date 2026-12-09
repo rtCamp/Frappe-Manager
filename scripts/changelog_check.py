@@ -76,6 +76,7 @@ COVERED = {
     "fe4c9542",  # info: name the upload limit on a plain bench's card
     "cc98e058",  # services: blind-proxy wording, covered by the blind-proxy entry
     "f232a62a",  # cli: --help points an agent at the catalogue and the skill
+    "a9118430",  # config: 0.20.0's enum repr, entry written once the fix proved operator-visible
 }
 
 # Paths that cannot change what a user observes. Deliberately generous.
