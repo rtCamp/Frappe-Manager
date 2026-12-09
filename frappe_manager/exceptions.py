@@ -106,6 +106,18 @@ class InvalidBenchNameError(FrappeManagerException):
     exit_code = 2
 
 
+class AddressRefusalError(FrappeManagerException):
+    """A `BENCH[/SITE]`/`BENCH[/DOMAIN]` address shaped wrong for what the command accepts: an
+    unknown separator, a site where only a bench is taken, a name the bench does not serve, or an
+    address missing the half a command needs. Replaces `typer.BadParameter` at these call sites
+    because that class renders through click's usage box, which cannot carry `suggestions`.
+
+    Exit 2: the address came off the command line, the same class of mistake as an unknown flag.
+    """
+
+    exit_code = 2
+
+
 class MigrationRequiredError(FrappeManagerException):
     """A bench whose on-disk version is behind fm's, refused before it is touched.
 

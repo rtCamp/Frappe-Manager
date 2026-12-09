@@ -12,6 +12,7 @@ So the refusal is the contract: nonzero exit, the standalone-bake usage message,
 """
 
 from importlib import import_module
+from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -78,7 +79,7 @@ def test_a_bench_name_still_resolves_through_the_callback(cli, wired):
     with patch.object(bake_cmd, "apply_config_overlays"):
         runner.invoke(cli, ["some.localhost"])
 
-    picker.assert_called_once_with("some.localhost")
+    picker.assert_called_once_with(mock.ANY, "some.localhost")
 
 
 def test_apps_alone_still_bakes_without_a_bench(cli, wired):

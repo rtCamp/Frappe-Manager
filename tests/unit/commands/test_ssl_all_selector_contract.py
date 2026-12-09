@@ -34,6 +34,7 @@ from frappe_manager.commands.ssl.add import add_certificate
 from frappe_manager.commands.ssl.list import _survey_line, list_certificates
 from frappe_manager.commands.ssl.remove import remove_certificate
 from frappe_manager.commands.ssl.renew import renew
+from frappe_manager.exceptions import AddressRefusalError
 from frappe_manager.site_manager.exceptions import BenchSSLCertificateNotIssued
 from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateNotDueForRenewalError
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME
@@ -741,11 +742,11 @@ def test_remove_of_one_domain_deletes_exactly_that_one(removing):
 def test_add_without_a_domain_refuses_rather_than_guessing(adding):
     """A bench name alone is not an address for `add`: it could only mean `BENCH/all`, which is the
     thing the operator has to ask for explicitly."""
-    with pytest.raises(typer.Exit) as exc:
+    with pytest.raises(AddressRefusalError) as exc:
         add_certificate(adding.ctx, address=BENCH)
 
     assert exc.value.exit_code == 2
-    assert "BENCH/DOMAIN" in adding.errors()
+    assert "BENCH/DOMAIN" in str(exc.value)
     adding.issue.assert_not_called()
 
 

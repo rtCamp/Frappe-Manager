@@ -9,7 +9,7 @@ from frappe_manager.commands.arguments import BenchDomainArgument, JsonFieldsOpt
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
-from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection
+from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, address_refusal, prompt_for_bench_selection
 from frappe_manager.utils.process_lock import bench_lock_scope
 
 from .bench_helpers import _add_bench_certificate, _prompt_for_domain, _resolve_domains
@@ -368,13 +368,29 @@ def add_certificate(
         domain = _prompt_for_domain(ctx, address, domain)
 
     if not address or not domain:
-        output = get_output_handler(ctx)
-        output.display_error(
-            "An address of the form BENCH/DOMAIN is required in bench mode, naming the hostname the "
-            "certificate is for. 'BENCH/all' issues one for every domain the bench serves."
+        typed = address or ""
+        bench_guess = "BENCH"
+        if typed:
+            from frappe_manager.site_manager.domain_conflict import build_global_domain_map
+            from frappe_manager.utils.callbacks import _bench_names
+
+            owner = build_global_domain_map().get(typed.lower())
+            if owner:
+                bench_guess = owner[0]
+            else:
+                benches = _bench_names()
+                if len(benches) == 1:
+                    bench_guess = benches[0]
+        raise address_refusal(
+            ctx,
+            typed,
+            takes=(
+                "An address of the form BENCH/DOMAIN is required in bench mode, naming the "
+                "hostname the certificate is for."
+            ),
+            corrected=f"{bench_guess}/{typed}" if typed else None,
+            note=f"'{bench_guess}/all' issues one for every domain the bench serves",
         )
-        output.data_raw(ctx.get_help())
-        raise typer.Exit(2)
 
     _refuse_http01_on_a_moved_proxy(ctx, challenge, dev, custom)
 

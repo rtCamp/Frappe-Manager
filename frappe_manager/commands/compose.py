@@ -32,7 +32,7 @@ def _bench_omitted_by_double_dash() -> bool:
     return len(argv) > i + 1 and argv[i + 1] == "--"
 
 
-def _benchname_callback(benchname: str | None) -> str | None:
+def _benchname_callback(ctx: typer.Context, benchname: str | None) -> str | None:
     """The canonical must-exist resolution for a NAMED bench, skipped for the `--` form.
 
     With `--` the bound value is a docker compose argument (see above): it is returned raw for
@@ -43,7 +43,7 @@ def _benchname_callback(benchname: str | None) -> str | None:
     if _bench_omitted_by_double_dash():
         return benchname
     try:
-        return sitename_callback(benchname)
+        return sitename_callback(ctx, benchname)
     except BenchNotFoundError as e:
         raise BenchNotFoundError(
             e.bench_name,
@@ -109,7 +109,7 @@ def compose(
         # the bench comes from the same resolution used when the name is omitted: CWD, then the picker.
         if benchname is not None:
             args.insert(0, benchname)
-        benchname = sitename_callback(None)
+        benchname = sitename_callback(ctx, None)
 
     bench_path = CLI_BENCHES_DIRECTORY / str(benchname)
     output = get_global_output_handler()

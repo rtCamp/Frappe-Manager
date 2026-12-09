@@ -184,7 +184,7 @@ jq -r 'select(.event=="command.started") | "\(.cmd)  \(.argv)"' run.jsonl
 grep 'cmd=a3f1' ~/frappe/logs/fm.log     # the same command, in the log
 ```
 
-A command line fmx refuses is an `error` event like any other (reason, click's exception class in `exception`, `--help` in `next`), sealed with exit 2.
+A command line fmx refuses is an `error` event like any other, sealed with exit 2. A parse error (an unknown flag, a missing argument) carries click's exception class in `exception` and `--help` in `next`. An address refusal is fmx's own: `exception` names an fmx error, and `next` carries the corrected command lines fmx would have suggested to a human, such as `fmx switch shop` for a `switch` given a site.
 
 ## Exit codes [#exit-codes]
 

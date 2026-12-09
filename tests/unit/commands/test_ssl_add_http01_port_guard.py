@@ -13,6 +13,7 @@ import typer
 from typer._click.core import ParameterSource
 
 from frappe_manager.commands.ssl.add import add_certificate
+from frappe_manager.exceptions import AddressRefusalError
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE
 
 ADD_MODULE = "frappe_manager.commands.ssl.add"
@@ -140,10 +141,10 @@ def test_a_missing_address_is_reported_before_the_port_refusal(add):
     output, issue, _external_issue, fm_config_manager = add
     fm_config_manager.import_from_toml.return_value = _fm_config(8080)
 
-    with pytest.raises(typer.Exit) as exc:
+    with pytest.raises(AddressRefusalError) as exc:
         add_certificate(_ctx(domain=None), address=None)
 
     assert exc.value.exit_code == 2
-    assert "BENCH/DOMAIN is required" in _errors(output)[0]
-    assert "--challenge http01" not in " ".join(_errors(output))
+    assert "BENCH/DOMAIN is required" in str(exc.value)
+    assert "--challenge http01" not in str(exc.value)
     issue.assert_not_called()

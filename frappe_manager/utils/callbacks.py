@@ -1,4 +1,6 @@
+import difflib
 import json
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +13,7 @@ from frappe_manager import (
     CLI_RECENT_USED_SITES_CACHE_PATH,
     DEFAULT_EXTENSIONS,
 )
-from frappe_manager.exceptions import MissingArgumentError
+from frappe_manager.exceptions import AddressRefusalError, MissingArgumentError
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.exceptions import BenchNotFoundError
 from frappe_manager.utils.address import SEPARATOR, Address, parse_address
@@ -266,19 +268,89 @@ def bench_site_autocompletion_callback(incomplete: str = "") -> list[str]:
 RESERVED_BENCH_NAME = "all"
 """Refused as a bench name: a bare `all` is the address meaning every bench."""
 
-_SITE_PART_REFUSAL = "this command takes a bench, not a site: use '{bench}'"
+
+def _did_you_mean(typed: str, known: Iterable[str], cutoff: float = 0.6) -> str | None:
+    """The closest real name to `typed`, or None when nothing is close enough to be worth
+    suggesting. 0.6 (difflib's own default) catches a transposition or a dropped letter
+    ('shpo' -> 'shop', 'ero.localhost' -> 'erp.localhost') while staying silent on a genuinely
+    unrelated name -- the two measured cases this was tuned against.
+
+    A legacy bench directory carries the whole dotted name ('migdev.localhost'), so a typo of
+    the part an operator actually types scores below the cutoff against it ('migdevv' vs
+    'migdev.localhost' is 0.52, measured). Each known name is therefore also offered by its
+    stem, and a stem hit suggests the real full name, never the stem.
+    """
+    names = list(known)
+    matches = difflib.get_close_matches(typed, names, n=1, cutoff=cutoff)
+    if matches:
+        return matches[0]
+    by_stem = {name.split(".", 1)[0]: name for name in reversed(names)}
+    stem_matches = difflib.get_close_matches(typed, list(by_stem), n=1, cutoff=cutoff)
+    return by_stem[stem_matches[0]] if stem_matches else None
 
 
-def _parse_or_refuse(value: str) -> Address:
+def _commands_taking_a_site() -> list[str]:
+    """Top-level `fmx` commands whose own positional admits a site part, read off the metavar
+    `arguments.py` builds rather than hand-listed here -- the same technique
+    `test_command_scope_panels.py` uses to keep that file's panels from drifting out of sync."""
+    from typer.core import TyperGroup
+    from typer.main import get_command
+
+    from frappe_manager.commands import app
+
+    group = get_command(app)
+    if not isinstance(group, TyperGroup):
+        return []
+    names = []
+    for name, command in group.commands.items():
+        arguments = [p for p in command.params if getattr(p, "param_type_name", "") == "argument"]
+        if arguments and "/SITE" in (arguments[0].metavar or ""):
+            names.append(name)
+    return sorted(names)
+
+
+def address_refusal(
+    ctx: typer.Context,
+    typed: str,
+    *,
+    takes: str,
+    known: Iterable[str] = (),
+    corrected: str | None = None,
+    note: str | None = None,
+) -> AddressRefusalError:
+    """The one place every `BENCH[/SITE]`/`BENCH[/DOMAIN]` address refusal is built, so the four
+    call sites (a malformed address, a site part where only a bench is taken, a site the bench
+    does not serve, `ssl add`'s bench-mode refusal) say it the same way instead of each inventing
+    its own bullets.
+
+    `takes` is the refusal's own sentence, written by the caller (it is the one thing that
+    differs by call site and cannot be derived). `known` are the real names `typed` is checked
+    against for a spelling suggestion. `corrected` is the REST of a replacement command line
+    (just the argument, not the program name): combined with `ctx.command_path` so the suggested
+    command is always the one actually invoked, never hand-typed and never stale if a command is
+    renamed. `note` is one further free-form bullet.
+    """
+    suggestions = []
+    match = _did_you_mean(typed, known)
+    if match:
+        suggestions.append(f"Did you mean '{match}'?")
+    if corrected:
+        suggestions.append(f"Did you mean: {ctx.command_path} {corrected}")
+    if note:
+        suggestions.append(note)
+    return AddressRefusalError(takes, suggestions=suggestions)
+
+
+def _parse_or_refuse(ctx: typer.Context, value: str) -> Address:
     """Parse an address, turning a parse failure into the CLI's own refusal.
 
     `parse_address` is pure and raises `ValueError`; the CLI layer owns how a refusal
-    reaches the operator, so it becomes `typer.BadParameter` here and nowhere deeper.
+    reaches the operator, so it becomes an `AddressRefusalError` here and nowhere deeper.
     """
     try:
         return parse_address(value)
     except ValueError as e:
-        raise typer.BadParameter(str(e)) from e
+        raise address_refusal(ctx, value, takes=str(e)) from e
 
 
 def _pick_bench_name() -> str | None:
@@ -356,12 +428,16 @@ def _resolve_bench(sitename: str | None) -> str:
         legacy_path = CLI_BENCHES_DIRECTORY / fqdn
         if legacy_path != bench_path and legacy_path.exists():
             return fqdn
-        raise BenchNotFoundError(sitename, bench_path)
+        not_found = BenchNotFoundError(sitename, bench_path)
+        match = _did_you_mean(sitename, _bench_names())
+        if match:
+            not_found.suggestions.insert(0, f"Did you mean '{match}'?")
+        raise not_found
 
     return sitename
 
 
-def sitename_callback(sitename: str | None):
+def sitename_callback(ctx: typer.Context, sitename: str | None):
     """`BENCH` for every command that acts on a whole bench.
 
     An address carrying a site part is refused rather than ignored: containers, the
@@ -369,15 +445,26 @@ def sitename_callback(sitename: str | None):
     per-site meaning to invent for these commands.
     """
     if sitename:
-        address = _parse_or_refuse(sitename)
+        address = _parse_or_refuse(ctx, sitename)
         if address.site is not None:
-            raise typer.BadParameter(_SITE_PART_REFUSAL.format(bench=address.bench))
+            site_commands = _commands_taking_a_site()
+            raise address_refusal(
+                ctx,
+                sitename,
+                takes=f"{ctx.info_name} takes a bench, not a site.",
+                corrected=address.bench,
+                note=(
+                    "Commands that take a site: " + ", ".join(f"fmx {c}" for c in site_commands)
+                    if site_commands
+                    else None
+                ),
+            )
         sitename = address.bench
 
     return _resolve_bench(sitename)
 
 
-def bench_all_callback(sitename: str | None):
+def bench_all_callback(ctx: typer.Context, sitename: str | None):
     """`BENCH` or `all` for the commands that can act on every bench in one run.
 
     `all` short-circuits the must-exist resolution below it: it is an address, not a name, so
@@ -387,7 +474,7 @@ def bench_all_callback(sitename: str | None):
     if sitename == RESERVED_BENCH_NAME:
         return sitename
 
-    return sitename_callback(sitename)
+    return sitename_callback(ctx, sitename)
 
 
 def _recorded_sites(bench: str) -> list[str]:
@@ -472,7 +559,7 @@ def _resolve_bench_site(ctx: typer.Context, value: str | None, *, allow_all: boo
     site = None
 
     if value:
-        address = _parse_or_refuse(value)
+        address = _parse_or_refuse(ctx, value)
         value = address.bench
         site = address.site
 
@@ -495,13 +582,40 @@ def _resolve_bench_site(ctx: typer.Context, value: str | None, *, allow_all: boo
             # first would turn a bare-label alias into a name no config records and lose the match.
             owner = _alias_owner(bench, typed)
             if owner:
-                raise typer.BadParameter(
-                    f"bench '{bench}' has no site '{typed}'. It is an alias of '{owner}', which is "
-                    f"the site these commands act on: use '{bench}/{owner}'."
+                raise address_refusal(
+                    ctx,
+                    typed,
+                    takes=(
+                        f"bench '{bench}' has no site '{typed}'. It is an alias of '{owner}', "
+                        f"which is the site these commands act on."
+                    ),
+                    corrected=f"{bench}/{owner}",
                 )
-            known = ", ".join(f"'{s}'" for s in sorted(recorded))
-            hint = f" Use '{bench}/all' for every site." if allow_all else ""
-            raise typer.BadParameter(f"bench '{bench}' has no site '{site}'. It serves {known}.{hint}")
+            if typed == RESERVED_BENCH_NAME and not allow_all:
+                # `validate_sitename` already turned the typed 'all' into 'all.localhost' above,
+                # so a refusal built from `site` quotes a suffix the operator never wrote. Quote
+                # what was TYPED, and name both real next steps: one site, or the whole bench.
+                example_site = sorted(recorded)[0]
+                raise address_refusal(
+                    ctx,
+                    typed,
+                    takes=(
+                        f"bench '{bench}' has no site '{typed}': "
+                        f"'{RESERVED_BENCH_NAME}' means every site, which {ctx.info_name} does not accept."
+                    ),
+                    corrected=f"{bench}/{example_site}",
+                    note=f"Delete the whole bench instead: fmx delete {bench}"
+                    if ctx.info_name == "delete"
+                    else f"Act on the whole bench instead: fmx {ctx.info_name} {bench}",
+                )
+            known_sites = ", ".join(f"'{s}'" for s in sorted(recorded))
+            raise address_refusal(
+                ctx,
+                typed,
+                takes=f"bench '{bench}' has no site '{site}'. It serves {known_sites}.",
+                known=recorded,
+                note=f"Use '{bench}/all' for every site" if allow_all else None,
+            )
         # `ctx.obj` is None under --help, which short-circuits before app_callback fills it.
         if ctx.obj is not None:
             ctx.obj["site"] = site
@@ -543,7 +657,7 @@ def bench_domain_callback(ctx: typer.Context, value: str | None) -> str | None:
     if not value:
         return value
 
-    address = _parse_or_refuse(value)
+    address = _parse_or_refuse(ctx, value)
 
     if address.site is not None and ctx.obj is not None:
         ctx.obj["domain"] = address.site
@@ -566,7 +680,7 @@ def bench_served_domain_callback(ctx: typer.Context, value: str | None) -> str |
     domain = None
 
     if value:
-        address = _parse_or_refuse(value)
+        address = _parse_or_refuse(ctx, value)
         value = address.bench
         domain = address.site
 
@@ -659,7 +773,7 @@ def create_command_sitename_callback(ctx: typer.Context, sitename: str):
     The site half rides on `ctx.obj["site"]`, the same channel `bench_site_callback` uses, so the
     command body keeps receiving a bench name and nothing downstream has to learn a new type.
     """
-    address = _parse_or_refuse(sitename)
+    address = _parse_or_refuse(ctx, sitename)
 
     if address.bench == RESERVED_BENCH_NAME:
         # Checked before validate_sitename, which would turn it into `all.localhost`.

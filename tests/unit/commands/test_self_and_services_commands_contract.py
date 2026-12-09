@@ -352,7 +352,7 @@ def test_compose_double_dash_shifts_the_bound_token_into_the_args_and_picks_the_
     ):
         compose(ctx, benchname="ps")
 
-    resolver.assert_called_once_with(None)
+    resolver.assert_called_once_with(ctx, None)
     chdir.assert_called_once_with(bench_path)
     assert execvp.call_args.args[1] == ["docker", "compose", "-f", "docker-compose.yml", "ps", "-a"]
 
@@ -365,11 +365,13 @@ def test_compose_named_bench_not_found_teaches_the_double_dash_form(tmp_path, ou
 
     monkeypatch.setattr(sys, "argv", ["fm", "compose", "ps"])
 
+    ctx = MagicMock(spec=typer.Context)
+
     with (
         patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", tmp_path),
         pytest.raises(BenchNotFoundError) as excinfo,
     ):
-        _benchname_callback("ps")
+        _benchname_callback(ctx, "ps")
 
     assert "fmx compose -- ps" in str(excinfo.value)
 

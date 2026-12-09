@@ -358,7 +358,7 @@ def bake(
     # other bench-mutating command locks the resolved name too (sitename_callback runs in their
     # typer argument callback; bake's benchname has none, since `None` must raise a usage error
     # here instead of falling through to sitename_callback's interactive picker).
-    resolved_name = None if standalone else sitename_callback(benchname)
+    resolved_name = None if standalone else sitename_callback(ctx, benchname)
 
     with bench_lock_scope(resolved_name, shared=True, operation="bake", ctx=ctx):
         if standalone:

@@ -20,6 +20,7 @@ from frappe_manager.commands.arguments import BenchSiteArgument
 from frappe_manager.commands.domain.add import add_domain
 from frappe_manager.commands.domain.list import list_domains
 from frappe_manager.commands.domain.remove import remove_domain
+from frappe_manager.exceptions import AddressRefusalError
 from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
@@ -189,9 +190,11 @@ class TestDomainAdd:
 
         ctx = MagicMock(spec=typer.Context)
         ctx.obj = {}
+        ctx.info_name = "add"
+        ctx.command_path = "fmx domain add"
 
         with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", tmp_path):
-            with pytest.raises(typer.BadParameter):
+            with pytest.raises(AddressRefusalError):
                 argument.callback(ctx, "shop/all")
 
 

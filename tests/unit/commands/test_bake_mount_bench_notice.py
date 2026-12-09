@@ -50,7 +50,7 @@ def world(tmp_path, monkeypatch):
         return tmp_path
 
     monkeypatch.setattr(bake_module, "CLI_BENCHES_DIRECTORY", tmp_path)
-    monkeypatch.setattr(bake_module, "sitename_callback", lambda name: name)
+    monkeypatch.setattr(bake_module, "sitename_callback", lambda ctx, name: name)
     monkeypatch.setattr(BakeManager, "bake", lambda self, tag=None, push=None, nginx_tag=None: "local/mybench:t1")
     monkeypatch.setattr("frappe_manager.site_manager.modules.bake.DockerClient", MagicMock())
     return _make

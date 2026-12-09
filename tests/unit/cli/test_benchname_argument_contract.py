@@ -33,6 +33,7 @@ from frappe_manager.commands import app
 from frappe_manager.commands.compose import _benchname_callback as _compose_benchname_callback
 from frappe_manager.commands.maintenance._helpers import optional_bench_site_callback
 from frappe_manager.exceptions import (
+    AddressRefusalError,
     FrappeManagerException,
     InvalidBenchNameError,
     MissingArgumentError,
@@ -683,6 +684,16 @@ def make_bench(benches_dir: Path, name: str) -> Path:
     return bench
 
 
+def _ctx(name: str = "start") -> mock.MagicMock:
+    """A stand-in typer context carrying the two attributes `address_refusal` reads: the invoked
+    command's own name, and the full invoked command line it builds a suggestion from."""
+    ctx = mock.MagicMock()
+    ctx.obj = {}
+    ctx.info_name = name
+    ctx.command_path = f"fmx {name}"
+    return ctx
+
+
 class TestSitenameCallbackNormalisation:
     """A bench name is taken as typed, with `<name>.localhost` as a legacy fallback.
 
@@ -694,40 +705,40 @@ class TestSitenameCallbackNormalisation:
 
     def test_a_name_that_exists_as_typed_resolves_to_itself(self, benches):
         make_bench(benches, "hello")
-        assert sitename_callback("hello") == "hello"
+        assert sitename_callback(_ctx(), "hello") == "hello"
 
     def test_a_bare_name_falls_back_to_the_suffixed_bench(self, benches):
         """The legacy shape: a bench created before the names came apart is called
         `hello.localhost`, and `fm start hello` has to keep finding it."""
         make_bench(benches, "hello.localhost")
-        assert sitename_callback("hello") == "hello.localhost"
+        assert sitename_callback(_ctx(), "hello") == "hello.localhost"
 
     def test_the_name_as_typed_wins_over_the_suffixed_one(self, benches):
         """With both on disk the fallback must not shadow the real thing, so it is tried second."""
         make_bench(benches, "hello")
         make_bench(benches, "hello.localhost")
-        assert sitename_callback("hello") == "hello"
+        assert sitename_callback(_ctx(), "hello") == "hello"
 
     def test_name_already_ending_in_localhost_is_returned_unchanged(self, benches):
         make_bench(benches, "hello.localhost")
-        assert sitename_callback("hello.localhost") == "hello.localhost"
+        assert sitename_callback(_ctx(), "hello.localhost") == "hello.localhost"
 
     def test_multi_level_domain_is_returned_unchanged(self, benches):
         make_bench(benches, "shop.example.com")
-        assert sitename_callback("shop.example.com") == "shop.example.com"
+        assert sitename_callback(_ctx(), "shop.example.com") == "shop.example.com"
 
     def test_a_name_on_disk_nowhere_is_still_not_found(self, benches):
         """The fallback widens resolution; it must not make a missing bench resolve to something."""
         make_bench(benches, "other.localhost")
         with pytest.raises(BenchNotFoundError):
-            sitename_callback("hello")
+            sitename_callback(_ctx(), "hello")
 
 
 class TestSitenameCallbackRejection:
     def test_unknown_bench_raises_bench_not_found(self, benches):
         make_bench(benches, "other.localhost")
         with pytest.raises(BenchNotFoundError) as excinfo:
-            sitename_callback("nope.localhost")
+            sitename_callback(_ctx(), "nope.localhost")
         assert "nope.localhost" in str(excinfo.value)
 
     @pytest.mark.parametrize("bad", ["bad name", "_leading.localhost", "has_underscore"])
@@ -735,7 +746,7 @@ class TestSitenameCallbackRejection:
         """A malformed name is a wrong command line: exit 2, and the message quotes the value the
         operator wrote rather than the `.localhost` form fm derived from it."""
         with pytest.raises(InvalidBenchNameError) as excinfo:
-            sitename_callback(bad)
+            sitename_callback(_ctx(), bad)
         assert f"'{bad}'" in str(excinfo.value)
         assert excinfo.value.exit_code == 2
 
@@ -743,7 +754,7 @@ class TestSitenameCallbackRejection:
         # An invalid name never reaches BenchNotFoundError, even though its
         # directory is absent too.
         with pytest.raises(InvalidBenchNameError):
-            sitename_callback("bad name.localhost")
+            sitename_callback(_ctx(), "bad name.localhost")
 
 
 class TestSitenameCallbackWithNoValue:
@@ -753,19 +764,19 @@ class TestSitenameCallbackWithNoValue:
     def test_no_value_and_no_benches_names_the_bare_host(self, benches, empty):
         """Nothing was passed and there is nothing to pass: say that, not "Invalid selection"."""
         with pytest.raises(MissingArgumentError, match=r"No benches exist yet"):
-            sitename_callback(empty)
+            sitename_callback(_ctx(), empty)
 
     def test_no_value_inside_a_bench_directory_uses_that_bench(self, benches, monkeypatch):
         bench = make_bench(benches, "cwd.localhost")
         monkeypatch.chdir(bench)
-        assert sitename_callback(None) == "cwd.localhost"
+        assert sitename_callback(_ctx(), None) == "cwd.localhost"
 
     def test_no_value_with_benches_available_prompts_and_returns_the_choice(self, benches):
         make_bench(benches, "picked.localhost")
         make_bench(benches, "other.localhost")
         handler = get_global_output_handler()
         with mock.patch.object(handler, "prompt_fuzzy", return_value="picked.localhost") as prompt:
-            assert sitename_callback(None) == "picked.localhost"
+            assert sitename_callback(_ctx(), None) == "picked.localhost"
         assert prompt.call_count == 1
         assert sorted(prompt.call_args.kwargs["choices"]) == ["other.localhost", "picked.localhost"]
 
@@ -773,7 +784,7 @@ class TestSitenameCallbackWithNoValue:
         make_bench(benches, "picked.localhost")
         handler = get_global_output_handler()
         with mock.patch.object(handler, "prompt_fuzzy", return_value="picked.localhost"):
-            sitename_callback(None)
+            sitename_callback(_ctx(), None)
         assert "picked.localhost" in callbacks.CLI_RECENT_USED_SITES_CACHE_PATH.read_text()
 
     def test_a_failing_prompt_raises_a_clean_non_interactive_error(self, benches):
@@ -788,7 +799,7 @@ class TestSitenameCallbackWithNoValue:
             mock.patch.object(handler, "display_error") as display_error,
             pytest.raises(NonInteractiveError) as excinfo,
         ):
-            sitename_callback(None)
+            sitename_callback(_ctx(), None)
         assert isinstance(excinfo.value, FrappeManagerException)
         assert "Bench name is required in non-interactive mode" in str(excinfo.value)
         assert any("fmx list" in s for s in excinfo.value.suggestions)
@@ -807,23 +818,23 @@ class TestBenchAllCallback:
     def test_the_all_address_is_returned_untouched_and_resolves_nothing(self, benches):
         # No bench called `all` exists here, and none needs to: `all` names no directory. If this
         # went through `_resolve_bench` it would raise BenchNotFoundError instead.
-        assert callbacks.bench_all_callback("all") == "all"
+        assert callbacks.bench_all_callback(_ctx(), "all") == "all"
 
     def test_a_named_bench_still_has_to_exist(self, benches):
         make_bench(benches, "real.localhost")
         with pytest.raises(BenchNotFoundError):
-            callbacks.bench_all_callback("ghost.localhost")
+            callbacks.bench_all_callback(_ctx(), "ghost.localhost")
 
     def test_a_named_bench_that_exists_resolves_like_any_other(self, benches):
         make_bench(benches, "hello.localhost")
-        assert callbacks.bench_all_callback("hello") == "hello.localhost"
+        assert callbacks.bench_all_callback(_ctx(), "hello") == "hello.localhost"
 
     def test_a_site_part_is_refused_even_though_all_is_accepted(self, benches):
         # Migrating one site of a bench is meaningless: the containers, workspace and workers are
         # shared, so the address form has to stay bench-wide.
         make_bench(benches, "shop")
-        with pytest.raises(typer.BadParameter, match=r"takes a bench, not a site"):
-            callbacks.bench_all_callback("shop/b.example.com")
+        with pytest.raises(AddressRefusalError, match=r"takes a bench, not a site"):
+            callbacks.bench_all_callback(_ctx("migrate"), "shop/b.example.com")
 
     def test_all_is_offered_by_the_completer_beside_the_bench_names(self, benches):
         make_bench(benches, "a.localhost")

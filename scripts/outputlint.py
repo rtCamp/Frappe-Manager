@@ -44,7 +44,7 @@ BASELINE = {
     "gerund": 17,
     "successfully": 1,
     "trailing_period": 56,
-    "value_first": 14,
+    "value_first": 13,
 }
 
 EXPLAIN = {

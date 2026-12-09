@@ -22,6 +22,7 @@ from frappe_manager.commands.create import create
 from frappe_manager.commands.restart import restart
 from frappe_manager.commands.shell import shell
 from frappe_manager.commands.ssl.list import list_certificates
+from frappe_manager.exceptions import AddressRefusalError, FrappeManagerException
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.exceptions import BenchNotFoundError
 
@@ -44,6 +45,23 @@ def _ctx():
     ctx = MagicMock()
     ctx.obj = {}
     return ctx
+
+
+def _invoke(app, args, **kwargs):
+    """`CliRunner.invoke`, with an `AddressRefusalError`/other `FrappeManagerException` rendered
+    the way `cli_entrypoint` renders it for a real run: the message plus its `  • ` bullets,
+    exiting with the exception's own code. A bare `_app()` typer instance has none of
+    `cli_entrypoint`'s own exception handling (that lives in `main.py`, wrapped around the real
+    app), so without this such an exception is just a raised Python exception with exit code 1
+    and no output -- not what an operator actually sees.
+    """
+    result = runner.invoke(app, args, **kwargs)
+    exc = result.exception
+    if isinstance(exc, FrappeManagerException):
+        lines = [str(exc).strip(), *(f"  • {s}" for s in exc.suggestions)]
+        result.exit_code = exc.exit_code
+        result.output_bytes = ("\n".join(lines) + "\n").encode(result.runner.charset)
+    return result
 
 
 def _app(name, fn):
@@ -80,7 +98,7 @@ def _said(result) -> str:
 def test_a_malformed_address_is_refused_before_any_bench_lookup(benches, address, expected):
     """No bench named `a` exists, and the message is about the ADDRESS, not a missing bench:
     a parse failure must not be reported as `bench not found`."""
-    result = runner.invoke(_app("restart", restart), [address])
+    result = _invoke(_app("restart", restart), [address])
     assert result.exit_code == 2
     assert expected in _said(result)
     assert "not found" not in _said(result).lower()
@@ -90,15 +108,15 @@ def test_a_malformed_address_is_refused_before_any_bench_lookup(benches, address
 
 
 def test_a_bench_scoped_command_refuses_a_site_part(benches):
-    result = runner.invoke(_app("restart", restart), [f"{BENCH}/{BENCH}"])
+    result = _invoke(_app("restart", restart), [f"{BENCH}/{BENCH}"])
     assert result.exit_code == 2
     assert "takes a bench, not a site" in _said(result)
 
 
 def test_the_refusal_names_the_bench_form_to_use(benches):
     """The operator needs the fix, not just the complaint."""
-    result = runner.invoke(_app("restart", restart), [f"{BENCH}/{BENCH}"])
-    assert f"use '{BENCH}'" in _said(result)
+    result = _invoke(_app("restart", restart), [f"{BENCH}/{BENCH}"])
+    assert f"Did you mean: restart {BENCH}" in _said(result)
 
 
 def test_an_ssl_command_reads_the_second_segment_as_a_domain(benches):
@@ -117,7 +135,7 @@ def test_an_ssl_command_reads_the_second_segment_as_a_domain(benches):
 
 def test_an_ssl_command_still_refuses_a_third_segment(benches):
     """Honouring a domain is not honouring anything: the address grammar is still two parts."""
-    result = runner.invoke(_app("list", list_certificates), [f"{BENCH}/a/b"], obj={})
+    result = _invoke(_app("list", list_certificates), [f"{BENCH}/a/b"], obj={})
 
     assert result.exit_code == 2
     assert "more than one" in _said(result)
@@ -317,7 +335,7 @@ def test_shell_accepts_either_site_of_a_multi_site_bench(tmp_path):
 
 def test_shell_refuses_a_site_the_bench_does_not_have(benches):
     """Checked against the sites the bench records, before any container is touched."""
-    result = runner.invoke(_app("shell", shell), [f"{BENCH}/nope.localhost"])
+    result = _invoke(_app("shell", shell), [f"{BENCH}/nope.localhost"])
     assert result.exit_code == 2
     assert f"bench '{BENCH}' has no site 'nope.localhost'" in _said(result)
 
@@ -325,7 +343,7 @@ def test_shell_refuses_a_site_the_bench_does_not_have(benches):
 def test_the_refusal_lists_the_sites_the_bench_does_serve(benches):
     """Naming what IS available is the difference between a typo the operator can fix and one they
     have to go and look up."""
-    result = runner.invoke(_app("shell", shell), [f"{BENCH}/nope.localhost"])
+    result = _invoke(_app("shell", shell), [f"{BENCH}/nope.localhost"])
     assert f"It serves '{BENCH}'" in _said(result)
 
 
@@ -337,7 +355,7 @@ def test_the_refusal_lists_every_site_of_a_multi_site_bench(tmp_path):
         '\n[sites."a.example.com"]\n\n[sites."b.example.com"]\n'
     )
     with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
-        said = _said(runner.invoke(_app("shell", shell), ["multi/c.example.com"]))
+        said = _said(_invoke(_app("shell", shell), ["multi/c.example.com"]))
     assert "'a.example.com'" in said
     assert "'b.example.com'" in said
 
@@ -405,7 +423,7 @@ def test_a_site_recorded_under_neither_spelling_is_refused(benches):
     _recorded(benches, "shop", "shop.localhost")
     ctx = _ctx()
 
-    with pytest.raises(typer.BadParameter, match="has no site"):
+    with pytest.raises(AddressRefusalError, match="has no site"):
         bench_site_callback(ctx, "shop/ghost.example.com")
 
 
@@ -530,19 +548,19 @@ def test_an_alias_is_refused_with_the_site_it_belongs_to(tmp_path):
     """
     root = _aliased_bench(tmp_path)
     with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
-        result = runner.invoke(_app("shell", shell), ["multi/www.b.example.com"])
+        result = _invoke(_app("shell", shell), ["multi/www.b.example.com"])
 
     assert result.exit_code == 2
     said = _said(result)
     assert "is an alias of 'b.example.com'" in said
-    assert "use 'multi/b.example.com'" in said
+    assert "Did you mean: shell multi/b.example.com" in said
 
 
 def test_a_name_that_is_neither_site_nor_alias_still_lists_the_sites(tmp_path):
     """The alias branch must not swallow the ordinary typo case."""
     root = _aliased_bench(tmp_path)
     with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
-        result = runner.invoke(_app("shell", shell), ["multi/nope.example.com"])
+        result = _invoke(_app("shell", shell), ["multi/nope.example.com"])
 
     said = _said(result)
     assert "alias" not in said
@@ -560,7 +578,7 @@ def test_the_alias_is_matched_as_typed_not_after_normalisation(tmp_path):
         '\n[sites."b.example.com"]\nalias_domains = ["intranet"]\n'
     )
     with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
-        result = runner.invoke(_app("shell", shell), ["multi/intranet"])
+        result = _invoke(_app("shell", shell), ["multi/intranet"])
 
     assert "is an alias of 'b.example.com'" in _said(result)
 
@@ -572,7 +590,7 @@ def test_maintenance_gets_the_same_alias_pointer(tmp_path):
 
     root = _aliased_bench(tmp_path)
     with patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", root):
-        result = runner.invoke(_app("maintenance", enable), ["multi/www.b.example.com"])
+        result = _invoke(_app("maintenance", enable), ["multi/www.b.example.com"])
 
     assert "is an alias of 'b.example.com'" in _said(result)
 
@@ -605,3 +623,14 @@ def test_create_adds_to_a_bench_that_does_exist(tmp_path):
         assert create_command_sitename_callback(ctx, "shop/erp.localhost") == "shop"
 
     assert ctx.obj == {"site": "erp.localhost"}
+
+
+def test_a_legacy_dotted_bench_is_suggested_from_the_part_an_operator_types():
+    """A bench directory keeps the whole dotted name, but the typo is of the stem: 'migdevv'
+    must still reach 'migdev.localhost', which scores below difflib's cutoff against the
+    full name."""
+    from frappe_manager.utils.callbacks import _did_you_mean
+
+    assert _did_you_mean("migdevv", ["migdev.localhost", "shop.localhost"]) == "migdev.localhost"
+    assert _did_you_mean("shpo", ["shop", "clientone"]) == "shop"
+    assert _did_you_mean("zzzqqq", ["shop", "clientone"]) is None
