@@ -124,9 +124,9 @@ def build_auth_card(
     The password is shown unconditionally, the same choice `fm info` and `fm services info`
     already made for every other credential fm's cards carry, and the one this card's own --json
     payload makes too: hiding it here only while the card happens to also be named `status` would
-    make the two surfaces of the SAME command disagree about what a status check reveals. The
-    repo's actual answer to a password ending up somewhere it should not (a terminal recording) is
-    `just readme-hero`'s enforced post-hoc redaction, not asking any one command to hold back.
+    make the two surfaces of the SAME command disagree about what a status check reveals. Nothing
+    downstream scrubs it any more (the readme-hero recipe that enforced redaction on recordings
+    is gone), so anyone publishing a terminal capture of this card owns the redaction themselves.
     """
     from frappe_manager.output_manager import railcard
 

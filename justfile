@@ -158,7 +158,7 @@ deadcode:
 # Target host for the sync. NEVER defaulted here: a real host baked into a
 # committed file is infrastructure leakage. Set it in the environment -- the
 # gitignored .env (loaded by direnv) is its home, and .env.example is its
-# template. Each remote-using tool owns its own prefix (FM_SYNC_*, FM_HERO_*)
+# template. Each remote-using tool owns its own prefix (FM_SYNC_*)
 # so one variable never means two things; the throwaway test hosts have their
 # own list, FM_TEST_HOSTS:
 #   echo 'export FM_SYNC_SSH=user@host' >> .env && direnv allow
@@ -342,67 +342,6 @@ docs-shots url:
     bash scripts/docs_shots.sh {{url}}
 
 
-# `freeze` comes from the use_comma shim in .envrc; no manual install needed.
-# Host/bench/checkout come from .env (gitignored) so no real host is ever committed:
-# FM_HERO_SSH, FM_HERO_BENCH, FM_HERO_SRC. See .env.example. Override per run:
-#   just readme-hero user@host mybench docs/assets/fm-demo.svg
-readme-hero host=env_var_or_default("FM_HERO_SSH", "") bench=env_var_or_default("FM_HERO_BENCH", "") out="docs/assets/fm-demo.svg":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    host="{{host}}"; bench="{{bench}}"; src="${FM_HERO_SRC:-~/fm-src}"
-    if [ -z "$host" ] || [ -z "$bench" ]; then
-        echo "readme-hero needs a host and a bench. Set FM_HERO_SSH and FM_HERO_BENCH in .env"
-        echo "(copy .env.example), or pass them: just readme-hero user@host mybench"
-        exit 2
-    fi
-    command -v freeze >/dev/null || { echo "freeze not on PATH: run 'direnv allow' (needs nix comma), or 'nix run nixpkgs#charm-freeze'"; exit 1; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
-    ssh -tt "$host" "export COLUMNS=100 TERM=xterm-256color; cd $src && ./.venv/bin/fmx info $bench" > "$tmp/raw.ansi"
-    python3 - "$tmp/raw.ansi" "$tmp/hero.ansi" "$bench" <<'PY'
-    import re, sys
-    raw = open(sys.argv[1], encoding="utf8", errors="replace").read()
-    braille = {chr(c) for c in range(0x2800, 0x2900)}
-    lines = []
-    for line in raw.split("\n"):
-        line = line.rstrip("\r")
-        plain = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", line).strip()
-        if not plain or "Working" in plain or "Getting bench info" in plain or "Connection to" in plain:
-            continue
-        if all(ch in braille or ch.isspace() for ch in plain):
-            continue            # spinner frame leftovers
-        lines.append(line)
-    body = "\n".join(lines)
-    # `fmx info` prints three secrets: the site DB password, the admin-tools basic-auth
-    # password, and the Administrator login, which is a minted random string now and no
-    # longer the literal `admin` this redaction was first written against. Never ship any
-    # of them in a committed image. The ANSI colour codes sit inside these lines, so match
-    # on the COLOUR-STRIPPED text, then replace the literal token in the coloured body.
-    # Every `name / secret` pair in the access block is redacted, which is why the rule
-    # keys on the separator rather than on a list of row labels: a new credential row
-    # would otherwise ship in the clear. The schema name before the slash is not a secret.
-    secrets = set()
-    for line in body.split("\n"):
-        plain = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", line)
-        for tok in re.findall(r"/\s+(\S{8,})\s*$", plain):
-            secrets.add(tok)
-    for tok in secrets:
-        body = body.replace(tok, "\u2022" * 16)
-    plain_body = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", body)
-    still_there = sorted(t for t in secrets if t in plain_body)
-    if still_there:
-        sys.exit(f"REFUSING to render: secret still present after redaction: {still_there}")
-    bench = sys.argv[3]
-    hero = (f"\x1b[1;32m$\x1b[0m \x1b[1;37mfmx create {bench} --apps erpnext\x1b[0m\n"
-            "\x1b[2m\u2026bench created, containers up, ERPNext installed\x1b[0m\n\n"
-            f"\x1b[1;32m$\x1b[0m \x1b[1;37mfmx info {bench}\x1b[0m\n" + body + "\n")
-    open(sys.argv[2], "w").write(hero)
-    print(f"redacted {len(secrets)} secret(s)")
-    PY
-    freeze "$tmp/hero.ansi" --language ansi --theme charm --font.family Menlo --font.size 14 \
-        --line-height 1.3 --window --border.radius 10 --padding "28,32" --margin 24 \
-        --shadow.blur 28 --shadow.y 12 --width 1000 --output {{out}}
-    echo "wrote {{out}}"
 
 # ── Docs styles ───────────────────────────────────────────────────────────────
 

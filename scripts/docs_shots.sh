@@ -4,9 +4,8 @@
 # own text. Everything else fmx shows you is terminal output, which belongs in
 # the docs as text: copyable, searchable, and checked by the output lint.
 #
-# Nothing ships that a command cannot regenerate -- the same rule `just
-# readme-hero` follows. Run this against a bench with the tools on, after a
-# release that changes either surface.
+# Nothing ships that a command cannot regenerate. Run this against a bench with
+# the tools on, after a release that changes either surface.
 #
 #   fmx create demo && fmx tools enable demo
 #   just docs-shots http://demo.localhost
