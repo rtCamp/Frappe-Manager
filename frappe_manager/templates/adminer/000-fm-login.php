@@ -102,17 +102,21 @@ class FMLoginServers extends AdminerLoginServers {
 
     function loginFormField($name, $heading, $value) {
         if ($name == 'driver') {
+            // Colors come from Adminer's own stylesheet (`currentColor`/`inherit`, dimmed by
+            // opacity) so the cards follow whatever design the image ships and any theme an
+            // operator drops in; hardcoded white and blue pinned them to one light theme.
             $html = "<style>"
                 . ".fm-cards{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 4px;}"
                 . ".fm-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;cursor:pointer;"
-                . "border:1px solid #d0d0d0;border-radius:10px;padding:14px 18px;min-width:190px;background:#fff;"
-                . "font:inherit;text-align:left;transition:box-shadow .15s,border-color .15s;}"
-                . ".fm-card:hover{border-color:#4a90d9;box-shadow:0 2px 8px rgba(74,144,217,.25);}"
+                . "border:1px solid;border-color:currentColor;border-radius:3px;padding:14px 18px;min-width:190px;"
+                . "background:transparent;color:inherit;font:inherit;text-align:left;opacity:.75;"
+                . "transition:opacity .15s;}"
+                . ".fm-card:hover,.fm-card:focus{opacity:1;}"
                 . ".fm-card b{font-size:14px;}"
-                . ".fm-card span{font-size:11px;color:#777;}"
+                . ".fm-card span{font-size:11px;opacity:.8;}"
                 . ".fm-card .fm-ico{font-size:20px;}"
-                . ".fm-sep{display:flex;align-items:center;gap:10px;margin:14px 0;color:#999;font-size:12px;}"
-                . ".fm-sep:before,.fm-sep:after{content:'';flex:1;border-top:1px solid #ddd;}"
+                . ".fm-sep{display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12px;opacity:.6;}"
+                . ".fm-sep:before,.fm-sep:after{content:'';flex:1;border-top:1px solid currentColor;opacity:.4;}"
                 . "</style>";
             $html .= "<div class='fm-cards'>";
             foreach ($this->fmMeta as $key => $m) {
