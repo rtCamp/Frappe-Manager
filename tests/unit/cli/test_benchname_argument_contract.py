@@ -420,7 +420,8 @@ def spec_of(param: click.Parameter) -> BenchnameSpec:
         metavar=param.metavar,
         default=param.default,
         required=param.required,
-        type_name=param.type.name,
+        # typer 0.29 removed `Parameter.type`; the annotated type is what this pinned anyway.
+        type_name=getattr(param.bare_type(), "__name__", str(param.bare_type())),
         autocompletion=unwrap_autocompletion(param),
         callback=unwrap_callback(param),
     )

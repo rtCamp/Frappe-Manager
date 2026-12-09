@@ -23,7 +23,9 @@ SUBCOMMANDS = ["start", "stop", "restart", "shell"]
 @pytest.mark.timeout(15)
 @pytest.mark.parametrize("subcommand", SUBCOMMANDS)
 def test_bare_subcommand_renders_help_instead_of_missing_argument_error(subcommand):
-    result = runner.invoke(services_app, [subcommand])
+    # Wide terminal: rich folds the choice list to the width, and at the runner's default 80 the
+    # assertion below would fail on "nginx-p roxy" rather than on a missing help screen.
+    result = runner.invoke(services_app, [subcommand], env={"COLUMNS": "200"})
     output = " ".join(result.output.split())
 
     # click's parse error for the omitted required argument must NOT be what

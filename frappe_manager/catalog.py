@@ -5,9 +5,10 @@ One walk of the live Typer app, so the catalogue is wrong only when fmx is. The 
 first and one command second rather than taking a single dump.
 """
 
-from typing import Any
+from enum import Enum
+from typing import Any, get_origin
 
-# Annotated as Any, not click: typer 0.27 vendors its own click, and the objects walked here are
+# Annotated as Any, not click: typer vendors its own click, and the objects walked here are
 # typer's classes, which are not instances of the installed click's.
 Command = Any
 Parameter = Any
@@ -123,18 +124,32 @@ def _changes(name: str) -> bool:
     return name not in READERS
 
 
+def _annotation(param: Parameter) -> Any:
+    """The parameter's resolved Python type.
+
+    `bare_type()` is the obvious API and the wrong one: for some parameters it hands back the
+    annotation's STRING ("FMBenchEnvType"), which fails every `issubclass` test silently and
+    reports an enum as free text. `type_descriptor.annotation` is always the resolved object.
+    """
+    descriptor = getattr(param, "type_descriptor", None)
+    annotation = getattr(descriptor, "annotation", None)
+    return annotation if annotation is not None else param.bare_type()
+
+
 def _schema_type(param: Parameter) -> dict[str, Any]:
-    # typer 0.27 vendors its own click, so a Choice here is never the installed click's.
-    choices = getattr(param.type, "choices", None)
-    if choices:
-        return {"enum": [str(choice) for choice in choices]}
-    kind = getattr(param.type, "name", "text")
-    if kind in {"integer", "int"}:
-        return {"type": "integer"}
-    if kind in {"boolean", "bool"} or getattr(param, "is_flag", False):
-        return {"type": "boolean"}
-    if getattr(param, "multiple", False) or isinstance(param.default, list):
+    # typer 0.29 dropped `Parameter.type`: it validates through pydantic and carries the
+    # annotation instead.
+    bare = _annotation(param)
+    origin = get_origin(bare)
+    if isinstance(bare, type) and issubclass(bare, Enum):
+        return {"enum": [str(member.value) for member in bare]}
+    if origin in (list, tuple, set) or getattr(param, "multiple", False) or isinstance(param.default, list):
         return {"type": "array", "items": {"type": "string"}}
+    # bool before int: `issubclass(bool, int)` is True, so the int branch would swallow every flag.
+    if bare is bool or getattr(param, "is_flag", False):
+        return {"type": "boolean"}
+    if bare is int:
+        return {"type": "integer"}
     return {"type": "string"}
 
 

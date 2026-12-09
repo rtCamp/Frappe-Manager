@@ -139,6 +139,19 @@ class TestTheRealApp:
         assert "--events" in flags
         assert "--json" in flags
 
+    def test_an_enum_parameter_keeps_its_choices_rather_than_degrading_to_text(self):
+        """An agent picks its argument from `enum`; reporting free text instead is a silent
+        downgrade, which is what typer's `bare_type()` produces -- it hands back the annotation's
+        STRING for some parameters, so every `issubclass` test quietly fails."""
+        from frappe_manager.commands import app
+
+        cli = typer.main.get_command(app)
+        service_name = catalog(cli, ["services", "start"])["input_schema"]["properties"]["service_name"]
+        environment = catalog(cli, ["create"])["input_schema"]["properties"]["environment"]
+
+        assert service_name["enum"] == ["mariadb", "postgres", "nginx-proxy", "all"]
+        assert environment["enum"] == ["prod", "dev"]
+
     def test_a_command_that_runs_what_you_hand_it_is_never_a_reader(self):
         """`changes: false` tells an agent a command is safe to call speculatively. `shell`,
         `compose` and `code` run whatever they are given, and `services ports` republishes the
