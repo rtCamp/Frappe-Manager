@@ -166,7 +166,9 @@ deadcode:
 
 _remote     := env_var_or_default("FM_SYNC_SSH", "")
 _remote_dir := env_var_or_default("FM_SYNC_DIR", "fm-src/")
-_rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120' --exclude .git --exclude .venv --exclude .env --exclude .direnv --exclude htmlcov --exclude node_modules --exclude .omp --exclude __pycache__ --exclude .pytest_cache --exclude .ruff_cache"
+# website/.next and website/out are 350 MB of regenerable build output a test host never runs
+# (node_modules is already out); including them pushed a sync past 15 minutes.
+_rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120' --exclude .git --exclude .venv --exclude .env --exclude .direnv --exclude htmlcov --exclude node_modules --exclude .omp --exclude __pycache__ --exclude .pytest_cache --exclude .ruff_cache --exclude website/.next --exclude website/out"
 
 _require_remote:
     @test -n "{{_remote}}" || { echo "FM_SYNC_SSH is not set (user@host). Put it in .env or pass it inline."; exit 1; }

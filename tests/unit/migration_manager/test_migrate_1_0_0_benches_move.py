@@ -199,6 +199,22 @@ class TestRecordedPathsAreRewritten:
         assert "Le_Domain='shop.localhost'" in text
         backup_manager.backup.assert_any_call(conf_path)
 
+    def test_an_unquoted_le_webroot_is_rewritten_too(self, tmp_path, monkeypatch):
+        """acme.sh quotes the value today, but the quoting is its own detail and a miss here
+        surfaces only when a renewal fails weeks later."""
+        old_dir, new_dir = _patch_layout(tmp_path, monkeypatch)
+        (old_dir / "shop.localhost").mkdir(parents=True)
+        cert_dir = tmp_path / "services" / "nginx-proxy" / "ssl" / "acmesh" / ".acme.sh" / "shop.localhost_ecc"
+        cert_dir.mkdir(parents=True)
+        old_webroot = str(old_dir / "shop.localhost" / "configs" / "nginx" / "html")
+        conf_path = cert_dir / "shop.localhost.conf"
+        conf_path.write_text(f"Le_Webroot={old_webroot}\n")
+        m = _migration(MagicMock())
+
+        m._move_benches_directory()
+
+        assert conf_path.read_text() == f"Le_Webroot={old_webroot.replace(str(old_dir), str(new_dir), 1)}\n"
+
     def test_a_conf_whose_webroot_names_somewhere_else_is_left_alone(self, tmp_path, monkeypatch):
         """The shared proxy's own webroot (standalone HTTP-01 domains) must never be touched."""
         old_dir, new_dir = _patch_layout(tmp_path, monkeypatch)

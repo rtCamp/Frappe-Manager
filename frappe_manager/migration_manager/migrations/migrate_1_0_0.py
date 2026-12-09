@@ -605,7 +605,9 @@ def rewrite_compose_for_rename(compose_data: dict) -> bool:
 # and reads it back on `--renew`, which passes no `-w` of its own -- so a conf this migration
 # misses keeps a renewal aimed at a bench directory that no longer exists, failing silently at
 # the NEXT renewal rather than now.
-_ACMESH_WEBROOT_RE = re.compile(r"^Le_Webroot='([^']*)'$", re.MULTILINE)
+# The quotes are acme.sh's own shell-sourcing detail, not a format it promises: matched
+# optionally so a conf written without them is still found.
+_ACMESH_WEBROOT_RE = re.compile(r"^Le_Webroot=(['\"]?)([^'\"\n]*)\1$", re.MULTILINE)
 
 
 def _rewrite_old_path_prefix(value: str, old_prefix: str, new_prefix: str) -> str | None:
@@ -650,10 +652,10 @@ def _rewrite_acmesh_webroot_text(text: str, old_prefix: str, new_prefix: str) ->
     match = _ACMESH_WEBROOT_RE.search(text)
     if match is None:
         return None
-    rewritten_value = _rewrite_old_path_prefix(match.group(1), old_prefix, new_prefix)
+    rewritten_value = _rewrite_old_path_prefix(match.group(2), old_prefix, new_prefix)
     if rewritten_value is None:
         return None
-    start, end = match.span(1)
+    start, end = match.span(2)
     return text[:start] + rewritten_value + text[end:]
 
 
