@@ -18,7 +18,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+
+from tests.yaml_io import load_yaml
 
 ACTION = Path("action.yml")
 SCRIPTS = Path("scripts")
@@ -52,7 +53,7 @@ def _run(exe: str, source: str) -> list[str]:
 
 
 def _action_run_blocks() -> list[tuple[str, str]]:
-    doc = yaml.safe_load(ACTION.read_text())
+    doc = load_yaml(ACTION.read_text())
     blocks = []
     for step in doc["runs"]["steps"]:
         if "run" not in step:

@@ -13,10 +13,9 @@ disagreeing with the running proxy indefinitely.
 
 from unittest.mock import MagicMock
 
-import yaml
-
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
 from frappe_manager.site_manager.modules.nginx_logging import FM_JSON_LOG_FORMAT
+from tests.yaml_io import dump_yaml, load_yaml
 
 _LEGACY = {
     "services": {
@@ -33,7 +32,7 @@ def _run(tmp_path, monkeypatch, doc) -> dict:
     services_dir.mkdir(parents=True, exist_ok=True)
     compose = services_dir / "docker-compose.yml"
     if doc is not None:
-        compose.write_text(yaml.safe_dump(doc, sort_keys=False))
+        compose.write_text(dump_yaml(doc))
 
     monkeypatch.setattr("frappe_manager.CLI_SERVICES_DIRECTORY", services_dir)
 
@@ -41,7 +40,7 @@ def _run(tmp_path, monkeypatch, doc) -> dict:
     migration.output = MagicMock()
     migration._refresh_proxy_log_format()
 
-    return yaml.safe_load(compose.read_text()) if compose.exists() else {}
+    return load_yaml(compose.read_text()) if compose.exists() else {}
 
 
 def test_an_existing_install_gains_the_current_format(tmp_path, monkeypatch):
@@ -83,7 +82,7 @@ def test_a_current_format_is_left_untouched(tmp_path, monkeypatch):
     services_dir = tmp_path / "services"
     services_dir.mkdir(parents=True)
     compose = services_dir / "docker-compose.yml"
-    compose.write_text(yaml.safe_dump(current, sort_keys=False))
+    compose.write_text(dump_yaml(current))
     before = compose.read_text()
 
     _run(tmp_path, monkeypatch, None)

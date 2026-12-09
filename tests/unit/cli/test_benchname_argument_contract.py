@@ -24,7 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
-import click
+# typer vendors click (`typer._click`); the objects below come from THAT copy, so the
+# separately-installed `click` package is a different class tree and was only ever present
+# here by accident, via a docs tool's dependencies.
+from typer import _click as click
 import pytest
 import typer
 from typer.core import TyperCommand, TyperGroup

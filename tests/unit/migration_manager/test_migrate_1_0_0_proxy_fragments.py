@@ -18,7 +18,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
-import yaml
 
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
     _LEGACY_HTTPS_REDIRECT_CONFIG,
@@ -27,6 +26,7 @@ from frappe_manager.migration_manager.migrations.migrate_1_0_0 import (
 )
 from frappe_manager.site_manager.modules.upload_limit import upload_limit_conf
 from frappe_manager.ssl_manager.proxy_conf import hsts_conf, https_redirect_conf
+from tests.yaml_io import dump_yaml, load_yaml
 
 MAINTENANCE_BODY = (
     'set $fm_maintenance 1;\n'
@@ -186,12 +186,12 @@ def test_compose_gains_the_fmd_mount_under_either_service_name(tmp_path, monkeyp
     services_dir = _setup(tmp_path, monkeypatch)
     compose_path = services_dir / "docker-compose.yml"
     doc = {"services": {service_name: {"image": "x", "volumes": ["./nginx-proxy/vhostd:/etc/nginx/vhost.d"]}}}
-    compose_path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    compose_path.write_text(dump_yaml(doc))
 
     migration = _migration()
     migration._convert_proxy_vhostd_to_fragments()
 
-    written = yaml.safe_load(compose_path.read_text())
+    written = load_yaml(compose_path.read_text())
     assert "./nginx-proxy/fmd:/etc/nginx/fm.d" in written["services"][service_name]["volumes"]
 
 
@@ -227,7 +227,7 @@ def test_a_freshly_added_mount_recreates_the_running_proxy_instead_of_reloading_
     services_dir = _setup(tmp_path, monkeypatch)
     compose_path = services_dir / "docker-compose.yml"
     doc = {"services": {"nginx-proxy": {"image": "x", "volumes": ["./nginx-proxy/vhostd:/etc/nginx/vhost.d"]}}}
-    compose_path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    compose_path.write_text(dump_yaml(doc))
     (_vhostd(services_dir) / "fresh.test").write_text(MAINTENANCE_BLOCK)
 
     migration = _migration()
@@ -253,7 +253,7 @@ def test_a_rerun_against_an_already_mounted_proxy_reloads_instead_of_recreating(
             }
         }
     }
-    compose_path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    compose_path.write_text(dump_yaml(doc))
     (_vhostd(services_dir) / "again.test").write_text(MAINTENANCE_BLOCK)
 
     migration = _migration()

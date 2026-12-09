@@ -12,12 +12,12 @@ import ast
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import yaml
-
 import frappe_manager
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100
+from tests.yaml_io import dump_yaml, load_yaml
 
 PACKAGE_ROOT = Path(frappe_manager.__file__).parent
+TESTS_ROOT = Path(__file__).parents[2]
 
 
 def _is_pyyaml(module: str) -> bool:
@@ -43,6 +43,18 @@ def test_no_frappe_manager_module_imports_pyyaml():
     offenders = [
         f"{path.relative_to(PACKAGE_ROOT)}:{lineno}"
         for path in sorted(PACKAGE_ROOT.rglob("*.py"))
+        for lineno in _pyyaml_import_lines(path)
+    ]
+    assert offenders == [], f"PyYAML import(s) found: {', '.join(offenders)}"
+
+
+def test_the_suite_itself_does_not_import_pyyaml():
+    """Nothing in this repo declares PyYAML, so a test that imports it passes only for as long as
+    some other dependency happens to drag it in -- `mike` did, until it was dropped. Fixtures go
+    through tests/yaml_io.py, which is ruamel, which IS declared."""
+    offenders = [
+        f"{path.relative_to(TESTS_ROOT)}:{lineno}"
+        for path in sorted(TESTS_ROOT.rglob("*.py"))
         for lineno in _pyyaml_import_lines(path)
     ]
     assert offenders == [], f"PyYAML import(s) found: {', '.join(offenders)}"
@@ -74,7 +86,7 @@ def test_the_three_converted_methods_round_trip_a_services_compose_without_losin
         },
         "secrets": {"db_password": {"file": "/secrets/db_password.txt"}},
     }
-    compose.write_text(yaml.safe_dump(original, sort_keys=False))
+    compose.write_text(dump_yaml(original))
 
     monkeypatch.setattr("frappe_manager.CLI_SERVICES_DIRECTORY", services_dir)
     migration = MigrationV100.__new__(MigrationV100)
@@ -84,7 +96,7 @@ def test_the_three_converted_methods_round_trip_a_services_compose_without_losin
     migration._add_proxy_fmd_mount()
     migration._add_postgres_service()
 
-    doc = yaml.safe_load(compose.read_text())
+    doc = load_yaml(compose.read_text())
 
     # every key present before the three methods ran is still present after them
     assert doc["version"] == "3.9"

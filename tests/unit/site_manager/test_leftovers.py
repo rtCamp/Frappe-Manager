@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-import yaml
 
 from frappe_manager.site_manager.modules.leftovers import (
     BenchLeftovers,
@@ -22,6 +21,7 @@ from frappe_manager.site_manager.modules.leftovers import (
     mismatched_containers,
 )
 from frappe_manager.utils.process_lock import acquire, bench_lock_path
+from tests.yaml_io import dump_yaml, load_yaml
 
 BENCH = "mybench"
 
@@ -248,10 +248,10 @@ def test_rolling_config_hash_resolves_a_relative_bind_against_the_real_compose_d
             }
         }
     }
-    compose_path.write_text(yaml.safe_dump(yml))
+    compose_path.write_text(dump_yaml(yml))
     cfm = MagicMock()
     cfm.compose_path = compose_path
-    cfm.yml = yaml.safe_load(compose_path.read_text())
+    cfm.yml = load_yaml(compose_path.read_text())
     docker_client = MagicMock()
     docker_client.docker_compose_cmd = ["docker", "compose", "-f", compose_path.as_posix()]
 
@@ -259,9 +259,9 @@ def test_rolling_config_hash_resolves_a_relative_bind_against_the_real_compose_d
 
     # Ground truth: the real post-swap survivor is stamped by compose rendering this SAME
     # stripped shape IN PLACE, beside the real file -- not in a tempdir.
-    stripped = yaml.safe_load(compose_path.read_text())
+    stripped = load_yaml(compose_path.read_text())
     del stripped["services"]["frappe"]["container_name"]
-    compose_path.write_text(yaml.safe_dump(stripped))
+    compose_path.write_text(dump_yaml(stripped))
     real = subprocess.run(  # noqa: S603
         ["docker", "compose", "-f", compose_path.as_posix(), "config", "--hash", "*"],  # noqa: S607
         capture_output=True,

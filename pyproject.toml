@@ -20,7 +20,7 @@ dependencies = [
     "passlib>=1.7.4,<2.0.0",
     "inquirerpy>=0.3.4,<0.4.0",
     "gitpython>=3.1.40,<4.0.0",
-    "cryptography>=50.0.0,<51.0.0",
+    "cryptography>=50.0.0,<52.0.0",
     "packaging>=26.0.0,<27.0.0",
     "typer-examples>=1.1.2,<2.0.0",
     "rich>=13.8.0,<16.0.0",
@@ -165,9 +165,6 @@ path = "frappe_manager/__about__.py"
 [tool.uv]
 package = true
 
-[tool.uv.sources]
-mike = { git = "https://github.com/squidfunk/mike.git" }
-
 [dependency-groups]
 dev = [
     "pytest>=9.0.0",
@@ -183,7 +180,6 @@ dev = [
     # skipping. It covers the bash embedded in action.yml, which actionlint refuses to parse
     # (it only understands workflow files), leaving that shell otherwise unlinted.
     "shellcheck-py>=0.10.0",
-    "mike",
 ]
 
 [tool.pytest.ini_options]

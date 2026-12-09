@@ -9,9 +9,8 @@ soft warning bounds in frappe/database/mariadb/setup_db.py.
 import re
 from pathlib import Path
 
-import yaml
-
 from frappe_manager import MARIADB_IMAGE
+from tests.yaml_io import load_yaml
 
 _TEMPLATES = Path("frappe_manager/templates")
 _SERVICES_TEMPLATES = (
@@ -24,7 +23,7 @@ _PINS = _TEMPLATES / "compose.images.yml"
 def test_the_pinned_reference_carries_the_constant_and_a_digest():
     # One place holds the reference; the tag in it must still be the constant, or a digest bump
     # could move the server version while looking routine.
-    image = yaml.safe_load(_PINS.read_text())["services"]["mariadb"]["image"]
+    image = load_yaml(_PINS.read_text())["services"]["mariadb"]["image"]
     assert image.startswith(f"{MARIADB_IMAGE}@sha256:"), image
 
 
@@ -67,7 +66,7 @@ def test_engine_flags_are_exactly_the_three_that_are_needed():
         "--skip-character-set-client-handshake",
     ]
     for template in _SERVICES_TEMPLATES:
-        compose = yaml.safe_load(template.read_text())
+        compose = load_yaml(template.read_text())
         assert compose["services"]["mariadb"]["command"] == expected, template
 
 
@@ -75,5 +74,5 @@ def test_engine_auto_upgrades_system_tables_on_a_version_change():
     # Without this the container starts on a newer engine with the previous version's
     # system tables, which surfaces later as confusing privilege and schema errors.
     for template in _SERVICES_TEMPLATES:
-        compose = yaml.safe_load(template.read_text())
+        compose = load_yaml(template.read_text())
         assert compose["services"]["mariadb"]["environment"]["MARIADB_AUTO_UPGRADE"] == 1, template

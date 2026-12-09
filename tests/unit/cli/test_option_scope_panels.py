@@ -21,7 +21,10 @@ the code already uses:
 A flag added to either side lands in this test without anyone remembering to add it.
 """
 
-import click
+# typer vendors click (`typer._click`); the objects below come from THAT copy, so the
+# separately-installed `click` package is a different class tree and was only ever present
+# here by accident, via a docs tool's dependencies.
+from typer import _click as click
 import pytest
 import typer
 from typer.core import TyperGroup
