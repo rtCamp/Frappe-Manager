@@ -435,6 +435,14 @@ expect_http_until() {
     fail "http://$host$path was $code after ${deadline}s, wanted $want"
 }
 
+# Mirrors fmx's own CLI_BENCHES_DIRECTORY fallback (frappe_manager/__init__.py): a bench
+# genuinely sits at either path depending on which side of `fmx services migrate` the caller
+# runs on, so every helper that builds a bench path goes through this rather than guessing one.
+_bench_root() {
+    local home="${FRAPPE_MANAGER_HOME:-$HOME/frappe}" bench="$1"
+    [[ -d "$home/benches/$bench" ]] && printf '%s/benches/%s' "$home" "$bench" || printf '%s/sites/%s' "$home" "$bench"
+}
+
 # expect_served_by <host-header> <bench> <site>
 # "Something answered 200" is NOT "this site answered". A bench whose second hostname is
 # served by its FIRST site returns 200 on every reachability probe while handing out another
@@ -443,7 +451,7 @@ expect_http_until() {
 # reads it back through the proxy, so the answer names the site that produced it.
 expect_served_by() {
     local host="$1" bench="$2" site="$3"
-    local root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites/$bench/workspace/frappe-bench/sites/$site"
+    local root="$(_bench_root "$bench")/workspace/frappe-bench/sites/$site"
     local marker="$root/public/files/fm-e2e-whoami.txt" body
     CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     mkdir -p "$(dirname "$marker")" 2>/dev/null
@@ -666,17 +674,17 @@ _snapshot_add_second_site() {
 # one that did not.
 _capture_bench_debug() {
     [[ -n "${E2E_CI:-}" ]] || return 0
-    local bench="$1" root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
+    local bench="$1" root="$(_bench_root "$bench")"
     local run_dir="${E2E_RUN_DIR:-$HOME/fm-e2e}"
     local dest="$run_dir/debug-bundle/benches/$bench" f c
     mkdir -p "$dest/logs" "$dest/config" "$run_dir/debug-bundle/docker/logs"
-    cp "$root/$bench/bench_config.toml" "$dest/" 2>/dev/null
-    cp "$root/$bench"/docker-compose*.yml "$dest/" 2>/dev/null
-    for f in "$root/$bench"/workspace/frappe-bench/logs/*; do
+    cp "$root/bench_config.toml" "$dest/" 2>/dev/null
+    cp "$root"/docker-compose*.yml "$dest/" 2>/dev/null
+    for f in "$root"/workspace/frappe-bench/logs/*; do
         [[ -f "$f" ]] || continue
         tail -n 5000 "$f" >"$dest/logs/$(basename "$f")" 2>/dev/null
     done
-    for f in "$root/$bench"/workspace/frappe-bench/config/*.conf; do
+    for f in "$root"/workspace/frappe-bench/config/*.conf; do
         [[ -f "$f" ]] || continue
         cp "$f" "$dest/config/" 2>/dev/null
     done
@@ -688,12 +696,12 @@ _capture_bench_debug() {
 
 _run_cleanup() {
     local b root
-    root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
     for b in "${CASE_CLEANUP[@]}"; do
+        root="$(_bench_root "$b")"
         # A case registers its bench BEFORE the create can fail, so a missing directory means
         # there is nothing to remove -- not a leak, and reporting one trains the reader to
         # ignore the word.
-        [[ -d "$root/$b" ]] || continue
+        [[ -d "$root" ]] || continue
         [[ $CASE_FAILURES -gt 0 ]] && _capture_bench_debug "$b"
         log "  $(c_dim "cleanup: fmx delete $b")"
         # Without --all-sites a bench serving more than one site refuses, and survives the
@@ -729,8 +737,7 @@ free_gb() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
 # (measured: e2eb18a/b gone from disk, still "colliding" an hour later).
 # Prints "<other-lane> <bench>" and returns 0 on a real collision, 1 otherwise.
 _case_bench_collision() {
-    local id="$1" pat="e2e${id,,}" root lease n other_run b
-    root="${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites"
+    local id="$1" pat="e2e${id,,}" lease n other_run b
     shopt -s nullglob
     for lease in "$LANE_ROOT"/*.lease; do
         n="$(basename "$lease" .lease)"
@@ -739,7 +746,7 @@ _case_bench_collision() {
         [[ -r "$other_run/benches" ]] || continue
         while IFS= read -r b; do
             [[ "$b" =~ ^${pat}([^0-9].*)?$ ]] || continue
-            [[ -d "$root/$b" ]] || continue
+            [[ -d "$(_bench_root "$b")" ]] || continue
             printf '%s %s\n' "$n" "$b"
             return 0
         done <"$other_run/benches"

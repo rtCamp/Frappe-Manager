@@ -125,9 +125,9 @@ case_M13() {
     # never whether the operator is told something needs attention.
     expect_rc 1 "fmx migrate all --on-failure archive with one bad bench"
     expect_out "Archived bench.*$bad"
-    expect_dir "$HOME/frappe/sites/$good"
+    expect_dir "$HOME/frappe/benches/$good"
     expect_dir "$HOME/frappe/archived/$bad"
-    expect_absent "$HOME/frappe/sites/$bad"
+    expect_absent "$HOME/frappe/benches/$bad"
     rm -f "$injected"
 
     fmx start "$good"
@@ -147,8 +147,8 @@ case_M13() {
     expect_out "Rollback complete"
     rm -f "$injected"
 
-    expect_dir "$HOME/frappe/sites/$good"
-    expect_dir "$HOME/frappe/sites/$bad"
+    expect_dir "$HOME/frappe/benches/$good"
+    expect_dir "$HOME/frappe/benches/$bad"
     expect_absent "$HOME/frappe/archived/$bad"
 
     # Both unmigrated, not just both present: the migration gate every live-bench command goes
@@ -375,9 +375,9 @@ case_M15() {
 
     _m_migrate_tiers
 
-    grep -qF "sites.\"$bench\"" "$HOME/frappe/sites/$bench/bench_config.toml" ||
+    grep -qF "sites.\"$bench\"" "$HOME/frappe/benches/$bench/bench_config.toml" ||
         fail "the primary site's config did not land under [sites] after migrating"
-    grep -qF "sites.\"$site2\"" "$HOME/frappe/sites/$bench/bench_config.toml" ||
+    grep -qF "sites.\"$site2\"" "$HOME/frappe/benches/$bench/bench_config.toml" ||
         fail "the second site's config did not land under [sites] after migrating"
 
     fmx start "$bench"
@@ -391,7 +391,7 @@ case_M15() {
     _m_expect_no_drift "$bench"
 
     local dumps
-    dumps="$(find "$HOME/frappe/sites/$bench/backups" -type f -name 'db-*.sql.gz' 2>/dev/null)"
+    dumps="$(find "$HOME/frappe/benches/$bench/backups" -type f -name 'db-*.sql.gz' 2>/dev/null)"
     [[ -n "$dumps" ]] || fail "the migration took no per-site database dump for $bench"
     grep -qF "db-$bench-" <<<"$dumps" || fail "no backup dump recorded for the primary site $bench (found: $dumps)"
     grep -qF "db-$site2-" <<<"$dumps" || fail "no backup dump recorded for the second site $site2 (found: $dumps)"
@@ -421,8 +421,8 @@ case_M16() {
     expect_rc 0 "create an image-runtime bench on the migrated host" || return 1
     expect_http_until "$img" 200
 
-    local compose="$HOME/frappe/sites/$img/docker-compose.yml"
-    local bench_toml="$HOME/frappe/sites/$img/bench_config.toml"
+    local compose="$HOME/frappe/benches/$img/docker-compose.yml"
+    local bench_toml="$HOME/frappe/benches/$img/bench_config.toml"
     local before after
     before="$(_m_py -c "from ruamel.yaml import YAML; print(YAML().load(open('$compose'))['services']['frappe']['image'])")"
     [[ "$before" == "$tag" ]] || fail "the image bench's frappe service is not on its baked image before the rerun (got $before)"

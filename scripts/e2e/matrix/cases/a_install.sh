@@ -269,7 +269,7 @@ case_J1() {
     snapshot_bench mount-dev || return
     bench="$SNAPSHOT_BENCH"
 
-    local log_dir="$HOME/frappe/sites/$bench/workspace/frappe-bench/logs"
+    local log_dir="$HOME/frappe/benches/$bench/workspace/frappe-bench/logs"
     expect_dir "$log_dir"
 
     # A running bench's own workers keep appending to these logs, so diffing the live
@@ -296,7 +296,7 @@ case_J1() {
     # Only a dry run touches --keep-backups anywhere else in this file; plant real session dirs
     # so one real run proves the flag deletes, not just prints a plan (releases' own real
     # deletion is already exercised by E5's `switch --keep`, the same prune_releases() call).
-    local backups_root="$HOME/frappe/sites/$bench/backups/migrations"
+    local backups_root="$HOME/frappe/benches/$bench/backups/migrations"
     mkdir -p "$backups_root/s1" "$backups_root/s2" "$backups_root/s3"
     touch -t 202001010000 "$backups_root/s1"
     touch -t 202001020000 "$backups_root/s2"
@@ -330,7 +330,7 @@ case_J2() {
     fmx create "$bench/$site2"
     expect_rc 0 "add a second site to $bench"
 
-    local site1_cfg="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site1/site_config.json"
+    local site1_cfg="$HOME/frappe/benches/$bench/workspace/frappe-bench/sites/$site1/site_config.json"
     expect_file "$site1_cfg"
     local before after
     before="$(cat "$site1_cfg")"
@@ -377,7 +377,7 @@ case_J3() {
 
     # Neither flag given, non-interactive, no --dry-run: fmx must refuse before removing anything.
     fmx delete "$bench"
-    expect_dir "$HOME/frappe/sites/$bench"
+    expect_dir "$HOME/frappe/benches/$bench"
     expect_container_running "fm__${bench}__frappe"
 
     local site2="second.${bench}.e2e"
@@ -385,11 +385,11 @@ case_J3() {
     expect_rc 0 "add a second site to $bench"
 
     fmx delete "$bench" --delete-fm-managed-db
-    expect_dir "$HOME/frappe/sites/$bench"
+    expect_dir "$HOME/frappe/benches/$bench"
 
     fmx delete "$bench" --all-sites --delete-fm-managed-db --delete-backups --yes
     expect_rc 0 "delete $bench --all-sites --yes"
-    expect_absent "$HOME/frappe/sites/$bench"
+    expect_absent "$HOME/frappe/benches/$bench"
 }
 
 describe J4 "self stop's --global-only and --benches-only halves are separable"
@@ -437,7 +437,7 @@ case_J5() {
 
     fmx self uninstall --only trust --yes
     expect_rc 0 "self uninstall --only trust"
-    expect_dir "$HOME/frappe/sites/e2ej5"
+    expect_dir "$HOME/frappe/benches/e2ej5"
     expect_dir "$HOME/frappe/services"
     expect_file "$HOME/frappe/fm_config.toml"
     expect_container_running fm__e2ej5__frappe
@@ -446,13 +446,13 @@ case_J5() {
     expect_rc 0 "self uninstall --only services"
     expect_absent "$HOME/frappe/services"
     docker inspect fm_mariadb >/dev/null 2>&1 && fail "fm_mariadb still exists after --only services"
-    expect_dir "$HOME/frappe/sites/e2ej5"
+    expect_dir "$HOME/frappe/benches/e2ej5"
     expect_file "$HOME/frappe/fm_config.toml"
     expect_container_running fm__e2ej5__frappe
 
     fmx self uninstall --only benches --yes
     expect_rc 0 "self uninstall --only benches"
-    expect_absent "$HOME/frappe/sites"
+    expect_absent "$HOME/frappe/benches"
     docker inspect fm__e2ej5__frappe >/dev/null 2>&1 && fail "fm__e2ej5__frappe still exists after --only benches"
     expect_file "$HOME/frappe/fm_config.toml"
 

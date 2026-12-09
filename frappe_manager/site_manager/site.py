@@ -442,7 +442,7 @@ class Bench:
         site named after the bench in its FQDN form: a two-site bench called `shop` resolved to
         `shop.localhost` there and refused here.
 
-        `self.name` is the BENCH: its directory under `~/frappe/sites/`, its compose project, the
+        `self.name` is the BENCH: its directory under `~/frappe/benches/`, its compose project, the
         address a user types. Reading the two from different places is what lets them differ.
 
         A bench with no config falls back to its own name. Not a compatibility branch for an old

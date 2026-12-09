@@ -72,7 +72,7 @@ case_X1() {
     fmx switch "$bench" "$second"
     expect_rc 0 "switch on an external-mariadb image bench" || return
 
-    local dumps=("$HOME"/frappe/sites/"$bench"/backups/deploy-*/db-*.sql)
+    local dumps=("$HOME"/frappe/benches/"$bench"/backups/deploy-*/db-*.sql)
     [[ -f "${dumps[0]:-}" ]] || fail "no pre-migrate dump file landed under backups/ after switch"
     [[ -s "${dumps[0]:-}" ]] || fail "the pre-migrate dump file is empty"
     grep -q 'X1 Marker' "${dumps[0]}" 2>/dev/null || fail "the dump has no row for the marker written before the switch"

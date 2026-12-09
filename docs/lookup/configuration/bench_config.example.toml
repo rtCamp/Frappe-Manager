@@ -10,7 +10,7 @@
 
 # ---- top-level keys ---------------------------------------------------------------------------
 
-# The bench's primary domain, and the directory name under ~/frappe/sites. [required]
+# The bench's primary domain, and the directory name under ~/frappe/benches. [required]
 # name = ...
 # Environment: dev or prod. Written as `environment`. [required]
 # environment = ...

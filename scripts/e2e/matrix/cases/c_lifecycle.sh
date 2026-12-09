@@ -43,7 +43,7 @@ _c_assert_stopped() {
 describe C1 "create refuses a wrong --db-admin-password in preflight"
 case_C1() {
     local bench=e2ec1
-    local leftover="$HOME/frappe/sites/${bench}nocleanup"
+    local leftover="$HOME/frappe/benches/${bench}nocleanup"
 
     # C1 points --db-host at fmx's own mariadb container as an external host, so nothing else
     # on an otherwise-empty host would start it -- this call must, and must finish healthy.
@@ -55,7 +55,7 @@ case_C1() {
         --db-admin-user root --db-admin-password "wrong-$(date +%s)" --remove-on-failure
     expect_rc 1 "create with wrong db-admin-password"
     expect_out '1045'
-    expect_absent "$HOME/frappe/sites/$bench"
+    expect_absent "$HOME/frappe/benches/$bench"
     cleanup_bench "$bench"
 
     # Known open defect: without --remove-on-failure the bench directory survives the failed
@@ -118,7 +118,7 @@ case_C4() {
     # failure rather than SSH's: the auth block, naming both attempts, with a hint that is
     # honest about GitHub hiding which of the two this is.
     fmx create "$bench_missing" --apps e2ec4-missing-org/e2ec4-does-not-exist-xyz --remove-on-failure
-    expect_absent "$HOME/frappe/sites/$bench_missing"
+    expect_absent "$HOME/frappe/benches/$bench_missing"
     cleanup_bench "$bench_missing"
 
     # A real, public, tiny repo that exists but carries no hooks.py: the repo-existence check
@@ -130,7 +130,7 @@ case_C4() {
     # editable install refuses it): an unrelated rc-1 (docker down, network, git rate-limit)
     # never gets this far and never prints this, so it can no longer pass as this case.
     expect_out 'does not appear to be a Python project'
-    expect_absent "$HOME/frappe/sites/$bench_notapp"
+    expect_absent "$HOME/frappe/benches/$bench_notapp"
     cleanup_bench "$bench_notapp"
 }
 
@@ -228,7 +228,7 @@ case_D2() {
     # WHOLE host sites/ directory as one unit (not a per-site bind), so Frappe's own atomic
     # config writes (temp file + os.replace, e.g. set-config) land on the host like any other
     # write into a mounted directory.
-    local workspace="$HOME/frappe/sites/$bench/workspace/frappe-bench"
+    local workspace="$HOME/frappe/benches/$bench/workspace/frappe-bench"
     expect_dir "$workspace/sites/${bench}.localhost"
     expect_absent "$workspace/apps"
     expect_absent "$workspace/env"
@@ -310,7 +310,7 @@ case_D6() {
     snapshot_bench mount-prod || return
     bench="$SNAPSHOT_BENCH"
 
-    local root="$HOME/frappe/sites/$bench"
+    local root="$HOME/frappe/benches/$bench"
     local supervisor_dir="$root/workspace/frappe-bench/config"
     local common_config="$root/workspace/frappe-bench/sites/common_site_config.json"
     local workers_compose="$root/docker-compose.workers.yml"
@@ -377,7 +377,7 @@ case_D7() {
     # The package fmx itself would install: the first entry under frappe's own
     # [tool.bench.dev-dependencies], read off the cloned app rather than hardcoded, so this
     # tracks whatever frappe version this run actually baked in.
-    local pyproject="$HOME/frappe/sites/$bench/workspace/frappe-bench/apps/frappe/pyproject.toml"
+    local pyproject="$HOME/frappe/benches/$bench/workspace/frappe-bench/apps/frappe/pyproject.toml"
     local dev_pkg
     dev_pkg="$(awk '
         /^\[tool\.bench\.dev-dependencies\]/ { f = 1; next }

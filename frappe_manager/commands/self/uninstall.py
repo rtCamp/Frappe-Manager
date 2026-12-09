@@ -235,7 +235,7 @@ def uninstall(
     This destroys every bench and every database in fmx's own mariadb and postgres, with no undo and no backup taken. A schema on a database server fmx does not own is never touched, and neither is any data outside the four tiers below.
 
     What each --only tier owns, by where the state actually lives (paths below assume fmx's default home; FRAPPE_MANAGER_HOME moves all of it, and the plan always prints resolved paths):
-    - benches   ~/frappe/sites/<bench>, its containers, network and volumes
+    - benches   ~/frappe/benches/<bench>, its containers, network and volumes
     - services  ~/frappe/services, the shared db/proxy containers and volumes
     - host      the rest of ~/frappe, ~/.cache/fm, and every image fmx pulled or built
     - trust     fmx's dev root CA, in the OS and browser trust stores

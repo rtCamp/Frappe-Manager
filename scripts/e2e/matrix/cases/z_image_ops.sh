@@ -139,7 +139,7 @@ case_Z45() {
     local bench log_dir after
     snapshot_bench image-prod || return
     bench="$SNAPSHOT_BENCH"
-    log_dir="$HOME/frappe/sites/$bench/workspace/frappe-bench/logs"
+    log_dir="$HOME/frappe/benches/$bench/workspace/frappe-bench/logs"
     expect_http_until "${bench}.localhost" 200
     expect_file "$log_dir/web.log"
 
@@ -257,7 +257,7 @@ case_Z49() {
 
     # --upload-limit: the per-site nginx fragment this bench's own proxy includes really
     # carries the new value (site.py:2314, custom/<site>/upload-limit.conf).
-    conf_file="$HOME/frappe/sites/$bench/configs/nginx/conf/custom/${bench}.localhost/upload-limit.conf"
+    conf_file="$HOME/frappe/benches/$bench/configs/nginx/conf/custom/${bench}.localhost/upload-limit.conf"
     fmx update "$bench" --upload-limit 77M --yes
     expect_rc 0 "update --upload-limit 77M" || return
     expect_file "$conf_file"

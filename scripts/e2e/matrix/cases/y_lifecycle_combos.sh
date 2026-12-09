@@ -63,7 +63,7 @@ case_Y1() {
 
     fmx delete e2ey1work --delete-fm-managed-db --yes
     expect_rc 0 "real delete of e2ey1work"
-    expect_absent "$HOME/frappe/sites/e2ey1work"
+    expect_absent "$HOME/frappe/benches/e2ey1work"
     _y_mariadb_schema_exists e2ey1work ||
         fail "a real delete dropped schema e2ey1work on a server fmx does not own"
     _b_drop_mariadb_schema "$FM_E2E_EXT_MARIADB_HOST" "$B_MARIADB_PORT" \
@@ -354,7 +354,7 @@ PYEOF
 
     fmx delete "$bench" --delete-fm-managed-db --yes
     expect_rc 0 "real delete of the external-postgres bench"
-    expect_absent "$HOME/frappe/sites/$bench"
+    expect_absent "$HOME/frappe/benches/$bench"
 
     if _b_ext_postgres && command -v psql >/dev/null 2>&1; then
         local still
@@ -467,7 +467,7 @@ case_Y8() {
 
     left="$(_y_bench_resources "$prefix")"
     [[ -z "$left" ]] || fail "delete left resource(s) behind: $left"
-    expect_absent "$HOME/frappe/sites/$bench"
+    expect_absent "$HOME/frappe/benches/$bench"
 
     # Real effect 2: a fresh create under the SAME name now succeeds -- no stale network pool, no
     # leftover volume/container name collision.

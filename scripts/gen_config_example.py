@@ -132,7 +132,7 @@ def bench_config_example() -> str:
             continue
         (tables if _model_of(field.annotation) is not None else scalars).append((name, field))
 
-    lines += _comment("The bench's primary domain, and the directory name under ~/frappe/sites. [required]")
+    lines += _comment("The bench's primary domain, and the directory name under ~/frappe/benches. [required]")
     lines.append("# name = ...")
     lines += _comment("Environment: dev or prod. Written as `environment`. [required]")
     lines.append("# environment = ...")

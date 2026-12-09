@@ -106,6 +106,7 @@ admin-tools/config work, since the rename ran last.
 """
 
 import contextlib
+import filecmp
 import gzip
 import io
 import json
@@ -129,10 +130,11 @@ import typer
 from ruamel.yaml import YAML
 
 from frappe_manager import (
-    CLI_BENCHES_DIRECTORY,
+    BENCHES_DIRNAME,
     CLI_DEFAULT_DELIMETER,
     CLI_DIR,
     CLI_FM_CONFIG_PATH,
+    CLI_LEGACY_BENCHES_DIRECTORY,
     CLI_SERVICES_DIRECTORY,
     FM_IMAGE_PREFIX,
     MARIADB_IMAGE,
@@ -142,7 +144,7 @@ from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.migration_manager.migration_base import MigrationBase, step
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
-from frappe_manager.migration_manager.migration_helpers import MigrationBench
+from frappe_manager.migration_manager.migration_helpers import MigrationBench, MigrationBenches
 from frappe_manager.migration_manager.restore_manifest import (
     record_datadir_backup,
     record_dump_backup,
@@ -599,6 +601,74 @@ def rewrite_compose_for_rename(compose_data: dict) -> bool:
     return changed
 
 
+# acme.sh persists the webroot path it was given at `--issue` time in the cert's own conf file
+# and reads it back on `--renew`, which passes no `-w` of its own -- so a conf this migration
+# misses keeps a renewal aimed at a bench directory that no longer exists, failing silently at
+# the NEXT renewal rather than now.
+_ACMESH_WEBROOT_RE = re.compile(r"^Le_Webroot='([^']*)'$", re.MULTILINE)
+
+
+def _rewrite_old_path_prefix(value: str, old_prefix: str, new_prefix: str) -> str | None:
+    """`value` rewritten onto `new_prefix` if it IS `old_prefix` or sits under it; None
+    otherwise, so a caller can tell "nothing to do" from "rewrote to the same string"."""
+    if value == old_prefix:
+        return new_prefix
+    if value.startswith(old_prefix + os.sep):
+        return new_prefix + value[len(old_prefix) :]
+    return None
+
+
+def _rewrite_prefixed_strings(node: object, old_prefix: str, new_prefix: str) -> bool:
+    """Walk a tomlkit (or plain) mapping/list IN PLACE, rewriting every string leaf that sits
+    under `old_prefix`; returns whether anything changed. Generic over shape so one pass covers
+    every `[deployments]` dump path (`current`, `previous`, each `history[]` row) without
+    hardcoding which key holds one -- and touches nothing that is not that exact path shape.
+    """
+    if isinstance(node, MutableMapping):
+        items = list(node.items())
+    elif isinstance(node, MutableSequence):
+        items = list(enumerate(node))
+    else:
+        return False
+
+    changed = False
+    for key, value in items:
+        if isinstance(value, str):
+            rewritten = _rewrite_old_path_prefix(value, old_prefix, new_prefix)
+            if rewritten is not None:
+                node[key] = rewritten
+                changed = True
+        elif isinstance(value, (MutableMapping, MutableSequence)):
+            changed = _rewrite_prefixed_strings(value, old_prefix, new_prefix) or changed
+    return changed
+
+
+def _rewrite_acmesh_webroot_text(text: str, old_prefix: str, new_prefix: str) -> str | None:
+    """The rewritten conf text if its `Le_Webroot` sits under `old_prefix`; None when the conf
+    has no `Le_Webroot` line or names somewhere else (the shared proxy's own webroot, an
+    unrelated domain) -- a conf this migration must never touch."""
+    match = _ACMESH_WEBROOT_RE.search(text)
+    if match is None:
+        return None
+    rewritten_value = _rewrite_old_path_prefix(match.group(1), old_prefix, new_prefix)
+    if rewritten_value is None:
+        return None
+    start, end = match.span(1)
+    return text[:start] + rewritten_value + text[end:]
+
+
+def _bench_dirs_identical(a: Path, b: Path) -> bool:
+    """Deep, content-based equality between two bench directories (never mtime/size alone,
+    which `filecmp.dircmp`'s own same/diff split uses) -- the only safe basis for a resumed
+    move to discard one copy as redundant instead of refusing."""
+    comparison = filecmp.dircmp(a, b)
+    if comparison.left_only or comparison.right_only or comparison.funny_files:
+        return False
+    if any(not filecmp.cmp(a / name, b / name, shallow=False) for name in comparison.common_files):
+        return False
+    return all(_bench_dirs_identical(a / name, b / name) for name in comparison.common_dirs)
+
+
 class MigrationV100(MigrationBase):
     version = Version("1.0.0")
     # Every step below carries a `@step` declaration -- see migration_base.declares_every_step --
@@ -626,6 +696,9 @@ class MigrationV100(MigrationBase):
         # never took anything down, so the rollback must not tear the host down either --
         # that would turn a REFUSAL (nothing touched) into the exact outage a halt is for.
         self._rename_started = False
+        # True only once `_move_benches_directory` actually moved bytes (never on a no-op
+        # re-run) -- the undo's own guard against reversing a move that never happened.
+        self._benches_moved = False
         # Daemon-truth subnets of the OLD networks, captured before anything is deleted;
         # keyed by the NEW compose network key. The rollback needs them too.
         self._old_subnets: dict[str, str | None] = {}
@@ -5049,6 +5122,7 @@ class MigrationV100(MigrationBase):
 
     def _service_rename_services(self):
         self._rename_global_services()
+        self._move_benches_directory()
         self._migrate_all_benches_files()
 
     @step(
@@ -5312,6 +5386,156 @@ class MigrationV100(MigrationBase):
         except Exception:
             return None
         return subnet or None
+
+    @step(
+        area="benches",
+        order=7,
+        does="move every bench into ~/frappe/benches, the folder that replaces ~/frappe/sites",
+        changes="the benches root directory, recorded deploy-dump paths in bench_config.toml, and acme.sh's saved Le_Webroot",
+        undo="move the folder back; the backed-up bench_config.toml and acme.sh confs are already restored by then",
+        stops_benches=True,
+    )
+    def _move_benches_directory(self):
+        """Move every bench out of the legacy folder into the one 1.0.0 reads, while every bench
+        is already down for `_rename_global_services`'s own cutover -- this adds no extra restart.
+
+        `self.benches_dir` (and the managers built from it in `init()`) were resolved before this
+        ran, either at import (the module constant's default) or against whatever was on disk at
+        process start -- both stale the instant the rename below happens, which is why every step
+        after this one must be handed rebuilt managers rather than resolving the path again itself.
+        """
+        old_dir = CLI_LEGACY_BENCHES_DIRECTORY
+        new_dir = CLI_DIR / BENCHES_DIRNAME
+
+        if not old_dir.is_dir():
+            # Nothing at the legacy name: already on the new layout (a dev re-run, or a host
+            # `_rename_global_services` just found already renamed), or a fresh host that never
+            # created a bench. Either way `self.benches_dir` already resolved to the right place.
+            return
+
+        old_prefix = str(old_dir)
+        new_prefix = str(new_dir)
+
+        if new_dir.is_dir():
+            self._merge_benches_directories(old_dir, new_dir)
+        else:
+            new_dir.parent.mkdir(parents=True, exist_ok=True)
+            old_dir.rename(new_dir)
+        self._benches_moved = True
+
+        self.benches_dir = new_dir
+        self.benches_manager = MigrationBenches(new_dir)
+        self.backup_manager.benches_dir = new_dir
+        self._repoint_backups(old_prefix, new_prefix)
+
+        for bench_name, compose_path in self.benches_manager.get_all_benches().items():
+            self._rewrite_bench_config_prefix(compose_path.parent, bench_name, old_prefix, new_prefix)
+        self._rewrite_acmesh_webroot_prefix(old_prefix, new_prefix)
+
+        self.output.effect(f"Moved benches: {old_dir} -> {new_dir}")
+
+    def _merge_benches_directories(self, old_dir: Path, new_dir: Path) -> None:
+        """Resume a move a previous run died in the middle of: move every bench still under
+        `old_dir` across, trusting `new_dir`'s copy and discarding the leftover when a name
+        exists in both and they are byte-identical, refusing instead of overwriting otherwise.
+        """
+        for entry in sorted(old_dir.iterdir()):
+            target = new_dir / entry.name
+            if not target.exists():
+                entry.rename(target)
+                continue
+            if entry.is_dir() and target.is_dir() and _bench_dirs_identical(entry, target):
+                shutil.rmtree(entry)
+                continue
+            raise FrappeManagerException(
+                f"Cannot resume moving benches into {new_dir}: {entry} and {target} both exist "
+                "with different contents. Resolve which copy is correct, remove the other, then "
+                "re-run 'fmx services migrate'."
+            )
+        old_dir.rmdir()
+
+    def _repoint_backups(self, old_prefix: str, new_prefix: str) -> None:
+        """Every backup taken BEFORE the move recorded absolute paths under the legacy folder --
+        both the live file it came from and, for bench-scoped backups, the copy itself, which
+        lives inside the bench and travelled with it. Left alone, the rollback's restore loop
+        looks for copies that are no longer at that path and writes survivors back under the
+        legacy name, recreating the folder this step just emptied -- which then makes the undo's
+        own move back refuse, stranding the host between layouts.
+        """
+        for backup in self.backup_manager.backups:
+            for attr in ("src", "dest", "real_dest", "bench_path"):
+                current = getattr(backup, attr, None)
+                if current is None:
+                    continue
+                text = str(current)
+                if text == old_prefix or text.startswith(old_prefix + os.sep):
+                    setattr(backup, attr, Path(new_prefix + text[len(old_prefix) :]))
+
+    def _rewrite_bench_config_prefix(self, bench_path: Path, bench_name: str, old_prefix: str, new_prefix: str) -> None:
+        config_path = bench_path / "bench_config.toml"
+        if not config_path.exists():
+            return
+        doc = tomlkit.parse(config_path.read_text())
+        if not _rewrite_prefixed_strings(doc, old_prefix, new_prefix):
+            return
+        self.backup_manager.backup(config_path, bench_name=bench_name)
+        toml_document.save(config_path, doc)
+        self.output.info(f"Rewrote recorded paths under {old_prefix} in {bench_name}'s bench_config.toml")
+
+    def _rewrite_acmesh_webroot_prefix(self, old_prefix: str, new_prefix: str) -> None:
+        """Rewrite `Le_Webroot` in every acme.sh per-certificate conf that still names the old
+        bench path. These live under the SERVICES directory, never moved by the rename above --
+        only their content can still name the old bench path.
+        """
+        acmesh_home = CLI_SERVICES_DIRECTORY / "nginx-proxy" / "ssl" / "acmesh" / ".acme.sh"
+        if not acmesh_home.is_dir():
+            return
+        for conf_path in sorted(acmesh_home.glob("*/*.conf")):
+            text = conf_path.read_text()
+            rewritten = _rewrite_acmesh_webroot_text(text, old_prefix, new_prefix)
+            if rewritten is None:
+                continue
+            self.backup_manager.backup(conf_path)
+            conf_path.write_text(rewritten)
+            self.output.info(f"Rewrote Le_Webroot in {conf_path}")
+
+    def _undo_move_benches_directory(self) -> None:
+        """Move ~/frappe/benches back to ~/frappe/sites.
+
+        Guarded by `_benches_moved`: a no-op forward pass (already on the new layout, nothing to
+        move) leaves nothing here to undo. The generic restore loop in `down()` already put every
+        backed-up bench_config.toml and acme.sh conf back to its pre-rewrite content, at its
+        (still NEW) path, before `undo_services_migrate` reaches this -- moving the directory back
+        here carries that already-reverted content straight along with it, so no content rewrite
+        needs reversing by hand.
+        """
+        if not getattr(self, "_benches_moved", False):
+            return
+
+        old_dir = CLI_LEGACY_BENCHES_DIRECTORY
+        new_dir = CLI_DIR / BENCHES_DIRNAME
+
+        if old_dir.exists():
+            self.output.warning(
+                f"Could not move {new_dir} back to {old_dir}: {old_dir} already exists. "
+                f"Benches are still at {new_dir}; move them back by hand."
+            )
+            self.rollback_incomplete.append(f"{new_dir} (not moved back to {old_dir})")
+            return
+        if not new_dir.is_dir():
+            return
+
+        try:
+            new_dir.rename(old_dir)
+        except OSError as e:
+            self.output.warning(f"Could not move {new_dir} back to {old_dir} ({e}).")
+            self.rollback_incomplete.append(f"{new_dir} (not moved back to {old_dir})")
+            return
+
+        self.benches_dir = old_dir
+        self.benches_manager = MigrationBenches(old_dir)
+        self.backup_manager.benches_dir = old_dir
+        self.rollback_reverted.append(f"{new_dir} moved back to {old_dir}")
 
     @step(
         area="benches",
@@ -5707,6 +5931,10 @@ class MigrationV100(MigrationBase):
                 break
 
         self._recreate_external_networks(compose_path)
+        # Every bench this loop just took down is still physically at the NEW path -- moving
+        # the directory back here, after they are stopped, mirrors the forward move's own
+        # invariant (nothing moves while a bench's containers are still attached to it).
+        self._undo_move_benches_directory()
 
     def _start_restored_global_stack(self):
         """Bring the restored global stack, and any bench that was running before the cutover,
@@ -5732,7 +5960,10 @@ class MigrationV100(MigrationBase):
             ) from e
 
         for bench_name in self._was_running:
-            bench_path = CLI_BENCHES_DIRECTORY / bench_name
+            # `self.benches_dir`, not the module constant: `_undo_move_benches_directory` may
+            # have just moved the folder back, which the constant (resolved once at process
+            # start) would never see.
+            bench_path = self.benches_dir / bench_name
             if (bench_path / "docker-compose.yml").exists():
                 self._start_bench(MigrationBench(bench_name, bench_path, output=self.output))
 

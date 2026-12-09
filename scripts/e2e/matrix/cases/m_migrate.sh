@@ -651,7 +651,7 @@ PYEOF
 # Every real site directory under a bench, not common_site_config.json.
 _mb_bench_sites() {
     local bench="$1" d
-    for d in "$HOME/frappe/sites/$bench"/workspace/frappe-bench/sites/*/; do
+    for d in "$(_bench_root "$bench")"/workspace/frappe-bench/sites/*/; do
         [[ -f "${d}site_config.json" ]] || continue
         basename "${d%/}"
     done
@@ -687,7 +687,7 @@ _mb_snapshot() {
     while read -r site; do
         [[ -n "$site" ]] || continue
         bare_site="${site#"${LANE_PREFIX:-}"}"
-        creds="$(_mb_site_creds "$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")" ||
+        creds="$(_mb_site_creds "$(_bench_root "$bench")/workspace/frappe-bench/sites/$site/site_config.json")" ||
             { log "  $(c_dim "could not read $site's db credentials")"; return 1; }
         name="$(sed -n 1p <<<"$creds")"
         user="$(sed -n 2p <<<"$creds")"
@@ -777,8 +777,8 @@ _mb_restore() {
     # LANE_PREFIX, the normal case under CI's one fixed lane): _mb_rename_site's own old==new
     # no-op guard only fires when it is handed the name that is really there.
     ms_prefix="${ms_bench%"$old_bench"}"
-    rm -rf "$HOME/frappe/sites/$new_bench"
-    mkdir -p "$HOME/frappe/sites/$new_bench"
+    rm -rf "$HOME/frappe/benches/$new_bench"
+    mkdir -p "$HOME/frappe/benches/$new_bench"
     # Every exit below is non-zero so `_mb_source` always turns it into a skip (its own `case`
     # has no branch that leaves a failure standing) -- `fail` here would double-report the same
     # event as both a counted FAIL and the skip that follows it, and lib.sh's run_case counts
@@ -790,11 +790,11 @@ _mb_restore() {
     # to. A member name tar cannot find scans the WHOLE archive before reporting "not found in
     # archive" and failing non-zero: that is the point, not a flaw -- a wrong or stale ms_bench
     # must surface HERE, not three steps later as an empty or wrong-content bench.
-    if ! docker run --rm -v "$HOME/frappe/sites/$new_bench:/d" -v "$ms_dir:/snap:ro" busybox:latest \
+    if ! docker run --rm -v "$HOME/frappe/benches/$new_bench:/d" -v "$ms_dir:/snap:ro" busybox:latest \
         tar -xzf /snap/home.tgz -C /d --strip-components=3 "./sites/$ms_bench" >>"$CURRENT_LOG" 2>&1 ||
-        [[ ! -d "$HOME/frappe/sites/$new_bench/workspace" ]]; then
+        [[ ! -d "$HOME/frappe/benches/$new_bench/workspace" ]]; then
         log "  $(c_dim "could not restore sites/$ms_bench out of $ms_dir/home.tgz for $old_bench")"
-        rm -rf "$HOME/frappe/sites/$new_bench"
+        rm -rf "$HOME/frappe/benches/$new_bench"
         return 3
     fi
     db_service="$(_mb_db_service)"
@@ -839,10 +839,10 @@ _mb_restore() {
         else
             new_site="${LANE_PREFIX:-}${site}"
         fi
-        _mb_rename_site "$HOME/frappe/sites/$new_bench" "${ms_prefix}${site}" "$new_site"
+        _mb_rename_site "$HOME/frappe/benches/$new_bench" "${ms_prefix}${site}" "$new_site"
         new_name="${name}_l${suffix}"
         new_user="${user}_l${suffix}"
-        _mb_set_site_db "$HOME/frappe/sites/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
+        _mb_set_site_db "$HOME/frappe/benches/$new_bench/workspace/frappe-bench/sites/$new_site/site_config.json" \
             "$new_name" "$new_user" || {
             log "  $(c_dim "could not rewrite $new_site's db_name/db_user")"
             return 1
@@ -881,7 +881,7 @@ FLUSH PRIVILEGES;"
 # an identity and are never scanned.
 _mb_restore_names_sound() {
     local new_bench="$1" old_bench="$2" dir="$3" ms_prefix="$4"
-    local root="$HOME/frappe/sites/$new_bench"
+    local root="$HOME/frappe/benches/$new_bench"
     local f files=() site name user pass new_site stale stale_u new_site_u hit_files remaining
     while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$root" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.json' -o -name '*.conf' \) -print0)
     [[ ${#files[@]} -gt 0 ]] || {
@@ -951,9 +951,9 @@ _mb_restore_sound() {
     local bench="$1" site cfg probe
     site="$(_mb_bench_sites "$bench" | head -1)"
     [[ -n "$site" ]] || return 1
-    cfg="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+    cfg="$HOME/frappe/benches/$bench/workspace/frappe-bench/sites/$site/site_config.json"
     [[ -r "$cfg" ]] || { log "  $(c_dim "restored $bench: $site/site_config.json is not readable by this job's own user")"; return 1; }
-    probe="$HOME/frappe/sites/$bench/.e2e-restore-probe"
+    probe="$HOME/frappe/benches/$bench/.e2e-restore-probe"
     if ! { : >"$probe"; } 2>/dev/null; then
         log "  $(c_dim "restored $bench: this job's own user cannot write into its own directory")"
         return 1
@@ -1305,8 +1305,8 @@ case_M4() {
     fmx create "$fresh"
     expect_rc 0 "fmx create on the migrated host"
 
-    migrated_shape="$(_m_shape "$HOME/frappe/sites/$bench/docker-compose.yml" "$bench")"
-    fresh_shape="$(_m_shape "$HOME/frappe/sites/$fresh/docker-compose.yml" "$fresh")"
+    migrated_shape="$(_m_shape "$HOME/frappe/benches/$bench/docker-compose.yml" "$bench")"
+    fresh_shape="$(_m_shape "$HOME/frappe/benches/$fresh/docker-compose.yml" "$fresh")"
     if [[ "$migrated_shape" != "$fresh_shape" ]]; then
         fail "the migrated bench's compose differs from one created today (< today, > migrated):
 $(diff <(printf '%s\n' "$fresh_shape") <(printf '%s\n' "$migrated_shape") | sed 's/^/    /')"
@@ -1339,7 +1339,7 @@ case_M5() {
     # header, since a key placed after one belongs to THAT table, not the document root) no
     # model recognises, confirm `fmx info` names it, then restore the migrated file byte-for-byte
     # and recheck: that second check is the real leftover-key contract.
-    local toml="$HOME/frappe/sites/$bench/bench_config.toml" backup
+    local toml="$HOME/frappe/benches/$bench/bench_config.toml" backup
     backup="$(mktemp)"
     cp "$toml" "$backup"
     { printf 'e2e_m5_leftover_probe = "x"\n'; cat "$backup"; } >"$toml"

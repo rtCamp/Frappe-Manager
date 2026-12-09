@@ -4,7 +4,7 @@ from typing import Any
 import tomlkit
 from pydantic import BaseModel, ConfigDict, Field
 
-from frappe_manager import CLI_FM_CONFIG_PATH
+from frappe_manager import BENCHES_DIRNAME, CLI_FM_CONFIG_PATH, LEGACY_BENCHES_DIRNAME
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.ssl_manager import DNS_PROVIDER
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
@@ -356,8 +356,11 @@ class FMConfigManager(BaseModel):
         """
         from frappe_manager.utils.helpers import get_current_fm_version
 
-        benches = path.parent / "sites"
-        if benches.is_dir() and any(entry.is_dir() for entry in benches.iterdir()):
+        benches = path.parent / BENCHES_DIRNAME
+        legacy_benches = path.parent / LEGACY_BENCHES_DIRNAME
+        if (benches.is_dir() and any(entry.is_dir() for entry in benches.iterdir())) or (
+            legacy_benches.is_dir() and any(entry.is_dir() for entry in legacy_benches.iterdir())
+        ):
             return
 
         if (path.parent / "services" / "docker-compose.yml").is_file():

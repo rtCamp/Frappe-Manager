@@ -42,7 +42,7 @@ case_H1() {
 
     fmx apps add "$bench/${bench}.localhost" wiki:master --drain
 
-    local site_cfg="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/two.e2eh1.test/site_config.json"
+    local site_cfg="$HOME/frappe/benches/$bench/workspace/frappe-bench/sites/two.e2eh1.test/site_config.json"
     chmod 000 "$site_cfg"
 
     fmx_t 300 apps add "$bench/all" wiki:master --no-drain
@@ -136,7 +136,7 @@ case_H4() {
     fmx tools disable "$bench/two.e2eh4.test"
     expect_rc 0 "tools disable one site"
 
-    local custom="$HOME/frappe/sites/$bench/configs/nginx/conf/custom"
+    local custom="$HOME/frappe/benches/$bench/configs/nginx/conf/custom"
     expect_absent "$custom/two.e2eh4.test/admin-tools.conf"
     expect_file "$custom/${bench}.localhost/admin-tools.conf"
 
@@ -162,7 +162,7 @@ case_H5() {
     fmx tools enable "$bench" --mailpit-as-default-mail-server
     expect_rc 0 "tools enable --mailpit-as-default-mail-server"
 
-    local common="$HOME/frappe/sites/$bench/workspace/frappe-bench/sites/common_site_config.json"
+    local common="$HOME/frappe/benches/$bench/workspace/frappe-bench/sites/common_site_config.json"
     expect_file "$common"
     local mail_server
     mail_server="$(python3 -c 'import json; print(json.load(open("'"$common"'")).get("mail_server"))')"
@@ -175,7 +175,7 @@ case_H6() {
     snapshot_bench mount-dev || return
     bench="$SNAPSHOT_BENCH"
 
-    local site_dir="$HOME/frappe/sites/$bench/configs/nginx/conf/custom/${bench}.localhost"
+    local site_dir="$HOME/frappe/benches/$bench/configs/nginx/conf/custom/${bench}.localhost"
     mkdir -p "$site_dir"
     local foreign_auth="# hand-written by the operator, not fmx
 allow 10.0.0.0/8;
@@ -290,7 +290,7 @@ case_H9() {
 
     fmx telemetry status "$bench" --json
     expect_json
-    expect_file "$HOME/frappe/sites/$bench/workspace/frappe-bench/config/newrelic.ini"
+    expect_file "$HOME/frappe/benches/$bench/workspace/frappe-bench/config/newrelic.ini"
 
     fmx telemetry enable "$bench" newrelic --force-config
     expect_rc 0 "telemetry enable --force-config"

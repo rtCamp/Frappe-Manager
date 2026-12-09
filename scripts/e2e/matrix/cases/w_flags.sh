@@ -117,7 +117,7 @@ case_W2() {
 
     fmx delete "$owner" --delete-baked-images --delete-fm-managed-db --yes
     expect_rc 0 "delete $owner --delete-baked-images"
-    expect_absent "$HOME/frappe/sites/$owner"
+    expect_absent "$HOME/frappe/benches/$owner"
     docker image inspect "$shared_tag" >/dev/null 2>&1 ||
         fail "$shared_tag was removed even though $share still deploys it"
     docker image inspect "$shared_nginx" >/dev/null 2>&1 ||
@@ -137,7 +137,7 @@ case_W2() {
 
     fmx delete "$sole" --delete-baked-images --delete-fm-managed-db --yes
     expect_rc 0 "delete $sole --delete-baked-images"
-    expect_absent "$HOME/frappe/sites/$sole"
+    expect_absent "$HOME/frappe/benches/$sole"
     docker image inspect "$sole_tag" >/dev/null 2>&1 &&
         fail "$sole_tag still exists after deleting its sole owner with --delete-baked-images"
     docker image inspect "$sole_nginx" >/dev/null 2>&1 &&

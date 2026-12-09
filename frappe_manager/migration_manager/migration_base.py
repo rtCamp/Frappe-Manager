@@ -5,7 +5,7 @@ from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_DIR, COMMON_SITE_CONFIG_FILE
+from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_BENCHES_DIRECTORY, CLI_DIR, COMMON_SITE_CONFIG_FILE
 from frappe_manager.logger import get_logger
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
@@ -277,7 +277,7 @@ FM_IMAGE_PATTERN = re.compile(r"(ghcr\.io/rtcamp/frappe-manager-[^:]+):v[0-9]+\.
 
 class MigrationBase(ABC):
     version: Version = Version("0.0.0")
-    benches_dir: Path = CLI_DIR / "sites"
+    benches_dir: Path = CLI_BENCHES_DIRECTORY
     skip: bool = False
     # Set True only by a migration whose every step carries a `@step` declaration. It is what
     # lets the plan print an `untouched` section: the complement is checkable only when the

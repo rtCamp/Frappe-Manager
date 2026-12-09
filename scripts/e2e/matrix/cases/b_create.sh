@@ -33,8 +33,8 @@ _b_skip() { log "  $(c_yellow skip:) $*"; }
 
 # Host-bench-dir layout fmx itself never varies (utils/site.py:host_bench_dir): the bind-mount
 # source is always BENCH/workspace/frappe-bench, for every runtime.
-_b_workspace() { printf '%s/frappe/sites/%s/workspace/frappe-bench' "$HOME" "$1"; }
-_b_bench_root() { printf '%s/frappe/sites/%s' "$HOME" "$1"; }
+_b_workspace() { printf '%s/frappe/benches/%s/workspace/frappe-bench' "$HOME" "$1"; }
+_b_bench_root() { printf '%s/frappe/benches/%s' "$HOME" "$1"; }
 
 # True when NAME is not a running container -- either absent or stopped. The inverse of
 # expect_container_running, needed because fmx disables a redis container via a compose

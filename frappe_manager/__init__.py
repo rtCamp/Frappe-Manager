@@ -10,7 +10,18 @@ CLI_DIR = Path(_home_env) if _home_env else Path.home() / "frappe"
 CLI_FM_CONFIG_PATH = CLI_DIR / "fm_config.toml"
 CLI_SITES_ARCHIVE = CLI_DIR / "archived"
 CLI_LOG_DIRECTORY = CLI_DIR / "logs"
-CLI_BENCHES_DIRECTORY = CLI_DIR / "sites"
+BENCHES_DIRNAME = "benches"
+LEGACY_BENCHES_DIRNAME = "sites"
+CLI_LEGACY_BENCHES_DIRECTORY = CLI_DIR / LEGACY_BENCHES_DIRNAME
+_new_benches_dir = CLI_DIR / BENCHES_DIRNAME
+# Resolved ONCE here, at import: commands that skip the migration gate (list, bake, switch,
+# maintenance) still need a working directory on a host `services migrate` never ran on, so an
+# un-migrated host (legacy folder present, new one not) keeps resolving to the old name.
+CLI_BENCHES_DIRECTORY = (
+    _new_benches_dir
+    if _new_benches_dir.is_dir() or not CLI_LEGACY_BENCHES_DIRECTORY.is_dir()
+    else CLI_LEGACY_BENCHES_DIRECTORY
+)
 CLI_SERVICES_DIRECTORY = CLI_DIR / "services"
 CLI_CACHE_PATH = Path.home() / ".cache" / "fm"
 CLI_RECENT_USED_SITES_CACHE_PATH = CLI_CACHE_PATH / "recent_sites.json"

@@ -525,7 +525,7 @@ class TestRollbackPath:
         warnings = " ".join(str(c.args[0]) for c in m.output.warning.call_args_list if c.args)
         assert "renamed global stack" in warnings
 
-    def test_the_restored_stack_is_started_last_and_benches_follow(self, tmp_path, monkeypatch):
+    def test_the_restored_stack_is_started_last_and_benches_follow(self, tmp_path):
         """`_start_restored_global_stack` -- not `_undo_service_rename_services` -- is what
         brings the stack and the benches back, and it does so in that order, with the proxy
         reload last: it has to see whatever addresses the bench restart just produced."""
@@ -535,7 +535,7 @@ class TestRollbackPath:
         bench_path = benches_dir / "shop.localhost"
         bench_path.mkdir(parents=True)
         (bench_path / "docker-compose.yml").write_text("services: {}\n")
-        monkeypatch.setattr(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir)
+        m.benches_dir = benches_dir
         m._was_running = {"shop.localhost"}
         m._start_bench = MagicMock()
         m._reload_proxy = MagicMock()
@@ -568,17 +568,12 @@ class TestRollbackPath:
         m.output.warning.assert_called_once()
         m.output.display_error.assert_not_called()
 
-    def test_a_failed_restart_stops_the_rollback_instead_of_warning(self, tmp_path, monkeypatch):
+    def test_a_failed_restart_stops_the_rollback_instead_of_warning(self, tmp_path):
         """A rollback that cannot bring the stack back up has not delivered a serving host,
         so this must be fatal (exit 1) rather than a warning the operator can miss, and must
         not go on to attempt benches against a stack that is known to be down."""
         m, compose_path = self._rollback_migration(tmp_path, "services: {}\n")
         m.backup_manager.backups = []
-        benches_dir = tmp_path / "benches"
-        bench_path = benches_dir / "shop.localhost"
-        bench_path.mkdir(parents=True)
-        (bench_path / "docker-compose.yml").write_text("services: {}\n")
-        monkeypatch.setattr(migrate_mod, "CLI_BENCHES_DIRECTORY", benches_dir)
         m._was_running = {"shop.localhost"}
         m._start_bench = MagicMock()
         m.services_manager.compose.up.side_effect = _docker_exception()
