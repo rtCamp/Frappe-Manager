@@ -38,8 +38,9 @@ from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.migrations import migrate_1_0_0 as migrate_mod
 from frappe_manager.migration_manager.migrations.migrate_1_0_0 import MigrationV100, _major_minor
-from frappe_manager.site_manager.bench_config import BenchConfig
+from frappe_manager.site_manager.bench_config import BenchConfig, FMBenchEnvType, RestartPolicyEnum
 from frappe_manager.site_manager.exceptions import BenchException
+from frappe_manager.ssl_manager import DNS_PROVIDER, LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.utils.helpers import get_template_path, upstream_images
 
 SITE = "shop.localhost"
@@ -2014,3 +2015,80 @@ def test_an_already_typed_site_is_not_rewritten(step, tmp_path):
     step._write_database_records(bench)
 
     assert BenchConfig.import_from_toml(path).sites[SITE].database.type.value == "postgres"
+
+
+def test_normalize_enum_repr_cleans_environment_and_restart_policy(step, tmp_path):
+    """tomlkit 0.15.3+ writes a (str, Enum) member's Python repr instead of its value (see the
+    tomlkit pin in pyproject.toml); a 0.20.0-era bench can carry `environment =
+    "FMBenchEnvType.dev"` and `restart_policy = "RestartPolicyEnum.on_failure"` for exactly that
+    reason. This step must clean both so a bench that never saves again does not carry the repr
+    forever."""
+    bench, path = _bench(
+        tmp_path,
+        BASE.replace('environment = "prod"', 'environment = "FMBenchEnvType.dev"')
+        + '\nrestart_policy = "RestartPolicyEnum.on_failure"\n',
+    )
+
+    step._normalize_enum_repr_values(bench)
+
+    text = path.read_text()
+    assert 'environment = "dev"' in text
+    assert 'restart_policy = "on-failure"' in text
+    assert "FMBenchEnvType" not in text
+    assert "RestartPolicyEnum" not in text
+    config = BenchConfig.import_from_toml(path)
+    assert config.environment_type == FMBenchEnvType.dev
+    assert config.restart_policy == RestartPolicyEnum.on_failure
+
+
+def test_normalize_enum_repr_cleans_certificate_and_dns_provider_fields(step, tmp_path):
+    """Written raw by `ssl_certificate_to_toml_doc`/`DNSProviderConfig.get_toml_doc` under a bad
+    tomlkit, and read through `CERTIFICATE_ADAPTER`'s discriminated union, which fails before any
+    per-field validator runs -- the repr has to be cleaned here, on the raw TOML, same as above."""
+    bench, path = _bench(
+        tmp_path,
+        BASE
+        + f'\n[[ssl.certificates]]\ndomain = "{SITE}"\n'
+        'ssl_type = "SUPPORTED_SSL_TYPES.le"\nchallenge_type = "LETSENCRYPT_PREFERRED_CHALLENGE.dns01"\n'
+        '\n[ssl.dns_providers.cloudflare]\nprovider = "DNS_PROVIDER.cloudflare"\napi_token = "tok"\n',
+    )
+
+    step._normalize_enum_repr_values(bench)
+
+    text = path.read_text()
+    assert 'ssl_type = "letsencrypt"' in text
+    assert 'challenge_type = "dns01"' in text
+    assert 'provider = "cloudflare"' in text
+    assert "SUPPORTED_SSL_TYPES" not in text
+    assert "LETSENCRYPT_PREFERRED_CHALLENGE" not in text
+    assert "DNS_PROVIDER" not in text
+    config = BenchConfig.import_from_toml(path)
+    assert config.certificate_for(SITE).ssl_type == SUPPORTED_SSL_TYPES.le
+    assert config.certificate_for(SITE).challenge_type == LETSENCRYPT_PREFERRED_CHALLENGE.dns01
+    assert config.dns_providers["cloudflare"].provider == DNS_PROVIDER.cloudflare
+
+
+def test_normalize_enum_repr_is_idempotent(step, tmp_path):
+    """1.0.0 is unreleased, so a bench recorded at 1.0.0.dev0 re-runs this migration."""
+    bench, path = _bench(
+        tmp_path,
+        BASE.replace('environment = "prod"', 'environment = "FMBenchEnvType.dev"')
+        + '\nrestart_policy = "RestartPolicyEnum.no"\n',
+    )
+
+    step._normalize_enum_repr_values(bench)
+    once = path.read_text()
+    step._normalize_enum_repr_values(bench)
+
+    assert path.read_text() == once
+
+
+def test_normalize_enum_repr_leaves_clean_and_garbage_values_alone(step, tmp_path):
+    """A value already in its real spelling is untouched (no rewrite at all), and a genuinely bad
+    one -- never a valid repr OR a valid value -- is left for BenchConfig's own validation to
+    refuse later, not silently swallowed here."""
+    bench, path = _bench(tmp_path, BASE + '\nrestart_policy = "banana"\n')
+
+    step._normalize_enum_repr_values(bench)
+
+    assert 'restart_policy = "banana"' in path.read_text()

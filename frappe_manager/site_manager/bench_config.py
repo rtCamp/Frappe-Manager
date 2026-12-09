@@ -27,12 +27,17 @@ from frappe_manager.site_manager.clone_errors import (
     _is_connect_clone_error,
     _is_transient_clone_error,
 )
-from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
+from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from frappe_manager.ssl_manager.letsencrypt_certificate import CERTIFICATE_ADAPTER
 from frappe_manager.utils import toml_document
-from frappe_manager.utils.config_keys import collect_unknown_keys, unwrap_toml_value
+from frappe_manager.utils.config_keys import (
+    coerce_enum_repr,
+    collect_unknown_keys,
+    unwrap_enum_for_toml,
+    unwrap_toml_value,
+)
 from frappe_manager.utils.helpers import (
     ImageRef,
     get_bench_connection_config,
@@ -931,7 +936,7 @@ def ssl_certificate_to_toml_doc(cert: SSLCertificate) -> tomlkit.TOMLDocument | 
         if isinstance(value, Path):
             toml_doc[key] = str(value.absolute())
         else:
-            toml_doc[key] = value
+            toml_doc[key] = unwrap_enum_for_toml(value)
     return toml_doc
 
 
@@ -944,6 +949,23 @@ def ssl_certificates_to_toml_array(certs: list[SSLCertificate]) -> TOMLArray:
             if cert_doc:
                 toml_aot.append(cert_doc)
     return toml_aot
+
+
+def _coerce_certificate_enum_strings(cert_data: Mapping[str, Any]) -> dict[str, Any]:
+    """`cert_data`'s `ssl_type`/`challenge_type`, accepting the pre-1.0.0 tomlkit repr spelling.
+
+    `CERTIFICATE_ADAPTER.validate_python` dispatches on the raw `ssl_type` string BEFORE any
+    model-level validator runs (pydantic resolves a discriminated union ahead of field
+    validation), so a repr value there fails with "no matching variant" instead of the usual
+    validation error -- it has to be cleaned on the dict itself, here, before the adapter ever
+    sees it.
+    """
+    data = dict(cert_data)
+    if "ssl_type" in data:
+        data["ssl_type"] = coerce_enum_repr(data["ssl_type"], SUPPORTED_SSL_TYPES)
+    if "challenge_type" in data:
+        data["challenge_type"] = coerce_enum_repr(data["challenge_type"], LETSENCRYPT_PREFERRED_CHALLENGE)
+    return data
 
 
 def app_config_to_toml_doc(app: AppConfig) -> tomlkit.TOMLDocument:
@@ -2349,9 +2371,18 @@ class BenchConfig(BaseModel):
 
     telemetry: TelemetryConfig | None = Field(None, description="Telemetry backends ([telemetry]).")
 
+    @field_validator("environment_type", mode="before")
+    @classmethod
+    def _coerce_environment_type_repr(cls, v):
+        """Accept a pre-1.0.0 tomlkit repr value ("FMBenchEnvType.dev") the same as "dev"."""
+        return coerce_enum_repr(v, FMBenchEnvType)
+
     @field_validator("restart_policy", mode="before")
     @classmethod
     def set_default_restart_policy(cls, v, info):
+        # Accept a pre-1.0.0 tomlkit repr value ("RestartPolicyEnum.on_failure") the same as its
+        # real value ("on-failure") before the None-default logic below ever sees it.
+        v = coerce_enum_repr(v, RestartPolicyEnum)
         if v is None and "environment_type" in info.data:
             env_type = info.data["environment_type"]
             if env_type == FMBenchEnvType.prod:
@@ -2555,7 +2586,9 @@ class BenchConfig(BaseModel):
         # package, so this changes exactly that one table name.
         bench_dict = self.model_dump(exclude=NOT_WRITTEN_TO_DISK, exclude_none=True, by_alias=True)
 
-        # Scalars first, then tables, so a bare top-level key cannot fall under a table header.
+        # Scalars first, then tables, so a bare top-level key cannot fall under a table header. A
+        # bare Enum here (e.g. restart_policy) is left as-is: `toml_document.apply` is where it
+        # gets unwrapped to its `.value` before tomlkit ever sees it (see `_toml_safe` there).
         desired: dict[str, Any] = {"name": self.name, "environment": self.environment_type.value}
         tables = {}
         for key, value in bench_dict.items():
@@ -2666,6 +2699,7 @@ class BenchConfig(BaseModel):
             if isinstance(cert_data, dict):
                 # A certificate entry may omit `domain`: an entry for the bench's primary domain is
                 # meaningful without one, and that domain is the bench name.
+                cert_data = _coerce_certificate_enum_strings(cert_data)
                 ssl_certificates_list.append(CERTIFICATE_ADAPTER.validate_python({"domain": domain, **cert_data}))
         dns_providers_dict = {}
         # `dns_challenge_providers` was this key's old spelling. migrate_1_0_0 renames it on disk, so

@@ -40,6 +40,7 @@ for the walk to reach.
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel
@@ -146,3 +147,37 @@ def unwrap_toml_value(value: Any) -> Any:
     splat already covers it.
     """
     return value.unwrap() if hasattr(value, "unwrap") else value
+
+
+def coerce_enum_repr(value: Any, enum_cls: type[Enum]) -> Any:
+    """`value`, with `enum_cls`'s pre-1.0.0 tomlkit repr spelling undone.
+
+    tomlkit 0.15.3+ stopped unwrapping a `(str, Enum)` member on assignment: it writes the
+    member's Python repr ("ClassName.member", e.g. "RestartPolicyEnum.on_failure") instead of the
+    plain string it mixes in (see the tomlkit pin in pyproject.toml). A bench written by a 0.20.0
+    install that resolved a bad tomlkit carries that spelling in bench_config.toml forever unless
+    a reader accepts it -- `fmx list`/`migrate` must still load a config degraded this way.
+
+    Returns the matching enum MEMBER when `value` is exactly `enum_cls`'s repr form (looked up by
+    member NAME, not value, since a member's name and value can differ -- `RestartPolicyEnum`'s
+    `on_failure` member spells "on-failure"); returns `value` unchanged for its real value
+    spelling, for every other string, and for an unknown member name, so a genuinely bad value
+    still fails pydantic's normal validation instead of being silently swallowed here.
+    """
+    if not isinstance(value, str):
+        return value
+    prefix = f"{enum_cls.__name__}."
+    if not value.startswith(prefix):
+        return value
+    return enum_cls.__members__.get(value[len(prefix) :], value)
+
+
+def unwrap_enum_for_toml(value: Any) -> Any:
+    """`value`'s plain TOML-able form: an Enum's `.value`, unchanged otherwise.
+
+    Every hand-rolled `toml_doc[key] = value` loop that serialises a model needs this: tomlkit
+    0.15.3+ no longer unwraps a `(str, Enum)` member on assignment (see `coerce_enum_repr` above
+    and the tomlkit pin in pyproject.toml), so a raw member reaches a value correct only by
+    accident of which tomlkit version resolved at install time.
+    """
+    return value.value if isinstance(value, Enum) else value

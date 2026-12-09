@@ -14,11 +14,17 @@ not to any one model that happens to have a `dict[str, str]` field.
 
 from pydantic import BaseModel, ConfigDict
 
-from frappe_manager.site_manager.bench_config import AppBuildHooks, BenchConfig, BuildHookScripts
+from frappe_manager.site_manager.bench_config import AppBuildHooks, BenchConfig, BuildHookScripts, RestartPolicyEnum
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import RETIRED_CERTIFICATE_KEYS, DevCertificate, SSLCertificate
 from frappe_manager.ssl_manager.letsencrypt_certificate import CERTIFICATE_ADAPTER
-from frappe_manager.utils.config_keys import collect_unknown_keys, declared_field, unwrap_toml_value
+from frappe_manager.utils.config_keys import (
+    coerce_enum_repr,
+    collect_unknown_keys,
+    declared_field,
+    unwrap_enum_for_toml,
+    unwrap_toml_value,
+)
 
 _BASE = 'name = "x.localhost"\ndeveloper_mode = false\nadmin_tools = false\nenvironment = "prod"\n'
 
@@ -271,3 +277,29 @@ def test_unwrap_toml_value_passes_a_plain_python_object_through_unchanged():
     assert unwrap_toml_value(plain) is plain
     assert unwrap_toml_value(None) is None
     assert unwrap_toml_value(42) == 42
+
+
+def test_coerce_enum_repr_undoes_the_tomlkit_015_3_spelling_by_member_name():
+    """Looked up by member NAME, not value: `RestartPolicyEnum.on_failure`'s member spells
+    "on-failure" as its value, so a value-based lookup would miss it."""
+    assert coerce_enum_repr("RestartPolicyEnum.on_failure", RestartPolicyEnum) == RestartPolicyEnum.on_failure
+    assert coerce_enum_repr("RestartPolicyEnum.unless_stopped", RestartPolicyEnum) == RestartPolicyEnum.unless_stopped
+
+
+def test_coerce_enum_repr_leaves_a_real_value_and_unrelated_garbage_unchanged():
+    assert coerce_enum_repr("on-failure", RestartPolicyEnum) == "on-failure"
+    assert coerce_enum_repr("banana", RestartPolicyEnum) == "banana"
+    # A different enum's repr prefix, or an unknown member name, is left alone too -- there is
+    # nothing to coerce it to, so the caller's own validation must still see (and refuse) it.
+    assert coerce_enum_repr("RestartPolicyEnum.staging", RestartPolicyEnum) == "RestartPolicyEnum.staging"
+    assert coerce_enum_repr("FMBenchEnvType.dev", RestartPolicyEnum) == "FMBenchEnvType.dev"
+    assert coerce_enum_repr(None, RestartPolicyEnum) is None
+    assert coerce_enum_repr(3, RestartPolicyEnum) == 3
+
+
+def test_unwrap_enum_for_toml_unwraps_a_member_and_passes_everything_else_through():
+    assert unwrap_enum_for_toml(RestartPolicyEnum.on_failure) == "on-failure"
+    assert type(unwrap_enum_for_toml(RestartPolicyEnum.on_failure)) is str
+    assert unwrap_enum_for_toml("plain") == "plain"
+    assert unwrap_enum_for_toml(7) == 7
+    assert unwrap_enum_for_toml(None) is None

@@ -12,6 +12,7 @@ disappear, which is what the whole-file overwrite achieved by accident.
 """
 
 from collections.abc import Mapping
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,30 @@ def load_or_new(path: Path) -> TOMLDocument:
         return tomlkit.document()
 
 
+def _toml_safe(value: Any) -> Any:
+    """`value`, with any Enum member replaced by its `.value`, recursing only into a plain
+    `dict`/`list` (what `model_dump()` produces) -- never into an already-built tomlkit object
+    (`Table`, `AoT`, `Array`, an `Item` straight off a parsed document, ...), which is TOML-safe
+    by construction and must keep its own identity untouched.
+
+    tomlkit 0.15.3+ stopped unwrapping a `(str, Enum)` member on assignment, writing its Python
+    repr ("ClassName.member") instead of the plain string it mixes in (see the tomlkit pin in
+    pyproject.toml). `apply` is the one place an ordinary config save hands a freshly
+    `model_dump()`-ed value to tomlkit, so normalising here protects every Enum-typed field a
+    model writes through it, not only the ones a reader also happens to accept back
+    (`coerce_enum_repr`, `utils/config_keys.py`). A value already built by hand into a tomlkit
+    document (`[[ssl.certificates]]`, a DNS provider's `get_toml_doc()`) never reaches `apply`
+    through this path and carries its own fix at the point it is built.
+    """
+    if isinstance(value, Enum):
+        return value.value
+    if type(value) is dict:
+        return {k: _toml_safe(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_toml_safe(v) for v in value]
+    return value
+
+
 def apply(doc: Any, desired: Mapping[str, Any], *, keep: frozenset[str] = frozenset()) -> None:
     """Make `doc` say exactly what `desired` says, in place, preserving everything else.
 
@@ -55,7 +80,7 @@ def apply(doc: Any, desired: Mapping[str, Any], *, keep: frozenset[str] = frozen
         if isinstance(value, Mapping) and isinstance(current, Mapping):
             apply(current, value)
         else:
-            doc[key] = value
+            doc[key] = _toml_safe(value)
 
 
 def save_text(path: Path, text: str) -> None:

@@ -7,9 +7,10 @@ cycle, and both scopes now store labelled credential sets. Keep this module's im
 """
 
 import tomlkit
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from frappe_manager.ssl_manager import DNS_PROVIDER
+from frappe_manager.utils.config_keys import coerce_enum_repr, unwrap_enum_for_toml
 
 
 class DNSProviderConfig(BaseModel):
@@ -33,13 +34,19 @@ class DNSProviderConfig(BaseModel):
         """Check if any DNS credentials are configured."""
         return bool(self.api_token or self.api_key)
 
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _coerce_provider_repr(cls, v):
+        """Accept a pre-1.0.0 tomlkit repr value ("DNS_PROVIDER.cloudflare") the same as "cloudflare"."""
+        return coerce_enum_repr(v, DNS_PROVIDER)
+
     def get_toml_doc(self):
         """Convert to TOML document."""
         model_dict = self.model_dump(exclude_none=True)
         toml_doc = tomlkit.document()
 
         for key, value in model_dict.items():
-            toml_doc[key] = value
+            toml_doc[key] = unwrap_enum_for_toml(value)
         return toml_doc
 
     @classmethod

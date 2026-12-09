@@ -189,3 +189,35 @@ def test_a_kept_key_is_never_synthesised_when_absent(tmp_path):
 
     assert "admin_pass" not in text
     assert "apps" not in text
+
+
+def test_apply_unwraps_a_bare_enum_member_to_its_value():
+    """tomlkit 0.15.3+ stopped unwrapping a `(str, Enum)` member on assignment, writing its Python
+    repr ("ClassName.member") instead of the plain string it mixes in (see the tomlkit pin in
+    pyproject.toml); `apply` is the one place this needs fixing for every model field that reaches
+    it, not just the ones named in bench_config.py."""
+    from enum import Enum
+
+    class _Policy(str, Enum):
+        on_failure = "on-failure"
+
+    doc = tomlkit.document()
+    toml_document.apply(doc, {"restart_policy": _Policy.on_failure})
+
+    assert tomlkit.dumps(doc) == 'restart_policy = "on-failure"\n'
+
+
+def test_apply_unwraps_an_enum_member_nested_inside_a_fresh_table():
+    """A brand-new nested key (nothing on disk yet to merge against) is assigned WHOLESALE, so the
+    unwrap has to recurse into a plain dict/list -- the shape `model_dump()` produces for a new
+    `[sites."<site>".database]`-style table -- not just a top-level scalar."""
+    from enum import Enum
+
+    class _Engine(str, Enum):
+        mariadb = "mariadb"
+
+    doc = tomlkit.document()
+    toml_document.apply(doc, {"sites": {"shop.localhost": {"database": {"type": _Engine.mariadb}}}})
+
+    assert doc["sites"]["shop.localhost"]["database"]["type"] == "mariadb"
+    assert "_Engine" not in tomlkit.dumps(doc)

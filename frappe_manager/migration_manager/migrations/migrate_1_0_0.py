@@ -122,6 +122,7 @@ import time
 import zlib
 from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, cast
 
@@ -158,14 +159,18 @@ from frappe_manager.output_manager.plan import Fact, Hint, Size
 from frappe_manager.services_manager.database_service_manager import DatabaseServerServiceInfo, MariaDBManager
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceStartTimeout
 from frappe_manager.site_manager.bench_config import (
+    FMBenchEnvType,
     REMOVED_CONFIG_KEYS,
     REMOVED_CONFIG_TABLES,
+    RestartPolicyEnum,
     read_sites_on_disk,
     resolve_primary_site,
 )
+from frappe_manager.ssl_manager import DNS_PROVIDER, LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from frappe_manager.utils import toml_document
 from frappe_manager.utils.atomic_write import write_text_atomic
+from frappe_manager.utils.config_keys import coerce_enum_repr
 from frappe_manager.utils.datadir_park import clear_marker, write_marker
 from frappe_manager.utils.docker import run_command_with_exit_code
 from frappe_manager.utils.helpers import ImageRef, get_container_name_prefix, get_template_path, upstream_images
@@ -1469,6 +1474,9 @@ class MigrationV100(MigrationBase):
         self._move_admin_tools_credentials(bench)
         # Ahead of the key drop: this one renames keys the drop list may later be told to remove.
         self._rewrite_ssl_table(bench)
+        # After the ssl rewrite: certificates and DNS-01 credential sets must already be at
+        # their [ssl] home for this to find them.
+        self._normalize_enum_repr_values(bench)
         # Also ahead of it, and for the same reason: this moves `[database]` rather than dropping
         # it, so it has to run while the table is still there.
         self._write_sites_table(bench)
@@ -2779,6 +2787,59 @@ class MigrationV100(MigrationBase):
 
         toml_document.save(config_path, doc)
         self.output.effect(f"Rewrote \\[ssl] config for {bench.name}: {', '.join(changes)}")
+
+    @step(
+        area="benches",
+        order=35,
+        does="normalize the pre-1.0.0 tomlkit repr spelling of enum values in bench_config.toml",
+    )
+    def _normalize_enum_repr_values(self, bench: MigrationBench):
+        """Undo tomlkit 0.15.3+'s str-subclass-Enum bug on disk: that tomlkit writes a
+        `(str, Enum)` member's Python repr ("RestartPolicyEnum.on_failure") instead of its value
+        ("on-failure") onto disk (see the tomlkit pin in pyproject.toml). `BenchConfig`'s readers
+        now accept that spelling (`coerce_enum_repr`, utils/config_keys.py), but a bench that
+        never saves again would otherwise carry it forever; this makes the on-disk text match
+        what a current save produces, once, here.
+
+        Idempotent: `coerce_enum_repr` only matches the repr spelling, so a value already clean
+        (or genuinely invalid, which this leaves for the loader's own validation) is untouched.
+        """
+        config_path = bench.path / "bench_config.toml"
+        if not config_path.exists():
+            return
+
+        doc = tomlkit.parse(config_path.read_text())
+        changed = False
+
+        def normalize(container: MutableMapping, key: str, enum_cls: type[Enum]) -> None:
+            nonlocal changed
+            if key not in container:
+                return
+            coerced = coerce_enum_repr(container[key], enum_cls)
+            if isinstance(coerced, enum_cls):
+                container[key] = coerced.value
+                changed = True
+
+        normalize(doc, "environment", FMBenchEnvType)
+        normalize(doc, "restart_policy", RestartPolicyEnum)
+
+        ssl = doc.get("ssl")
+        if isinstance(ssl, MutableMapping):
+            for certificate in ssl.get("certificates") or []:
+                if isinstance(certificate, MutableMapping):
+                    normalize(certificate, "ssl_type", SUPPORTED_SSL_TYPES)
+                    normalize(certificate, "challenge_type", LETSENCRYPT_PREFERRED_CHALLENGE)
+            providers = ssl.get("dns_providers")
+            if isinstance(providers, MutableMapping):
+                for provider_entry in providers.values():
+                    if isinstance(provider_entry, MutableMapping):
+                        normalize(provider_entry, "provider", DNS_PROVIDER)
+
+        if not changed:
+            return
+
+        toml_document.save(config_path, doc)
+        self.output.effect(f"Normalized enum value spelling in {bench.name}'s bench_config.toml")
 
     def _admin_tools_and_config_services(self):
         # First: it is a small file rewrite, and it must not be skipped because the engine
