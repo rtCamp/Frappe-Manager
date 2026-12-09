@@ -42,6 +42,7 @@ No structural changes. Every bench's compose images are re-tagged to the v0.20.0
 | Cloudflare credential | global `[cloudflare]` table in `fm_config.toml` → labelled set `cloudflare` under `[ssl.dns_providers]` |
 | Schema ledger | `[migration_state]` → `[schema]`, folding `migrated_to`/`system_migrated_to` into `version` |
 | Service rename | compose `global-db` → `mariadb`, `global-nginx-proxy` → `nginx-proxy` (containers `fm_mariadb`, `fm_nginx-proxy`); shared networks → `fm-frontend-network`/`fm-backend-network`, subnets carried over; macOS data volume copied to `fm-mariadb-data` (old volume kept, reported for manual removal) |
+| Bench folder | `~/frappe/sites/<bench>` → `~/frappe/benches/<bench>`; no symlink from the old path |
 | Postgres | `postgres` service added to the services compose file, switched off until a bench asks for `--db-type postgres` |
 
 **Per bench**

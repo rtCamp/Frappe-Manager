@@ -3,7 +3,7 @@ title: "Workspace layout"
 description: "Every file fmx owns on disk under ~/frappe/, which are yours to edit, and which it rewrites under you."
 ---
 
-Everything lives under one root, `~/frappe/` by default. Set `FMX_HOME` before any fmx command to move it; everything below moves with it, except `~/.cache/fm/recent_sites.json` (shell completion/prompt history), which always stays under your real home directory.
+Everything lives under one root, `~/frappe/` by default. Set `FMX_HOME` before any fmx command to move it; everything below moves with it, except `~/.cache/fm/recent_sites.json` (shell completion/prompt history, unaffected by the `benches/` rename below), which always stays under your real home directory.
 
 ```bash
 export FMX_HOME=/srv/frappe
@@ -20,7 +20,7 @@ export FMX_HOME=/srv/frappe
 ├── locks/              migration.lock and one bench-<name>.lock per bench
 ├── cache/bake/         where fmx bake stages its build context
 ├── services/           the shared mariadb, postgres and nginx-proxy stack
-└── sites/              one directory per bench
+└── benches/            one directory per bench
 ```
 
 | Path | See |
@@ -50,7 +50,7 @@ Secrets are mounted into their containers as Docker secrets, never as environmen
 ## One bench [#one-bench]
 
 ```
-~/frappe/sites/mybench.localhost/
+~/frappe/benches/mybench.localhost/
 ├── bench_config.toml                   environment, runtime, SSL, upload limit, restart policy, auth
 ├── docker-compose.yml                  core stack, layered with the two below
 ├── docker-compose.workers.yml
@@ -73,7 +73,7 @@ Secrets are mounted into their containers as Docker secrets, never as environmen
 ## Inside the bench [#inside-the-bench]
 
 ```
-~/frappe/sites/mybench.localhost/workspace/frappe-bench/
+~/frappe/benches/mybench.localhost/workspace/frappe-bench/
 ├── apps/                   frappe, erpnext and your own
 ├── sites/                  apps.txt, common_site_config.json, and one directory per site
 ├── logs/                   web, worker and scheduler output
@@ -81,7 +81,7 @@ Secrets are mounted into their containers as Docker secrets, never as environmen
 └── env/                    this bench's virtualenv
 ```
 
-This is the standard Frappe bench directory: the one part of the tree that belongs to frappe and bench, not fmx. Use `fmx shell` and `bench` commands rather than editing it by hand.
+This is the standard Frappe bench directory: the one part of the tree that belongs to frappe and bench, not fmx. The `sites/` directory here is Frappe's own and keeps its name; fmx's own folder of benches is `~/frappe/benches`. Use `fmx shell` and `bench` commands rather than editing it by hand.
 
 | Runtime | `apps/` | `sites/assets` |
 |---|---|---|
@@ -101,9 +101,9 @@ Per-site database settings live in `sites/<site>/site_config.json`; Redis and an
 | `services/nginx-proxy/confd/fm_headers.conf` | every command | fmx's own template |
 | `services/nginx-proxy/confd/fm-forwarded-trust.conf` | every command | the trusted-proxy set and `[proxy]` |
 | `services/nginx-proxy/confd/fm-real-ip.conf` | `fmx services trusted-proxies` | that command's arguments |
-| `sites/<bench>/configs/nginx/conf/custom/*.conf` | every `fmx start` | the live frontend subnet, bench config |
-| `sites/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
-| `sites/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, trusted-proxy set |
+| `benches/<bench>/configs/nginx/conf/custom/*.conf` | every `fmx start` | the live frontend subnet, bench config |
+| `benches/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
+| `benches/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, trusted-proxy set |
 
 `fmx code --debugger` is the one near-exception: it overwrites `.vscode/{tasks,launch,settings}.json` with fmx's debug template but backs up a differing existing file with a timestamp first. An image-runtime bench gets this only inside the container, nothing on the host.
 
@@ -125,7 +125,7 @@ fmx can no longer find what it wrote, so it will neither update nor remove it.
 
 - `fm_config.toml`, including `[network]` subnets recorded on first choice and `[proxy]` written by `fmx services ports`
 - `services/docker-compose.yml`, including published ports, proxy environment, which database services are switched off
-- `sites/<bench>/bench_config.toml`
+- `benches/<bench>/bench_config.toml`
 - each site's `site_config.json`, with one standing exception: `max_file_size` is fmx's, reasserted from `upload_limit` on every `fmx start` (see [`upload_limit`](/lookup/configuration/bench-basics#upload-limit))
 
 **See also:** [Configuration files](/lookup/configuration), [What fmx writes](/lookup/state-changes), [Logs](/lookup/logs)

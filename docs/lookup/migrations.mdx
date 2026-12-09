@@ -16,7 +16,7 @@ Both are version-aware: fmx records the version each is migrated to and runs onl
 
 <Callout type="warn" title="fmx migrate refuses while services are behind">
 
-Never migrates the global services as a side effect, because the services tier performs host-wide cutovers (v1.0.0 renames the addresses benches dial):
+Never migrates the global services as a side effect, because the services tier performs host-wide cutovers (v1.0.0 renames the addresses benches dial, and moves every bench to `~/frappe/benches`):
 
 ```
 ⛔ fmx's global services & configuration are behind (v0.19.0 < v1.0.0). Run 'fmx services migrate' first.
@@ -49,7 +49,7 @@ A pending migration under `--non-interactive` fails the command, naming `fmx mig
 | Scope | File | Key |
 |---|---|---|
 | Global services & configuration | `~/frappe/fm_config.toml` | `[schema].version` (older `[migration_state]` / `migrated_to` / `system_migrated_to` spellings still read, rewritten on next migration) |
-| Per bench | `~/frappe/sites/<bench>/bench_config.toml` | `[schema].version`, `[schema].last_migration_date` (older `[migration_state]` table name and `migrated_to` key still read, rewritten on next migration) |
+| Per bench | `~/frappe/benches/<bench>/bench_config.toml` | `[schema].version`, `[schema].last_migration_date` (older `[migration_state]` table name and `migrated_to` key still read, rewritten on next migration) |
 
 ### Unknown versions refuse [#unknown-version]
 
@@ -77,46 +77,90 @@ Migration path: v0.18.0 → v0.19.0 → v1.0.0
 | `fmx migrate BENCH` / `fmx migrate all` | refused while services are behind. Drains the running target, maintenance page for the run (page drops once the bench answers, or stays with a notice if the run stops with the bench down). `--no-drain`/`--no-maintenance` opt out; `--yes` answers the confirmation; `--exclude-bench` (with `all`) leaves named benches alone; `--rerun` re-applies the current release's steps to an already-current target | same probe, per bench, keeping the numbered steps list; an already-current bench prints `BENCH: nothing to migrate (vX.Y.Z)` instead of a plan |
 
 ```
-migration plan   v0.19.0 → v1.0.0.dev0 · 35 steps · may take a while
+migration plan   v0.20.0 → v1.0.0.dev0 · 36 steps · may take a while
 
 scope
-  benches    mybench.localhost  v0.19.0 → v1.0.0.dev0
-
-warning
-  restart    mybench.localhost · containers recreated
-             to avoid it: fmx stop mybench.localhost, then migrate
+  services   fmx configuration, shared services (mariadb, nginx-proxy)
 
 will change
   ssl        fmx's own config file
   config     fmx's own config file
+  database   the shared database engine
   proxy      bring the proxy's access-log format up to date
   compose    the shared services compose, containers, networks and volume
-  benches    retag and rewrite every bench onto the renamed services, starting ones that were running
+  benches    the benches root directory, recorded deploy-dump paths in bench_config.toml, and acme.sh's saved
+             Le_Webroot
+
+ssl
+  move the global Cloudflare credential into the labelled DNS provider table      fmx's own config file
+
+config
+  rename [migration_state] to [schema] in fmx's own config file                   fmx's own config file
+
+database
+  engine              10.6 -> 11.8
+  backup               258.9 MB
+  location             /home/frappe/frappe/backups/migrations/09-Dec-26--09-38-05/1.0.0/mariadb-datadir
+  if it fails          restore that backup and check the database answers (a fast copy, not an extraction)
+  restore needs        ~864 MB
+  free space           20.9 GB
+  restore headroom     864.0 MB keeps a failed migration's rollback from running out of disk with the database down
+                       (512.0 MB safety floor; 96.0 MB for the engine's own redo log; 256.0 MB for everything else a
+                       restart writes)
+
+compose
+  rename the shared services to their engine names (mariadb, nginx-proxy)         the shared services compose,
+                                                                                   containers, networks and volume
+
+benches
+  move every bench into ~/frappe/benches, the folder that replaces ~/frappe/sites the benches root directory,
+                                                                                   recorded deploy-dump paths in
+                                                                                   bench_config.toml, and acme.sh's
+                                                                                   saved Le_Webroot
+  retag and rewrite this bench's compose onto the renamed services, recreating    this bench's compose and running
+  its containers                                                                  containers
 
 downtime
-  compose    mybench.localhost -- down while 'rename the shared services to their engine names (mariadb, nginx-proxy)' runs
-  benches    mybench.localhost -- down while 'retag and rewrite this bench's compose onto the renamed services, recreating its containers' runs
+  database   every targeted bench -- down while 'back up the shared database, then move its engine to the pinned
+             tag' runs
+  compose    every targeted bench -- down while 'rename the shared services to their engine names (mariadb,
+             nginx-proxy)' runs
+  benches    every targeted bench -- down while 'move every bench into ~/frappe/benches, the folder that replaces
+             ~/frappe/sites' runs
+  benches    every targeted bench -- down while 'retag and rewrite this bench's compose onto the renamed services,
+             recreating its containers' runs
 
 if it fails
-  on failure  ask what to do with a failed bench
+  on failure  revert everything that ran
               a different outcome is --on-failure's choice, not fixed
 
 docs
   manual     https://opensource.rtcamp.com/Frappe-Manager/reference/migrations/
 
 steps
-  1.  apply the v0.20.0 migration
-  2.  move the global Cloudflare credential into the labelled DNS provider table
-  3.  rename [migration_state] to [schema] in fmx's own config file
+  1.  move the global Cloudflare credential into the labelled DNS provider table
+  2.  rename [migration_state] to [schema] in fmx's own config file
+  3.  back up the shared database, then move its engine to the pinned tag (one-way: the datadir is upgraded in
+      place; the route back is the pre-upgrade backup)
+  4.  bring the proxy's access-log format up to date
+  5.  give the proxy the webroot mount and forwarded-proto default new installs get
+  6.  convert each domain's shared vhost.d file into ProxyDropins fragments
+  7.  rename the shared services to their engine names (mariadb, nginx-proxy)
+  8.  move every bench into ~/frappe/benches, the folder that replaces ~/frappe/sites
+  9.  retag and rewrite every bench onto the renamed services, starting ones that were running
+  10. add the postgres service to the services compose, switched off
   …
-  33. retag and rewrite this bench's compose onto the renamed services, recreating its containers
-  34. re-publish a bench's nginx site map for a site just recorded but not yet routed
-  35. reconcile a bench's compose-file services against containers docker already created, after this migration's own rewrites
+  32. rename [migration_state] to [schema] in bench_config.toml
+  33. bump the admin-tools Adminer image to 5 with the login plugin
+  34. retag and rewrite this bench's compose onto the renamed services, recreating its containers
+  35. re-publish a bench's nginx site map for a site just recorded but not yet routed
+  36. reconcile a bench's compose-file services against containers docker already created, after this migration's
+      own rewrites
 
 Dry run: nothing migrated
 ```
 
-Captured from a real `fmx migrate BENCH --dry-run`, trimmed. `scope` is the only part narrowed to this run: a step only needs its own `does`/`changes` text to print in `will change`/`steps`, not a check that this run will actually reach it, so a bench-only run still lists the v1.0.0 release's services-tier rows even though it applies only the bench ones (`migrate_services()` runs only when `global_services_need_migration` is true, which `fmx migrate` always passes as `False`: `migration_manager/migration_base.py:297`, `commands/migrate.py:230`).
+Captured from a real `fmx services migrate --dry-run`, trimmed: steps 11-31 cut from the numbered list, and the repeated redraws of the pending checklist (the dry run executes nothing, so every redraw of it rendered identically) collapsed to one. `scope` is the only part narrowed to this run: a step only needs its own `does`/`changes` text to print in `will change`/`steps`, not a check that this run will actually reach it, so a services-only run still lists the v1.0.0 release's per-bench rows even though those run as part of the same services-tier migration (`migration_manager/migration_base.py:297`, `commands/migrate.py:230`).
 
 Without `--dry-run`, the same card ends in a prompt instead of that last line:
 
@@ -200,7 +244,7 @@ A per-site database dump during a migration reaches the host only through the wo
 
 ```
 mybench.localhost: the database dump for mybench.localhost did not reach the host at
-~/frappe/sites/mybench.localhost/workspace/frappe-bench/logs/db-mybench.localhost-<date>.sql.
+~/frappe/benches/mybench.localhost/workspace/frappe-bench/logs/db-mybench.localhost-<date>.sql.
 The export ran, so this is a mount problem, not a database one: the frappe container is
 not sharing frappe-bench/logs.
 ```

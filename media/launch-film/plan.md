@@ -34,10 +34,10 @@ Entry → key action → result, all inside one terminal:
 ## Visual identity (from the project)
 - Background: `#1a0d1f` (docs dark header, `docs/stylesheets/extra.scss`), terminal chrome `#1c1424` (docs dark code background)
 - Accent: `#ff6e42` (brand orange, `$orange`) with `#AB3A6C` (brand purple) as the secondary/gradient stop
-- Text: `#C5C8C6` terminal foreground, success green `#31BB71` (both measured from `docs/assets/fm-demo.svg`, the repo's own terminal capture)
+- Text: `#C5C8C6` terminal foreground, success green `#31BB71` (measured from the repo's own terminal capture, `docs/assets/fm-demo.svg`, deleted once the README moved to the launch video; the two values are kept here because the film still uses them)
 - Display font: Montserrat (bundled stand-in for the docs site's Reddit Sans, `zensical.toml`)
 - Body / terminal font: JetBrains Mono (the docs site's own code font, bundled in Hyperframes)
-- Strongest visual element: the terminal window from `docs/assets/fm-demo.svg` — its chrome, its colours, its spacing
+- Strongest visual element: a terminal window, its chrome, its colours and its spacing taken from that same capture
 
 ## Share copy (draft)
 One command builds a Frappe bench — six services, a venv, the apps, the assets — and the same tool gives it HTTPS and immutable deploys. fmx 1.0.

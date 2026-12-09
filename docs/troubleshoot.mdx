@@ -114,6 +114,7 @@ A crashed worker used to cause this with no job running at all: its last registr
 | "Run: `fmx migrate <bench>`" | That bench is behind the CLI you have installed. | `fmx migrate <bench>` |
 | A migration refuses, naming `[schema]` as unknown | A missing or unparseable `[schema].version` in `bench_config.toml` reads as version `0.0.0`; fmx will not guess rather than risk re-running migrations against a state that may already be current. | If you know the real version (for example, a bench restored from a partial backup), write it into `bench_config.toml` by hand and re-run. |
 | "Cannot migrate from v0.18.0. Minimum supported version is v0.19.0." | Migrations only reach back to v0.19.0; anything older needs the path the message prints. | No single command does this today: install each intermediate fmx version in turn (starting at v0.19.0) and run `fmx services migrate` / `fmx migrate all` at each stop before moving to the next. See [Migrations](/lookup/migrations#minimum-supported-version). |
+| "Bench not found at `~/frappe/sites/...`" after upgrading | 1.0.0 moved benches to `~/frappe/benches`; something still names the old folder | Look under `~/frappe/benches`; `fmx list` always shows the real set |
 
 <Callout type="warn" title="Two gaps in the current docs">
 
@@ -125,7 +126,7 @@ Neither of the last two rows has a fully documented recovery path today: nothing
 
 **Symptom:** `fmx migrate` or `fmx services migrate` exits non-zero, or a kill left a bench stuck mid-migration.
 
-**Confirm:** `fmx migrate <bench> --dry-run` shows what is still pending; the backup timestamps under `~/frappe/sites/<bench>/backups/migrations/` show what fmx already saved before touching anything.
+**Confirm:** `fmx migrate <bench> --dry-run` shows what is still pending; the backup timestamps under `~/frappe/benches/<bench>/backups/migrations/` show what fmx already saved before touching anything.
 
 **Fix:** the default `--on-failure=prompt` already asks whether to roll the bench back or leave it for a manual fix and retry; `--on-failure=rollback` answers that unattended, and `--on-failure=archive` (with `all`) sets failed benches aside while keeping the rest migrated. Restoring a saved dump by hand, and what to do when the backup itself is what failed, are covered in full at [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand) and [When migration backups misbehave](/lookup/backups#when-migration-backups-misbehave). The decision tree behind `--on-failure` is explained at [Migrations](/lookup/migrations#on-failure).
 
@@ -223,8 +224,8 @@ See [Process locks](/lookup/locks) for which commands take which lock, and why o
 |---|---|
 | A command itself failed or did not do what you expected | `~/frappe/logs/fm.log`, filtered to that run: `grep 'corr=<id>' ~/frappe/logs/fm.log` (the id is printed in the error) |
 | A child process fmx ran (docker, acme.sh, git, bench) failed inside a command | The same file, filtered by its `cmd=<id>` tag instead |
-| The site is slow or erroring for visitors | The bench's own nginx access log, `~/frappe/sites/<bench>/configs/nginx/logs/access.log` (JSON, one line per request) |
-| A background job or the scheduler is not running | `~/frappe/sites/<bench>/workspace/frappe-bench/logs/worker.error.log` / `schedule.error.log` |
+| The site is slow or erroring for visitors | The bench's own nginx access log, `~/frappe/benches/<bench>/configs/nginx/logs/access.log` (JSON, one line per request) |
+| A background job or the scheduler is not running | `~/frappe/benches/<bench>/workspace/frappe-bench/logs/worker.error.log` / `schedule.error.log` |
 | A container exited or will not start | `fmx logs <bench> --service <service> -f` |
 | The shared MariaDB, Postgres, or the global nginx proxy is misbehaving | `docker logs fm_mariadb` / `fm_postgres` / `fm_nginx-proxy` (Postgres has no log file at all, only container stdout) |
 | You need everything one `fmx` run printed, to attach to a bug report | `fmx -vv <command>`, then the matching `corr=` lines in `fm.log` |

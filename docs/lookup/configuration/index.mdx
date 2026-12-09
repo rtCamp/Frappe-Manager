@@ -6,7 +6,7 @@ description: "Frappe Manager stores settings in TOML configuration files at two 
 Frappe Manager stores settings in TOML configuration files at two scopes:
 
 - **Global**: `~/frappe/fm_config.toml`, machine-wide settings (ngrok tokens, DNS credentials, logging)
-- **Per-bench**: `~/frappe/sites/<benchname>/bench_config.toml`, bench-specific settings (environment, SSL, upload limits)
+- **Per-bench**: `~/frappe/benches/<benchname>/bench_config.toml`, bench-specific settings (environment, SSL, upload limits)
 
 Changes take effect on next `fmx start` or service restart.
 

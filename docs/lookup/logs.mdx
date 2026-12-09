@@ -8,8 +8,8 @@ description: "Where every log lives, what fm.log and fmx logs each show, the acc
 | What | Where |
 |---|---|
 | CLI operations | `~/frappe/logs/fm.log` |
-| Bench Frappe processes | `~/frappe/sites/<bench>/workspace/frappe-bench/logs/` |
-| Bench nginx | `~/frappe/sites/<bench>/configs/nginx/logs/` (`access.log`, `error.log`) |
+| Bench Frappe processes | `~/frappe/benches/<bench>/workspace/frappe-bench/logs/` |
+| Bench nginx | `~/frappe/benches/<bench>/configs/nginx/logs/` (`access.log`, `error.log`) |
 | Global MariaDB | `~/frappe/services/mariadb/logs/` |
 | Global nginx proxy | `~/frappe/services/nginx-proxy/logs/` |
 | Global Postgres | none (no log bind at all; container stdout only, via `docker logs fm_postgres`) |
@@ -83,7 +83,7 @@ fmx compose mybench config | grep -A2 logging
 
 ## Bench log files [#bench-log-files]
 
-Written by supervisor inside the container to `~/frappe/sites/<bench>/workspace/frappe-bench/logs/`.
+Written by supervisor inside the container to `~/frappe/benches/<bench>/workspace/frappe-bench/logs/`.
 
 | File | Environment | Content |
 |---|---|---|
@@ -96,7 +96,7 @@ Written by supervisor inside the container to `~/frappe/sites/<bench>/workspace/
 
 ## Bench nginx access log [#nginx-access-log]
 
-`~/frappe/sites/<bench>/configs/nginx/logs/access.log`, the same structured JSON format the global proxy uses:
+`~/frappe/benches/<bench>/configs/nginx/logs/access.log`, the same structured JSON format the global proxy uses:
 
 ```json
 {"time":"2026-08-24T13:15:43+00:00","request_id":"7f3c...","client":"203.0.113.7","xff":"203.0.113.7","host":"mybench.localhost","scheme":"https","method":"GET","path":"/app/todo","status":200,"bytes":18244,"request_time":0.212,"upstream":"10.0.5.3:80","upstream_status":"200","upstream_time":"0.208","referer":"-","ua":"Mozilla/5.0 ..."}
@@ -118,11 +118,11 @@ The JSON format arrived with the v1.0.0 migration, which deletes the generated `
 ```bash
 # Slowest requests
 jq -sr 'sort_by(-.request_time) | .[:20] | .[] | "\(.request_time) \(.status) \(.path)"' \
-  ~/frappe/sites/mybench.localhost/configs/nginx/logs/access.log
+  ~/frappe/benches/mybench.localhost/configs/nginx/logs/access.log
 
 # Error rate by path
 jq -r 'select(.status >= 500) | .path' \
-  ~/frappe/sites/mybench.localhost/configs/nginx/logs/access.log | sort | uniq -c | sort -rn
+  ~/frappe/benches/mybench.localhost/configs/nginx/logs/access.log | sort | uniq -c | sort -rn
 ```
 
 ## Flags before the subcommand [#flags-before-the-subcommand]
@@ -160,8 +160,8 @@ Thresholds: [`[prune]` config table](/lookup/configuration/global#fm-prune). The
 
 ```
 # /etc/logrotate.d/frappe-manager
-/home/user/frappe/sites/*/workspace/frappe-bench/logs/*.log
-/home/user/frappe/sites/*/configs/nginx/logs/*.log {
+/home/user/frappe/benches/*/workspace/frappe-bench/logs/*.log
+/home/user/frappe/benches/*/configs/nginx/logs/*.log {
     daily
     rotate 14
     compress

@@ -13,7 +13,7 @@ Every artifact any of this writes, bench-level or global, gets a plain-text `RES
 |---|---|
 | Per bench, copied | `bench_config.toml`, `docker-compose.yml`, `common_site_config.json`, `site_config.json` |
 | Per bench, dumped | gzipped `db-<benchname>-<date>.sql.gz` |
-| Location | `~/frappe/sites/<benchname>/backups/migrations/<DD-Mon-YY--HH-MM-SS>/<fmx version>/` |
+| Location | `~/frappe/benches/<benchname>/backups/migrations/<DD-Mon-YY--HH-MM-SS>/<fmx version>/` |
 | Global services | `docker-compose.yml` copied to `~/frappe/backups/migrations/<timestamp>/<fmx version>/` |
 | Extra per-version artifacts | [Migration history](/lookup/migration-history#version-backups) |
 | Timestamp collisions | microseconds appended, within one run |
@@ -43,16 +43,16 @@ Backups are grouped by the migration version that took them, so the version subd
 
 ```bash
 BENCH=mybench.localhost
-BACKUP=~/frappe/sites/$BENCH/backups/migrations/12-Apr-26--14-30-45/1.0.0
+BACKUP=~/frappe/benches/$BENCH/backups/migrations/12-Apr-26--14-30-45/1.0.0
 
 fmx stop $BENCH
 
 # config files
-cp "$BACKUP/bench_config.toml" ~/frappe/sites/$BENCH/
+cp "$BACKUP/bench_config.toml" ~/frappe/benches/$BENCH/
 
 # database: the dump has to be inside the workspace, the only part of the
 # bench directory mounted into the containers
-cp "$BACKUP"/db-*.sql.gz ~/frappe/sites/$BENCH/workspace/frappe-bench/sites/
+cp "$BACKUP"/db-*.sql.gz ~/frappe/benches/$BENCH/workspace/frappe-bench/sites/
 
 fmx start $BENCH
 fmx shell $BENCH -c "bench --site $BENCH restore sites/db-*.sql.gz"
@@ -64,8 +64,8 @@ The Frappe site name is the bench name, which is why one variable serves both.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Backup creation fails | usually disk space | `df -h ~/frappe`; `rm -rf ~/frappe/sites/mybench.localhost/backups/migrations/<old-timestamp>/`; if space is genuinely unavailable and you have backups elsewhere, `--skip-backup` or `--skip-db-backup` gets the migration through |
-| A bench is stuck half-migrated | rollback was skipped, or the process was killed mid-run | list timestamps with `ls ~/frappe/sites/mybench.localhost/backups/migrations/` (sorts by day-of-month, not chronologically: read the dates, don't pipe through `sort`), then restore the right one by hand above |
+| Backup creation fails | usually disk space | `df -h ~/frappe`; `rm -rf ~/frappe/benches/mybench.localhost/backups/migrations/<old-timestamp>/`; if space is genuinely unavailable and you have backups elsewhere, `--skip-backup` or `--skip-db-backup` gets the migration through |
+| A bench is stuck half-migrated | rollback was skipped, or the process was killed mid-run | list timestamps with `ls ~/frappe/benches/mybench.localhost/backups/migrations/` (sorts by day-of-month, not chronologically: read the dates, don't pipe through `sort`), then restore the right one by hand above |
 | "Already up to date" but the config looks wrong | n/a | `fmx migrate mybench.localhost --rerun`, not a hand edit of `[schema]`: it re-applies the current release's steps against the bench as it is now |
 
 ## Before a deploy or switch [#before-a-deploy-or-switch]
@@ -74,7 +74,7 @@ The Frappe site name is the bench name, which is why one variable serves both.
 |---|---|
 | Controlled by | [`[switch] backup_db`](/lookup/configuration/deploy#deploy-tables): `true` by default, or `"auto"` to dump only when the deploy will run `bench migrate` |
 | Contents | one directory per release: uncompressed `db-<schema>.sql` plus copies of `site_config.json` and `common_site_config.json` |
-| Location | `~/frappe/sites/<benchname>/backups/deploy-<YYYYMMDDHHMMSS>/` |
+| Location | `~/frappe/benches/<benchname>/backups/deploy-<YYYYMMDDHHMMSS>/` |
 | Stopped web container | still dumps: fmx runs the dump in a throwaway container instead |
 | Stopped bench + migrating switch | refused before anything else happens, naming `fmx start`: the migration needs the bench's own redis |
 | Schema name unresolvable, or export fails | dump is skipped with a warning, not a failure |
