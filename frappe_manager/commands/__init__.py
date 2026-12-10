@@ -261,8 +261,8 @@ def _prompt_and_run_migration(
 # matters as much as the commands: without it an agent installs the skill for any passing mention.
 _AGENT_EPILOG = (
     "[bold]Are you an AI agent?[/bold]\n"
-    "[cyan]fmx --help --json[/cyan] is the whole CLI as data: commands, flags, address shapes.\n"
-    "[cyan]fmx self skill[/cyan] prints a skill file to install into your harness.\n"
+    "  [cyan]fmx --help --json[/cyan]  the whole CLI as data: commands, flags, address shapes.\n"
+    "  [cyan]fmx self skill[/cyan]     prints a skill file to install into your harness.\n"
     "Reach for them when a task involves a Frappe bench, not because one could be involved."
 )
 
