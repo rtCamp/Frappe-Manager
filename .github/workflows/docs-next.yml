@@ -182,7 +182,7 @@ jobs:
           git fetch origin gh-pages 2>/dev/null || true
           git show origin/gh-pages:versions.json 2>/dev/null > /tmp/current-versions.json || echo '[]' > /tmp/current-versions.json
 
-      - name: Merge versions.json and write root redirect
+      - name: Merge versions.json, write root redirect and installer
         env:
           SLUG: ${{ steps.ver.outputs.slug }}
           FULL: ${{ steps.ver.outputs.full }}
@@ -227,8 +227,15 @@ jobs:
           </html>
           HTML
           touch /tmp/root-publish/.nojekyll
+          # The advertised one-liner curls /Frappe-Manager/install.sh, with no version
+          # word in it: website/public/ only ever exports INTO a version directory, so
+          # the root URL every README and link points at served nothing. Copied on every
+          # publish, which is safe because the script pins no version -- it asks PyPI for
+          # the current one -- and it is what gives a fork, which only ever publishes
+          # `dev`, a working root URL too.
+          cp website/public/install.sh /tmp/root-publish/install.sh
 
-      - name: Publish versions.json and root redirect to gh-pages
+      - name: Publish versions.json, root redirect and installer to gh-pages
         uses: peaceiris/actions-gh-pages@v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
