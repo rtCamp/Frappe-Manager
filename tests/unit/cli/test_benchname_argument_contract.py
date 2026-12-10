@@ -24,10 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
-# typer vendors click (`typer._click`); the objects below come from THAT copy, so the
-# separately-installed `click` package is a different class tree and was only ever present
-# here by accident, via a docs tool's dependencies.
-from typer import _click as click
+# typer's own vendored click: the separately-installed `click` package is a different class
+# tree and was only ever present here by accident, via a docs tool's dependencies.
+from typer._click.core import Parameter
 import pytest
 import typer
 from typer.core import TyperCommand, TyperGroup
@@ -394,7 +393,7 @@ def iter_click_commands(command: TyperCommand, prefix: str = "fm"):
             yield from iter_click_commands(sub, f"{prefix} {name}")
 
 
-def unwrap_autocompletion(param: click.Parameter):
+def unwrap_autocompletion(param: Parameter):
     """The user-supplied `autocompletion=` callable, or None if there was none.
 
     Typer does not keep the callable on the param. It builds two nested shims --
@@ -409,12 +408,12 @@ def unwrap_autocompletion(param: click.Parameter):
     return inspect.unwrap(captured[0]) if len(captured) == 1 else wrapper
 
 
-def unwrap_callback(param: click.Parameter):
+def unwrap_callback(param: Parameter):
     """The user-supplied `callback=`, unwrapped from typer's `update_wrapper` shim."""
     return inspect.unwrap(param.callback) if param.callback else None
 
 
-def spec_of(param: click.Parameter) -> BenchnameSpec:
+def spec_of(param: Parameter) -> BenchnameSpec:
     return BenchnameSpec(
         help=getattr(param, "help", None),
         metavar=param.metavar,
@@ -441,7 +440,7 @@ def _render(value) -> str:
     return getattr(value, "__name__", None) or repr(value)
 
 
-def discover_benchname_arguments() -> dict[str, click.Parameter]:
+def discover_benchname_arguments() -> dict[str, Parameter]:
     """Every positional `benchname` argument in the live app, keyed by command path.
 
     Built from `typer.main.get_command(app)` so it tracks the CLI that actually

@@ -21,10 +21,9 @@ the code already uses:
 A flag added to either side lands in this test without anyone remembering to add it.
 """
 
-# typer vendors click (`typer._click`); the objects below come from THAT copy, so the
-# separately-installed `click` package is a different class tree and was only ever present
-# here by accident, via a docs tool's dependencies.
-from typer import _click as click
+# typer's own classes, not the `click` package: typer vendors click, and its vendored copy
+# has no Option of its own -- every option fm builds is a TyperOption.
+from typer.core import TyperOption
 import pytest
 import typer
 from typer.core import TyperGroup
@@ -57,15 +56,15 @@ def _group() -> TyperGroup:
     return group
 
 
-def _options(command_name: str) -> list[click.Option]:
+def _options(command_name: str) -> list[TyperOption]:
     return [p for p in _group().commands[command_name].params if getattr(p, "param_type_name", "") == "option"]
 
 
-def _panel(option: click.Option) -> str:
+def _panel(option: TyperOption) -> str:
     return getattr(option, "rich_help_panel", None) or "Options"
 
 
-def _name(option: click.Option) -> str:
+def _name(option: TyperOption) -> str:
     """Click types `name` as optional; every option in this app has one."""
     assert option.name
     return option.name
