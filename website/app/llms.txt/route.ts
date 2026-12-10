@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readLlmsTxt } from '@/lib/llms-txt';
 
 export const revalidate = false;
 
@@ -9,11 +8,9 @@ export const revalidate = false;
 // a second listing fumadocs would otherwise derive from the Fumadocs page
 // tree with root-absolute, basePath-less hrefs and its own descriptions.
 // Shipping both left the two disagreeing; this route now just serves the
-// generated one.
-const LLMS_TXT = join(process.cwd(), '..', 'docs', 'llms.txt');
-
+// generated one, rebased onto this build's own origin.
 export async function GET() {
-  return new Response(readFileSync(LLMS_TXT, 'utf-8'), {
+  return new Response(readLlmsTxt('llms.txt'), {
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
   });
 }
