@@ -330,6 +330,20 @@ class BenchSupervisor:
             "bench_cmd": "/opt/user/.bin/bench",
             "workers": validate_custom_workers(config.get("workers")),
             "multi_queue_consumption": self._can_enable_multi_queue_consumption(bench_path),
+            # Frappe forks `bench flow-server` itself (flow_server_manager = "local") detached
+            # from after_install/after_migrate, with nothing to restart it, so it dies whenever
+            # the container is recreated; this program runs it under supervisor instead, and
+            # `get_commmon_site_config_data` points flow_server_manager at "supervisor" so frappe
+            # stops forking its own copy. Three things the rendered command cannot be read
+            # without, all measured on a host: it runs `bench flow-server serve`, never the
+            # `flow` binary directly, because frappe builds the daemon's whole environment
+            # (tenant map, policy, redis url) first and the bare binary refuses with "the
+            # 'deployed' profile requires auth"; it goes through a LOGIN shell, because `bench`
+            # lives at /opt/user/.bin and is not on supervisor's own PATH; and `startsecs=0`
+            # pairs with `autorestart=unexpected` so the clean exit-0 a pre-v16 bench takes
+            # (no `flow` binary) settles as EXITED instead of BACKOFF -- supervisor calls any
+            # exit inside its start window "too quick" whatever the exit code is.
+            "flow_server": self.config.flow_server,
             "supervisor_startretries": 10,
         }
 
@@ -406,15 +420,15 @@ class BenchSupervisor:
         import io
         from pathlib import Path
 
-        written_files: set[str] = set()
+        # One file per program, named for the compose service that must run it: a container starts
+        # supervisord against its own `<SERVICE_NAME>.fm.supervisor.conf` (the frappe container
+        # against `web.*`). The flow-server daemon keeps a file of its own instead, because a DEV
+        # bench's frappe container links the IMAGE's dev config and never reads `web.*` at all --
+        # the image links the flow file in both environments (Docker/frappe/user-script.sh).
+        grouped: dict[str, list[str]] = {}
         for section_name in config.sections():
             if section_name.startswith("group:"):
                 continue
-
-            section_config = configparser.ConfigParser(allow_no_value=True, strict=False, interpolation=None)
-            section_config.add_section(section_name)
-            for key, value in config.items(section_name):
-                section_config.set(section_name, key, value)
 
             delimiter = "-node-" if "-node-" in section_name else "-frappe-"
             file_name_prefix = section_name.split(delimiter)[-1]
@@ -423,23 +437,36 @@ class BenchSupervisor:
                 if "worker" in section_name
                 else file_name_prefix + ".fm.supervisor.conf"
             )
+            grouped.setdefault(file_name, []).append(section_name)
+
+        written_files: set[str] = set()
+        for file_name, section_names in grouped.items():
+            file_config = configparser.ConfigParser(allow_no_value=True, strict=False, interpolation=None)
+            for section_name in section_names:
+                file_config.add_section(section_name)
+                for key, value in config.items(section_name):
+                    file_config.set(section_name, key, value)
 
             buf = io.StringIO()
-            section_config.write(buf)
+            file_config.write(buf)
             Path(config_dir / file_name).write_text(buf.getvalue())
             written_files.add(file_name)
-            self.logger.info(f"Split supervisor conf {section_name} => {file_name}")
+            self.logger.info(f"Split supervisor conf {', '.join(section_names)} => {file_name}")
 
-        # Reconcile removals: a queue deleted from common_site_config.json must
-        # not leave its old conf behind, because the workers compose (and thus
-        # the running containers) is generated from these files.
-        for stale in Path(config_dir).glob("*.workers.fm.supervisor.conf"):
-            if stale.name not in written_files:
-                stale.unlink()
-                self.logger.info(f"Removed stale supervisor conf {stale.name}")
-                # This delete is why a worker container disappears on the next sync, and it was
-                # file-only -- so the container vanished with no visible cause.
-                self.output.info(f"Dropped supervisor conf {stale.name}; its worker will not be recreated")
+        # Reconcile removals: a queue deleted from common_site_config.json must not leave its old
+        # conf behind -- the workers compose (and thus the running containers) is generated from
+        # these files. `flow-server.fm.supervisor.conf` is swept for a different reason: benches
+        # built before the program moved into the frappe service's file carry one no container
+        # ever loaded, and leaving it would have supervisord in TWO containers claim the daemon
+        # the day that file is loaded by anything.
+        for pattern in ("*.workers.fm.supervisor.conf", "flow-server.fm.supervisor.conf"):
+            for stale in Path(config_dir).glob(pattern):
+                if stale.name not in written_files:
+                    stale.unlink()
+                    self.logger.info(f"Removed stale supervisor conf {stale.name}")
+                    # This delete is why a worker container disappears on the next sync, and it
+                    # was file-only -- so the container vanished with no visible cause.
+                    self.output.info(f"Dropped supervisor conf {stale.name}; its worker will not be recreated")
 
     def _write_newrelic_config(self, config_dir, force: bool = False) -> bool:
         """Seed `config/newrelic.ini`, ONCE.

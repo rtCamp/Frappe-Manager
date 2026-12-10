@@ -2194,6 +2194,13 @@ class BenchConfig(BaseModel):
     name: str = Field(..., description="The name of the bench")
     developer_mode: bool = Field(..., description="Whether developer mode is enabled")
     admin_tools: bool = Field(..., description="Whether admin tools are enabled")
+    flow_server: bool = Field(
+        True,
+        description="Run frappe's AI agent daemon (`bench flow-server`) under supervisor, "
+        "autorestarted, instead of frappe's own unsupervised fork from after_install/after_migrate "
+        "(dies with the container, nothing restarts it). Off leaves flow_server_manager untouched "
+        "in common_site_config.json, so frappe's own default ('local') applies.",
+    )
     environment_type: FMBenchEnvType = Field(..., description="The type of environment")
 
     # Populated by `collect_from_data` for [ssl]: the one hand-read table with no model of its own to
@@ -2770,6 +2777,7 @@ class BenchConfig(BaseModel):
             "name": data.get("name", None),
             "developer_mode": data.get("developer_mode", None),
             "admin_tools": data.get("admin_tools", False),
+            "flow_server": data.get("flow_server", True),
             "environment_type": data.get("environment", data.get("environment_type", None)),
             "root_path": data.get("root_path", None),
             "ssl_certificates": ssl_certificates_list,
@@ -2935,6 +2943,11 @@ class BenchConfig(BaseModel):
                 "developer_mode": self.developer_mode,
             }
         )
+        if self.flow_server:
+            # Absent (not False) when off: frappe's own default ("local", an unsupervised fork
+            # that dies with the container) must come back untouched, not overwritten with a
+            # manager name fmx no longer runs anything for.
+            common_site_config_data["flow_server_manager"] = "supervisor"
         return common_site_config_data
 
     def get_site_config_data(self, site: str | None = None, *, provisioning: bool = False) -> dict[str, Any]:

@@ -211,6 +211,7 @@ _PROBES: dict[str, tuple[object, object]] = {
     "restart_policy": (RestartPolicyEnum.no, RestartPolicyEnum.always),
     "runtime": (BenchRuntime.mount, BenchRuntime.image),
     "apps_from": ("ghcr.io/acme/seed:one", "ghcr.io/acme/seed:two"),
+    "flow_server": (False, True),
 }
 
 _COMPANIONS: dict[str, dict[str, object]] = {

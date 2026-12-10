@@ -1449,6 +1449,32 @@ class MigrationV100(MigrationBase):
         adminer_plugin = bench.path / "configs" / "adminer" / "000-fm-login.php"
         adminer_plugin.unlink(missing_ok=True)
 
+        # The flow-server program shares the frappe container's own conf (`web.*`), so deleting
+        # that file would take gunicorn's program with it and bring the bench back with no web
+        # process at all. bench_config.toml and common_site_config.json are already restored by
+        # the generic per-bench backup loop above, so re-rendering from them puts the split confs
+        # back the way they were, flow program included or not.
+        self._rerender_bench_supervisor(bench)
+
+    def _rerender_bench_supervisor(self, bench: MigrationBench) -> None:
+        """Re-render a bench's split supervisor confs from whatever `bench_config.toml` currently
+        says, best effort: the caller is a rollback, and a bench whose config will not load is
+        already being told so by the step that failed."""
+        from frappe_manager.site_manager.bench_config import BenchConfig
+        from frappe_manager.site_manager.modules.bench_supervisor import BenchSupervisor
+
+        config_path = bench.path / "bench_config.toml"
+        if not config_path.exists():
+            return
+        try:
+            bc = BenchConfig.import_from_toml(config_path)
+            BenchSupervisor(None, bc, bench.name, output_handler=self.output).setup_supervisor(bench.path, force=True)
+        except Exception as e:
+            self.output.warning(
+                f"{bench.name}: could not re-render the supervisor config ({e}); "
+                f"run 'fmx update {bench.name} --reconfigure-supervisor' by hand."
+            )
+
     @step(
         area="benches",
         # `in_plan=False`: this declaration GROUPS the member steps `_place_realip_conf`
@@ -1507,6 +1533,10 @@ class MigrationV100(MigrationBase):
         # Last: renames the ledger table itself, ahead of the bench version stamp the executor
         # writes after `migrate_bench` returns, which only mutates an existing [schema] table.
         self._rename_schema_table(bench)
+        # After every other config rewrite: this constructs a real BenchConfig off the file to
+        # re-render supervisor, which would choke on a table this method's earlier steps have
+        # not yet brought current (e.g. a still-[migration_state] bench).
+        self._configure_flow_server(bench)
 
         self._bump_admin_tools_adminer(bench)
 
@@ -2026,6 +2056,68 @@ class MigrationV100(MigrationBase):
 
         toml_document.save(config_path, doc)
         self.output.info(f"Renamed \\[migration_state] to \\[schema] for {bench.name}")
+
+    @step(
+        area="benches",
+        order=36,
+        does="put the bench's AI agent daemon under supervisor instead of frappe's own unsupervised fork",
+    )
+    def _configure_flow_server(self, bench: MigrationBench):
+        """Frappe forks `bench flow-server` from its own after_install/after_migrate hooks, detached
+        from whichever container ran `bench new-site`/`migrate` -- nothing restarts it, so it dies
+        with the container on every restart. `flow_server_manager = "supervisor"` in
+        common_site_config.json is what stops frappe forking its own copy; `flow_server = true` in
+        bench_config.toml is the record `BenchConfig.get_commmon_site_config_data` reads on every
+        later `fmx update --reconfigure-common-site-config`, and what the supervisor template
+        checks to keep rendering the `bench flow-server serve` program at all.
+
+        Idempotent: an existing `flow_server` key is left alone (a bench an operator already
+        turned off on a retried run stays off), and `BenchSupervisor.setup_supervisor(force=True)`
+        always fully re-renders every split conf from the current config, so repeating this step
+        rewrites the same bytes.
+        """
+        from frappe_manager.site_manager.bench_config import BenchConfig
+        from frappe_manager.site_manager.modules.bench_supervisor import BenchSupervisor
+
+        config_path = bench.path / "bench_config.toml"
+        if not config_path.exists():
+            return
+
+        doc = tomlkit.parse(config_path.read_text())
+        if "flow_server" not in doc:
+            doc["flow_server"] = True
+            toml_document.save(config_path, doc)
+
+        common = bench.path / "workspace" / "frappe-bench" / "sites" / "common_site_config.json"
+        if not common.exists():
+            return
+        try:
+            data = json.loads(common.read_text())
+        except Exception as e:
+            self.output.warning(
+                f"{bench.name}: could not read common_site_config.json ({e}); flow_server_manager left unset."
+            )
+            return
+        if data.get("flow_server_manager") != "supervisor":
+            data["flow_server_manager"] = "supervisor"
+            write_text_atomic(common, json.dumps(data, indent=1))
+
+        try:
+            bc = BenchConfig.import_from_toml(config_path)
+        except Exception as e:
+            self.output.warning(
+                f"{bench.name}: could not load bench_config.toml to re-render supervisor ({e}); "
+                f"run 'fmx update {bench.name} --reconfigure-supervisor' by hand."
+            )
+            return
+
+        if not bc.flow_server:
+            return
+
+        # docker_client unused by setup_supervisor's render/write path (no exec, no compose
+        # call); a migration has no guarantee the bench is even running to hand it a real one.
+        BenchSupervisor(None, bc, bench.name, output_handler=self.output).setup_supervisor(bench.path, force=True)
+        self.output.effect(f"Supervised bench flow-server for {bench.name}")
 
     @step(
         area="benches",

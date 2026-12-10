@@ -93,6 +93,20 @@ numprocs={{ worker_details["background_workers"] or background_workers }}
 process_name=%(program_name)s-%(process_num)d
 startretries={{ supervisor_startretries }}
 {% endfor %}
+{% if flow_server %}
+[program:{{ bench_name }}-frappe-flow-server]
+command=/bin/bash -lc 'if [ -x {{ bench_dir }}/env/bin/flow ]; then cd {{ bench_dir }} && exec bench flow-server serve; else echo "flow-server: {{ bench_dir }}/env/bin/flow not found (frappe < v16); not starting" >&2; exit 0; fi'
+priority=4
+autostart=true
+autorestart=unexpected
+exitcodes=0
+startsecs=0
+stdout_logfile={{ bench_dir }}/logs/flow-server.log
+stderr_logfile={{ bench_dir }}/logs/flow-server.error.log
+user={{ user }}
+directory={{ bench_dir }}
+startretries={{ supervisor_startretries }}
+{% endif %}
 
 {% if node %}
 [program:{{ bench_name }}-node-socketio]

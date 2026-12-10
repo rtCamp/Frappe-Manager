@@ -33,6 +33,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
+import pathlib
+import tempfile
+
 import pytest
 
 from frappe_manager.docker import DockerException
@@ -1680,6 +1683,7 @@ def _supervisor(
     bench_name="test.localhost",
     ssl_certificates=(),
     runtime=BenchRuntime.mount,
+    flow_server=True,
 ) -> BenchSupervisor:
     sup = object.__new__(BenchSupervisor)
     sup.logger = MagicMock()
@@ -1688,6 +1692,7 @@ def _supervisor(
         name=bench_name,
         developer_mode=False,
         admin_tools=False,
+        flow_server=flow_server,
         environment_type=FMBenchEnvType.dev,
         root_path=Path("/nonexistent/bench_config.toml"),
         telemetry=TelemetryConfig(newrelic=NewRelicConfig(enabled=newrelic_enabled, license_key=newrelic_license_key))
@@ -2154,6 +2159,7 @@ class TestSetupSupervisor:
 
         config_dir = bench / "workspace" / "frappe-bench" / "config"
         assert sorted(p.name for p in config_dir.iterdir()) == [
+            "flow-server.fm.supervisor.conf",
             "fm-web-server.sh",
             "long-worker.workers.fm.supervisor.conf",
             "schedule.fm.supervisor.conf",
@@ -2257,6 +2263,95 @@ class TestSetupSupervisor:
 
         config_dir = bench / "workspace" / "frappe-bench" / "config"
         assert sorted(p.name for p in config_dir.iterdir()) == ["fm-web-server.sh", "newrelic.ini"]
+
+
+class TestFlowServerProgram:
+    """`bench flow-server serve` under supervisor: frappe's own fork (flow_server_manager =
+    "local") dies with the container, with nothing to restart it."""
+
+    @pytest.fixture(autouse=True)
+    def sizing(self, monkeypatch):
+        monkeypatch.setattr(f"{SUPERVISOR_MODULE}.multiprocessing.cpu_count", lambda: 2)
+        import psutil
+
+        monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=8 * 1024**3))
+
+    @pytest.mark.timeout(15)
+    def test_the_program_is_rendered_by_default(self, tmp_path):
+        """The daemon is supervised on every bench unless the operator turns it off."""
+        rendered, _ = _supervisor().generate_supervisor_config(_bench_path(tmp_path))
+
+        assert _programs(rendered).has_section("program:frappe-bench-frappe-flow-server")
+
+    @pytest.mark.timeout(15)
+    def test_off_renders_no_program_at_all(self, tmp_path):
+        rendered, _ = _supervisor(flow_server=False).generate_supervisor_config(_bench_path(tmp_path))
+
+        assert not _programs(rendered).has_section("program:frappe-bench-frappe-flow-server")
+
+    @pytest.mark.timeout(15)
+    def test_the_command_guards_on_the_flow_binary_and_does_not_thrash_without_it(self, tmp_path):
+        """A frappe older than v16 (or a venv not built yet) has no env/bin/flow: the guard must
+        exit cleanly rather than loop a command that can never succeed, and `autorestart` must be
+        the kind that reads a clean exit as a deliberate stop, not a crash to restart."""
+        rendered, _ = _supervisor().generate_supervisor_config(_bench_path(tmp_path))
+        cfg = _programs(rendered)
+        section = "program:frappe-bench-frappe-flow-server"
+
+        command = cfg.get(section, "command")
+        assert "-x /workspace/frappe-bench/env/bin/flow" in command
+        assert "exit 0" in command
+        assert cfg.get(section, "autorestart") == "unexpected"
+        assert cfg.getint(section, "exitcodes") == 0
+
+    @pytest.mark.timeout(15)
+    def test_it_runs_frappes_own_supervisor_entry_point(self):
+        """`bench flow-server serve` and not the raw binary: frappe builds the daemon's whole
+        environment (tenant map, policy, redis url) before exec'ing it, and the binary invoked
+        directly refuses with "the 'deployed' profile requires auth" (measured on a host)."""
+        rendered, _ = _supervisor().generate_supervisor_config(_bench_path(pathlib.Path(tempfile.mkdtemp())))
+        command = _programs(rendered).get("program:frappe-bench-frappe-flow-server", "command")
+
+        assert "bench flow-server serve" in command
+        assert "env/bin/flow serve" not in command
+
+    @pytest.mark.timeout(15)
+    def test_setup_supervisor_writes_it_into_the_frappe_split_conf_and_nowhere_else(self, tmp_path):
+        bench = _bench_path(tmp_path)
+        _supervisor().setup_supervisor(bench)
+
+        config_dir = bench / "workspace" / "frappe-bench" / "config"
+        # Its own file, linked by the image in BOTH environments: a dev bench's frappe container
+        # links the image's dev config and never reads `web.*`, so a program living only there
+        # never starts (measured on a host).
+        flow_conf = config_dir / "flow-server.fm.supervisor.conf"
+        assert "program:frappe-bench-frappe-flow-server" in flow_conf.read_text()
+
+        for other in config_dir.glob("*.fm.supervisor.conf"):
+            if other.name == "flow-server.fm.supervisor.conf":
+                continue
+            assert "flow-server" not in other.read_text(), other.name
+
+    @pytest.mark.timeout(15)
+    def test_off_writes_no_flow_server_conf_file(self, tmp_path):
+        bench = _bench_path(tmp_path)
+        _supervisor(flow_server=False).setup_supervisor(bench)
+
+        config_dir = bench / "workspace" / "frappe-bench" / "config"
+        assert not (config_dir / "flow-server.fm.supervisor.conf").exists()
+
+    @pytest.mark.timeout(15)
+    def test_turning_it_off_and_forcing_a_rerender_removes_the_stale_conf(self, tmp_path):
+        """A bench re-rendered after the operator disables it must not keep running the daemon
+        under a config that no longer admits to managing it."""
+        bench = _bench_path(tmp_path)
+        _supervisor().setup_supervisor(bench)
+        config_dir = bench / "workspace" / "frappe-bench" / "config"
+        assert (config_dir / "flow-server.fm.supervisor.conf").exists()
+
+        _supervisor(flow_server=False).setup_supervisor(bench, force=True)
+
+        assert not (config_dir / "flow-server.fm.supervisor.conf").exists()
 
 
 class TestSupervisordReadiness:

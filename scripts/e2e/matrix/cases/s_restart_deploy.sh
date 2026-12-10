@@ -903,7 +903,7 @@ case_S9() {
     bench_a="$SNAPSHOT_BENCH"
     expect_http_until "${bench_a}.localhost" 200
 
-    local cfg_a="$(_bench_root "$bench")_a/bench_config.toml"
+    local cfg_a="$(_bench_root "$bench_a")/bench_config.toml"
     local retag_a
     retag_a="${EF_APP_IMAGE%:*}:s9a-$(date +%s)"
     docker tag "$EF_APP_IMAGE" "$retag_a"

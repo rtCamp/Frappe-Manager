@@ -83,6 +83,7 @@ _FLAG_TO_CONFIG: dict[str, tuple[str, ...]] = {
     "admin_pass": ("admin_pass",),
     "apps": ("apps",),
     "developer_mode": ("developer_mode",),
+    "flow_server": ("flow_server",),
     "environment": ("environment",),
     "github_token": ("github_token",),
     "node_version": ("node_version",),
@@ -1025,6 +1026,14 @@ def create(
             rich_help_panel=_PANEL_MOUNT,
         ),
     ] = EnableDisableOptionsEnum.disable,
+    flow_server: Annotated[
+        EnableDisableOptionsEnum,
+        typer.Option(
+            help="Run frappe's AI agent daemon (bench flow-server) under supervisor, autorestarted. "
+            "Off leaves frappe's own unsupervised fork, which dies with the container and never comes back.",
+            rich_help_panel=_PANEL_BENCH,
+        ),
+    ] = EnableDisableOptionsEnum.enable,
     bench_only: Annotated[bool, typer.Option(help="Create the bench (config, directory, workspace or image, and containers) with no site in it. 'fmx create BENCH/SITE' adds a site afterwards, into the workspace and containers already there. Every Site Option is ignored: there is no site yet for them to describe.")] = False,
     remove_on_failure: Annotated[
         bool,
@@ -1416,6 +1425,7 @@ def create(
     bench_config_path = bench_service.benches_directory / address / CLI_BENCH_CONFIG_FILE_NAME
 
     developer_mode_status = developer_mode == EnableDisableOptionsEnum.enable
+    flow_server_status = flow_server == EnableDisableOptionsEnum.enable
     apps_config = cast("list[AppConfig]", apps)
     mariadb_name = mint_mariadb_schema_name(sitename)
 
@@ -1445,6 +1455,7 @@ def create(
                     "admin_pass": admin_pass,
                     "apps": apps_config,
                     "developer_mode": developer_mode_status,
+                    "flow_server": flow_server_status,
                     "environment": environment,
                     "github_token": github_token,
                     "node_version": node_version,

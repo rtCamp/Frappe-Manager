@@ -34,6 +34,18 @@ else
 		ln -sfn /workspace/frappe-bench/config/web.fm.supervisor.conf /opt/user/conf.d/active-env.conf
 	fi
 
+	# Linked in BOTH environments, unlike the pair above: a dev bench links the image's own
+	# frappe-dev.conf and never reads the bench's web config, so a flow-server program living
+	# only there would never start on a dev bench. The file is absent on frappe < v16 and when
+	# the daemon is turned off, and a stale link must go with it: supervisord refuses to start
+	# on an include it cannot read.
+	flow_conf=/workspace/frappe-bench/config/flow-server.fm.supervisor.conf
+	if [ -f "$flow_conf" ]; then
+		ln -sfn "$flow_conf" /opt/user/conf.d/flow-server.conf
+	else
+		rm -f /opt/user/conf.d/flow-server.conf
+	fi
+
 	echo "Starting supervisor.."
 	supervisord -c /opt/user/supervisord.conf &
 	running_script_pid=$!

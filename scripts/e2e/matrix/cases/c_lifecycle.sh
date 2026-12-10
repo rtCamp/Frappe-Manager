@@ -411,3 +411,35 @@ case_D7() {
     _c_wait_http "${bench}.localhost" 200
 }
 
+
+describe D8 "the flow-server daemon is supervised, so it comes back after a stop/start recreates the container"
+case_D8() {
+    local bench common_config
+    snapshot_bench mount-prod || return
+    bench="$SNAPSHOT_BENCH"
+
+    common_config="$(_bench_root "$bench")/workspace/frappe-bench/sites/common_site_config.json"
+    expect_file "$common_config"
+    grep -q '"flow_server_manager": *"supervisor"' "$common_config" ||
+        fail "common_site_config.json does not hand the daemon to supervisor"
+    pass "the bench tells frappe a process manager owns the daemon"
+
+    # `fmx restart` was never the broken case: it cycles supervisor's own programs and the loose
+    # daemon frappe forked survived it (measured). Only recreating the container killed it, with
+    # nothing left to start it again -- so that is what this drives.
+    fmx stop "$bench"
+    expect_rc 0 "stop"
+    fmx start "$bench"
+    expect_rc 0 "start"
+
+    local answered=0
+    for _ in $(seq 1 30); do
+        fmx shell "$bench" -c 'bench flow-server status'
+        [[ "$FM_OUT" == *"flow server running"* ]] && { answered=1; break; }
+        sleep 2
+    done
+    [[ $answered -eq 1 ]] || fail "the daemon never came back after the container was recreated"
+    pass "the daemon answers again once supervisor has restarted it"
+
+    expect_http "${bench}.localhost" 200
+}
