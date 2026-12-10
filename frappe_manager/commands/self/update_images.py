@@ -33,19 +33,37 @@ def update_images(
     """
     output = get_global_output_handler()
     if check:
+        from time import monotonic
+
+        from frappe_manager.output_manager import railcard
+        from frappe_manager.utils.site import describe_docker_images
+
+        started = monotonic()
         with spinner(output, "Checking published images"):
-            behind = check_docker_images()
-        # print, not info: the answer IS the command's output, and info is hidden below -v, so
-        # `--check` on an up-to-date host printed nothing at all.
-        if not behind:
-            output.print("Every image matches the build this fmx pins")
-            return
-        for image, (kind, digest) in behind.items():
-            if kind == "pinned":
-                output.warning(f"{image.split('@')[0]} pinned to {digest}, not on disk")
-            else:
-                output.warning(f"{image} has a newer build published ({digest})")
-        output.print("Run 'fmx self update-images' to pull them")
+            rows = describe_docker_images()
+        took = monotonic() - started
+
+        behind = [row for row in rows if row[1] in ("moved", "pinned")]
+        unreachable = [row for row in rows if row[1] == "unreachable"]
+        pinned = sum(1 for row in rows if row[3].startswith("pinned"))
+
+        summary = f"{len(rows)} checked · {pinned} pinned · {len(behind)} behind"
+        if unreachable:
+            summary += f" · {len(unreachable)} unreachable"
+        card = railcard.Card("images", f"{summary}  {took:.1f}s", not behind)
+        for reference, kind, digest, detail in rows:
+            # The digest is what makes a line checkable: "behind" without one cannot be told from
+            # a stale local copy the operator already knows about. The reference drops its own
+            # `@sha256:...`, which is that same digest again and wraps the card twice over.
+            short = digest[7:14] if digest.startswith("sha256:") else digest[:7]
+            label = {"ok": "ok", "moved": "behind", "pinned": "missing", "unreachable": "no answer"}[kind]
+            name = reference.split("@")[0]
+            card.fact(label, f"{name}  {short}" if short else name)
+            output.info(f"{reference}: {detail}")
+        output.print_data(card)
+
+        if behind:
+            output.print("Run 'fmx self update-images' to pull them")
         return
     with spinner(output, "Pulling latest Docker images"):
         pull_docker_images()

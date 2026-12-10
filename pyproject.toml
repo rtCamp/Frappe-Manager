@@ -212,6 +212,12 @@ markers = [
 ]
 env = [
     "FMX_LETSENCRYPT_STAGING=0",
+    # The suite must never read the machine's REAL ~/frappe. Constants resolve at import, so a
+    # developer who has used fmx on their own laptop had tests asserting against their host's
+    # fm_config.toml: 25 of them failed on a proxy moved to ports 83/444, which is a true fact
+    # about that machine and nothing to do with the code under test. pytest-env sets this before
+    # the package is imported, which is the only moment early enough to matter.
+    "FMX_HOME=/tmp/fmx-test-home-never-created",
 ]
 
 [tool.coverage.report]

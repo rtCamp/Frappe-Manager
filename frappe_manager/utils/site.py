@@ -388,41 +388,70 @@ def stock_images_missing() -> bool:
 
 def check_docker_images() -> dict[str, tuple[str, str]]:
     """``{reference: (kind, digest)}`` for every stock image whose local copy is not the one this
-    fm asks for. ``kind`` is ``"pinned"`` (the reference names a digest and no local copy can be
-    found for it, by digest or by its paired tag) or ``"moved"`` (a floating tag now points
-    somewhere else in the registry). Empty when everything matches or nothing can be reached.
+    fm asks for -- the "behind" half of ``describe_docker_images``, kept for the callers that act
+    only on a problem."""
+    return {ref: (kind, digest) for ref, kind, digest, _ in describe_docker_images() if kind not in ("ok", "unreachable")}
+
+
+def describe_docker_images() -> list[tuple[str, str, str, str]]:
+    """``(reference, kind, digest, detail)`` for every stock image, the matching ones included.
+
+    ``kind`` is ``ok``, ``pinned`` (the reference names a digest and no local copy can be found
+    for it, by digest or by its paired tag), ``moved`` (a floating tag now points somewhere else
+    in the registry), or ``unreachable`` (the registry gave no answer -- reported, never counted
+    as behind, since a report that cannot be made is not a problem with the host).
 
     A pinned image is NEVER compared against its tag in the registry: the tag keeps moving and
     the pin does not, so that comparison would report every host behind forever and the warning
     would stop meaning anything. Only a newer fm changes a pin.
 
     Local digest, not image id: an id is per-daemon and never equals a registry digest.
+
+    One registry call per DISTINCT reference, and all of them at once: the bench, workers and
+    admin-tools composes each name fm's own frappe image, so a per-entry loop asked the registry
+    about it three times, at seconds per call -- measured at 33s on a host that was entirely up
+    to date.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from frappe_manager.docker import DockerClient
 
     docker = DockerClient()
-    behind: dict[str, tuple[str, str]] = {}
+    unique: dict[str, dict] = {}
     for info in sorted(get_all_docker_images().values(), key=lambda i: i["image"]):
-        reference = info["image"]
-        if reference in behind:
+        unique.setdefault(info["image"], info)
+
+    rows: list[tuple[str, str, str, str]] = []
+    floating: dict[str, dict] = {}
+    for reference, info in unique.items():
+        if not info["digest"]:
+            floating[reference] = info
             continue
-        pinned = info["digest"]
-        if pinned:
-            # `docker load` drops RepoDigests but keeps RepoTags, so a loaded image fails a
-            # straight digest lookup even though the exact bytes are present -- `stock_image_present`
-            # accepts the paired tag as the same evidence a normal pull would have left (see its own
-            # docstring), so this agrees with the prefetch/migration pull-skip instead of telling an
-            # operator to pull something those already treat as present.
-            if not stock_image_present(docker, info):
-                behind[reference] = ("pinned", pinned)
-            continue
-        published = docker.registry_digest(reference)
-        if not published:
-            continue
-        local = docker.image_repo_digests(reference)
-        if local and published not in local:
-            behind[reference] = ("moved", published)
-    return behind
+        # `docker load` drops RepoDigests but keeps RepoTags, so a loaded image fails a straight
+        # digest lookup even though the exact bytes are present -- `stock_image_present` accepts
+        # the paired tag as the same evidence a normal pull would have left, so this agrees with
+        # the prefetch/migration pull-skip instead of telling an operator to pull something those
+        # already treat as present.
+        if stock_image_present(docker, info):
+            rows.append((reference, "ok", info["digest"], "pinned, on disk"))
+        else:
+            rows.append((reference, "pinned", info["digest"], "pin not on disk"))
+
+    if floating:
+        with ThreadPoolExecutor(max_workers=len(floating)) as pool:
+            published = dict(zip(floating, pool.map(docker.registry_digest, floating)))
+        for reference in floating:
+            registry = published[reference]
+            if not registry:
+                rows.append((reference, "unreachable", "", "registry did not answer"))
+                continue
+            local = docker.image_repo_digests(reference)
+            if local and registry not in local:
+                rows.append((reference, "moved", registry, "newer build published"))
+            else:
+                rows.append((reference, "ok", registry, "matches the registry"))
+
+    return sorted(rows, key=lambda row: row[0])
 
 
 def get_sitename_from_current_path() -> str | None:
