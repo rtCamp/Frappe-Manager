@@ -1,0 +1,16 @@
+{
+  "title": "How fmx works",
+  "pages": [
+    "runtimes",
+    "environments",
+    "architecture",
+    "upgrades-and-migrations",
+    "request-path",
+    "web-serving",
+    "background-jobs",
+    "draining-and-pausing-jobs",
+    "bake-pipeline",
+    "deploy-pipeline",
+    "rollback-and-parking"
+  ]
+}

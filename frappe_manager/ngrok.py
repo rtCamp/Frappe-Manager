@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
 
-import asyncio
 import signal
 import sys
 import time
 
 import ngrok
 
+from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.output_manager import get_global_output_handler, set_global_output_handler, spinner
 from frappe_manager.output_manager.rich_output import RichOutputHandler
+
+
+class NgrokTunnelError(FrappeManagerException):
+    """The tunnel could not be established. Carries a message with the token removed."""
+
+
+def _scrub(text: str, auth_token: str) -> str:
+    """ngrok returns its errors as a raw tuple whose text repeats the token back. Flatten it to
+    prose and remove the one value we know is a secret."""
+    cleaned = text.strip("()").replace("\\n", "\n")
+    return cleaned.replace(auth_token, "***") if auth_token else cleaned
 
 
 def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
@@ -39,15 +50,28 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
 
             tunnel_url = listener.url()
         except Exception as e:
-            print(f"Error creating tunnel: {e}")
-            return
+            # ngrok's own error text ECHOES the token back ("Your authtoken: <value>"), so it
+            # cannot be surfaced as it arrives: it put the credential in fm.log three times over.
+            # Redaction that keys on option names never sees this -- the secret sits inside prose
+            # fm did not compose -- so the known value is replaced literally.
+            #
+            # `from None`, not `from e`: chaining keeps the original exception alive, and the
+            # traceback fm logs renders ITS message, which is how the token still reached fm.log
+            # after the printed message was already clean. The scrubbed text is the whole content.
+            raise NgrokTunnelError(_scrub(str(e), auth_token)) from None
 
-    print(f"Ingress established at: {tunnel_url}")
+    output.print(f"Ingress established at: {tunnel_url}")
 
+    # 130 on both interrupt paths, not 0: the tunnel was asked to run until stopped, so a stop is
+    # the command not finishing, and at 0 a script cannot tell a tunnel that served traffic from
+    # one killed a second in.
     def signal_handler(sig, frame):
-        print("\nShutting down ngrok tunnel...")
+        output.print("Shutting down ngrok tunnel...")
         listener.close()
-        sys.exit(0)
+        # 130 is the shell's own convention for "killed by SIGINT" (128 + signal number); a
+        # script driving `fmx ngrok` must see an interrupted tunnel as something other than a
+        # clean exit.
+        sys.exit(130)
 
     signal.signal(signal.SIGINT, signal_handler)
 
@@ -56,49 +80,10 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
             time.sleep(1)
     except KeyboardInterrupt:
         listener.close()
-        sys.exit(0)
+        sys.exit(130)
     except Exception as e:
-        print(f"Error in tunnel: {e}")
+        # Same echo risk as the setup path: an ngrok-side failure mid-tunnel can repeat the token.
+        output.display_error(f"Error in tunnel: {_scrub(str(e), auth_token)}")
         listener.close()
         sys.exit(1)
 
-
-async def start_tunnel(site_name: str, auth_token: str):
-    """
-    Start an ngrok tunnel and keep it running until interrupted.
-
-    Args:
-        site_name: The site name to use for host header
-        auth_token: Ngrok authentication token
-    """
-    listener = await ngrok.connect(
-        80,
-        authtoken=auth_token,
-        request_header_add=[f"Host: {site_name}"],
-        opts={"addr": "80", "host_header": site_name},
-    )
-
-    print(f"Ingress established at: {listener.url()}")
-
-    # Handle graceful shutdown
-    def signal_handler(sig, frame):
-        print("\nShutting down ngrok tunnel...")
-        asyncio.create_task(listener.close())
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, signal_handler)
-
-    # Keep the tunnel open
-    try:
-        while True:
-            await asyncio.sleep(1)
-    except Exception as e:
-        print(f"Error: {e}")
-        await listener.close()
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("Usage: ngrok.py <site_name> <auth_token>")
-        sys.exit(1)
-    asyncio.run(start_tunnel(sys.argv[1], sys.argv[2]))

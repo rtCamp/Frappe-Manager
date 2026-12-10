@@ -1,5 +1,3 @@
-"""Cloudflare DNS configuration command."""
-
 from typing import Annotated
 
 import typer
@@ -13,117 +11,107 @@ from ..dns_helpers import _configure_dns_credentials, _remove_dns_credentials, _
 
 
 @example(
-    "Configure global Cloudflare credentials using API Token (recommended)",
-    "--api-token YOUR_CLOUDFLARE_API_TOKEN",
-    detail="Stores a global Cloudflare API token for DNS-01 challenges. Recommended for scoped permissions.",
+    "Store a global API token",
+    "--api-token cf_AbCdEf1234567890",
 )
 @example(
-    "Configure global Cloudflare credentials using API Key (legacy)",
-    "--api-key YOUR_API_KEY --email admin@example.com",
-    detail="Stores legacy Global API Key credentials; less secure and requires account email.",
+    "Store a second account under a label",
+    "--api-token cf_ZyXwVu0987654321 --name acct-b",
+    detail="Labelled sets go to [ssl.dns_providers.acct-b]; bind one with fmx ssl add BENCH/DOMAIN --challenge dns01 --dns-provider acct-b.",
 )
 @example(
-    "Configure bench-specific Cloudflare credentials (overrides global)",
-    "--api-token BENCH_SPECIFIC_TOKEN",
-    detail="Sets Cloudflare credentials for a specific bench, overriding global configuration.",
+    "Override the token for one bench",
+    "{benchname} --api-token cf_ZyXwVu0987654321",
+    benchname="mybench",
 )
 @example(
-    "Show global Cloudflare DNS credentials configuration",
+    "Store a labelled set for one bench only",
+    "{benchname} --api-token cf_QqRrSs1122334455 --name acct-b",
+    benchname="mybench",
+)
+@example(
+    "Use a legacy Global API Key instead",
+    "--api-key 1234567890abcdef1234 --email admin@example.com",
+)
+@example(
+    "Show what is stored",
     "--show",
-    detail="Displays stored global Cloudflare credentials (if any).",
+    detail="Lists every labelled set at both scopes, secrets masked. With a bench name, prints that bench's sets as well as the global ones, and --name narrows to one label.",
 )
 @example(
-    "Show bench-specific Cloudflare DNS credentials",
-    "--show",
-    detail="Displays stored Cloudflare credentials for the specified bench.",
-)
-@example(
-    "Remove global Cloudflare DNS credentials",
-    "--remove",
-    detail="Removes global Cloudflare credential configuration.",
-)
-@example(
-    "Remove bench-specific Cloudflare DNS credentials",
-    "--remove",
-    detail="Removes Cloudflare credential configuration for the specified bench.",
+    "Drop one labelled set",
+    "--remove --name acct-b",
+    detail="Without --name, a scope holding more than one set is refused rather than guessed at.",
 )
 def dns_config_cloudflare(
     ctx: typer.Context,
     benchname: Annotated[
         str | None,
         typer.Argument(
-            help="Bench name for bench-specific credentials. Omit for global configuration.",
+            metavar="BENCH",
+            help="Bench to configure. Omit for global credentials.",
             autocompletion=sites_autocompletion_callback,
         ),
     ] = None,
     api_token: Annotated[
         str | None,
-        typer.Option("--api-token", help="Cloudflare API Token (recommended - scoped permissions)"),
+        typer.Option("--api-token", help="Cloudflare API token, scoped to the zones you issue for."),
     ] = None,
     api_key: Annotated[
         str | None,
-        typer.Option("--api-key", help="Cloudflare Global API Key (legacy - full account access)"),
+        typer.Option("--api-key", help="Legacy Global API Key, which grants full account access. Requires --email."),
     ] = None,
     email: Annotated[
         str | None,
-        typer.Option("--email", help="Cloudflare account email (required with Global API Key)"),
+        typer.Option("--email", help="Cloudflare account email. Required with --api-key only."),
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            "-n",
+            help="Label for this credential set, e.g. an account name. Omit for the default account.",
+        ),
     ] = None,
     show: Annotated[
         bool,
-        typer.Option("--show", "-s", help="Show current Cloudflare DNS credentials"),
+        typer.Option("--show", "-s", help="Print the stored credentials, secrets masked. Writes nothing."),
     ] = False,
     remove: Annotated[
         bool,
-        typer.Option("--remove", "-r", help="Remove Cloudflare DNS credentials"),
+        typer.Option("--remove", "-r", help="Delete the stored credentials."),
     ] = False,
 ):
     """
-    Configure Cloudflare DNS credentials for DNS-01 challenge.
+    Store Cloudflare API credentials for DNS-01 certificate issuance.
 
-    Credentials can be configured at two levels:
-    - [bold]Global[/bold]: Used by all benches (omit benchname)
-    - [bold]Bench-specific[/bold]: Override for a specific bench (provide benchname)
+    Credentials are global; pass a bench name to override them for that bench alone. An API token needs Zone > DNS > Edit, created at https://dash.cloudflare.com/profile/api-tokens
 
-    [bold cyan]Authentication Methods:[/bold cyan]
-
-    1. [green]API Token[/green] (Recommended):
-       - More secure with scoped permissions
-       - Create at: https://dash.cloudflare.com/profile/api-tokens
-       - Template: "Edit zone DNS"
-       - Required permission: Zone > DNS > Edit
-
-    2. [yellow]Global API Key[/yellow] (Legacy):
-       - Full account access (less secure)
-       - Requires --email with your Cloudflare account email
-       - Find at: https://dash.cloudflare.com/profile/api-tokens
+    A --name stores the credentials as a labelled set, so one host or bench can hold several Cloudflare accounts (or several least-privilege tokens) at once. A certificate picks one with fmx ssl add --dns-provider LABEL; certificates that name no label keep using the unlabelled default.
     """
     provider_name = DNS_PROVIDER.cloudflare.value
 
-    # Show configuration
     if show:
-        _show_dns_credentials(ctx, provider_name, benchname)
+        _show_dns_credentials(ctx, provider_name, benchname, name)
         return
 
-    # Remove configuration
     if remove:
-        _remove_dns_credentials(ctx, provider_name, benchname)
+        _remove_dns_credentials(ctx, provider_name, benchname, name)
         return
 
-    # Validate Cloudflare-specific credentials
     if not api_token and not api_key:
         output = get_global_output_handler()
         output.display_error("Either [bold]--api-token[/bold] or [bold]--api-key[/bold] must be provided")
-        output.print("\n[green]Recommended:[/green] Use --api-token for better security and scoped permissions")
-        output.print("[yellow]Legacy:[/yellow] Use --api-key with --email for Global API Key authentication")
-        output.print("\n[dim]Create API Token at: https://dash.cloudflare.com/profile/api-tokens[/dim]")
-        raise typer.Exit(1)
+        output.print("\n[fm.ok]Recommended:[/fm.ok] Use --api-token for better security and scoped permissions")
+        output.print("[fm.warn]Legacy:[/fm.warn] Use --api-key with --email for Global API Key authentication")
+        output.print("\n[fm.muted]Create API Token at: https://dash.cloudflare.com/profile/api-tokens[/fm.muted]")
+        raise typer.Exit(2)
 
     if api_key and not email:
         output = get_global_output_handler()
         output.display_error("[bold]--email[/bold] is required when using [bold]--api-key[/bold] (Global API Key)")
-        output.print("\n[yellow]Note:[/yellow] API Key authentication requires your Cloudflare account email")
-        output.print("[green]Better option:[/green] Use --api-token instead (doesn't require email)")
-        raise typer.Exit(1)
+        output.print("\n[fm.warn]Note:[/fm.warn] API Key authentication requires your Cloudflare account email")
+        output.print("[fm.ok]Better option:[/fm.ok] Use --api-token instead (doesn't require email)")
+        raise typer.Exit(2)
 
-    # Configure credentials
-    _configure_dns_credentials(ctx, provider_name, benchname, api_token, api_key, email)
+    _configure_dns_credentials(ctx, provider_name, benchname, api_token, api_key, email, name)

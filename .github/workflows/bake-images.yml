@@ -21,13 +21,25 @@ jobs:
   build-and-push:
     name: Build and push image
     strategy:
-      # One arch failing must not cancel the other.
+      # One leg failing must not cancel the others: the four are independent images, and
+      # fail-fast hides whether the rest would have succeeded, which is exactly what you need to
+      # know when diagnosing a registry or credential problem.
       fail-fast: false
       matrix:
+        # Each build runs on a runner NATIVE to the platform it produces: an emulated arm64 build
+        # of this image takes hours.
         service_name: [frappe, nginx]
         target:
           - { os: ubuntu-latest, platform: linux/amd64, arch: amd64 }
           - { os: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64 }
+        # Buildx builds the LAST stage in a Dockerfile, and Docker/nginx/Dockerfile ends with
+        # `app-assets`, a stage that exists only for `fm bake` (bake.py passes it a provisioned
+        # bench's staged context). Building that here fails on `COPY assets`, absent from this repo.
+        include:
+          - service_name: frappe
+            build_target: frappe
+          - service_name: nginx
+            build_target: base
 
     runs-on: ${{ matrix.target.os }}
     steps:
@@ -75,6 +87,12 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ secrets.GHCR_USER }}
+          # A PAT, not GITHUB_TOKEN: these packages predate this workflow and grant write to the
+          # machine user, not to this repository, so the run token is refused with
+          # `permission_denied: write_package` even with `packages: write`. The trap is that a PAT
+          # EXPIRES SILENTLY and takes every publish with it (it did, on 2026-09-29, a year after
+          # the token was minted). The lasting fix is to grant this repository write on the package
+          # and switch back to GITHUB_TOKEN, which cannot expire.
           password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Set image names
@@ -133,10 +151,23 @@ jobs:
           context: Docker/${{ matrix.service_name }}/.
           push: true
           platforms: ${{ matrix.target.platform }}
+          target: ${{ matrix.build_target }}
           tags: ${{ env.image_name }}
           provenance: false
           cache-from: ${{ env.USE_CACHE == 'true' && env.cache_from || '' }}
           cache-to: ${{ env.cache_to }}
+
+      # Last point where a broken image is still private: `combine` writes the
+      # public tag from these per-arch ones. Each runner is native for its arch,
+      # so this runs the real binaries, not qemu.
+      - name: Smoke the built image
+        run: |
+          docker pull "${{ env.image_name }}"
+          if [ "${{ matrix.service_name }}" = "frappe" ]; then
+            docker run --rm --user frappe --entrypoint bash "${{ env.image_name }}" -lc 'bench --version && fmx --version && node --version'
+          else
+            docker run --rm --entrypoint nginx "${{ env.image_name }}" -t
+          fi
 
   combine:
     name: Combine both platform images
@@ -178,20 +209,15 @@ jobs:
 
       - name: Combine manifest and push
         run: |
-          # Read version from __about__.py
           version=$(grep '^__version__' frappe_manager/__about__.py | sed 's/__version__ = "\(.*\)"/\1/')
           tag="v${version}"
           owner=$( echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]' )
-          
-          img="ghcr.io/${owner}/frappe-manager-${{ matrix.service_name }}"
-          rm -rf ~/.docker/manifests
-          docker pull "$img:amd64-${tag}"
-          docker pull "$img:arm64-${tag}"
-          docker manifest create "$img":"${tag}" \
-            --amend "$img":amd64-${tag} \
-            --amend "$img":arm64-${tag}
-          docker manifest push "$img:${tag}"
 
-      - name: Cleanup
-        run: |
-          rm -rf ~/.docker/manifests
+          img="ghcr.io/${owner}/frappe-manager-${{ matrix.service_name }}"
+          # imagetools reads the two manifests from the registry; `docker manifest` pulled both
+          # multi-gigabyte images first to write a few hundred bytes of index. It also writes an
+          # OCI index rather than the Docker-specific one, which is what forces provenance off.
+          docker buildx imagetools create --tag "$img:${tag}" \
+            "$img:amd64-${tag}" \
+            "$img:arm64-${tag}"
+          docker buildx imagetools inspect "$img:${tag}"

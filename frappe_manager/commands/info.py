@@ -1,44 +1,33 @@
-from typing import Annotated
-
 import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
+from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.site import Bench
-from frappe_manager.utils.callbacks import (
-    sitename_callback,
-    sites_autocompletion_callback,
-)
 
 
 @example(
-    "Show bench details and configuration",
+    "Show everything about a bench",
     "{benchname}",
-    detail="Displays bench status, environment type, apps installed, and other configuration details useful for debugging and documentation.",
     benchname="mybench",
 )
 @example(
-    "View info in verbose mode",
-    "{benchname} --verbose",
-    detail="Shows additional diagnostic information including container states and compose file paths.",
+    "Read one fact out of it",
+    "{benchname} --json",
     benchname="mybench",
+    detail="fmx info mybench --json | jq -r '.result.url'",
 )
 def info(
     ctx: typer.Context,
-    benchname: Annotated[
-        str | None,
-        typer.Argument(
-            help="Name of the bench.",
-            autocompletion=sites_autocompletion_callback,
-            callback=sitename_callback,
-        ),
-    ] = None,
+    benchname: BenchNameArgument = None,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
 ):
     """
-    Show bench information and configuration.
+    Show a bench's URL, credentials, apps, deploy history and live service state.
 
-    Displays bench status, installed apps, environments, and other relevant configuration.
+    Every secret on the card is printed in cleartext: the administrator password, the site database password, and the basic auth password while a surface is protected. The shared mariadb root credentials moved to fmx services info.
     """
 
     check_bench_migration_required(benchname)
@@ -47,8 +36,10 @@ def info(
     verbose = ctx.obj["verbose"]
 
     output = get_global_output_handler()
-    logger = ctx.obj.get("logger")
-    bench = Bench.get_object(benchname, services_manager, logger=logger, output_handler=output)
+    if json_result:
+        output.set_json_results()
+        _apply_fields(fields)
+    bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
     with spinner(output, "Getting bench info"):
         bench.info()

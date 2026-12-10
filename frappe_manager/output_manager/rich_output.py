@@ -1,43 +1,22 @@
-"""
-Rich terminal output handler.
-
-This implementation provides Rich terminal formatting with spinner displays,
-live output, and interactive prompts. All functionality is self-contained
-within this handler, implementing the OutputHandler interface.
-"""
-
+import contextlib
 import re
 import threading
-import warnings
 from collections import deque
 from collections.abc import Iterable, Sequence
 from typing import Any
 
 import typer
-from rich.console import Group
+from rich.console import Console, Group
 from rich.live import Live
 from rich.padding import Padding
 from rich.spinner import Spinner
-from rich.table import Table
 from rich.text import Text
 
-from frappe_manager.output_manager.base import OutputHandler
+from frappe_manager.output_manager.base import CHECKLIST_GLYPHS, OutputHandler, StepChecklist
 from frappe_manager.output_manager.console_singleton import get_stderr_console, get_stdout_console
-from frappe_manager.output_manager.flags import OutputRefactoringFlags
+from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 
-# Emoji constants for consistent output
 EMOJI_WORKING = "⚙️"
-EMOJI_SUCCESS = "⚡"
-EMOJI_ERROR = "⛔"
-EMOJI_WARNING = "⚠️"
-EMOJI_INFO = "ℹ️"
-
-# Cache deprecation flag at module load (performance optimization)
-_DEPRECATION_WARNINGS_ENABLED = False
-try:
-    _DEPRECATION_WARNINGS_ENABLED = OutputRefactoringFlags.use_context_managers()
-except ImportError:
-    pass
 
 
 class RichOutputHandler(OutputHandler):
@@ -69,6 +48,7 @@ class RichOutputHandler(OutputHandler):
         self._spinner_active = False
         self._current_text = None
         self._lock = threading.RLock()
+        self._region: _RichStepChecklist | None = None
 
     @property
     def _is_interactive(self) -> bool:
@@ -83,6 +63,12 @@ class RichOutputHandler(OutputHandler):
         return self._tty_available
 
     @property
+    def _animates(self) -> bool:
+        """Whether progress REDRAWS. `auto` asks the same question prompting does; the other two
+        modes answer it outright, which is the whole point of the flag."""
+        return self.progress_mode == "auto" and self._is_interactive
+
+    @property
     def is_spinner_active(self) -> bool:
         """Check if spinner is currently active."""
         return self._spinner_active
@@ -91,56 +77,58 @@ class RichOutputHandler(OutputHandler):
         """
         Start a new operation with a status message.
 
+        Prefer the ``spinner`` context manager, which pairs this with its ``stop``; call it
+        directly only where the two halves genuinely cannot sit in one scope.
+
         Args:
             text: The initial status message to display
         """
         with self._lock:
-            if _DEPRECATION_WARNINGS_ENABLED:
-                warnings.warn(
-                    "Direct output.start() is deprecated. Use context managers instead:\n"
-                    "    from frappe_manager.output_manager import spinner\n"
-                    "    with spinner(output, 'text'): ...\n"
-                    "See .plans/output-migration-guide.md for migration guide.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-
-                if OutputRefactoringFlags.strict_mode():
-                    raise RuntimeError(
-                        "Direct output.start() is not allowed in strict mode. "
-                        "Use context managers: with spinner(output, 'text'): ...",
-                    )
-
             super().start(text)
 
-            self.current_head = self.previous_head = Text(text=text, style="bold blue")
+            self.current_head = self.previous_head = Text(text=text, style="fm.accent")
             self.spinner = Spinner(text=self.current_head, name="dots2", speed=1)
 
             self._spinner_active = True
             self._current_text = text
 
-            if self._is_interactive:
+            if self._animates:
                 self.live.start(refresh=True)
-                self.live.update(self.spinner, refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
             else:
-                self.stderr.print(f"{EMOJI_WORKING}  {text}")
+                self._print_noninteractive_head(text)
 
-    def change_head(self, text: str, style: str | None = "blue bold") -> None:
+    def _print_noninteractive_head(self, text: str) -> None:
+        """One ⚙️ line per DISTINCT head when progress is not animated.
+
+        Deduplicates consecutive repeats (nested spinners/change_head chains
+        re-announce the same phase) and suppresses the generic "Working"
+        placeholder -- it carries no information and only adds CI noise.
+        `--progress none` asks for no progress at all, so nothing is printed.
+        """
+        if self.progress_mode == "none":
+            return
+        if text == "Working" or text == getattr(self, "_last_ni_head", None):
+            return
+        self._last_ni_head = text
+        self._emit(self.stderr, f"{EMOJI_WORKING}  {text}")
+
+    def change_head(self, text: str, style: str | None = "fm.accent") -> None:
         """
         Update the current operation status message.
 
         Args:
             text: The new status message
-            style: Optional Rich style string (e.g., "blue bold")
+            style: Rich style/token for the spinner text (honored; None = unstyled)
         """
-        if not self._is_interactive:
-            self.stderr.print(f"{EMOJI_WORKING}  {text}")
+        if not self._animates:
+            self._print_noninteractive_head(text)
             return
 
         self.previous_head = self.current_head
         self.current_head = text
         if style:
-            self.spinner.update(text=Text(self.current_head, style="blue bold"))
+            self.spinner.update(text=Text(self.current_head, style=style))
         else:
             self.spinner.update(text=self.current_head)
         self.live.refresh()
@@ -152,43 +140,82 @@ class RichOutputHandler(OutputHandler):
         Args:
             text: The new head text
         """
-        if not self._is_interactive:
-            self.stderr.print(f"{EMOJI_WORKING}  {text}")
+        if not self._animates:
+            self._print_noninteractive_head(text)
             return
 
         self.previous_head = self.current_head
         self.current_head = text
-        self.live.console.print(self.previous_head, style="blue")
-        self.spinner.update(text=Text(self.current_head, style="blue bold"), style="bold blue")
+        self.live.console.print(self.previous_head, style="fm.info")
+        self.spinner.update(text=Text(self.current_head, style="fm.accent"), style="fm.accent")
 
     def stop(self) -> None:
-        """Stop the current operation status display."""
+        """Stop the spinner so the next write is not corrupted by it.
+
+        A LONE stop is the normal case and not a lesser form of the ``spinner`` context manager:
+        31 call sites turn the spinner off before printing pipeable data or handing the terminal
+        to a prompt, with no matching start in the same scope to pair it with. A deprecation
+        warning used to sit here saying otherwise, behind an env var nothing ever set.
+        """
         with self._lock:
-            if _DEPRECATION_WARNINGS_ENABLED:
-                warnings.warn(
-                    "Direct output.stop() is deprecated. Use context managers instead:\n"
-                    "    from frappe_manager.output_manager import spinner\n"
-                    "    with spinner(output, 'text'): ...\n"
-                    "See .plans/output-migration-guide.md for migration guide.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-
-                if OutputRefactoringFlags.strict_mode():
-                    raise RuntimeError(
-                        "Direct output.stop() is not allowed in strict mode. "
-                        "Use context managers: with spinner(output, 'text'): ...",
-                    )
-
             super().stop()
 
             self._spinner_active = False
             self._current_text = None
 
-            if self._is_interactive:
+            if self._animates:
                 self.spinner.update()
-                self.live.update(Text("", end=""))
-                self.live.stop()
+                if self._region is not None:
+                    # A step's own spinner ends; the open checklist keeps the Live alive.
+                    self.live.update(self._live_renderable(), refresh=True)
+                else:
+                    self.live.update(Text("", end=""))
+                    self.live.stop()
+
+    @contextlib.contextmanager
+    def _pause_live(self):
+        """Suspend the Live region around a write, then resume it.
+
+        Private on purpose: `_emit` is the only caller, so no call site can forget to pause.
+        """
+        resume = (self._spinner_active or self._region is not None) and self._animates
+        if resume:
+            self.live.stop()
+        try:
+            yield
+        finally:
+            if resume:
+                self.live.start(refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
+
+    def _live_renderable(self, tail: Any = None) -> Any:
+        """The ONE assembly of what the Live shows: open checklist first, the spinner head under
+        it, a streaming tail last. Every `live.update` goes through this -- a direct
+        `live.update(self.spinner, ...)` is exactly what used to drop an open checklist."""
+        parts: list[Any] = []
+        if self._region is not None:
+            parts.append(self._region.region_renderable())
+        if self._spinner_active:
+            parts.append(self.spinner)
+        if tail is not None:
+            parts.append(tail)
+        if not parts:
+            return Text("", end="")
+        return parts[0] if len(parts) == 1 else Group(*parts)
+
+    def _emit(self, console: Console, renderable, **kwargs) -> None:
+        """The ONE door every write goes through. Nothing else may touch a console.
+
+        Pausing the spinner used to be each writer's own responsibility, and seven of the eight
+        did not do it -- which is why 31 call sites across the codebase called `output.stop()`
+        by hand before printing. With a single door the invariant cannot be violated by
+        forgetting: it is not a convention any more, it is the only path to the terminal.
+
+        The lock is here for the same reason: it used to cover `start`/`stop` but none of the
+        writers, so a write could interleave with a spinner transition.
+        """
+        with self._lock, self._pause_live():
+            console.print(renderable, **kwargs)
 
     def print(self, text: str, emoji_code: str = ":zap:", prefix: str | None = None, **kwargs) -> None:
         """
@@ -205,61 +232,59 @@ class RichOutputHandler(OutputHandler):
         else:
             msg = f"{emoji_code} {text}"
 
-        self.stderr.print(msg, **kwargs)
+        self._emit(self.stderr, msg, **kwargs)
+
+    def effect(self, text: str, changed: bool = True, emoji_code: str = ":zap:", **kwargs) -> None:
+        """Renders exactly like `print`; `changed` only reaches the event stream."""
+        self.print(text, emoji_code=emoji_code, **kwargs)
 
     def debug(self, text: str, emoji_code: str = ":bug:", **kwargs) -> None:
-        """
-        Display debug message if verbose mode is enabled.
+        """Reasoning: probes, resolution, fallbacks. Shown at `-vv`.
 
         Args:
             text: Debug message
             emoji_code: Emoji code to display (e.g., ":bug:")
             **kwargs: Additional Rich print arguments
         """
-        if self.verbose:
+        if self.verbosity >= 2:
             self.print(text, emoji_code=emoji_code, **kwargs)
 
     def info(self, text: str, emoji_code: str = ":information:", **kwargs) -> None:
-        """
-        Display info message if verbose mode is enabled.
+        """Effects: what fm changed, and what it ran. Shown at `-v`.
 
         Args:
             text: Info message
             emoji_code: Emoji code to display (e.g., ":information:")
             **kwargs: Additional Rich print arguments
         """
-        if self.verbose:
+        if self.verbosity >= 1:
             self.print(text, emoji_code=emoji_code, **kwargs)
 
     def display_error(self, text: str, emoji_code: str = ":no_entry:") -> None:
         """
-        Display error message without raising exception.
+        Report a failure without raising. See `OutputHandler.display_error`.
 
-        Args:
-            text: The error message
-            emoji_code: Emoji code to display (e.g., ":no_entry:")
+        An error ENDS the current operation: any active spinner is stopped
+        first, so call sites never need a manual ``output.stop()`` before it.
         """
-        self.stderr.print(f"{emoji_code} {text}")
+        if self._spinner_active:
+            self.stop()
+        self.note_refusal(text)
+        self._emit(self.stderr, f"{emoji_code} {text}")
 
     def error(self, text: str, exception: Exception, emoji_code: str = ":no_entry:") -> None:
         """
-        Display an error message and raise the exception.
-
-        This method always raises the provided exception after displaying the error message.
-        Use display_error() if you want to display an error without raising an exception.
-
-        Args:
-            text: The error message
-            exception: Exception to raise after displaying (required)
-            emoji_code: Emoji code to display (e.g., ":no_entry:")
+        Re-raise a caught exception after displaying it. See `OutputHandler.error`.
 
         Raises:
-            Exception: Always raises the provided exception
+            Exception: always re-raises `exception`.
         """
-        self.stderr.print(f"{emoji_code} {text}")
+        self.display_error(text, emoji_code)
 
-        if exception:
-            raise exception
+        # The contract above says ALWAYS. Tolerating a falsy exception here made this handler the
+        # only one that returns instead of raising -- JSON and Silent raise unconditionally, so
+        # swapping the handler changed whether the program continued past an error.
+        raise exception
 
     def warning(self, text: str, emoji_code: str = ":warning:") -> None:
         """
@@ -269,7 +294,7 @@ class RichOutputHandler(OutputHandler):
             text: The warning message
             emoji_code: Emoji code to display (e.g., ":warning:")
         """
-        self.stderr.print(f"{emoji_code} {text}")
+        self._emit(self.stderr, f"{emoji_code} {text}")
 
     def live_lines(
         self,
@@ -280,6 +305,7 @@ class RichOutputHandler(OutputHandler):
         padding: tuple[int, int, int, int] = (0, 0, 0, 2),
         stop_string: str | None = None,
         log_prefix: str = "=>",
+        line_filters: Sequence[str] | None = None,
     ) -> None:
         """
         Display live streaming output from a process.
@@ -292,33 +318,65 @@ class RichOutputHandler(OutputHandler):
             padding: Padding around displayed lines (top, right, bottom, left)
             stop_string: String that stops display when found
             log_prefix: Prefix for each line
+            line_filters: Case-insensitive substrings whose lines are dropped
+                (caller-owned noise knowledge, e.g. docker's progress bars)
         """
-        if not self._is_interactive:
+        filters = tuple(f.lower() for f in (line_filters or ()))
+        # Verbose asked to see everything Frappe printed, including this block; everyone else
+        # gets it held back from the SCREEN only -- fm.log (reader(), utils/subprocess.py) and a
+        # failure's captured output (stream_stdout_and_stderr, utils/docker.py) are both built
+        # upstream of this filter and see every line regardless of what it does here.
+        install_noise = None if self.verbose else InstallNoiseFilter()
+
+        if not self._animates:
+
+            def _show_plain(shown_source: str, shown_line: str) -> None:
+                # A child's stdout is fm's stdout for a person watching a build, and never
+                # under `--json`, where stdout carries one document. Measured on a real
+                # `fmx create --json`: 640 lines of yarn and esbuild in front of the result.
+                if shown_source == "stdout" and stdout:
+                    console = self.stderr if self.wants_structured_data else self.stdout
+                    self._emit(console, f"{log_prefix} {shown_line.rstrip()}")
+                elif shown_source == "stderr" and stderr:
+                    self._emit(self.stderr, f"{log_prefix} {shown_line.rstrip()}")
+
             while True:
                 try:
                     source, line = next(data)
                     if isinstance(line, bytes):
                         line = line.decode(errors="replace")
 
-                    if "[==".lower() in line.lower() or "Updating files:".lower() in line.lower():
+                    if any(f in line.lower() for f in filters):
                         continue
 
-                    if source == "stdout" and stdout:
-                        self.stdout.print(f"{log_prefix} {line.rstrip()}")
-                    elif source == "stderr" and stderr:
-                        self.stderr.print(f"{log_prefix} {line.rstrip()}")
+                    to_show = install_noise.feed(source, line) if install_noise is not None else [(source, line)]
+                    for shown_source, shown_line in to_show:
+                        _show_plain(shown_source, shown_line)
 
                     if stop_string and stop_string.lower() in line.lower():
                         break
 
                 except KeyboardInterrupt:
-                    break
+                    # Same rule as the interactive branch below: NEVER swallow Ctrl-C mid-stream.
+                    # `break` absorbed one SIGINT per streamed step, so a piped or CI-run
+                    # `fm create` ignored the interrupt and ran to completion, exit 0.
+                    raise
                 except StopIteration:
+                    if install_noise is not None:
+                        for shown_source, shown_line in install_noise.flush():
+                            _show_plain(shown_source, shown_line)
                     break
             return
 
-        max_height = lines
-        displayed_lines = deque(maxlen=max_height)
+        displayed_lines: deque = deque(maxlen=lines)
+
+        def _show_animated(shown_source: str, shown_line: str) -> None:
+            if (shown_source == "stdout" and stdout) or (shown_source == "stderr" and stderr):
+                # Build each line's Text ONCE (not per refresh) -- streaming
+                # thousands of lines must not re-wrap the whole buffer each time.
+                rendered = Text(log_prefix + " ", no_wrap=True)
+                rendered.append_text(Text.from_ansi(shown_line))
+                displayed_lines.append(rendered)
 
         while True:
             try:
@@ -326,58 +384,92 @@ class RichOutputHandler(OutputHandler):
                 if isinstance(line, bytes):
                     line = line.decode(errors="replace")
 
-                if "[==".lower() in line.lower() or "Updating files:".lower() in line.lower():
+                if any(f in line.lower() for f in filters):
                     continue
 
-                if source == "stdout" and stdout:
-                    displayed_lines.append(line)
-
-                if source == "stderr" and stderr:
-                    displayed_lines.append(line)
+                to_show = install_noise.feed(source, line) if install_noise is not None else [(source, line)]
+                for shown_source, shown_line in to_show:
+                    _show_animated(shown_source, shown_line)
 
                 if stop_string and stop_string.lower() in line.lower():
                     raise StopIteration
 
-                # Create fresh table for each update (prevents IndexError during Rich rendering)
-                table = Table(show_header=False, box=None)
-                table.add_column()
-
-                for linex in list(displayed_lines):
-                    prefix_text = Text(log_prefix + " ", no_wrap=True)
-                    table_line = Text.from_ansi(linex)
-                    prefix_text.append_text(table_line)
-                    table.add_row(prefix_text)
-
-                self.update_live(table, padding=padding)
-                self.live.refresh()
+                # No manual refresh: Live's auto refresh (4fps) throttles rendering
+                # regardless of how fast lines arrive.
+                self.update_live(Group(*displayed_lines), padding=padding, refresh=False)
 
             except KeyboardInterrupt:
-                self.live.refresh()
+                # NEVER swallow Ctrl-C mid-stream: clear the tail and propagate.
+                self.update_live()
+                raise
 
             except StopIteration:
+                if install_noise is not None:
+                    for shown_source, shown_line in install_noise.flush():
+                        _show_animated(shown_source, shown_line)
                 self.update_live()
                 break
 
-    def update_live(self, renderable: Any = None, padding: tuple[int, int, int, int] = (0, 0, 0, 0)) -> None:
+    def update_live(
+        self,
+        renderable: Any = None,
+        padding: tuple[int, int, int, int] = (0, 0, 0, 0),
+        refresh: bool = True,
+    ) -> None:
         """
         Update the live display with new content.
 
         Args:
             renderable: Rich renderable object to display
             padding: Padding around content (top, right, bottom, left)
+            refresh: Force an immediate render; False defers to Live's auto refresh
         """
-        if not self._is_interactive:
+        if not self._animates:
             return
 
         if renderable:
             if padding:
                 renderable = Padding(renderable, padding)
-
-            group = Group(self.spinner, renderable)
-            self.live.update(group)
+            self.live.update(self._live_renderable(tail=renderable), refresh=False)
         else:
-            self.live.update(self.spinner)
+            self.live.update(self._live_renderable(), refresh=False)
+        if refresh:
             self.live.refresh()
+
+    def step_checklist(
+        self, rows: Sequence[tuple[str, str | None] | tuple[str, str | None, Sequence[tuple[str, str | None]]]]
+    ) -> StepChecklist:
+        """The checklist rides the one Live; frozen rows always print, in every progress mode.
+
+        Frozen rows are the record -- a dry run's whole plan arrives through them -- so unlike
+        the head printer they are NOT suppressed by `--progress none`; only the repaint is gated
+        on animation.
+        """
+        with self._lock:
+            handle = _RichStepChecklist(self, rows)
+            self._region = handle
+            if self._animates:
+                self.live.start(refresh=True)
+                self.live.update(self._live_renderable(), refresh=True)
+        return handle
+
+    def _refresh_region(self) -> None:
+        with self._lock:
+            if self._animates and self._region is not None:
+                self.live.update(self._live_renderable(), refresh=True)
+
+    def _close_region(self, handle: "_RichStepChecklist") -> None:
+        with self._lock:
+            if self._region is not handle:
+                return
+            self._region = None
+            if not self._animates:
+                return
+            if self._spinner_active:
+                self.live.update(self._live_renderable(), refresh=True)
+            else:
+                self.live.update(Text("", end=""))
+                self.live.stop()
 
     def prompt_ask(
         self,
@@ -412,68 +504,53 @@ class RichOutputHandler(OutputHandler):
 
         prompt_clean = re.sub(r"\[/?[a-z]+\]", "", prompt)
 
-        if self._is_interactive:
-            from InquirerPy import inquirer
-            from InquirerPy.utils import InquirerPyStyle
+        # No non-interactive branch: the guard above already returned for that case, and
+        # `is_interactive()`/`_is_interactive` are the same predicate -- do not add one here.
+        from InquirerPy import inquirer
+        from InquirerPy.utils import InquirerPyStyle
 
-            self.spinner.update()
+        # Pause the live region only if WE own an active spinner; resume is
+        # symmetric -- a prompt with no spinner running must not birth one.
+        was_active = self._spinner_active
+        resume_text = self._current_text or "Working"
+        self.spinner.update()
+        if was_active:
             self.live.stop()
 
-            custom_style = InquirerPyStyle(
-                {
-                    "questionmark": "#e5c07b",
-                    "answered_question": "",
-                    "answer": "#61afef bold",
-                    "pointer": "#61afef bold",
-                    "highlighted": "#61afef bold",
-                    "selected": "#e5c07b",
-                },
-            )
+        custom_style = InquirerPyStyle(
+            {
+                "questionmark": "#e5c07b",
+                "answered_question": "",
+                "answer": "#61afef bold",
+                "pointer": "#61afef bold",
+                "highlighted": "#61afef bold",
+                "selected": "#e5c07b",
+            },
+        )
 
-            if choices:
-                value = inquirer.select(
-                    message=prompt_clean,
-                    choices=choices,
-                    default=default,
-                    vi_mode=True,
-                    qmark="",
-                    amark="",
-                    style=custom_style,
-                ).execute()
-            else:
-                value = inquirer.text(
-                    message=prompt_clean,
-                    default=default or "",
-                    vi_mode=True,
-                    qmark="",
-                    amark="",
-                    style=custom_style,
-                ).execute()
-
-            self.start("Working")
-            return value
         if choices:
-            choices_str = "/".join(str(c) for c in choices)
-            prompt_full = f"{prompt_clean} [{choices_str}]"
-            if default:
-                prompt_full += f" (default: {default})"
-            prompt_full += ": "
+            value = inquirer.select(
+                message=prompt_clean,
+                choices=choices,
+                default=default,
+                vi_mode=True,
+                qmark="",
+                amark="",
+                style=custom_style,
+            ).execute()
+        else:
+            value = inquirer.text(
+                message=prompt_clean,
+                default=default or "",
+                vi_mode=True,
+                qmark="",
+                amark="",
+                style=custom_style,
+            ).execute()
 
-            value = input(prompt_full).strip()
-            if not value and default:
-                return default
-
-            if value not in choices:
-                self.stderr.print(f"{EMOJI_WARNING}  Invalid choice '{value}', using default: {default}")
-                return default or choices[0]
-            return value
-        prompt_full = prompt_clean
-        if default:
-            prompt_full += f" (default: {default})"
-        prompt_full += ": "
-
-        value = input(prompt_full).strip()
-        return value if value else (default or "")
+        if was_active:
+            self.start(resume_text)
+        return value
 
     def prompt_fuzzy(
         self,
@@ -501,8 +578,13 @@ class RichOutputHandler(OutputHandler):
         if self._is_interactive:
             from InquirerPy import inquirer
 
+            # Pause the live region only if WE own an active spinner; resume is
+            # symmetric -- a prompt with no spinner running must not birth one.
+            was_active = self._spinner_active
+            resume_text = self._current_text or "Working"
             self.spinner.update()
-            self.live.stop()
+            if was_active:
+                self.live.stop()
 
             qmark = kwargs.pop("qmark", "🤔")
             amark = kwargs.pop("amark", "🤔")
@@ -519,7 +601,8 @@ class RichOutputHandler(OutputHandler):
                 **kwargs,
             ).execute()
 
-            self.start("Working")
+            if was_active:
+                self.start(resume_text)
             return value
         raise NonInteractiveError(
             f"Cannot prompt in non-interactive mode: {prompt}",
@@ -528,50 +611,123 @@ class RichOutputHandler(OutputHandler):
 
     @property
     def should_stream_docker(self) -> bool:
-        return self._is_interactive and self.is_spinner_active and not self.verbose
+        # Deliberately not gated on verbosity. The term was inert while `-v` reached nothing, and
+        # making `-v` work would have turned it live in the wrong direction: asking for more
+        # detail would have switched the live command output off.
+        return self._animates and self.is_spinner_active
 
     def print_data(self, data: Any, **kwargs) -> None:
+        self.note_result_emitted()
+        self._print_data_impl(data, **kwargs)
+
+    def data_raw(self, text: str) -> None:
+        # No markup, no highlighting, no wrapping: this text is copied and piped, so rich must
+        # render it byte-for-byte. `soft_wrap` stops the console breaking a long path mid-token.
+        self._emit(self.stdout, text, markup=False, highlight=False, soft_wrap=True)
+
+    def relay(self, text: str, *, stream: str = "stdout") -> None:
+        # The child's own stream split is preserved: its stdout is fm's stdout, its stderr is
+        # fm's stderr. Same no-markup, no-highlight, no-wrap rendering as data_raw -- this text
+        # belongs to another program and fm must not reinterpret it.
+        #
+        # Under `--json` there is no split worth preserving: stdout carries one document, and a
+        # child's chatter in front of it is not JSON. Measured on `fmx create --json`, whose
+        # result arrived behind 640 lines of yarn and esbuild output.
+        console = self.stderr if self.wants_structured_data or stream != "stdout" else self.stdout
+        self._emit(console, text, markup=False, highlight=False, soft_wrap=True)
+
+    def _print_data_impl(self, data: Any, **kwargs) -> None:
         import json
 
-        from rich.table import Table as RichTable
+        from rich.console import ConsoleRenderable
 
-        mode = OutputRefactoringFlags.stream_separation_mode()
+        from frappe_manager.output_manager.envelope import json_envelope, select_fields
 
-        if mode == "legacy":
-            if isinstance(data, RichTable):
-                self.stderr.print(data)
-            else:
-                self.stderr.print(str(data))
-        elif isinstance(data, RichTable):
-            self.stdout.print(data)
+        # Data on stdout, diagnostics on stderr, so `fm info mybench > file` and `... | jq` work.
+        # ConsoleRenderable covers Table, Group, Panel, Text, ... -- anything rich can render
+        # goes through the console instead of str()'s repr.
+        if isinstance(data, ConsoleRenderable):
+            self._emit(self.stdout, data)
         elif isinstance(data, (dict, list)):
-            json_str = json.dumps(data, indent=2, default=str)
-            self.stdout.print(json_str)
+            # Same no-markup, no-wrap rendering as data_raw: a rich-highlighted or soft-wrapped
+            # JSON document is no longer the bytes a parser was handed.
+            payload = select_fields(data, self.result_fields) if self._json_results else data
+            json_str = json.dumps(json_envelope(payload) if self._json_results else payload, indent=2, default=str)
+            self._emit(self.stdout, json_str, markup=False, highlight=False, soft_wrap=True)
         else:
-            self.stdout.print(str(data))
+            self._emit(self.stdout, str(data))
 
-    def print_status(self, text: str, emoji_code: str = ":zap:", **kwargs) -> None:
-        self.stderr.print(f"{emoji_code} {text}", **kwargs)
 
-    def exit(self, text: str, emoji_code: str = ":no_entry:", os_exit=False, error_msg=None):
-        """
-        Exit with error message.
+PENDING_PARENT_CAP = 5
+"""Pending parent rows a tree region shows before its tail collapses to `·  ...and N more
+benches`. Past the cap, one row fewer than the cap stays visible, so the hidden count is never
+1 and the tail never reads "1 more benches". Flat checklists are exempt: the services tier's
+region shows every row, exactly as before trees existed."""
 
-        Args:
-            text: The text to be printed
-            emoji_code: The emoji code to be displayed before the text (default: ":no_entry:")
-            os_exit: If True, the program will exit with status code 1 (default: False)
-            error_msg: The error message to be displayed after the text (default: None)
-        """
-        self.stop()
 
-        to_print = f"{emoji_code} {text}"
-        if error_msg:
-            to_print = f"{emoji_code} {text}\n Error : {error_msg}"
+class _RichStepChecklist(StepChecklist):
+    """Rows render inside the handler's one Live; frozen rows leave it through `_emit`.
 
-        self.stderr.print(to_print)
+    Frozen output is emitted as `Text`, never a markup string: a step label naming `[build]`
+    or `[mariadb]` must reach the operator verbatim (see test_markup_escaping.py).
+    """
 
-        if os_exit:
-            exit(1)
+    def __init__(
+        self,
+        handler: RichOutputHandler,
+        rows: Sequence[tuple[str, str | None] | tuple[str, str | None, Sequence[tuple[str, str | None]]]],
+    ) -> None:
+        super().__init__(rows)
+        self._handler = handler
+        self._spinners: dict[tuple[int, int | None], Spinner] = {}
 
-        raise typer.Exit(1)
+    def region_renderable(self) -> Group:
+        """Running rows as live Spinners, pending rows beneath, in declaration order. A running
+        parent expands its unfinished children under it (finished ones are already frozen above
+        the region); pending parents stay collapsed, and a pending tail past the cap collapses
+        to one summary row whose count tracks completion live."""
+        entries: list[tuple[bool, Any]] = []
+        for parent in range(len(self._rows)):
+            key = (parent, None)
+            state = self._states[key]
+            if state == "running":
+                entries.append((False, self._spinner_row(key)))
+                for child in range(len(self._children[parent])):
+                    child_key = (parent, child)
+                    if self._states[child_key] == "running":
+                        entries.append((False, self._spinner_row(child_key)))
+                    elif self._states[child_key] == "pending" and self._frozen[child_key] is None:
+                        entries.append((False, Text(self.frozen_line(child_key))))
+            elif state == "pending":
+                entries.append((True, Text(self.frozen_line(key))))
+        if self.is_tree:
+            trailing = 0
+            while trailing < len(entries) and entries[-1 - trailing][0]:
+                trailing += 1
+            if trailing > PENDING_PARENT_CAP:
+                shown = PENDING_PARENT_CAP - 1
+                hidden = trailing - shown
+                entries = entries[: len(entries) - trailing + shown]
+                entries.append((True, Text(f" {CHECKLIST_GLYPHS['pending']}  ...and {hidden} more benches")))
+        return Group(*(renderable for _, renderable in entries))
+
+    def _spinner_row(self, key: tuple[int, int | None]) -> Padding:
+        spinner = self._spinners.get(key)
+        if spinner is None:
+            # Spinner renders `frame + " " + text`; the leading space in the text and the pad
+            # line its label up with the frozen rows' glyph column -- one cell for a parent,
+            # three for a child (the two-space tree indent).
+            spinner = self._spinners[key] = Spinner(text=Text(" " + self.row_suffix(key)), name="dots", speed=1)
+        return Padding(spinner, (0, 0, 0, 1 if key[1] is None else 3))
+
+    def _freeze(self, keys: Sequence[tuple[int, int | None]]) -> None:
+        if not keys:
+            return
+        block = Text("\n".join(self.frozen_line(key) for key in keys))
+        self._handler._emit(self._handler.stderr, block)  # noqa: SLF001 -- same module; `_emit` IS the one door
+
+    def _refresh(self) -> None:
+        self._handler._refresh_region()  # noqa: SLF001 -- same module; the region belongs to the handler
+
+    def _on_close(self) -> None:
+        self._handler._close_region(self)  # noqa: SLF001 -- same module; the region belongs to the handler

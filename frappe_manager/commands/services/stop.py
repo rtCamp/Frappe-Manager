@@ -9,20 +9,24 @@ from frappe_manager.services_manager.services import ServicesManager
 
 
 @example(
-    "Stop global-db",
-    "global-db",
-    detail="Stops the global-db service. Use when maintaining or backing up the global database.",
+    "Stop one shared service",
+    "mariadb",
+    detail="Bench containers that depend on it stay up, but unreachable and without a database, until it is running again.",
 )
 @example(
-    "Stop all services",
+    "Take the global stack down",
     "all",
-    detail="Stops all global services managed by FM.",
+    detail="Stops nginx-proxy and mariadb together, so every bench on this host loses its route in and its database at once; there is no per-bench version of this command. Services already stopped are left alone.",
 )
 def stop_services(
     ctx: typer.Context,
-    service_name: Annotated[ServicesEnum, typer.Argument(help="Name of the service.")],
+    service_name: Annotated[ServicesEnum, typer.Argument()],
 ):
-    """Stops global services."""
+    """
+    Stop the global services shared by every bench.
+
+    Every bench is reached through nginx-proxy and keeps its data in mariadb, so stopping these leaves the bench containers running but unreachable and without a database.
+    """
     services_manager: ServicesManager = ctx.obj["services"]
     output = get_global_output_handler()
     if service_name.value == ServicesEnum.all:
@@ -31,12 +35,12 @@ def stop_services(
                 continue
 
             if not services_manager.is_service_running(service.value):
-                output.print(f"Skipping not running service {service.value}")
                 continue
 
             services_manager.stop_service(services=[service.value])
-            output.print(f"Stopped service {service.value}")
+            output.effect(f"Stopped service {service.value}")
     elif services_manager.is_service_running(service_name.value):
         services_manager.stop_service(services=[service_name.value])
+        output.effect(f"Stopped service {service_name.value}")
     else:
-        output.print(f"Skipping already stopped service {service_name.value}")
+        output.print(f"Skipped {service_name.value}: already stopped")

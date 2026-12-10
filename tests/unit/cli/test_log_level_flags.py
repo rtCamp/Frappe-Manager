@@ -22,7 +22,7 @@ class TestLogLevelFlagParsing:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level=None, version=None)
 
         assert ctx.obj.get("log_level") == "WARNING"
@@ -34,7 +34,7 @@ class TestLogLevelFlagParsing:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=True, log_level=None, version=None)
 
         assert ctx.obj.get("log_level") == "INFO"
@@ -46,7 +46,7 @@ class TestLogLevelFlagParsing:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=True, log_level=None, version=None)
 
         assert ctx.obj.get("log_level") == "INFO"
@@ -58,7 +58,7 @@ class TestLogLevelFlagParsing:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=True, log_level=None, version=None)
 
         assert ctx.obj.get("log_level") == "INFO"
@@ -74,7 +74,7 @@ class TestExplicitLogLevelFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="debug", version=None)
 
         assert ctx.obj.get("log_level") == "DEBUG"
@@ -86,7 +86,7 @@ class TestExplicitLogLevelFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="info", version=None)
 
         assert ctx.obj.get("log_level") == "INFO"
@@ -98,7 +98,7 @@ class TestExplicitLogLevelFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="warning", version=None)
 
         assert ctx.obj.get("log_level") == "WARNING"
@@ -110,7 +110,7 @@ class TestExplicitLogLevelFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="error", version=None)
 
         assert ctx.obj.get("log_level") == "ERROR"
@@ -123,17 +123,17 @@ class TestExplicitLogLevelFlag:
         ctx.invoked_subcommand = "list"
 
         # Test lowercase
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="debug", version=None)
         assert ctx.obj.get("log_level") == "DEBUG"
 
         ctx.obj = {}
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="DEBUG", version=None)
         assert ctx.obj.get("log_level") == "DEBUG"
 
         ctx.obj = {}
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="DeBuG", version=None)
         assert ctx.obj.get("log_level") == "DEBUG"
 
@@ -141,29 +141,33 @@ class TestExplicitLogLevelFlag:
 class TestFlagInteractionPrecedence:
     """Test that --log-level takes precedence over -v flags."""
 
-    def test_log_level_overrides_v_flag(self):
-        """Test that --log-level warning overrides -v log level but keeps verbose=True."""
+    def test_log_level_overrides_the_v_flag_entirely(self):
+        """--log-level wins over -v: it sets the level, and nothing is left verbose beside it."""
         ctx = MagicMock(spec=typer.Context)
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
-            app_callback(ctx, verbose=True, log_level="warning", version=None)
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
+            app_callback(ctx, verbose=1, log_level="warning", version=None)
 
         assert ctx.obj.get("log_level") == "WARNING"
-        assert ctx.obj.get("verbose") is True
+        assert ctx.obj.get("verbosity") == 0
+        assert ctx.obj.get("verbose") is False
 
-    def test_log_level_overrides_vv_flag(self):
-        """Test that --log-level warning overrides -v log level but keeps verbose=True."""
-        ctx = MagicMock(spec=typer.Context)
-        ctx.obj = {}
-        ctx.invoked_subcommand = "list"
+    def test_log_level_debug_and_vv_arrive_at_the_same_verbosity(self):
+        """The two spellings of "show me the reasoning" must reach the renderer identically."""
+        by_flag = MagicMock(spec=typer.Context)
+        by_flag.obj = {}
+        by_flag.invoked_subcommand = "list"
+        by_level = MagicMock(spec=typer.Context)
+        by_level.obj = {}
+        by_level.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
-            app_callback(ctx, verbose=True, log_level="warning", version=None)
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
+            app_callback(by_flag, verbose=2, log_level=None, version=None)
+            app_callback(by_level, verbose=0, log_level="debug", version=None)
 
-        assert ctx.obj.get("log_level") == "WARNING"
-        assert ctx.obj.get("verbose") is True
+        assert by_flag.obj["verbosity"] == by_level.obj["verbosity"] == 2
 
     def test_log_level_debug_with_no_v_flag(self):
         """Test that --log-level debug works without -v flag."""
@@ -171,7 +175,7 @@ class TestFlagInteractionPrecedence:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="debug", version=None)
 
         assert ctx.obj.get("log_level") == "DEBUG"
@@ -179,31 +183,24 @@ class TestFlagInteractionPrecedence:
 
 
 class TestInvalidLogLevel:
-    """Test handling of invalid log levels."""
+    def test_an_invalid_value_is_a_usage_error_naming_the_choices(self):
+        """A bad VALUE for a flag is a wrong command line: exit 2, like an unknown flag.
 
-    def test_invalid_log_level_raises_exit(self):
-        """Test that invalid log level shows error and exits."""
-
+        It used to print an error and exit 1, so `--log-level nosuchlevel` and `--nosuchflag`
+        answered the same mistake with two different codes.
+        """
         ctx = MagicMock(spec=typer.Context)
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
-            from frappe_manager import output_manager
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
+            with pytest.raises(typer.BadParameter) as excinfo:
+                app_callback(ctx, verbose=False, log_level="invalid", version=None)
 
-            original_get = output_manager.get_global_output_handler
-            mock_handler = MagicMock()
-
-            with patch.object(output_manager, "get_global_output_handler", return_value=mock_handler):
-                with pytest.raises(typer.Exit) as exc_info:
-                    app_callback(ctx, verbose=False, log_level="invalid", version=None)
-
-                assert exc_info.value.exit_code == 1
-                mock_handler.display_error.assert_called_once()
-                error_call = mock_handler.display_error.call_args[0][0]
-                assert "invalid" in error_call.lower()
-                assert "debug" in error_call.lower()
-                assert "info" in error_call.lower()
+        message = str(excinfo.value)
+        assert "invalid" in message
+        assert "debug" in message and "error" in message
+        assert excinfo.value.exit_code == 2
 
 
 class TestVerboseFlag:
@@ -215,12 +212,12 @@ class TestVerboseFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level=None, version=None)
         assert ctx.obj.get("verbose") is False
 
         ctx.obj = {}
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="error", version=None)
         assert ctx.obj.get("verbose") is False
 
@@ -230,17 +227,17 @@ class TestVerboseFlag:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=True, log_level=None, version=None)
         assert ctx.obj.get("verbose") is True
 
         ctx.obj = {}
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="info", version=None)
         assert ctx.obj.get("verbose") is True
 
         ctx.obj = {}
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=True):
+        with patch("frappe_manager.commands.will_print_help", return_value=True):
             app_callback(ctx, verbose=False, log_level="debug", version=None)
         assert ctx.obj.get("verbose") is True
 
@@ -254,7 +251,7 @@ class TestLoggerConfiguration:
         ctx.obj = {}
         ctx.invoked_subcommand = "list"
 
-        with patch("frappe_manager.commands.is_cli_help_called", return_value=False):
+        with patch("frappe_manager.commands.will_print_help", return_value=False):
             with patch("frappe_manager.commands.CLI_DIR") as mock_cli_dir:
                 with patch("frappe_manager.commands.CLI_BENCHES_DIRECTORY"):
                     with patch("frappe_manager.commands.spinner"):
@@ -262,7 +259,13 @@ class TestLoggerConfiguration:
                             with patch("frappe_manager.commands.DockerClient"):
                                 with patch("frappe_manager.commands.FMConfigManager"):
                                     with patch("frappe_manager.commands.MigrationExecutor") as mock_migration:
-                                        with patch("frappe_manager.commands.ServicesManager"):
+                                        with patch("frappe_manager.commands.ServicesManager"), patch(
+                                            # A MagicMock FMConfigManager reads as a first install, which
+                                            # sends the callback into the stock-image prefetch: unpatched,
+                                            # this unit test really pulls ten images over the network.
+                                            "frappe_manager.commands.pull_docker_images",
+                                            return_value=True,
+                                        ):
                                             mock_cli_dir.exists.return_value = True
                                             mock_cli_dir.is_dir.return_value = True
                                             mock_logger = MagicMock()
@@ -277,9 +280,11 @@ class TestLoggerConfiguration:
                                                 pass
 
                                             mock_get_logger.assert_called()
-                                            # get_logger is called twice: once for the contextual logger
-                                            # (file_level only) and once for the command logger (with console_level).
-                                            # We need the second call.
+                                            # get_logger is called twice: the contextual logger, then
+                                            # the command logger. The second call is the one to read.
+                                            # The log file never gets a console handler: -v raises
+                                            # the renderer's level, it does not put log records on
+                                            # screen. Attaching one printed every message twice.
                                             assert len(mock_get_logger.call_args_list) >= 2
                                             call_args = mock_get_logger.call_args_list[1]
-                                            assert call_args[1]["console_level"] == "INFO"
+                                            assert call_args[1]["console_level"] is None

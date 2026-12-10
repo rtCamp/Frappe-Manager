@@ -9,9 +9,10 @@ Tests cover:
 - Auto-save behavior
 """
 
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import mock_open, patch
 
 import pytest
+from ruamel.yaml.comments import CommentedMap as OrderedDict
 
 from frappe_manager.docker import ComposeFile
 
@@ -62,7 +63,7 @@ class TestBuilderPatternBasics:
         """Test that with_envs queues changes without applying."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 envs = {"frappe": {"KEY": "value"}}
                 result = cf.with_envs(envs)
@@ -81,7 +82,7 @@ class TestBuilderPatternBasics:
         """Test that with_labels queues changes without applying."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 labels = {"frappe": {"traefik.enable": "true"}}
                 result = cf.with_labels(labels)
@@ -94,7 +95,7 @@ class TestBuilderPatternBasics:
         """Test that with_prefix queues changes."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 result = cf.with_prefix("mysite", "site-network")
 
@@ -106,7 +107,7 @@ class TestBuilderPatternBasics:
         """Test that with_version queues changes."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 result = cf.with_version("0.2.0")
 
@@ -118,7 +119,7 @@ class TestBuilderPatternBasics:
         """Test that with_users queues changes."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 users = {"frappe": {"uid": "1001", "gid": "1001"}}
                 result = cf.with_users(users)
@@ -126,19 +127,6 @@ class TestBuilderPatternBasics:
                 assert result is cf
                 assert len(cf._pending_changes) == 1
                 assert cf._pending_changes[0] == ("users", users)
-
-    def test_with_images_queues_change(self, temp_compose_yml, sample_yml_content):
-        """Test that with_images queues changes."""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                images = {"frappe": {"image": "frappe:v14"}}
-                result = cf.with_images(images)
-
-                assert result is cf
-                assert len(cf._pending_changes) == 1
-                assert cf._pending_changes[0] == ("images", images)
 
 
 class TestBuilderChaining:
@@ -148,7 +136,7 @@ class TestBuilderChaining:
         """Test chaining multiple with_* methods."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 envs = {"frappe": {"KEY": "value"}}
                 labels = {"frappe": {"label": "value"}}
@@ -168,7 +156,7 @@ class TestBuilderChaining:
         """Test chaining ending with commit."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 with patch.object(cf, "write_to_file") as mock_write:
                     result = cf.with_envs({"frappe": {"KEY": "value"}}).commit()
@@ -193,7 +181,7 @@ class TestTransactionSupport:
         """Test that commit applies all pending changes."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 cf._pending_changes = [
                     ("envs", {"frappe": {"KEY1": "value1"}}, True),
@@ -214,7 +202,7 @@ class TestTransactionSupport:
         """Test that commit writes to file."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 cf._pending_changes = [("version", "0.2.0")]
 
@@ -226,7 +214,7 @@ class TestTransactionSupport:
         """Test that rollback discards pending changes."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 original_env = dict(cf.yml["services"]["frappe"]["environment"])
 
@@ -251,7 +239,7 @@ class TestTransactionSupport:
         """Test that rollback does not write to file."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 cf._pending_changes = [("version", "0.2.0")]
 
@@ -267,7 +255,7 @@ class TestContextManager:
         """Test that context manager saves changes on successful exit."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 with patch.object(cf, "write_to_file") as mock_write:
                     with cf:
@@ -281,7 +269,7 @@ class TestContextManager:
         """Test that context manager rolls back changes on error."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 original_version = cf.yml["x-version"]
 
@@ -303,7 +291,7 @@ class TestContextManager:
         """Test that context manager creates a snapshot on entry."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 assert cf._snapshot is None
 
@@ -311,6 +299,69 @@ class TestContextManager:
                     assert cf._snapshot is not None
                     # Snapshot should be a deep copy
                     assert cf._snapshot is not cf.yml
+
+    def test_a_change_queued_inside_a_failed_block_does_not_survive_the_rollback(
+        self, temp_compose_yml, sample_yml_content
+    ):
+        """A with_* queued inside a failed transaction must roll back with it: before this,
+        the queue leaked and a later commit() applied the 'rolled back' change anyway."""
+        with patch("builtins.open", mock_open()):
+            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
+                cf = ComposeFile(temp_compose_yml)
+
+                with patch.object(cf, "write_to_file"):
+                    try:
+                        with cf:
+                            cf.with_envs({"frappe": {"LEAK": "yes"}})
+                            raise ValueError("boom")
+                    except ValueError:
+                        pass
+
+                    assert cf._pending_changes == []
+                    cf.commit()
+                    assert "LEAK" not in str(cf.yml)
+
+    def test_an_empty_snapshot_is_still_restored(self, temp_compose_yml, sample_yml_content):
+        """The guard is `is not None`, not truthiness: an empty-but-snapshotted yml is
+        still the state to restore. A bare `if self._snapshot:` skipped this rollback."""
+        with patch("builtins.open", mock_open()):
+            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
+                cf = ComposeFile(temp_compose_yml)
+                cf.yml = {}
+
+                try:
+                    with cf:
+                        cf.yml = {"services": {"web": {"image": "BROKEN"}}}
+                        raise ValueError("boom")
+                except ValueError:
+                    pass
+
+                assert cf.yml == {}
+
+    def test_a_commit_failing_midway_restores_the_yml_and_keeps_the_queue_for_retry(
+        self, temp_compose_yml, sample_yml_content
+    ):
+        """Commit is all-or-nothing in memory: a change failing mid-application must not
+        leave earlier changes applied (a retry would double-apply them), and the queue
+        stays so the caller that fixes the cause retries the SAME transaction."""
+        with patch("builtins.open", mock_open()):
+            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
+                cf = ComposeFile(temp_compose_yml)
+                cf.with_envs({"frappe": {"A": "1"}}).with_restart("always")
+
+                with patch.object(cf, "set_all_services_restart", side_effect=RuntimeError("mid-commit boom")):
+                    with pytest.raises(RuntimeError):
+                        cf.commit()
+
+                assert "A" not in str(cf.yml.get("services", {}).get("frappe", {}).get("environment", {}))
+                assert len(cf._pending_changes) == 2
+
+                # The fixed retry applies everything exactly once.
+                with patch.object(cf, "write_to_file"):
+                    cf.commit()
+                assert cf.yml["services"]["frappe"]["environment"]["A"] == "1"
+                assert cf.yml["services"]["frappe"]["restart"] == "always"
+                assert cf._pending_changes == []
 
 
 class TestAtomicConfigurationMethods:
@@ -320,7 +371,7 @@ class TestAtomicConfigurationMethods:
         """Test that configure_bench sets all configuration at once."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 envs = {"frappe": {"DB_HOST": "db"}}
                 labels = {"frappe": {"label": "value"}}
@@ -350,7 +401,7 @@ class TestAtomicConfigurationMethods:
         """Test that configure_bench saves when auto_save=True."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 with patch.object(cf, "write_to_file") as mock_write:
                     cf.configure_bench(
@@ -365,7 +416,7 @@ class TestAtomicConfigurationMethods:
         """Test that configure_service sets all service configuration."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 env = {"DB_HOST": "db"}
                 labels = {"traefik.enable": "true"}
@@ -391,7 +442,7 @@ class TestAtomicConfigurationMethods:
         """Test that configure_bench handles tuple user format."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 # Use tuple format for users
                 users = {"frappe": (1000, 100), "nginx": (1001, 101)}
@@ -412,7 +463,7 @@ class TestAtomicConfigurationMethods:
         """Test that configure_bench handles dict user format."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 # Use dict format for users
                 users = {"frappe": {"uid": "1000", "gid": "100"}}
@@ -429,26 +480,6 @@ class TestAtomicConfigurationMethods:
                 assert cf.yml["services"]["frappe"]["user"] == "1000:100"
 
 
-class TestAutoSaveBehavior:
-    """Test auto-save parameter behavior."""
-
-    def test_auto_save_true_by_default(self, temp_compose_yml, sample_yml_content):
-        """Test that auto_save defaults to True."""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml)
-
-                assert cf._auto_save is True
-
-    def test_auto_save_false_when_specified(self, temp_compose_yml, sample_yml_content):
-        """Test that auto_save can be set to False."""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                assert cf._auto_save is False
-
-
 class TestApplyChange:
     """Test the _apply_change internal method."""
 
@@ -456,7 +487,7 @@ class TestApplyChange:
         """Test applying envs change."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 change = ("envs", {"frappe": {"KEY": "value"}}, True)
                 cf._apply_change(change)
@@ -467,7 +498,7 @@ class TestApplyChange:
         """Test applying labels change."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 change = ("labels", {"frappe": {"label": "value"}})
                 cf._apply_change(change)
@@ -478,7 +509,7 @@ class TestApplyChange:
         """Test applying version change."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 change = ("version", "0.2.0")
                 cf._apply_change(change)
@@ -489,7 +520,7 @@ class TestApplyChange:
         """Test applying prefix change."""
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+                cf = ComposeFile(temp_compose_yml)
 
                 change = ("prefix", "mysite", "site-network")
                 cf._apply_change(change)
@@ -497,278 +528,106 @@ class TestApplyChange:
                 assert cf.yml["services"]["frappe"]["container_name"] == "mysite__frappe"
 
 
-class TestMigrateImages:
-    """Test migrate_images() method for batch image updates"""
+class TestGetAllImages:
+    """get_all_images decomposes each service's image via ImageRef (#digest-refs): a registry
+    host:port, a bare digest pin, and a combined tag+digest reference must all be reported
+    correctly, not just the plain repo:tag shape every other test here uses."""
 
-    def test_migrate_images_updates_tags(self, temp_compose_yml, sample_yml_content):
-        """Test that migrate_images updates multiple image tags"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+    def test_registry_port_is_not_mistaken_for_a_second_colon_split(self, temp_compose_yml):
+        """`image.split(":")` used to raise ValueError on `localhost:5000/app:v1` (3 parts, 2
+        colons) reached whenever an image-runtime bench is switched to a host:port registry."""
+        sample = {"services": {"frappe": {"image": "localhost:5000/app:v1"}}}
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            images = cf.get_all_images()
 
-                tag_updates = {
-                    "frappe": "v14",
-                    "nginx": "v1.21",
-                }
+        assert images["frappe"] == {
+            "name": "localhost:5000/app",
+            "tag": "v1",
+            "digest": None,
+            "image": "localhost:5000/app:v1",
+        }
 
-                result = cf.migrate_images(tag_updates, auto_save=False)
+    def test_digest_pinned_image_reports_the_digest_not_a_fake_tag(self, temp_compose_yml):
+        """A digest's colon used to be mistaken for a tag's (`app@sha256:aaaa` -> name
+        `app@sha256`, tag `aaaa`); reachable via a mount-runtime `base_image` pin."""
+        sample = {"services": {"frappe": {"image": "app@sha256:aaaa"}}}
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            images = cf.get_all_images()
 
-                assert result is cf  # Returns self
-                assert cf.yml["services"]["frappe"]["image"] == "frappe:v14"
-                assert cf.yml["services"]["nginx"]["image"] == "nginx:v1.21"
+        assert images["frappe"] == {"name": "app", "tag": None, "digest": "sha256:aaaa", "image": "app@sha256:aaaa"}
 
-    def test_migrate_images_with_version_update(self, temp_compose_yml, sample_yml_content):
-        """Test that migrate_images can also update compose version"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
+    def test_tag_and_digest_together_do_not_crash(self, temp_compose_yml):
+        sample = {"services": {"frappe": {"image": "ghcr.io/acme/app:v1@sha256:aaaa"}}}
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            images = cf.get_all_images()
 
-                tag_updates = {"frappe": "v15"}
+        assert images["frappe"] == {
+            "name": "ghcr.io/acme/app",
+            "tag": "v1",
+            "digest": "sha256:aaaa",
+            "image": "ghcr.io/acme/app:v1@sha256:aaaa",
+        }
 
-                cf.migrate_images(tag_updates, new_version="0.2.0", auto_save=False)
+    def test_untagged_image_still_defaults_to_latest(self, temp_compose_yml, sample_yml_content):
+        """A floating bare repo has no explicit tag, but docker itself resolves it to `latest`,
+        so the report keeps saying so -- existing callers compare against that literal."""
+        sample_yml_content["services"]["frappe"]["image"] = "frappe"
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            images = cf.get_all_images()
 
-                assert cf.yml["services"]["frappe"]["image"] == "frappe:v15"
-                assert cf.yml["x-version"] == "0.2.0"
-
-    def test_migrate_images_auto_save(self, temp_compose_yml, sample_yml_content):
-        """Test that migrate_images auto-saves when auto_save=True"""
-        with patch("builtins.open", mock_open()) as mock_file:
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                cf.write_to_file = MagicMock()
-
-                cf.migrate_images({"frappe": "v14"}, auto_save=True)
-
-                cf.write_to_file.assert_called_once()
-
-    def test_migrate_images_skips_missing_services(self, temp_compose_yml, sample_yml_content):
-        """Test that migrate_images skips services not in compose file"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                tag_updates = {
-                    "frappe": "v14",
-                    "nonexistent": "v1.0",
-                }
-
-                # Should not raise error
-                cf.migrate_images(tag_updates, auto_save=False)
-
-                assert cf.yml["services"]["frappe"]["image"] == "frappe:v14"
-
-
-class TestUpdateHelperMethods:
-    """Test update helper methods (update_env, delete_env, update_label, update_image_tag)"""
-
-    def test_update_env_adds_new_variable(self, temp_compose_yml, sample_yml_content):
-        """Test that update_env adds a new environment variable"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                result = cf.update_env("frappe", "NEW_VAR", "new_value", auto_save=False)
-
-                assert result is cf  # Returns self
-                assert cf.yml["services"]["frappe"]["environment"]["NEW_VAR"] == "new_value"
-
-    def test_update_env_updates_existing_variable(self, temp_compose_yml, sample_yml_content):
-        """Test that update_env updates an existing environment variable"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                cf.yml["services"]["frappe"]["environment"]["EXISTING"] = "old_value"
-
-                cf.update_env("frappe", "EXISTING", "updated_value", auto_save=False)
-
-                assert cf.yml["services"]["frappe"]["environment"]["EXISTING"] == "updated_value"
-
-    def test_update_env_creates_environment_dict(self, temp_compose_yml, sample_yml_content):
-        """Test that update_env creates environment dict if missing"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                del cf.yml["services"]["frappe"]["environment"]
-
-                cf.update_env("frappe", "VAR", "value", auto_save=False)
-
-                assert "environment" in cf.yml["services"]["frappe"]
-                assert cf.yml["services"]["frappe"]["environment"]["VAR"] == "value"
-
-    def test_update_env_auto_save(self, temp_compose_yml, sample_yml_content):
-        """Test that update_env respects auto_save parameter"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                cf.write_to_file = MagicMock()
-
-                cf.update_env("frappe", "VAR", "value", auto_save=True)
-
-                cf.write_to_file.assert_called_once()
-
-    def test_delete_env_removes_variable(self, temp_compose_yml, sample_yml_content):
-        """Test that delete_env removes an environment variable"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                cf.yml["services"]["frappe"]["environment"]["TO_DELETE"] = "value"
-
-                result = cf.delete_env("frappe", "TO_DELETE", auto_save=False)
-
-                assert result is cf  # Returns self
-                assert "TO_DELETE" not in cf.yml["services"]["frappe"]["environment"]
-
-    def test_delete_env_handles_missing_key(self, temp_compose_yml, sample_yml_content):
-        """Test that delete_env handles missing keys gracefully"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                # Should not raise error
-                cf.delete_env("frappe", "NONEXISTENT", auto_save=False)
-
-    def test_update_label_adds_new_label(self, temp_compose_yml, sample_yml_content):
-        """Test that update_label adds a new label"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                result = cf.update_label("frappe", "app.version", "v14", auto_save=False)
-
-                assert result is cf  # Returns self
-                assert cf.yml["services"]["frappe"]["labels"]["app.version"] == "v14"
-
-    def test_update_label_creates_labels_dict(self, temp_compose_yml, sample_yml_content):
-        """Test that update_label creates labels dict if missing"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                del cf.yml["services"]["frappe"]["labels"]
-
-                cf.update_label("frappe", "new.label", "value", auto_save=False)
-
-                assert "labels" in cf.yml["services"]["frappe"]
-                assert cf.yml["services"]["frappe"]["labels"]["new.label"] == "value"
-
-    def test_update_image_tag_changes_tag(self, temp_compose_yml, sample_yml_content):
-        """Test that update_image_tag updates the image tag"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                result = cf.update_image_tag("frappe", "v15", auto_save=False)
-
-                assert result is cf  # Returns self
-                assert cf.yml["services"]["frappe"]["image"] == "frappe:v15"
-
-    def test_update_image_tag_preserves_image_name(self, temp_compose_yml, sample_yml_content):
-        """Test that update_image_tag preserves the image name"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-                cf.yml["services"]["frappe"]["image"] = "frappe/frappe-socketio:v13"
-
-                cf.update_image_tag("frappe", "v14", auto_save=False)
-
-                assert cf.yml["services"]["frappe"]["image"] == "frappe/frappe-socketio:v14"
-
-    def test_update_helper_methods_chaining(self, temp_compose_yml, sample_yml_content):
-        """Test that helper methods can be chained"""
-        with patch("builtins.open", mock_open()):
-            with patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content):
-                cf = ComposeFile(temp_compose_yml, auto_save=False)
-
-                cf.update_env("frappe", "VAR1", "value1", auto_save=False) \
-                  .update_env("frappe", "VAR2", "value2", auto_save=False) \
-                  .update_label("frappe", "label1", "val1", auto_save=False) \
-                  .update_image_tag("frappe", "v14", auto_save=False)
-
-                assert cf.yml["services"]["frappe"]["environment"]["VAR1"] == "value1"
-                assert cf.yml["services"]["frappe"]["environment"]["VAR2"] == "value2"
-                assert cf.yml["services"]["frappe"]["labels"]["label1"] == "val1"
-                assert cf.yml["services"]["frappe"]["image"] == "frappe:v14"
+        assert images["frappe"] == {"name": "frappe", "tag": "latest", "digest": None, "image": "frappe"}
 
 
-class TestStaticTemplateMethods:
-    """Test static template access methods (load_template_yml, get_template_images, get_template_services)"""
+class TestSetAllImages:
+    """set_all_images reconstructs the compose "image:" string from name/tag/digest -- the
+    inverse of get_all_images/apply_specs, so a digest must round-trip and a caller that only
+    ever supplied name/tag (every caller before #digest-refs) must see no behaviour change."""
 
-    def test_load_template_yml_returns_dict(self, tmp_path):
-        """Test that load_template_yml returns parsed YAML"""
-        template_yml = """
-version: '3'
-services:
-  web:
-    image: nginx:latest
-  db:
-    image: postgres:14
-"""
-        template_file = tmp_path / "test-template.yml"
-        template_file.write_text(template_yml)
+    def test_legacy_name_and_tag_only_shape_is_unchanged(self, temp_compose_yml, sample_yml_content):
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            cf.set_all_images({"frappe": {"name": "frappe", "tag": "v9"}})
 
-        with patch("frappe_manager.docker.compose_file.get_template_path", return_value=template_file):
-            yml = ComposeFile.load_template_yml("test-template.yml", str(tmp_path))
+        assert cf.yml["services"]["frappe"]["image"] == "frappe:v9"
 
-            assert isinstance(yml, dict)
-            assert "services" in yml
-            assert "web" in yml["services"]
-            assert "db" in yml["services"]
+    def test_digest_only_is_written_without_a_bogus_tag(self, temp_compose_yml, sample_yml_content):
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            cf.set_all_images({"frappe": {"name": "app", "tag": None, "digest": "sha256:aaaa"}})
 
-    def test_get_template_images_extracts_images(self, tmp_path):
-        """Test that get_template_images extracts all images"""
-        template_yml = """
-version: '3'
-services:
-  web:
-    image: nginx:1.21
-  db:
-    image: postgres:14
-  app:
-    image: myapp
-"""
-        template_file = tmp_path / "test-template.yml"
-        template_file.write_text(template_yml)
+        assert cf.yml["services"]["frappe"]["image"] == "app@sha256:aaaa"
 
-        with patch("frappe_manager.docker.compose_file.get_template_path", return_value=template_file):
-            images = ComposeFile.get_template_images("test-template.yml", str(tmp_path))
+    def test_tag_and_digest_together_are_both_written(self, temp_compose_yml, sample_yml_content):
+        with (
+            patch("builtins.open", mock_open()),
+            patch("frappe_manager.docker.compose_file.yaml.load", return_value=sample_yml_content),
+        ):
+            cf = ComposeFile(temp_compose_yml)
+            cf.set_all_images({"frappe": {"name": "app", "tag": "v1", "digest": "sha256:aaaa"}})
 
-            assert len(images) == 3
-            assert images["web"]["name"] == "nginx"
-            assert images["web"]["tag"] == "1.21"
-            assert images["db"]["name"] == "postgres"
-            assert images["db"]["tag"] == "14"
-            assert images["app"]["name"] == "myapp"
-            assert images["app"]["tag"] == "latest"  # Default tag
-
-    def test_get_template_services_returns_list(self, tmp_path):
-        """Test that get_template_services returns service names"""
-        template_yml = """
-version: '3'
-services:
-  web:
-    image: nginx:latest
-  db:
-    image: postgres:14
-  cache:
-    image: redis:6
-"""
-        template_file = tmp_path / "test-template.yml"
-        template_file.write_text(template_yml)
-
-        with patch("frappe_manager.docker.compose_file.get_template_path", return_value=template_file):
-            services = ComposeFile.get_template_services("test-template.yml", str(tmp_path))
-
-            assert isinstance(services, list)
-            assert len(services) == 3
-            assert "web" in services
-            assert "db" in services
-            assert "cache" in services
-
-    def test_static_methods_are_classmethods(self):
-        """Test that template methods can be called without instantiation"""
-        # Should not raise error - can call on class
-        assert callable(ComposeFile.load_template_yml)
-        assert callable(ComposeFile.get_template_images)
-        assert callable(ComposeFile.get_template_services)
+        assert cf.yml["services"]["frappe"]["image"] == "app:v1@sha256:aaaa"
 
 
 class TestServiceProfileDisabled:
@@ -777,7 +636,7 @@ class TestServiceProfileDisabled:
     def _make_cf(self, temp_compose_yml, yml_content):
         with patch("builtins.open", mock_open()):
             with patch("frappe_manager.docker.compose_file.yaml.load", return_value=yml_content):
-                return ComposeFile(temp_compose_yml, auto_save=False)
+                return ComposeFile(temp_compose_yml)
 
     def test_disabled_profile_as_list(self, temp_compose_yml, sample_yml_content):
         sample_yml_content["services"]["frappe"]["profiles"] = ["disabled"]
@@ -825,3 +684,305 @@ class TestServiceProfileDisabled:
         cf = self._make_cf(temp_compose_yml, sample_yml_content)
         services = cf.get_services_list(exclude_disabled=True)
         assert services == list(sample_yml_content["services"].keys())
+
+
+class TestSetEnvsAppend:
+    """`set_envs(..., append=True)` MERGES onto the existing environment; append=False replaces it.
+
+    The merge is gated on the value being a plain ``dict`` (``type(env) == dict``), because a
+    ruamel ``CommentedMap`` read back out of the yaml carries anchors/comments that must not be
+    folded into a caller-supplied mapping. Both halves of that gate are pinned here: losing the
+    merge silently drops every previously configured variable, which is how a bench ends up
+    booting without its DB credentials.
+    """
+
+    @pytest.fixture
+    def cf(self, tmp_path):
+        """Real compose file on disk, so `environment` is the ruamel type production sees."""
+        path = tmp_path / "docker-compose.yml"
+        path.write_text(
+            "version: '3'\n"
+            "services:\n"
+            "  frappe:\n"
+            "    image: frappe:latest\n"
+            "    environment:\n"
+            "      DB_HOST: mariadb\n"
+            "      DB_NAME: sitedb\n",
+        )
+        return ComposeFile(loadfile=path)
+
+    def test_append_dict_merges_with_existing_envs(self, cf):
+        cf.set_envs("frappe", {"REDIS_CACHE": "redis-cache:6379"}, append=True)
+
+        assert dict(cf.get_envs("frappe")) == {
+            "DB_HOST": "mariadb",
+            "DB_NAME": "sitedb",
+            "REDIS_CACHE": "redis-cache:6379",
+        }
+
+    def test_append_dict_overrides_only_the_keys_supplied(self, cf):
+        cf.set_envs("frappe", {"DB_HOST": "external-db"}, append=True)
+
+        envs = dict(cf.get_envs("frappe"))
+        assert envs["DB_HOST"] == "external-db"
+        assert envs["DB_NAME"] == "sitedb"
+
+    def test_append_false_replaces_existing_envs(self, cf):
+        cf.set_envs("frappe", {"REDIS_CACHE": "redis-cache:6379"})
+
+        assert dict(cf.get_envs("frappe")) == {"REDIS_CACHE": "redis-cache:6379"}
+
+    def test_append_of_non_plain_dict_replaces_instead_of_merging(self, cf):
+        """A CommentedMap is not `type(env) == dict`, so the merge is skipped even with append=True.
+
+        Pinned as-is (see class docstring): a subclass of dict does NOT append today.
+        """
+        cf.set_envs("frappe", OrderedDict({"REDIS_CACHE": "redis-cache:6379"}), append=True)
+
+        assert dict(cf.get_envs("frappe")) == {"REDIS_CACHE": "redis-cache:6379"}
+
+    def test_append_onto_service_without_environment_key(self, tmp_path):
+        path = tmp_path / "docker-compose.yml"
+        path.write_text("version: '3'\nservices:\n  frappe:\n    image: frappe:latest\n")
+        cf = ComposeFile(loadfile=path)
+
+        cf.set_envs("frappe", {"DB_HOST": "mariadb"}, append=True)
+
+        assert dict(cf.get_envs("frappe")) == {"DB_HOST": "mariadb"}
+
+
+class TestReload:
+    """`reload()` re-reads the file on disk into a live instance.
+
+    A live ComposeFile is a cache of the file at load time. The deploy rollback restores
+    compose files from a byte snapshot behind the live wrapper (`_restore_compose`) and then
+    reloads it -- a stale wrapper saved later would clobber the restored content.
+    """
+
+    @pytest.fixture
+    def cf(self, tmp_path):
+        path = tmp_path / "docker-compose.yml"
+        path.write_text(
+            "version: '3'\n"
+            "services:\n"
+            "  frappe:\n"
+            "    image: frappe:old\n",
+        )
+        return ComposeFile(loadfile=path)
+
+    def test_reload_picks_up_a_file_rewritten_behind_the_instance(self, cf):
+        cf.compose_path.write_text(
+            "version: '3'\n"
+            "services:\n"
+            "  frappe:\n"
+            "    image: frappe:restored\n",
+        )
+
+        cf.reload()
+
+        assert cf.yml["services"]["frappe"]["image"] == "frappe:restored"
+
+    def test_reload_drops_pending_changes_queued_against_the_abandoned_state(self, cf):
+        cf.with_envs({"frappe": {"STALE": "1"}})
+
+        cf.reload()
+        cf.commit()
+
+        assert "environment" not in cf.yml["services"]["frappe"]
+
+
+@pytest.mark.parametrize(
+    "template_name",
+    [
+        "docker-compose.tmpl",
+        "docker-compose.workers.tmpl",
+        "docker-compose.services.tmpl",
+        "docker-compose.services.osx.tmpl",
+        "docker-compose.admin-tools.tmpl",
+    ],
+)
+def test_every_rendered_service_caps_its_container_log(tmp_path, template_name):
+    # Docker's default json-file driver never rotates, so a service written without a cap grows
+    # on an operator's disk for the life of the container.
+    cf = ComposeFile(loadfile=tmp_path / "docker-compose.yml", template_name=template_name)
+
+    for name, service in cf.yml["services"].items():
+        options = service.get("logging", {}).get("options", {})
+        assert options.get("max-size"), f"{template_name}:{name} has no log size cap"
+        assert options.get("max-file"), f"{template_name}:{name} has no log file count"
+
+
+def test_log_limits_come_from_config_and_fall_back_per_key(tmp_path, monkeypatch):
+    # A noisy service gets its own ceiling; what it does not name is inherited, not reset.
+    from frappe_manager.metadata_manager import FMContainerLogConfig, FMLogsConfig
+
+    monkeypatch.setattr(
+        ComposeFile,
+        "_logs_config_cache",
+        FMLogsConfig(
+            container_max_size="20m",
+            container_max_files=2,
+            containers={
+                "frappe": FMContainerLogConfig(max_size="100m", max_files=5),
+                "nginx": FMContainerLogConfig(max_size="50m"),
+            },
+        ),
+    )
+
+    services = ComposeFile(loadfile=tmp_path / "docker-compose.yml").yml["services"]
+
+    assert dict(services["frappe"]["logging"]["options"]) == {"max-size": "100m", "max-file": "5"}
+    assert dict(services["nginx"]["logging"]["options"]) == {"max-size": "50m", "max-file": "2"}
+    assert dict(services["schedule"]["logging"]["options"]) == {"max-size": "20m", "max-file": "2"}
+
+
+def test_an_operators_own_logging_block_is_never_rewritten(tmp_path):
+    # An existing compose file is read, never re-rendered: a hand-edited cap has to survive.
+    path = tmp_path / "docker-compose.yml"
+    path.write_text(
+        "services:\n"
+        "  frappe:\n"
+        "    image: frappe:x\n"
+        "    logging:\n"
+        "      driver: local\n"
+        "      options:\n"
+        "        max-size: 500m\n",
+    )
+
+    cf = ComposeFile(loadfile=path)
+
+    assert cf.yml["services"]["frappe"]["logging"]["driver"] == "local"
+    assert cf.yml["services"]["frappe"]["logging"]["options"]["max-size"] == "500m"
+
+
+class TestGetContainerNames:
+    """A rolling swap strips `container_name` off the scaled web services (frappe, nginx) so
+    `compose up --scale` is accepted, and restores it once it finishes. A process killed
+    mid-swap leaves that stripped shape on disk -- every caller here used to KeyError the
+    instant it touched one of those services, which is exactly the state fm most needs to
+    still answer (fmx info, start, restart --recreate, switch finish/--dismiss)."""
+
+    def _write(self, path, services: str) -> None:
+        path.write_text(f"services:\n{services}")
+
+    def test_a_canonical_compose_returns_every_services_own_name_unchanged(self, tmp_path):
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v1\n"
+            "    container_name: fm__mysite__frappe\n"
+            "  nginx:\n"
+            "    image: app-nginx:v1\n"
+            "    container_name: fm__mysite__nginx\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {"frappe": "fm__mysite__frappe", "nginx": "fm__mysite__nginx"}
+
+    def test_a_rolling_stuck_render_derives_the_stripped_names_from_a_sibling_service(self, tmp_path):
+        """frappe/nginx are scaled (no `container_name`, exactly what a rolling render in
+        flight leaves); socketio is untouched by rolling and still carries fm's own
+        "{prefix}{delim}{service}" naming -- the stripped pair is reconstructed from it rather
+        than dropped, so the already-running, canonically-named old replica is still found."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v2\n"
+            "  nginx:\n"
+            "    image: app-nginx:v2\n"
+            "  socketio:\n"
+            "    image: app:v2\n"
+            "    container_name: fm__mysite__socketio\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {
+            "frappe": "fm__mysite__frappe",
+            "nginx": "fm__mysite__nginx",
+            "socketio": "fm__mysite__socketio",
+        }
+
+    def test_every_service_stripped_returns_empty_rather_than_raising(self, tmp_path):
+        """No sibling left to derive a prefix from (every service stripped, or none ever had a
+        name) -- there is nothing to reconstruct from, so this stays empty instead of guessing
+        or KeyError-ing."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(path, "  frappe:\n    image: app:v2\n  nginx:\n    image: app-nginx:v2\n")
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {}
+
+    def test_a_siblings_non_standard_name_is_never_guessed_from(self, tmp_path):
+        """A sibling whose name does not end in "{delim}{its own service}" (hand-edited, or a
+        naming scheme this fix does not know about) must not be used to invent a prefix --
+        leaving the stripped services out is safer than naming them wrong."""
+        path = tmp_path / "docker-compose.yml"
+        self._write(
+            path,
+            "  frappe:\n"
+            "    image: app:v2\n"
+            "  nginx:\n"
+            "    image: app-nginx:v2\n"
+            "  socketio:\n"
+            "    image: app:v2\n"
+            "    container_name: custom-name-nobody-renamed\n",
+        )
+        cf = ComposeFile(loadfile=path)
+        assert cf.get_container_names() == {"socketio": "custom-name-nobody-renamed"}
+
+
+class TestWriteToFileFailureStopsRatherThanContinues:
+    """`write_to_file` used to catch every exception, print an error, and return -- the next
+    `docker compose` invocation, or the next `commit()`, then read whatever partial content a
+    failed write left on disk as if the save had succeeded. The real risky call is the one that
+    reaches the device, so failure is simulated at `os.fsync` (inside `write_text_atomic`), never
+    by mocking `write_to_file` itself."""
+
+    def test_a_failed_write_raises_instead_of_being_swallowed(self, tmp_path):
+        compose_path = tmp_path / "docker-compose.yml"
+        cf = ComposeFile(compose_path)  # fresh: loads from the real template, nothing on disk yet
+
+        with (
+            patch("frappe_manager.utils.atomic_write.os.fsync", side_effect=OSError(28, "No space left on device")),
+            pytest.raises(OSError),
+        ):
+            cf.write_to_file()
+
+        assert not compose_path.exists()  # never wrote a partial file either
+
+    def test_a_failed_write_leaves_the_original_compose_file_intact(self, tmp_path):
+        compose_path = tmp_path / "docker-compose.yml"
+        cf = ComposeFile(compose_path)
+        cf.write_to_file()  # establishes the "original" a reader has already seen
+        original = compose_path.read_text()
+
+        cf.yml["services"]["frappe"]["image"] = "corrupted:should-not-land"
+        with (
+            patch("frappe_manager.utils.atomic_write.os.fsync", side_effect=OSError(28, "No space left on device")),
+            pytest.raises(OSError),
+        ):
+            cf.write_to_file()
+
+        assert compose_path.read_text() == original  # not truncated, not half-written
+
+
+
+class TestGetUser:
+    """`get_user` is the read half of the proxy-gid self-heal (`ServicesManager.sync_proxy_gid`):
+    it has to answer plainly rather than raise for every shape `set_user`/`remove_container_user`
+    can leave a service in."""
+
+    def test_reads_back_what_set_user_wrote(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+        cf.set_user("frappe", "1001", 112)
+
+        assert cf.get_user("frappe") == "1001:112"
+
+    def test_a_service_with_no_user_key_reads_as_none(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+
+        assert cf.get_user("frappe") is None
+
+    def test_an_undeclared_service_reads_as_none_rather_than_raising(self, tmp_path):
+        cf = ComposeFile(tmp_path / "docker-compose.yml")
+
+        assert cf.get_user("ghost-service") is None

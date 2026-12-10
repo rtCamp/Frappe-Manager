@@ -12,14 +12,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
+from frappe_manager.ssl_manager.nginx_controller import NGINX_WORKER_PROBE_COMMAND
 from frappe_manager.ssl_manager.storage_config import SSLStorageConfig
-
-# ============================================================================
-# Pytest Configuration
-# ============================================================================
 
 
 def pytest_addoption(parser):
@@ -59,11 +57,6 @@ def configure_logging(request):
     fm_logger.setLevel(original_level)
 
 
-# ============================================================================
-# Certificate Fixtures
-# ============================================================================
-
-
 @pytest.fixture
 def mock_certificate():
     """Returns a basic SSLCertificate instance with disable type."""
@@ -78,33 +71,21 @@ def mock_letsencrypt_certificate_http01():
         ssl_type=SUPPORTED_SSL_TYPES.le,
         challenge_type=LETSENCRYPT_PREFERRED_CHALLENGE.http01,
         hsts="off",
-        api_token=None,
-        api_key=None,
     )
 
 
 @pytest.fixture
 def mock_letsencrypt_certificate_dns01():
-    """Returns LetsencryptSSLCertificate configured for DNS-01 challenge with API token."""
+    """Returns LetsencryptSSLCertificate configured for DNS-01 challenge.
+
+    Deliberately carries no credential: a certificate never holds one. DNS-01 credentials are
+    resolved from `[ssl.dns_providers]` at issuance, selected by the certificate's `dns_provider`
+    label or, as here, by the default label 'cloudflare'.
+    """
     return LetsencryptSSLCertificate(
         domain="example.com",
         ssl_type=SUPPORTED_SSL_TYPES.le,
         challenge_type=LETSENCRYPT_PREFERRED_CHALLENGE.dns01,
-        api_token="test_cloudflare_token_123",
-        api_key=None,
-        hsts="off",
-    )
-
-
-@pytest.fixture
-def mock_letsencrypt_certificate_dns01_with_key():
-    """Returns LetsencryptSSLCertificate configured for DNS-01 with API key."""
-    return LetsencryptSSLCertificate(
-        domain="example.com",
-        ssl_type=SUPPORTED_SSL_TYPES.le,
-        challenge_type=LETSENCRYPT_PREFERRED_CHALLENGE.dns01,
-        api_token=None,
-        api_key="test_cloudflare_global_key_456",
         hsts="off",
     )
 
@@ -117,8 +98,6 @@ def mock_http_certificate():
         ssl_type=SUPPORTED_SSL_TYPES.le,
         challenge_type=LETSENCRYPT_PREFERRED_CHALLENGE.http01,
         hsts="off",
-        api_token=None,
-        api_key=None,
     )
 
 
@@ -129,15 +108,8 @@ def mock_dns_certificate():
         domain="example.com",
         ssl_type=SUPPORTED_SSL_TYPES.le,
         challenge_type=LETSENCRYPT_PREFERRED_CHALLENGE.dns01,
-        api_token="test_cloudflare_token_123",
-        api_key=None,
         hsts="off",
     )
-
-
-# ============================================================================
-# Storage Fixtures
-# ============================================================================
 
 
 @pytest.fixture
@@ -195,11 +167,6 @@ def mock_storage_config(tmp_path):
     )
 
 
-# ============================================================================
-# Dependency Mocks
-# ============================================================================
-
-
 @pytest.fixture
 def mock_compose_project(mocker):
     """Returns a mock ComposeProject instance."""
@@ -225,10 +192,25 @@ def mock_compose_file_manager(mocker):
 
 @pytest.fixture
 def mock_docker_client(mocker):
-    """Returns a mock DockerClient instance."""
+    """Returns a mock DockerClient instance.
+
+    ``compose.exec`` answers the nginx worker-PID probe (NGINX_WORKER_PROBE_COMMAND) with a
+    fresh PID every call, not a fixed one: NginxController.reload() confirms a reload by
+    comparing a pre- and post-signal PID set, and a fixed PID would make every test's "before"
+    and "after" probe identical -- i.e. every reload would look unconfirmed by default. Tests
+    about the confirmation decision itself (a stuck/never-reloaded proxy) override this.
+    """
     mock_client = MagicMock()
     mock_client.compose = MagicMock()
-    mock_client.compose.exec = MagicMock(return_value="OK")
+
+    probe_pids = iter(range(1, 10_000))
+
+    def _exec_side_effect(*args, **kwargs):
+        if kwargs.get("command") == NGINX_WORKER_PROBE_COMMAND:
+            return SubprocessOutput(stdout=[str(next(probe_pids))], stderr=[], combined=[], exit_code=0)
+        return "OK"
+
+    mock_client.compose.exec = MagicMock(side_effect=_exec_side_effect)
     mock_client.compose.restart = MagicMock(return_value="OK")
     mock_client.compose.is_service_running = MagicMock(return_value=True)
     mock_client.compose.get_all_services_status.return_value = [
@@ -286,15 +268,10 @@ def mock_output_handler(mocker):
 
 @pytest.fixture
 def mock_logger(mocker):
-    """Returns a mock ContextualLogger."""
+    """Returns a mock FMLogger."""
     mock_log = mocker.MagicMock()
     mock_log.child.return_value = mock_log
     return mock_log
-
-
-# ============================================================================
-# Manager Fixtures
-# ============================================================================
 
 
 @pytest.fixture
@@ -310,14 +287,10 @@ def ssl_certificate_manager(
     """Returns a fully initialized SSLCertificateManager for testing (multi-cert API)."""
     from frappe_manager.ssl_manager.ssl_certificate_manager import SSLCertificateManager
 
-    mock_logger = mocker.MagicMock()
-    mock_logger.child.return_value = mock_logger
-
     def certificate_service_factory(cert, storage_cfg, output_handler):
         return mock_ssl_service
 
     return SSLCertificateManager(
-        logger=mock_logger,
         certificates=[mock_certificate],
         service_factory=certificate_service_factory,
         link_manager=mock_link_manager,
@@ -326,11 +299,6 @@ def ssl_certificate_manager(
         output_handler=mock_output_handler,
         config_save_callback=None,
     )
-
-
-# ============================================================================
-# Helper Fixtures
-# ============================================================================
 
 
 @pytest.fixture
@@ -344,11 +312,11 @@ def reset_env_vars(monkeypatch):
     """
     Automatically resets environment variables after each test.
 
-    This ensures FM_LETSENCRYPT_STAGING and other env vars don't leak between tests.
+    This ensures FMX_LETSENCRYPT_STAGING and other env vars don't leak between tests.
     """
     # Store original values
     original_env = {}
-    env_vars = ["FM_LETSENCRYPT_STAGING"]
+    env_vars = ["FMX_LETSENCRYPT_STAGING"]
 
     for var in env_vars:
         import os
@@ -366,10 +334,6 @@ def reset_env_vars(monkeypatch):
         else:
             os.environ[var] = value
 
-
-# ============================================================================
-# Parametrize Helpers
-# ============================================================================
 
 # Common test domains for parametrized tests
 TEST_DOMAINS = [

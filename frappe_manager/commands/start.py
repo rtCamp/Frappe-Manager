@@ -1,93 +1,65 @@
-from typing import Annotated
-
 import typer
 from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
+from frappe_manager.commands.arguments import BenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.site_manager.modules.bench_orchestrator import missing_web_containers
 from frappe_manager.site_manager.site import Bench
-from frappe_manager.utils.callbacks import (
-    sitename_callback,
-    sites_autocompletion_callback,
-)
+from frappe_manager.utils.process_lock import bench_lock
 
 
 @example(
-    "Start bench containers",
+    "Start a bench",
     "{benchname}",
-    detail="Starts all containers for the specified bench. Useful to bring a bench up after stopping or system reboot.",
     benchname="mybench",
 )
-@example(
-    "Force recreate containers",
-    "{benchname} --force",
-    detail="Recreates containers even if they already exist; use when container images or configuration changed.",
-    benchname="mybench",
-)
-@example(
-    "Start and reconfigure workers",
-    "{benchname} --reconfigure-workers",
-    detail="Starts the bench and reconfigures worker processes to pick up configuration changes.",
-    benchname="mybench",
-)
-@example(
-    "Start with supervisor reconfiguration",
-    "{benchname} --reconfigure-supervisor",
-    detail="Reconfigures the supervisor process manager during start to update process definitions.",
-    benchname="mybench",
-)
-@example(
-    "Start and sync dev packages",
-    "{benchname} --sync-dev-packages",
-    detail="Synchronizes development packages after starting; useful in development workflows.",
-    benchname="mybench",
-)
+@bench_lock(operation="start")
 def start(
     ctx: typer.Context,
-    benchname: Annotated[
-        str | None,
-        typer.Argument(
-            help="Name of the bench.",
-            autocompletion=sites_autocompletion_callback,
-            callback=sitename_callback,
-        ),
-    ] = None,
-    force: Annotated[bool, typer.Option("--force", "-f", help="Recreate containers")] = False,
-    reconfigure_supervisor: Annotated[
-        bool,
-        typer.Option("--reconfigure-supervisor", help="Reconfigure supervisor"),
-    ] = False,
-    reconfigure_common_site_config: Annotated[
-        bool,
-        typer.Option("--reconfigure-common-site-config", help="Reconfigure site config"),
-    ] = False,
-    reconfigure_workers: Annotated[bool, typer.Option("--reconfigure-workers", help="Reconfigure workers")] = False,
-    include_default_workers: Annotated[bool, typer.Option(help="Include default workers")] = True,
-    include_custom_workers: Annotated[bool, typer.Option(help="Include custom workers")] = True,
-    sync_dev_packages: Annotated[bool, typer.Option("--sync-dev-packages", help="Sync dev packages")] = False,
+    benchname: BenchNameArgument = None,
 ):
     """
-    Start a bench.
+    Start what is stopped, from the files as they are, and nothing else.
 
-    Starts all containers for the specified bench. Reconfigure flags allow updating process and worker settings.
+    Every start refreshes the bench's own nginx config and its entry in the global proxy, so a bench that predates a change fmx makes there heals by being started. It does NOT rewrite the supervisord config, common_site_config.json or the workers compose file, and it never recreates a container whose compose file has drifted -- not even a stopped one, and not on an already-running bench: a mismatch is reported, naming the command that applies it. Those are 'fmx update' (config rewrites) and 'fmx restart --recreate' (replacing containers), both of which plan, confirm and drain.
     """
+
+    output = get_global_output_handler()
 
     check_bench_migration_required(benchname)
 
     services_manager = ctx.obj["services"]
-    verbose = ctx.obj["verbose"]
-    logger = ctx.obj.get("logger")
 
-    output = get_global_output_handler()
-    bench = Bench.get_object(benchname, services_manager, logger=logger, output_handler=output)
+    bench = Bench.get_object(benchname, services_manager, output_handler=output)
+
+    from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
+
+    warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
+    parked = warning is not None
+    if warning:
+        output.warning(warning)
 
     with spinner(output, f"Starting {benchname}"):
-        bench.start(
-            force=force,
-            reconfigure_workers=reconfigure_workers,
-            include_default_workers=include_default_workers,
-            include_custom_workers=include_custom_workers,
-            reconfigure_common_site_config=reconfigure_common_site_config,
-            reconfigure_supervisor=reconfigure_supervisor,
-            sync_dev_packages=sync_dev_packages,
-        )
+        bench.start()
+
+        # Mismatched containers are reported by the `@bench_lock` leftovers hook (same wording
+        # every other bench-mutating command uses), checked before `bench.start()` even runs -- a
+        # plain start never recreates a drifted container, so the answer cannot change here.
+        missing_web = missing_web_containers(bench)
+        if missing_web:
+            output.warning(
+                f"No web container under fmx's name for {benchname}; the site cannot be served. "
+                f"Run fmx start {benchname} again (if that reports a container name conflict, something "
+                f"is squatting on fm__{benchname}__nginx -- remove it first: docker rm -f fm__{benchname}__nginx)."
+            )
+            raise typer.Exit(1)
+
+        # Parked: the maintenance page is deliberate and answers 503, not 200/404/401 -- skip the probe.
+        if bench.bench_config.sites and not parked:
+            try:
+                bench.orchestrator.verify_site_serving()
+            except Exception as e:
+                output.display_error(f"Start completed but the site is not being served: {e}")
+                raise typer.Exit(1) from e
+            bench.orchestrator.confirm_proxy_serving()

@@ -1,0 +1,33 @@
+{
+  "title": "Commands",
+  "pages": [
+    "create",
+    "start",
+    "stop",
+    "restart",
+    "delete",
+    "reset",
+    "list",
+    "info",
+    "shell",
+    "code",
+    "logs",
+    "compose",
+    "update",
+    "apps",
+    "domain",
+    "tools",
+    "telemetry",
+    "jobs",
+    "ngrok",
+    "auth",
+    "maintenance",
+    "ssl",
+    "bake",
+    "switch",
+    "prune",
+    "services",
+    "migrate",
+    "self"
+  ]
+}

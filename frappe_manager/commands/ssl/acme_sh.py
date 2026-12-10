@@ -1,5 +1,3 @@
-"""acme.sh passthrough command."""
-
 import os
 
 import typer
@@ -11,42 +9,31 @@ from .helpers import get_output_handler
 
 
 @example(
-    "Show acme.sh help and available commands",
+    "Show acme.sh's own help",
     "",
-    detail="Displays acme.sh help. Use for learning available subcommands and flags.",
 )
 @example(
-    "List all certificates managed by acme.sh",
+    "List the certificates acme.sh holds",
     "--list",
-    detail="Lists certificates that acme.sh currently manages in its home directory.",
 )
 @example(
-    "Show certificate information for a domain",
+    "Inspect one certificate",
     "--info -d example.com",
-    detail="Shows detailed information for a managed certificate for the domain.",
 )
 @example(
-    "Check acme.sh version",
-    "--version",
-    detail="Prints the installed acme.sh version used by FM.",
-)
-@example(
-    "Upgrade acme.sh to latest version",
-    "--upgrade",
-    detail="Upgrades the bundled acme.sh installation to the latest release.",
-)
-@example(
-    "Force renew certificate for a domain",
+    "Force a renewal acme.sh's own way",
     "--renew -d example.com --force",
-    detail="Forces a renewal for a certificate using acme.sh; advanced option for recovery and testing.",
+    detail="Bypasses fmx's not-due check and its bookkeeping. fmx ssl renew --force is the supported route.",
 )
 def acmesh_passthrough(
     ctx: typer.Context,
 ):
     """
-    Run acme.sh commands directly with FM's environment (advanced users).
+    Run the bundled acme.sh directly, against fmx's certificate home.
 
-    Advanced users only: this bypasses FM's certificate management. Prefer 'fm ssl add/remove/renew' for normal workflows.
+    An escape hatch for inspection and recovery. fmx does not see what you change this way, so use fmx ssl add, renew and remove for normal work.
+
+    acme.sh is installed the first time fmx ssl add issues a Let's Encrypt certificate, and this command refuses to run until then. An fmx ssl add --dev certificate comes from fmx's own CA and does not install it.
     """
     args = ctx.args
 
@@ -60,12 +47,13 @@ def acmesh_passthrough(
 
     if not acmesh_bin.exists():
         output.display_error("acme.sh is not installed yet")
-        output.info("Run 'fm ssl add <benchname> <domain>' to install acme.sh first")
+        # print, not info: this is the one thing to do about the error just displayed, and before
+        # `-v` reached the renderer it never appeared at all.
+        output.print("Run 'fmx ssl add <benchname>/<domain>' to install acme.sh first", emoji_code="")
         raise typer.Exit(1)
 
     cmd = [str(acmesh_bin), "--home", str(acmesh_home)]
 
-    # If no args provided, show help
     if not args:
         cmd.append("--help")
     else:
@@ -79,7 +67,6 @@ def acmesh_passthrough(
     output.info(f"Home: {acmesh_home}")
     output.print("")
 
-    # Stream output directly to user
     exit_code_holder = [0]
 
     def stream_with_exit_tracking():
@@ -89,17 +76,13 @@ def acmesh_passthrough(
                 exit_code_holder[0] = int(line.decode())
             yield source, line
 
-    # Display all output (print directly for raw acme.sh output)
     for source, line in stream_with_exit_tracking():
         if source in ("stdout", "stderr"):
-            # Print directly without prefix for raw acme.sh output
-            decoded = line.decode()
-            print(decoded, flush=True)
+            output.relay(line.decode(), stream=source)
 
-    # Exit with acme.sh's exit code
     if exit_code_holder[0] != 0:
         output.print("")
         output.display_error(f"acme.sh exited with code {exit_code_holder[0]}")
         raise typer.Exit(exit_code_holder[0])
-    output.print("")
-    output.print("Command completed successfully", emoji_code=":white_check_mark:")
+    output.info("")
+    output.info("Command completed successfully", emoji_code=":white_check_mark:")

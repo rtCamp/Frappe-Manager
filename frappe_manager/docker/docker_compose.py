@@ -1,5 +1,6 @@
 import inspect
 import itertools
+import os
 import shlex
 from collections.abc import Callable, Iterable
 from functools import wraps
@@ -7,6 +8,7 @@ from pathlib import Path
 from subprocess import run
 from typing import Literal, TypeVar, cast, overload
 
+from frappe_manager.docker import DOCKER_LINE_NOISE
 from frappe_manager.output_manager.base import OutputHandler
 from frappe_manager.utils.docker import (
     SubprocessOutput,
@@ -15,6 +17,35 @@ from frappe_manager.utils.docker import (
 )
 
 T = TypeVar("T")
+
+# How long `docker rm -f` itself gets when cleaning up a `run` container left by a SIGKILLed
+# CLI. Bounded so a wedged daemon cannot turn a bounded probe's cleanup into an unbounded wait.
+RUN_TIMEOUT_CLEANUP_SECONDS = 10
+
+
+def _compose_run_timeout_cleanup(name: str) -> Callable[[], None]:
+    """`docker compose run --rm`'s cleanup is CLIENT-side: the CLI calls the remove API itself
+    after the container it started exits. SIGKILLing that CLI for a timeout kills only the CLI --
+    the signal cannot reach into the container, and the removal call it was going to make never
+    happens either. `docker rm -f` reaches the container directly by the name the caller gave
+    it, stopping and removing it in one call with no dependency on the CLI that started it.
+    """
+
+    def cleanup() -> None:
+        run_command_with_exit_code(
+            ["docker", "rm", "-f", name],
+            stream=False,
+            expected_failure=True,
+            timeout=RUN_TIMEOUT_CLEANUP_SECONDS,
+        )
+
+    return cleanup
+# Every bench's compose file lives in the same project directory, so they all share ONE
+# compose project: `docker compose`'s own orphan scan then trips on every OTHER bench's (or a
+# just-exited `run --rm` one-off's) containers and prints "Found orphan containers (...)" on an
+# otherwise clean `up`/`run`. fm deliberately never passes `--remove-orphans` here (that would
+# delete those other benches' containers); this only silences compose's own noise about them.
+COMPOSE_SUBPROCESS_ENV = {"COMPOSE_IGNORE_ORPHANS": "true"}
 
 
 def docker_command(
@@ -28,8 +59,15 @@ def docker_command(
     if positional_params is None:
         positional_params = []
 
-    if "stream" not in exclude_params:
-        exclude_params = exclude_params + ["stream"]
+    # Transport flags, never CLI options: they decide how fm RUNS the command, not what docker is
+    # told. `expected_failure` says a non-zero exit is routine here (a readiness poll), which the
+    # event stream carries so a watcher does not read a booting container as a fault.
+    # `exec_timeout` bounds the SUBPROCESS CALL ITSELF (kills a wedged child), never passed as a
+    # docker flag; distinct from a method's own `timeout` param where one exists (e.g. `down`'s,
+    # which becomes `docker compose down --timeout`, the container's own SIGKILL grace period).
+    for transport in ("stream", "expected_failure", "exec_timeout"):
+        if transport not in exclude_params:
+            exclude_params = exclude_params + [transport]
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
@@ -64,38 +102,85 @@ def docker_command(
 
                 full_cmd = self.docker_compose_cmd + cmd
 
+            expected_failure = bool(parameters.get("expected_failure"))
+            exec_timeout = parameters.get("exec_timeout")
+
+            # A `run` bounded by exec_timeout MUST be able to name what it started: SIGKILLing
+            # the CLI on timeout leaves the container both running and unremoved (see
+            # `_compose_run_timeout_cleanup`), so without a name there is nothing left to
+            # `docker rm -f` it by and the leak this guards against comes right back.
+            on_timeout = None
+            if subcommand == "run" and exec_timeout is not None:
+                run_name = parameters.get("name")
+                if not run_name:
+                    raise ValueError(
+                        "compose run(exec_timeout=...) needs name=...: a killed run's container "
+                        "can only be cleaned up by name."
+                    )
+                on_timeout = _compose_run_timeout_cleanup(run_name)
+
             if should_stream:
-                from frappe_manager.logger import log
-
-                logger = log.get_logger()
-                logger.debug(
-                    f"[docker_command] Auto-streaming: should_stream={should_stream}, stream_param={stream_param}, output={self.output is not None}",
+                stream_result = run_command_with_exit_code(
+                    full_cmd, stream=True, expected_failure=expected_failure, timeout=exec_timeout, on_timeout=on_timeout, env=COMPOSE_SUBPROCESS_ENV
                 )
-
-                stream_result = run_command_with_exit_code(full_cmd, stream=True)
                 iterator = cast("Iterable[tuple[str, bytes]]", stream_result)
                 if self.output and stream_param is None:
-                    logger.debug("[docker_command] Entering auto-streaming mode with tee()")
                     display_iter, capture_iter = itertools.tee(iterator, 2)
-                    logger.debug("[docker_command] Calling output.live_lines()")
-                    self.output.live_lines(display_iter, padding=(0, 0, 0, 2))
-                    logger.debug("[docker_command] Converting capture_iter to SubprocessOutput")
-                    result = SubprocessOutput.from_output(capture_iter)
-                    logger.debug(
-                        f"[docker_command] Returning SubprocessOutput: exit_code={result.exit_code}, stdout_lines={len(result.stdout)}, stderr_lines={len(result.stderr)}",
-                    )
-                    return result
-                logger.debug("[docker_command] Returning raw iterator (explicit stream=True)")
+                    self.output.live_lines(display_iter, padding=(0, 0, 0, 2), line_filters=DOCKER_LINE_NOISE)
+                    return SubprocessOutput.from_output(capture_iter)
                 return iterator
-            result = run_command_with_exit_code(full_cmd, stream=False)
-            return result
+            # `capture_output` is a transport flag excluded from CLI options, so the decorator
+            # must forward it explicitly: dropping it piped an interactive `exec` shell's stdio
+            # into a buffer discarded on exit, leaving the operator with a blank terminal.
+            if "capture_output" in parameters:
+                return run_command_with_exit_code(
+                    full_cmd,
+                    stream=False,
+                    capture_output=parameters["capture_output"],
+                    expected_failure=expected_failure,
+                    timeout=exec_timeout,
+                    on_timeout=on_timeout,
+                    env=COMPOSE_SUBPROCESS_ENV,
+                )
+            return run_command_with_exit_code(
+                full_cmd, stream=False, expected_failure=expected_failure, timeout=exec_timeout, on_timeout=on_timeout, env=COMPOSE_SUBPROCESS_ENV
+            )
 
         return wrapper
 
     return decorator
 
 
-# Docker Compose version 2.18.1
+def _build_cp_cmd(
+    source: str,
+    destination: str,
+    source_container: str | None,
+    destination_container: str | None,
+    archive: bool,
+    follow_link: bool,
+) -> list:
+    """Build the `cp` subcommand argv shared by DockerComposeWrapper.cp and DockerClient.cp.
+
+    The two wrappers differ only in the command prefix they prepend and in who executes the
+    result, so only the subcommand is shared: `cp`, the option flags in signature order, then
+    the two positionals with any container name folded into them.
+    """
+    cp_cmd: list = ["cp"]
+
+    cp_cmd += parameters_to_options({"archive": archive, "follow_link": follow_link})
+
+    if source_container:
+        source = f"{source_container}:{source}"
+
+    if destination_container:
+        destination = f"{destination_container}:{destination}"
+
+    cp_cmd += [f"{source}"]
+    cp_cmd += [f"{destination}"]
+
+    return cp_cmd
+
+
 class DockerComposeWrapper:
     """
     This class provides one to one mapping between docker compose cli each function.
@@ -118,7 +203,15 @@ class DockerComposeWrapper:
             self.compose_file_path.as_posix(),
         ]
 
-        self._context_services: list[str] | None = None
+        # User-owned override: an adjacent `<name>.override.yml` (fm never writes it) is
+        # deep-merged by Docker after the base, so hand-authored customizations survive every
+        # fm regeneration of the base compose. Appended after the base so the override wins,
+        # and inherited by every subcommand via this shared command prefix.
+        override_path = self.compose_file_path.with_name(
+            f"{self.compose_file_path.stem}.override{self.compose_file_path.suffix}"
+        )
+        if override_path.exists():
+            self.docker_compose_cmd += ["-f", override_path.as_posix()]
 
     @overload
     def up(
@@ -132,6 +225,7 @@ class DockerComposeWrapper:
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
         pull: Literal["missing", "never", "always"] = "missing",
+        wait: bool = False,
         *,
         stream: Literal[True],
     ) -> Iterable[tuple[str, bytes]]: ...
@@ -148,6 +242,7 @@ class DockerComposeWrapper:
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
         pull: Literal["missing", "never", "always"] = "missing",
+        wait: bool = False,
         *,
         stream: Literal[False] = False,
     ) -> SubprocessOutput: ...
@@ -164,7 +259,9 @@ class DockerComposeWrapper:
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
         pull: Literal["missing", "never", "always"] = "missing",
+        wait: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         """Start services defined in the compose file.
 
@@ -173,7 +270,6 @@ class DockerComposeWrapper:
         - Converts remaining parameters to CLI options
         - Executes the docker compose up command
         """
-        # Implementation handled by decorator
 
     @overload
     def down(
@@ -279,12 +375,15 @@ class DockerComposeWrapper:
         services: None | list[str] = None,
         timeout: int = 100,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         parameters["timeout"] = str(timeout)
 
         stop_cmd: list[str] = ["stop"]
-        remove_parameters = ["services", "stream", "self"]
+        # `timeout` is compose's own container-stop grace and belongs on the command line;
+        # `exec_timeout` bounds the docker CLI call itself and must never reach it.
+        remove_parameters = ["services", "stream", "self", "exec_timeout"]
 
         stop_cmd += parameters_to_options(parameters, exclude=remove_parameters)
 
@@ -292,6 +391,34 @@ class DockerComposeWrapper:
             stop_cmd.extend(services)
 
         return self.docker_compose_cmd + stop_cmd
+
+    @docker_command(subcommand="rm", use_original_implementation=True)
+    def rm(
+        self,
+        services: None | list[str] = None,
+        force: bool = False,
+        stop: bool = False,
+        volumes: bool = False,
+        stream: bool | None = None,
+    ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
+        """Remove stopped (or, with ``stop=True``, running) service containers.
+
+        Unlike ``down --remove-orphans`` this touches ONLY the named services,
+        which matters because fm's bench compose files share one directory and
+        therefore one compose project: orphan removal on any of them removes
+        every other file's containers.
+        """
+        parameters: dict = locals()
+
+        rm_cmd: list[str] = ["rm"]
+        remove_parameters = ["services", "stream", "self"]
+
+        rm_cmd += parameters_to_options(parameters, exclude=remove_parameters)
+
+        if type(services) == list:
+            rm_cmd.extend(services)
+
+        return self.docker_compose_cmd + rm_cmd
 
     @overload
     def exec(
@@ -307,6 +434,7 @@ class DockerComposeWrapper:
         stream: Literal[True] = ...,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]]: ...
 
     @overload
@@ -323,6 +451,7 @@ class DockerComposeWrapper:
         stream: Literal[False] = False,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        exec_timeout: float | None = None,
     ) -> SubprocessOutput: ...
 
     @docker_command(subcommand="exec", use_original_implementation=True)
@@ -339,6 +468,8 @@ class DockerComposeWrapper:
         stream: bool | None = None,
         capture_output: bool = True,
         use_shlex_split: bool = True,
+        expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
 
@@ -348,6 +479,8 @@ class DockerComposeWrapper:
             "self",
             "service",
             "stream",
+            "expected_failure",
+            "exec_timeout",
             "command",
             "env",
             "use_shlex_split",
@@ -421,12 +554,13 @@ class DockerComposeWrapper:
         until: None | int = None,
         timestamps: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
 
         logs_cmd: list[str] = ["logs"]
 
-        remove_parameters = ["self", "services", "stream"]
+        remove_parameters = ["self", "services", "stream", "exec_timeout"]
 
         logs_cmd += parameters_to_options(parameters, exclude=remove_parameters)
 
@@ -448,16 +582,70 @@ class DockerComposeWrapper:
         ls_cmd += parameters_to_options(parameters)
 
         try:
-            output = run(self.docker_compose_cmd + ls_cmd, capture_output=True)
-            output = output.stdout.decode()
+            result = run(
+                self.docker_compose_cmd + ls_cmd, capture_output=True, env={**os.environ, **COMPOSE_SUBPROCESS_ENV}
+            )
         except Exception:
             return False
 
-        return output
+        if result.returncode != 0:
+            # A failed `compose ls` returned its empty stdout, which reads exactly like "no
+            # projects exist". The exit code was in hand and dropped.
+            from frappe_manager.logger import get_logger
+
+            get_logger(component="docker").warning(
+                f"compose ls exited {result.returncode}: {result.stderr.decode(errors='replace').strip()}"
+            )
+            return False
+
+        return result.stdout.decode()
+
+    def config_hash(self, services: list[str] | None = None) -> dict[str, str]:
+        """``{service: hash}`` docker compose would assign right now -- the same hash it writes
+        into a container's ``com.docker.compose.config-hash`` label at creation time (image, env,
+        volumes, labels, whatever the file says), so comparing the two spots a drifted container
+        without creating, recreating, or otherwise touching a single one. Empty on any failure,
+        never raises: a drift probe must degrade to "nothing to compare" rather than break a caller.
+        """
+        hash_arg = ",".join(services) if services else "*"
+        try:
+            result = run(  # noqa: S603
+                [*self.docker_compose_cmd, "config", "--hash", hash_arg],
+                capture_output=True,
+                check=False,
+                env={**os.environ, **COMPOSE_SUBPROCESS_ENV},
+            )
+        except Exception:
+            return {}
+        if result.returncode != 0:
+            return {}
+        hashes: dict[str, str] = {}
+        for line in result.stdout.decode(errors="replace").splitlines():
+            name, _, value = line.strip().partition(" ")
+            if name and value:
+                hashes[name] = value
+        return hashes
+
+    def declared_services(self) -> list[str]:
+        """Service names THIS file declares, via `config --services` -- scoped to the `-f <file>`
+        this wrapper was built with. `get_all_services_status` (`ps`) is scoped by PROJECT (the
+        bench directory) instead, so every compose file sharing a project sees the SAME answer:
+        the union of services across all of them. Intersecting that union with this method's
+        result is what keeps a per-file `up` from being handed a service the file never declared
+        (`no such service: <name>`). Empty on any failure, never raises, matching `config_hash`.
+        """
+        try:
+            result = run([*self.docker_compose_cmd, "config", "--services"], capture_output=True, check=False)  # noqa: S603
+        except Exception:
+            return []
+        if result.returncode != 0:
+            return []
+        return [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
 
     @overload
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
@@ -469,6 +657,7 @@ class DockerComposeWrapper:
     @overload
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
@@ -477,20 +666,21 @@ class DockerComposeWrapper:
         stream: Literal[False] = False,
     ) -> SubprocessOutput: ...
 
-    @docker_command("pull")
+    @docker_command("pull", positional_params=["services"])
     def pull(
         self,
+        services: list[str] | None = None,
         dry_run: bool = False,
         ignore_buildable: bool = False,
         ignore_pull_failures: bool = False,
         include_deps: bool = False,
         stream: bool | None = None,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
-        """Pull service images defined in the compose file.
+        """Pull service images defined in the compose file, or only ``services`` when given.
 
         Implementation handled by @docker_command decorator.
         """
-        # Implementation handled by decorator
 
     @docker_command(subcommand="run", use_original_implementation=True)
     def run(
@@ -502,15 +692,42 @@ class DockerComposeWrapper:
         detach: bool = False,
         rm: bool = False,
         entrypoint: str | None = None,
+        env: None | list[str] = None,
         use_shlex_split: bool = True,
         stream: bool | None = None,
+        # Appended last so no positional caller shifts; `docker compose run` takes --workdir
+        # exactly like `exec` does.
+        workdir: str | None = None,
+        extra_args: list[str] | None = None,
+        expected_failure: bool = False,
+        exec_timeout: float | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
         parameters: dict = locals()
         run_cmd: list = ["run"]
 
-        remove_parameters = ["stream", "command", "service", "use_shlex_split", "self"]
+        remove_parameters = [
+            "stream",
+            "expected_failure",
+            "exec_timeout",
+            "command",
+            "service",
+            "use_shlex_split",
+            "self",
+            "env",
+            "extra_args",
+        ]
 
         run_cmd += parameters_to_options(parameters, exclude=remove_parameters)
+
+        if extra_args:
+            run_cmd += extra_args
+
+        # One --env per KEY=VALUE, before the service name, exactly as exec does. Visible in the
+        # container's process listing, so nothing secret travels this way: fm sends MYSQL_HOME,
+        # which is a path.
+        if type(env) == list:
+            for i in env:
+                run_cmd += ["--env", i]
 
         run_cmd += [service]
 
@@ -533,33 +750,10 @@ class DockerComposeWrapper:
         follow_link: bool = False,
         stream: bool | None = None,
     ) -> Iterable[tuple[str, bytes]] | SubprocessOutput:
-        parameters: dict = locals()
+        return self.docker_compose_cmd + _build_cp_cmd(
+            source, destination, source_container, destination_container, archive, follow_link
+        )
 
-        cp_cmd: list = ["cp"]
-
-        remove_parameters = [
-            "stream",
-            "source",
-            "destination",
-            "source_container",
-            "destination_container",
-            "self",
-        ]
-
-        cp_cmd += parameters_to_options(parameters, exclude=remove_parameters)
-
-        if source_container:
-            source = f"{source_container}:{source}"
-
-        if destination_container:
-            destination = f"{destination_container}:{destination}"
-
-        cp_cmd += [f"{source}"]
-        cp_cmd += [f"{destination}"]
-
-        return self.docker_compose_cmd + cp_cmd
-
-    # ==================== NEW: Convenience Methods ====================
 
     def is_service_running(self, service: str) -> bool:
         """
@@ -586,26 +780,6 @@ class DockerComposeWrapper:
         except Exception:
             return False
 
-    def get_service_status(self, service: str) -> dict | None:
-        """
-        Get detailed status for a service.
-
-        Args:
-            service: Service name
-
-        Returns:
-            Dict with status info or None if not found
-        """
-        try:
-            output = self.ps(service=[service], format="json", all=True, stream=False)
-            if output.stdout:
-                import json
-
-                return json.loads(output.stdout[0])
-            return None
-        except Exception:
-            return None
-
     def get_all_services_status(self) -> list[dict]:
         """
         Get status for all services in compose file.
@@ -620,132 +794,13 @@ class DockerComposeWrapper:
 
             for line in output.stdout:
                 statuses.append(json.loads(line))
-        except Exception:
-            pass
+        except Exception as e:
+            # The partial list is DISCARDED rather than returned: a caller counting running
+            # services off a truncated answer reports a healthy bench with services missing. It
+            # still returns a list because `fm list` must degrade rather than raise, but the
+            # reason now reaches the file instead of vanishing.
+            from frappe_manager.logger import get_logger
+
+            get_logger(component="docker").warning(f"compose ps failed for {self.compose_file_path}: {e}")
+            return []
         return statuses
-
-    def wait_for_service(self, service: str, timeout: int = 30, check_interval: float = 0.5) -> bool:
-        """
-        Wait for a service to be running.
-
-        Args:
-            service: Service name
-            timeout: Max seconds to wait
-            check_interval: Seconds between checks
-
-        Returns:
-            True if service started, False if timeout
-        """
-        import time
-
-        start_time = time.time()
-
-        while time.time() - start_time < timeout:
-            if self.is_service_running(service):
-                return True
-            time.sleep(check_interval)
-
-        return False
-
-    def exec_capture(self, service: str, command: str, **kwargs) -> SubprocessOutput:
-        """
-        Execute command and capture output (stream=False wrapper).
-
-        Args:
-            service: Service name
-            command: Command to execute
-            **kwargs: Additional exec arguments
-
-        Returns:
-            SubprocessOutput with stdout/stderr/exit_code
-        """
-        kwargs["stream"] = False
-        return self.exec(service=service, command=command, **kwargs)
-
-    def exec_stream(self, service: str, command: str, **kwargs) -> Iterable[tuple[str, bytes]]:
-        """
-        Execute command and stream output (stream=True wrapper).
-
-        Args:
-            service: Service name
-            command: Command to execute
-            **kwargs: Additional exec arguments
-
-        Returns:
-            Iterator of (source, line) tuples
-        """
-        kwargs["stream"] = True
-        return self.exec(service=service, command=command, **kwargs)
-
-    # Context Manager Support
-
-    def __enter__(self) -> "DockerComposeWrapper":
-        """
-        Enter context manager - returns self for use in 'with' statement.
-
-        Returns:
-            Self for method chaining
-
-        Example:
-            with DockerComposeWrapper(path).with_auto_cleanup() as compose:
-                compose.up(detach=True, stream=False)
-                # Work with compose...
-                # Auto-cleanup on exit
-        """
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        """
-        Exit context manager - performs cleanup if services are registered.
-
-        Args:
-            exc_type: Exception type (if any)
-            exc_val: Exception value (if any)
-            exc_tb: Exception traceback (if any)
-
-        Returns:
-            False (does not suppress exceptions)
-
-        Note:
-            If services were registered via with_auto_cleanup(), this will
-            call down() to stop and remove containers. Cleanup errors are
-            silently ignored (best-effort cleanup).
-        """
-        if self._context_services is not None:
-            try:
-                # Best effort cleanup - don't fail if cleanup fails
-                self.down(remove_orphans=True, stream=False)
-            except Exception:
-                pass  # Silently ignore cleanup errors
-
-        # Don't suppress exceptions - return False
-        return False
-
-    def with_auto_cleanup(self, services: list[str] | None = None) -> "DockerComposeWrapper":
-        """
-        Register services for automatic cleanup when context exits.
-
-        Args:
-            services: List of service names to cleanup. If None, all services
-                     in the compose file will be cleaned up.
-
-        Returns:
-            Self for method chaining
-
-        Example:
-            # Cleanup all services
-            with DockerComposeWrapper(path).with_auto_cleanup() as compose:
-                compose.up(detach=True, stream=False)
-                # Auto-cleanup on exit
-
-            # Cleanup specific services
-            with DockerComposeWrapper(path).with_auto_cleanup(['redis', 'db']) as compose:
-                compose.up(services=['redis', 'db'], detach=True, stream=False)
-                # Auto-cleanup on exit
-
-        Note:
-            Must be used with context manager (with statement).
-            Cleanup happens even if an exception occurs.
-        """
-        self._context_services = services if services is not None else []
-        return self

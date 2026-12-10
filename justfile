@@ -5,26 +5,33 @@
 default:
     @just --list
 
-# Run SSL manager tests (clean output)
+# The default is the WHOLE suite on purpose: it is the only number that answers
+# "is the tree green?", and at ~16s there is no reason to run less. Bare `pytest`
+# behaves identically (testpaths = ["tests"] in pyproject), so a partial path such
+# as `pytest tests/unit` reports a smaller count that is easy to misread as the total.
+# Run the whole test suite
 test:
-    pytest tests/unit/ssl_manager/ -v
+    pytest tests/ -q
 
-# Run SSL manager tests with application logs
-test-logs:
-    pytest tests/unit/ssl_manager/ -v --show-app-logs
+# Run the whole test suite, verbose (per-test names)
+test-verbose:
+    pytest tests/ -v
 
-# Run SSL manager tests (quick summary)
-test-quick:
-    pytest tests/unit/ssl_manager/ -q
-
-# Run SSL manager tests with coverage
+# Coverage is measured over the whole package: scoping it to one subsystem reports a
+# flattering number that hides every untested module.
+# Run the whole test suite with coverage
 test-cov:
-    pytest tests/unit/ssl_manager/ --cov=frappe_manager/ssl_manager --cov-report=html
+    pytest tests/ --cov=frappe_manager --cov-report=html
     @echo "\nCoverage report: htmlcov/index.html"
 
-# Run all tests in the repository
-test-all:
-    pytest tests/ -v
+# ~219 of ~3774 tests. A fast loop while working in that subsystem; NOT a green light.
+# Run the SSL manager subset only
+test-ssl:
+    pytest tests/unit/ssl_manager/ -v
+
+# Run the SSL manager subset with application logs
+test-ssl-logs:
+    pytest tests/unit/ssl_manager/ -v --show-app-logs
 
 # Run specific test file
 test-file FILE:
@@ -34,6 +41,39 @@ test-file FILE:
 test-debug FILE:
     pytest {{FILE}} -vv --show-app-logs -s
 
+# `-m docker` overrides the `not docker` in pyproject addopts (last -m wins). Builds one ~15 MB
+# fixture image on first run; skips itself entirely when no daemon answers.
+
+# Run the tier that talks to a real Docker daemon (~1 min, excluded from `just test`)
+test-docker:
+    pytest tests/docker/ -m docker --no-cov -v
+
+# fmx is a separate package with its own interpreter range (>=3.10, vs fm's 3.13-only) and its
+# own deps (supervisor, redis, rq), none of which are in fm's venv -- fmx cannot even be
+# imported from it. So it gets an ephemeral env of its own here rather than coupling the two.
+# Not part of `just test` and deliberately not in CI.
+#
+# VIRTUAL_ENV is cleared so uv builds that env instead of warning about fm's active one.
+# --override-ini drops fm's addopts: rootdir discovery finds the repo pyproject.toml, and its
+# `--cov=frappe_manager` is an unrecognised argument for a run that is not measuring fm.
+
+# Run fmx's own tests (in-container CLI: SIGINT kill ladder, timeouts, poll intervals)
+test-fmx:
+    cd Docker/frappe/fmx && VIRTUAL_ENV= uv run --with pytest python -m pytest tests/ -v \
+        --override-ini="addopts=" -W "ignore::pytest.PytestConfigWarning"
+
+# Mutation test: break covered lines one at a time and see if any test complains.
+# Coverage says a line ran; this says a bug in it would be CAUGHT. Read the SURVIVED
+# entries as a to-do list of missing assertions. Takes ~3 minutes for the default 60.
+mutate n="60":
+    MUT_N={{n}} .venv/bin/python scripts/mutation_test.py
+
+# Re-collect the coverage the mutation sampler draws from, then mutate.
+# Use after adding tests, otherwise the sample is drawn from a stale covered surface.
+mutate-fresh n="60":
+    rm -f "${TMPDIR:-/tmp}/fm-mutation-cov.json"
+    MUT_N={{n}} .venv/bin/python scripts/mutation_test.py
+
 # ── Linting ──────────────────────────────────────────────────────────────────
 
 _py_changed := "git diff --name-only HEAD -- '*.py' && git ls-files --others --exclude-standard -- '*.py'"
@@ -41,12 +81,21 @@ _py_changed := "git diff --name-only HEAD -- '*.py' && git ls-files --others --e
 # Run Ruff linter on changed files only
 lint:
     #!/usr/bin/env bash
+    # Uncommitted work if there is any, else the last commit. The old version looked only at
+    # the working tree, so a committed branch linted NOTHING and printed a pass. The branch
+    # diff is deliberately not used: it drags in every file the branch ever touched.
     files=$(
         (git diff --name-only HEAD -- '*.py'
          git ls-files --others --exclude-standard -- '*.py') \
         | sort -u | xargs
     )
+    scope="uncommitted"
+    if [ -z "$files" ]; then
+        files=$(git diff --name-only HEAD~1 HEAD -- '*.py' | sort -u | xargs)
+        scope="in $(git log --format=%h -1)"
+    fi
     if [ -n "$files" ]; then
+        echo "linting $(echo "$files" | wc -w | tr -d ' ') file(s) $scope"
         uv run ruff check $files
     else
         echo "No changed Python files to lint"
@@ -56,9 +105,106 @@ lint:
 lint-tests:
     uv run ruff check tests/
 
-# Run Ruff linter + format check (CI-style, full repo)
+# Run Ruff linter + format check + docs checks + shell checks (CI-style, full repo).
+# All of them always run: `&&` would hide the later checks behind pre-existing ruff debt.
 lint-all:
-    uv run ruff check frappe_manager/ tests/ && uv run ruff format --check .
+    #!/usr/bin/env bash
+    rc=0
+    uv run ruff check frappe_manager/ tests/ || rc=1
+    uv run ruff format --check . || rc=1
+    uv run python scripts/docslint.py || rc=1
+    uv run pytest tests/unit/scripts/test_shell_lint.py -q --no-cov || rc=1
+    exit $rc
+
+# Exactly what CI gates on, in CI's order, so a push cannot fail on a check you could not run.
+# Ruff is deliberately NOT here: CI does not gate on it, 556 findings predate this file, and a
+# red step nobody can clear teaches people to ignore the whole recipe. `just lint` covers yours.
+# Every step runs even after a failure; `--no-wheel` skips the slow last one for a fast loop.
+ci *FLAGS:
+    #!/usr/bin/env bash
+    rc=0
+    step() { printf '\n\033[1m== %s\033[0m\n' "$1"; shift; "$@" || rc=1; }
+    step "tests + coverage floor" uv run pytest tests/ -q --cov=frappe_manager --cov-fail-under=44
+    step "docs vs the CLI"  uv run python scripts/docslint.py
+    step "operator output"  uv run python scripts/outputlint.py
+    step "changelog"        uv run python scripts/changelog_check.py
+    if [[ " {{FLAGS}} " != *" --no-wheel "* ]]; then
+        step "wheel, fmx and the fm alias" bash -c '
+            set -e
+            tmp=$(mktemp -d)
+            uv build --wheel -o "$tmp/dist" >/dev/null 2>&1
+            uv venv "$tmp/venv" >/dev/null 2>&1
+            uv pip install --python "$tmp/venv/bin/python" "$tmp"/dist/*.whl >/dev/null 2>&1
+            cd /tmp && "$tmp/venv/bin/fmx" --version && "$tmp/venv/bin/fm" --version >/dev/null 2>&1
+            rm -rf "$tmp"'
+    fi
+    printf '\n'
+    uv run ruff check frappe_manager/ tests/ -q --statistics 2>/dev/null | tail -3 |
+        sed 's/^/ruff (not gated): /' || true
+    if (( rc )); then printf '\n\033[31mci: something above failed\033[0m\n'; else printf '\n\033[32mci: all green\033[0m\n'; fi
+    exit $rc
+
+# Shellcheck scripts/ and the bash embedded in action.yml, which actionlint cannot reach
+shell-lint:
+    uv run pytest tests/unit/scripts/test_shell_lint.py -v --no-cov
+
+# Dead-code radar: vulture (dynamic-dispatch patterns suppressed) + never-called
+# bash functions. Advisory -- verify each hit before deleting; TESTS-ONLY means
+# only tests keep it alive, so the method AND its tests are delete candidates.
+deadcode:
+    uv run --with vulture python scripts/deadcode.py
+
+# ── Remote sync ──────────────────────────────────────────────────────────────
+# Target host for the sync. NEVER defaulted here: a real host baked into a
+# committed file is infrastructure leakage. Set it in the environment -- the
+# gitignored .env (loaded by direnv) is its home, and .env.example is its
+# template. Each remote-using tool owns its own prefix (FM_SYNC_*)
+# so one variable never means two things; the throwaway test hosts have their
+# own list, FM_TEST_HOSTS:
+#   echo 'export FM_SYNC_SSH=user@host' >> .env && direnv allow
+# or per-invocation: FM_SYNC_SSH=user@host just sync
+
+_remote     := env_var_or_default("FM_SYNC_SSH", "")
+_remote_dir := env_var_or_default("FM_SYNC_DIR", "fm-src/")
+# website/.next and website/out are 350 MB of regenerable build output a test host never runs
+# (node_modules is already out); including them pushed a sync past 15 minutes.
+_rsync      := "rsync -azi --delete -e 'ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120' --exclude .git --exclude .venv --exclude .env --exclude .direnv --exclude htmlcov --exclude node_modules --exclude .omp --exclude __pycache__ --exclude .pytest_cache --exclude .ruff_cache --exclude website/.next --exclude website/out"
+
+_require_remote:
+    @test -n "{{_remote}}" || { echo "FM_SYNC_SSH is not set (user@host). Put it in .env or pass it inline."; exit 1; }
+    @# rsync --delete into an empty or relative-root target replaces the whole home directory: one
+    @# shell-lost FM_SYNC_DIR="" did exactly that on a test host. Only a plain folder name is allowed.
+    @printf '%s' "{{_remote_dir}}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]*/?$' || { echo "FM_SYNC_DIR='{{_remote_dir}}' is not a plain folder name (e.g. fm-src-l1/); refusing to rsync --delete into it."; exit 1; }
+
+# Push the working tree to $FM_SYNC_SSH:$FM_SYNC_DIR (default ~/fm-src; set
+# FM_SYNC_DIR=fm-src-<prefix>/ when another session shares the host). Its direnv
+# venv is an EDITABLE install, so synced edits take effect there immediately; the
+# uv-tool fm on its PATH stays frozen until `uv tool install --force .` is re-run
+sync: _require_remote
+    {{_rsync}} ./ {{_remote}}:{{_remote_dir}}
+
+# Continuous sync. Event-driven via fswatch when installed (sub-second push on
+# save, idle costs nothing); otherwise a 2s rsync delta poll over a persistent
+# ssh control socket. Ctrl-C to stop.
+sync-watch: _require_remote sync
+    #!/usr/bin/env bash
+    push() {
+        out=$({{_rsync}} ./ {{_remote}}:{{_remote_dir}} 2>&1)
+        if [ -n "$out" ]; then
+            echo "[$(date +%H:%M:%S)] synced:"
+            echo "$out" | sed 's/^/  /'
+        fi
+    }
+    if command -v fswatch >/dev/null; then
+        echo "watching (fswatch) . -> {{_remote}}:{{_remote_dir}}"
+        # -o coalesces event bursts (editor atomic saves) into one batch;
+        # excluded dirs still emit events, but the resulting rsync is a no-op.
+        fswatch -o -l 0.3 -e '\.git' -e '\.venv' -e node_modules -e __pycache__ -e '\.omp' -e htmlcov . \
+            | while read -r _; do push; done
+    else
+        echo "watching (2s rsync poll; brew install fswatch for event-driven) . -> {{_remote}}:{{_remote_dir}}"
+        while true; do push; sleep 2; done
+    fi
 
 # Auto-fix fixable lint issues on changed files only
 lint-fix:
@@ -121,7 +267,7 @@ check-actions:
     fi
 
 # ── Changelog ─────────────────────────────────────────────────────────────────
-# docs/changelog.md is generated output, not a file to hand-edit. These recipes
+# docs/changelog.mdx is generated output, not a file to hand-edit. These recipes
 # preview what the Prepare Release workflow would produce.
 
 # Preview the unreleased section that the next release would add
@@ -142,101 +288,100 @@ release-notes VERSION:
 docs-gen:
     uv run python scripts/update_cli_docs.py
 
-# Serve versioned docs locally via mike (shows version selector)
-docs port="8000":
-    mike serve -F zensical.toml -a 127.0.0.1:{{port}}
+# Generate llms.txt / llms-full.txt from the nav; depends on docs-gen for docs/lookup/commands/*.mdx.
+llms-txt: docs-gen
+    uv run python scripts/generate_llms_txt.py
+
+# Generate the annotated example configs from the pydantic models
+config-example:
+    uv run python scripts/gen_config_example.py
+
+# Check docs against the live CLI: dash style, link hygiene, flags that no longer exist
+docs-lint:
+    uv run python scripts/docslint.py
+
+# Ratchet on the shape of operator output: four exact style counts that may only fall.
+output-lint:
+    uv run python scripts/outputlint.py
+
+# Refuse an e2e case that no slice runs: defined, green-looking and executed nowhere.
+case-coverage:
+    uv run python scripts/e2e/matrix/check_case_coverage.py
+
+# Refuse commits that ship behavior with no changelog entry. Pass a ref to audit older history.
+changelog-check since="":
+    uv run python scripts/changelog_check.py {{since}}
+
+# Retitle the Unreleased section as a release (the release workflow runs this)
+changelog-release version:
+    uv run python scripts/changelog_release.py {{version}}
+
+# Preview README.md (or any FILE) exactly as GitHub renders it, with live reload.
+# Renders through GitHub's own /markdown API using your gh auth, so GFM tables,
+# alerts and <div align="center"> look the same here as on the repo page.
+# Needs: gh extension install yusukebe/gh-markdown-preview (one-time).
+readme-preview file="README.md" port="3939":
+    #!/usr/bin/env bash
+    if ! gh extension list | grep -q markdown-preview; then
+        echo "Installing gh-markdown-preview (one-time)..."
+        gh extension install yusukebe/gh-markdown-preview
+    fi
+    gh markdown-preview {{file}} --port {{port}}
+
+# Regenerate the README hero image from REAL fmx output on a live bench.
+# Captures over a pty (rich needs a tty for colour), drops spinner frames,
+# redacts the two passwords `fmx info` prints, then renders with charm freeze.
+# Re-capture the two screenshots the docs carry: Mailpit's inbox and Adminer's
+# login cards. They are the only images because they are somebody else's UI;
+# fmx's own output stays text, where it is copyable and the output lint checks
+# it. Needs a bench with `fmx tools enable` on, and a message in Mailpit --
+# scripts/docs_shots.sh has the console snippet and the tunnel form for a
+# remote test host.
+#   just docs-shots http://demo.localhost
+docs-shots url:
+    bash scripts/docs_shots.sh {{url}}
+
+
 
 # ── Docs styles ───────────────────────────────────────────────────────────────
 
-_scss := "docs/stylesheets/extra.scss"
-_css  := "docs/stylesheets/extra.css"
+# ── Docs site (Fumadocs/Next.js, static export) ───────────────────────────────
+# docs/ holds the authored MDX and the meta.json files that order the sidebar.
+# website/ copies that tree in and renders it; nothing converts or rewrites it.
 
-# Compile SCSS → CSS (one-shot)
-css:
-    bunx sass {{_scss}} {{_css}} --style=compressed --no-source-map
+# Install the website/ app's dependencies
+docs-next-install:
+    cd website && bun install
 
-# Watch SCSS and recompile on change
-css-watch:
-    bunx sass {{_scss}} {{_css}} --style=compressed --no-source-map --watch
+# Run the website/ dev server. It copies docs/ in ONCE at startup: edit a page
+# afterwards and the browser keeps serving the old one. Use docs-next-live to
+# edit, or `cd website && bun run sync` to pick up a regeneration.
+docs-next-dev:
+    cd website && bun run dev
 
-# ── Docs versioning ───────────────────────────────────────────────────────────
+# Preview an alternative docs tree (a proposed restructure) instead of docs/
+docs-next-alt dir:
+    cd website && DOCS_SRC={{dir}} node scripts/sync-content.mjs && DOCS_SRC={{dir}} bun run next dev
 
-# Deploy current docs as a named version (e.g. just docs-deploy dev)
-docs-deploy alias="dev": css docs-gen
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    mike deploy {{alias}} --title "$version" -F zensical.toml
+# Live preview: copy docs/ in on every edit and hot-reload the browser
+docs-next-live:
+    cd website && node scripts/sync-content.mjs --watch & cd website && bun run dev
 
-# Deploy and mark as latest (for release tags)
-docs-release: css docs-gen
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    slug=$(python -c "
-    import re
-    from frappe_manager.__about__ import __version__
-    m = re.match(r'^(\d+\.\d+)', __version__)
-    print('v' + m.group(1) if m else __version__)
-    ")
-    mike deploy --update-aliases "$slug" latest --title "$version" -F zensical.toml
+# Build the website/ static export (output in website/out)
+docs-next-build:
+    cd website && bun run build
 
-# Set the default version redirect (run once after first deploy)
-docs-default version="latest":
-    mike set-default --push {{version}} -F zensical.toml
-
-# Full build: compile CSS + generate docs + deploy as dev
-docs-build: css docs-gen
-    #!/usr/bin/env bash
-    version=$(python -c "from frappe_manager.__about__ import __version__; print(__version__)")
-    mike deploy dev --title "$version" -F zensical.toml
+# Serve the built website/out export with a plain static file server
+docs-next-preview port="3939":
+    bunx serve website/out -l {{port}}
 
 # ── Migration Testing ──────────────────────────────────────────────────────────
-# All defaults are in scripts/migrate-test.sh. Override via env vars:
-#   FM_BENCH=mybench just migrate-init
-#   FM_REPO=git+https://...@my-branch just migrate-test
-
-_check-server:
-    #!/usr/bin/env bash
-    if [[ -z "${FM_SERVER:-}" ]]; then
-        echo "  ✗ FM_SERVER is not set"
-        exit 1
-    fi
-    if ! ssh -o ConnectTimeout=5 -o BatchMode=yes "$FM_SERVER" "echo ok" 2>/dev/null; then
-        echo "  ✗ Server unreachable: $FM_SERVER"
-        exit 1
-    fi
-
-migrate-init: _check-server
-    bash scripts/migrate-test.sh init
-
-migrate-setup VERSION: _check-server
-    bash scripts/migrate-test.sh setup {{VERSION}}
-
-migrate-test: _check-server
-    bash scripts/migrate-test.sh test
-
-migrate-full: _check-server
-    bash scripts/migrate-test.sh full
-
-migrate-status: _check-server
-    bash scripts/migrate-test.sh status
-
-migrate-diff: _check-server
-    bash scripts/migrate-test.sh diff
-
-migrate-perms: _check-server
-    bash scripts/migrate-test.sh perms
-
-migrate-logs: _check-server
-    bash scripts/migrate-test.sh logs
-
-migrate-versions: _check-server
-    bash scripts/migrate-test.sh versions
-
-migrate-switch VERSION: _check-server
-    bash scripts/migrate-test.sh switch {{VERSION}}
-
-migrate-cleanup: _check-server
-    bash scripts/migrate-test.sh cleanup
+# Migration testing is group M of the e2e matrix. It REPLACES ~/frappe and restarts the
+# shared services, so it holds the whole host rather than taking a lane.
+#   just e2e-migrate            every M case
+#   just e2e-migrate 'M1 M3'    those cases
+e2e-migrate cases="M":
+    scripts/e2e/lane.sh exclusive 'migration' -- env FM_E2E_DESTRUCTIVE=1 scripts/e2e/matrix/run.sh {{cases}}
 
 # ── Dependabot PR Management (delegates to Justfile_depends) ──────────────────
 depends REPO="auto":

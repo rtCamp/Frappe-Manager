@@ -1,0 +1,117 @@
+<template>
+  <link rel="stylesheet" href="vendor/asciinema-player.css" />
+  <style>
+    #stage {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #term-window {
+      width: 1400px;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #ffffff;
+      box-shadow: 0 40px 120px rgba(0, 0, 0, 0.45);
+    }
+    #term-chrome {
+      display: flex;
+      align-items: center;
+      height: 58px;
+      padding: 0 24px;
+      background: #f0ebe4;
+    }
+    .dot {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      margin-right: 10px;
+    }
+    #term-title {
+      margin-left: 18px;
+      color: #1c1c1c;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 28px;
+      letter-spacing: 0.04em;
+    }
+    /* The player paints its own chrome and controls; this is a replay surface,
+       not a widget, so everything but the screen is removed. */
+    .ap-player .ap-control-bar,
+    .ap-player .ap-overlay {
+      display: none !important;
+    }
+    /* Two things the player's stylesheet brings that a frame-by-frame renderer
+       cannot have: CSS transitions, which run on the browser clock rather than
+       the seeked timeline, and font families with no @font-face, which fall back
+       to a generic and change every glyph's width. */
+    #screen *,
+    #screen *::before,
+    #screen *::after {
+      transition: none !important;
+      animation: none !important;
+      font-family: "JetBrains Mono", monospace !important;
+    }
+    #screen {
+      padding: 26px 30px 34px;
+      font-size: 23px;
+    }
+  </style>
+
+  <div id="root" data-composition-id="scene_ssl" data-width="1920" data-height="1080">
+    <div id="stage">
+      <div id="term-window">
+        <div id="term-chrome">
+          <div class="dot" style="background: #ff5a54"></div>
+          <div class="dot" style="background: #e6bf29"></div>
+          <div class="dot" style="background: #52c12b"></div>
+          <div id="term-title">frappe@prod</div>
+        </div>
+        <div id="screen" data-hold></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/asciinema-player.min.js"></script>
+  <script>
+    // A recording of the real CLI, not a retyped copy of it: casts/bake-b-fmx.cast is
+    // `fmx bake` as it ran on a test host, ANSI and spinner frames included.
+    //
+    // The renderer screenshots one frame at a time, so the player must be seekable
+    // rather than playing on wall-clock: it is created paused and a GSAP tween
+    // drives `seek()`, which is what makes the replay deterministic.
+    const CAST = "casts/ssl.cast";
+    const SPAN = 4.0;
+
+    const player = AsciinemaPlayer.create(CAST, document.getElementById("screen"), {
+      autoPlay: false,
+      controls: false,
+      terminalFontFamily: '"JetBrains Mono", monospace',
+      terminalFontSize: "23px",
+      terminalLineHeight: 1.35,
+      theme: "solarized-light",
+      fit: false,
+      cols: 110,
+      rows: 20,
+    });
+
+    const head = { t: 0 };
+    const tl = gsap.timeline({ paused: true });
+    tl.to(head, {
+      t: SPAN,
+      duration: SPAN,
+      ease: "none",
+      onUpdate: () => {
+        // seek() resolves asynchronously on the first call; the renderer waits for
+        // a settled frame, so a pending seek repaints before the screenshot.
+        try {
+          player.seek(head.t);
+        } catch (e) {
+          /* the player rejects a seek past the cast's end; the last frame stands */
+        }
+      },
+    }, 0);
+
+    window.__timelines["scene_ssl"] = tl;
+  </script>
+</template>

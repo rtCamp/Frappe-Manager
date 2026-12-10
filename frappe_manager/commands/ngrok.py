@@ -3,78 +3,104 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
+from frappe_manager.commands import check_bench_migration_required
+from frappe_manager.commands.arguments import BenchServedDomainArgument
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.ngrok import create_tunnel
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.output_manager.context_managers import spinner, temporary_stop
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
-from frappe_manager.utils.callbacks import sitename_callback, sites_autocompletion_callback
+from frappe_manager.utils.site import resolve_known_name
 
 
 @example(
-    "Create ngrok tunnel for bench",
-    "{benchname} --auth-token YOUR_TOKEN",
-    detail="Creates a public ngrok tunnel for the bench using a specified auth token.",
+    "Tunnel a running bench",
+    "{benchname}",
+    detail="Needs the bench already running and an ngrok auth token already available from --auth-token, NGROK_AUTHTOKEN or fmx's saved config; with none of those it refuses with exit 2 instead of prompting for one.",
     benchname="mybench",
 )
 @example(
-    "Use saved auth token from config",
-    "{benchname}",
-    detail="Uses an auth token stored in FM configuration to create the tunnel without passing it on the command line.",
+    "Supply a token and remember it",
+    "{benchname} --auth-token 2abcXYZ --save-token",
+    detail="--save-token writes this token into fmx's config so later runs need no token at all; leave both --save-token and --no-save-token off and fmx prompts once a new or different token arrives, which --non-interactive turns into a refusal naming the flag.",
+    benchname="mybench",
+)
+@example(
+    "Tunnel one alias of a multi-domain bench",
+    "{benchname}/shop.example.com",
+    detail="Forwards a public ngrok URL straight to shop.example.com with no authentication of its own -- anyone with the link reaches the bench, so pair with fmx auth first if it should stay restricted. The tunnel then runs until stopped: Ctrl+C closes it and exits 130, never 0.",
     benchname="mybench",
 )
 def ngrok(
     ctx: typer.Context,
-    benchname: Annotated[
-        str | None,
-        typer.Argument(
-            help="Name of the bench.",
-            autocompletion=sites_autocompletion_callback,
-            callback=sitename_callback,
-        ),
-    ] = None,
+    address: BenchServedDomainArgument = None,
     auth_token: Annotated[
         str | None,
-        typer.Option("--auth-token", "-t", help="Ngrok authentication token", envvar="NGROK_AUTHTOKEN"),
+        typer.Option(
+            "--auth-token",
+            "-t",
+            help="ngrok auth token. Falls back to the one saved in fmx's config.",
+            envvar="NGROK_AUTHTOKEN",
+        ),
     ] = None,
     save_token: Annotated[
         bool | None,
         typer.Option(
             "--save-token/--no-save-token",
-            help="Save or don't save the ngrok auth token to config for future use",
+            help="Save this token to fmx's config for later runs, or leave the config alone. fmx asks when a new token arrives and neither flag is passed.",
         ),
     ] = None,
 ):
     """
-    Create ngrok tunnel for bench.
+    Expose a running bench on a public ngrok URL.
 
-    Provisions a public URL for local benches using ngrok; requires an auth token either via flag or config.
+    The tunnel rewrites the Host header on every request, so it reaches exactly one of the bench's hostnames: fmx ngrok BENCH/DOMAIN reaches that one, and a bare fmx ngrok BENCH reaches the bench's primary site. A bench serving several sites needs the domain named, because one tunnel cannot answer for all of them.
+
+    Needs an ngrok auth token: pass --auth-token, set NGROK_AUTHTOKEN, or save one in fmx's config.
     """
+    check_bench_migration_required(address)
+
     services_manager = ctx.obj["services"]
     verbose = ctx.obj["verbose"]
 
     output = get_global_output_handler()
-    logger = ctx.obj.get("logger")
-    bench = Bench.get_object(benchname, services_manager, logger=logger, output_handler=output)
+    bench = Bench.get_object(address, services_manager, output_handler=output)
 
     if not bench.running:
         raise BenchNotRunning(bench_name=bench.name)
+
+    # The one hostname this tunnel answers for. Checked here rather than in the callback because the
+    # refusal can name what the bench actually serves only with the config loaded.
+    requested = ctx.obj.get("domain") if ctx.obj else None
+    served = list(bench.bench_config.domains)
+    if requested:
+        resolved = resolve_known_name(requested, served)
+        if resolved is None:
+            output.display_error(
+                f"bench '{bench.name}' does not serve '{requested}'. It serves {', '.join(repr(d) for d in served)}."
+            )
+            raise typer.Exit(2)
+        requested = resolved
+    tunnel_host = requested or bench.primary_domain
 
     fm_config_manager: FMConfigManager = ctx.obj["fm_config_manager"]
 
     with spinner(output, "Setting up ngrok tunnel"):
         if not auth_token and fm_config_manager.ngrok_auth_token:
             auth_token = fm_config_manager.ngrok_auth_token
-            output.print("Using ngrok auth token from config file", emoji_code=":key:")
+            output.info("Using ngrok auth token from config file", emoji_code=":key:")
         elif not auth_token:
             output.display_error(
                 "Ngrok auth token is required. Please provide it with --auth-token or set NGROK_AUTHTOKEN environment variable.",
             )
-            raise typer.Exit(1)
+            raise typer.Exit(2)
 
-        if auth_token and not fm_config_manager.ngrok_auth_token:
-            output.print("New auth token provided", emoji_code=":new:")
+        # Guarded on "different from what is stored", not "nothing is stored": narrowing this to
+        # only "nothing stored" would silently discard an explicit --save-token replacement token.
+        if auth_token != fm_config_manager.ngrok_auth_token:
+            if fm_config_manager.ngrok_auth_token:
+                output.print("Replacing saved auth token", emoji_code=":new:")
 
             if save_token is None:
                 with temporary_stop(output):
@@ -87,15 +113,13 @@ def ngrok(
                 should_save = "yes" if save_token else "no"
 
             if should_save == "yes":
-                output.print("Saving auth token to config...", emoji_code=":floppy_disk:")
                 fm_config_manager.ngrok_auth_token = auth_token
                 fm_config_manager.export_to_toml()
-                output.print("Saved ngrok auth token to config", emoji_code=":white_check_mark:")
+                output.effect("Saved ngrok auth token to config", emoji_code=":white_check_mark:")
 
-        output.print(f"Creating ngrok tunnel for {bench.name}", emoji_code=":link:")
+        output.info(f"Creating ngrok tunnel for {tunnel_host}", emoji_code=":link:")
 
-        try:
-            create_tunnel(bench.name, auth_token)
-        except Exception as e:
-            output.display_error(f"Failed to create tunnel: {e!s}")
-            raise
+        # No local except: `create_tunnel` raises NgrokTunnelError with the token already removed,
+        # and main.py's handler renders it once. Catching to re-print produced the SAME raw text
+        # three times -- here, inside create_tunnel, and again as "Unexpected Error".
+        create_tunnel(tunnel_host, auth_token)

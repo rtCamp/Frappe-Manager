@@ -7,19 +7,34 @@ operations using the acme.sh client.
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
+from frappe_manager.metadata_manager import FMConfigManager
+from frappe_manager.site_manager.bench_config import FMBenchEnvType
 from frappe_manager.ssl_manager.acmesh_certificate_service import (
     LETSENCRYPT_PRODUCTION_SERVER,
     LETSENCRYPT_STAGING_SERVER,
     AcmeShCertificateService,
 )
+from frappe_manager.ssl_manager.certificate import DevCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import (
     SSLCertificateGenerateFailed,
     SSLCertificateNotFoundError,
 )
+from frappe_manager.utils.config_keys import collect_unknown_keys
+
+
+def _no_global_dns_credentials():
+    """Pin the global scope empty, so only the bench scope can satisfy a DNS-01 run.
+
+    Without this the developer's own ~/frappe/fm_config.toml decides the result and the test passes
+    for the wrong reason.
+    """
+    stub = SimpleNamespace(dns_providers={})
+    return patch.object(FMConfigManager, "import_from_toml", staticmethod(lambda *a, **k: stub))
 
 
 class TestAcmeShCertificateServiceInitialization:
@@ -27,16 +42,13 @@ class TestAcmeShCertificateServiceInitialization:
 
     def test_init_stores_paths_and_creates_root_dir(self, mock_logger, mocker, tmp_path, mock_output_handler):
         """Test that initialization stores paths and creates root directory."""
-        mock_logger = mocker.MagicMock()
-        mock_logger.child.return_value = mock_logger
-        
+
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
         webroot_dir.mkdir(parents=True)
 
         with patch.object(AcmeShCertificateService, "_ensure_acmesh_installed"):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -58,7 +70,6 @@ class TestAcmeShCertificateServiceInitialization:
 
         with patch.object(AcmeShCertificateService, "_ensure_acmesh_installed"):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 acmesh_home=custom_home,
@@ -76,7 +87,6 @@ class TestAcmeShCertificateServiceInitialization:
 
         with patch.object(AcmeShCertificateService, "_ensure_acmesh_installed") as mock_ensure:
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -105,7 +115,6 @@ class TestAcmeShCertificateServiceEnsureInstalled:
 
         with patch("subprocess.run") as mock_run:
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -142,7 +151,6 @@ class TestAcmeShCertificateServiceEnsureInstalled:
             mock_run.side_effect = create_binary
 
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -153,10 +161,16 @@ class TestAcmeShCertificateServiceEnsureInstalled:
             call_args = mock_run.call_args
             assert "curl -s https://get.acme.sh" in call_args[0][0]
             assert f"--home {acmesh_home}" in call_args[0][0]
+            # Load-bearing flags: without --nocron the installer adds a daily crontab
+            # entry that renews certs OUTSIDE fm (files rotate in acme's home, fm's
+            # nginx-proxy links stay stale, nginx never reloads); without --noprofile
+            # it patches the user's shell rc with its acme.sh.env line.
+            assert "--nocron" in call_args[0][0]
+            assert "--noprofile" in call_args[0][0]
             assert call_args[1]["shell"] is True
 
             mock_output_handler.change_head.assert_called_with("Installing acme.sh")
-            mock_output_handler.print.assert_any_call("acme.sh installed successfully")
+            mock_output_handler.effect.assert_any_call("acme.sh installed")
 
     def test_ensure_installed_raises_on_failure(self, mock_logger, tmp_path, mock_output_handler):
         """Test that installation failure raises exception."""
@@ -171,7 +185,6 @@ class TestAcmeShCertificateServiceEnsureInstalled:
         with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "curl", stderr="Network error")):
             with pytest.raises(Exception, match="Failed to install acme.sh"):
                 service = AcmeShCertificateService(
-                    logger=mock_logger,
                     ssl_service_dir=ssl_dir,
                     webroot_dir=webroot_dir,
                     output_handler=mock_output_handler,
@@ -202,7 +215,6 @@ class TestAcmeShCertificateServiceRunCommand:
 
         with patch("subprocess.run", return_value=mock_result) as mock_run:
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -239,7 +251,6 @@ class TestAcmeShCertificateServiceRunCommand:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -254,7 +265,9 @@ class TestAcmeShCertificateServiceRunCommand:
 class TestAcmeShCertificateServiceGenerateCertificate:
     """Tests for generate_certificate method."""
 
-    def test_generate_certificate_http01_success(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate):
+    def test_generate_certificate_http01_success(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate
+    ):
         """Test successful certificate generation with HTTP-01 challenge."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -280,7 +293,6 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -295,10 +307,15 @@ class TestAcmeShCertificateServiceGenerateCertificate:
             assert fullchain_path.exists()
 
     def test_generate_certificate_uses_staging_flag(
-        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch,
+        self,
+        mock_logger,
+        tmp_path,
+        mock_output_handler,
+        mock_http_certificate,
+        monkeypatch,
     ):
         """Test that staging flag is used when environment variable is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -317,8 +334,7 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         captured_command = []
 
-        def mock_stream_output(cmd, env, cwd):
-            # Capture the command for inspection
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_command.append(cmd)
             yield ("exit_code", b"0")
 
@@ -329,9 +345,11 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         mock_output_handler.live_lines.side_effect = consume_generator
 
-        with patch("frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output", side_effect=mock_stream_output):
+        with patch(
+            "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+            side_effect=mock_stream_output,
+        ):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -343,7 +361,9 @@ class TestAcmeShCertificateServiceGenerateCertificate:
             command = captured_command[0]
             assert "https://acme-staging-v02.api.letsencrypt.org/directory" in " ".join(command)
 
-    def test_generate_certificate_raises_on_failure(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate):
+    def test_generate_certificate_raises_on_failure(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate
+    ):
         """Test that certificate generation failure raises exception."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -355,7 +375,7 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         AcmeShCertificateService._acmesh_installed = False
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             yield ("stderr", b"Certificate issuance failed")
             yield ("exit_code", b"1")
 
@@ -365,9 +385,11 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         mock_output_handler.live_lines.side_effect = consume_generator
 
-        with patch("frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output", side_effect=mock_stream_output):
+        with patch(
+            "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+            side_effect=mock_stream_output,
+        ):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -376,7 +398,9 @@ class TestAcmeShCertificateServiceGenerateCertificate:
             with pytest.raises(SSLCertificateGenerateFailed):
                 service.generate_certificate(mock_http_certificate)
 
-    def test_generate_certificate_raises_if_files_not_found(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate):
+    def test_generate_certificate_raises_if_files_not_found(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate
+    ):
         """Test that missing certificate files raise exception."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -397,7 +421,6 @@ class TestAcmeShCertificateServiceGenerateCertificate:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -432,7 +455,7 @@ class TestAcmeShCertificateServiceRenewCertificate:
 
         captured_command = []
 
-        def mock_stream_output(cmd, env, cwd):
+        def mock_stream_output(cmd, env, cwd, timeout=None):
             captured_command.append(cmd)
             yield ("exit_code", b"0")
 
@@ -442,9 +465,11 @@ class TestAcmeShCertificateServiceRenewCertificate:
 
         mock_output_handler.live_lines.side_effect = consume_generator
 
-        with patch("frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output", side_effect=mock_stream_output):
+        with patch(
+            "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+            side_effect=mock_stream_output,
+        ):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -480,7 +505,6 @@ class TestAcmeShCertificateServiceRenewCertificate:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -519,7 +543,6 @@ class TestAcmeShCertificateServiceRemoveCertificate:
 
         with patch("subprocess.run", return_value=mock_result) as mock_run:
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -555,7 +578,6 @@ class TestAcmeShCertificateServiceRemoveCertificate:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -566,7 +588,11 @@ class TestAcmeShCertificateServiceRemoveCertificate:
             assert result is False
 
     def test_remove_certificate_removes_directory_even_on_acmesh_failure(
-        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate,
+        self,
+        mock_logger,
+        tmp_path,
+        mock_output_handler,
+        mock_http_certificate,
     ):
         """Test that certificate directory is removed even if acme.sh fails."""
         ssl_dir = tmp_path / "ssl"
@@ -591,7 +617,6 @@ class TestAcmeShCertificateServiceRemoveCertificate:
 
         with patch("subprocess.run", return_value=mock_result):
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -631,7 +656,6 @@ class TestAcmeShCertificateServiceCredentialCache:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -663,7 +687,6 @@ class TestAcmeShCertificateServiceCredentialCache:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -690,7 +713,6 @@ class TestAcmeShCertificateServiceCredentialCache:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -702,7 +724,9 @@ class TestAcmeShCertificateServiceCredentialCache:
         mock_output_handler.warning.assert_called_once()
         assert "Failed to clear cached credentials" in str(mock_output_handler.warning.call_args)
 
-    def test_generate_certificate_dns01_clears_cache(self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate):
+    def test_generate_certificate_dns01_clears_cache(
+        self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate
+    ):
         """Test that DNS-01 certificate generation clears credential cache."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -729,7 +753,6 @@ class TestAcmeShCertificateServiceCredentialCache:
                 mock_stream.return_value = [("exit_code", b"0")]
 
                 service = AcmeShCertificateService(
-                    logger=mock_logger,
                     ssl_service_dir=ssl_dir,
                     webroot_dir=webroot_dir,
                     output_handler=mock_output_handler,
@@ -740,7 +763,73 @@ class TestAcmeShCertificateServiceCredentialCache:
                 updated_content = account_conf.read_text()
                 assert "SAVED_CF_Token=" not in updated_content
 
-    def test_renew_certificate_dns01_clears_cache(self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate):
+    def test_generate_certificate_ignores_a_stray_delegation_cname(
+        self, mock_logger, tmp_path, mock_output_handler
+    ):
+        """`delegation_cname` is declared only on `LetsencryptSSLCertificate`. Retained on a `dev`
+        certificate (`extra="allow"`) it lands in `model_extra`, not the real field. Before the fix,
+        plain `getattr(certificate, "delegation_cname", None)` resolved it anyway and would have
+        handed acme.sh a `--challenge-alias` the user never configured for THIS certificate.
+        """
+        ssl_dir = tmp_path / "ssl"
+        webroot_dir = tmp_path / "webroot"
+        webroot_dir.mkdir(parents=True)
+
+        acmesh_home = ssl_dir / "acmesh" / ".acme.sh"
+        acmesh_home.mkdir(parents=True)
+        (acmesh_home / "acme.sh").touch()
+
+        cert_dir = acmesh_home / "example.com_ecc"
+        cert_dir.mkdir(parents=True)
+        (cert_dir / "example.com.key").write_text("key")
+        (cert_dir / "fullchain.cer").write_text("cert")
+
+        stray_cert = DevCertificate.model_validate(
+            {"domain": "example.com", "challenge_type": "dns01", "delegation_cname": "x.fm.gw"}
+        )
+        assert collect_unknown_keys(stray_cert) == ["delegation_cname"]
+
+        AcmeShCertificateService._acmesh_installed = False
+        captured_cmd: list[str] = []
+
+        def mock_stream_output(cmd, env, cwd, timeout=None):
+            captured_cmd.extend(cmd)
+            yield ("exit_code", b"0")
+
+        def consume_generator(gen, **kwargs):
+            for _ in gen:
+                pass
+
+        mock_output_handler.live_lines.side_effect = consume_generator
+
+        with (
+            patch(
+                "frappe_manager.ssl_manager.ssl_utils.get_dns_credentials_for_certificate",
+                return_value={"CF_Token": "token"},
+            ),
+            patch(
+                "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+                side_effect=mock_stream_output,
+            ),
+        ):
+            service = AcmeShCertificateService(
+                ssl_service_dir=ssl_dir,
+                webroot_dir=webroot_dir,
+                output_handler=mock_output_handler,
+            )
+            service.generate_certificate(stray_cert)
+
+        assert "--challenge-alias" not in captured_cmd
+        assert "x.fm.gw" not in captured_cmd
+        assert not any(
+            "Using challenge alias" in str(c.args[0]) for c in mock_output_handler.info.call_args_list
+        )
+        # Tolerating the stray at load is the design: it must still be there afterwards.
+        assert collect_unknown_keys(stray_cert) == ["delegation_cname"]
+
+    def test_renew_certificate_dns01_clears_cache(
+        self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate
+    ):
         """Test that DNS-01 certificate renewal clears credential cache."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -763,11 +852,16 @@ class TestAcmeShCertificateServiceCredentialCache:
 
         AcmeShCertificateService._acmesh_installed = False
 
-        with patch("frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output") as mock_stream:
+        with (
+            patch(
+                "frappe_manager.ssl_manager.ssl_utils.get_dns_credentials_for_certificate",
+                return_value={"CF_Token": "resolved_token"},
+            ),
+            patch("frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output") as mock_stream,
+        ):
             mock_stream.return_value = [("exit_code", b"0")]
 
             service = AcmeShCertificateService(
-                logger=mock_logger,
                 ssl_service_dir=ssl_dir,
                 webroot_dir=webroot_dir,
                 output_handler=mock_output_handler,
@@ -778,11 +872,143 @@ class TestAcmeShCertificateServiceCredentialCache:
             updated_content = account_conf.read_text()
             assert "SAVED_CF_Token=" not in updated_content
 
+    def test_renew_certificate_dns01_supplies_credentials_after_clearing_them(
+        self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate
+    ):
+        """A DNS-01 renewal must put credentials back in the environment after wiping the cache.
+
+        `renew_certificate` clears acme.sh's `SAVED_CF_*` values, which on a `--renew` are the only
+        credential acme.sh has: the flags come from the per-domain conf it already stored, not from
+        the fm command line. Clearing without re-supplying left `dns_cf` unable to authenticate, so
+        every DNS-01 renewal failed and `SSLCertificateManager` swallowed it as "Certificate not
+        found in acme.sh" and performed a full re-issue, spending Let's Encrypt duplicate-certificate
+        allowance. The three existing renewal tests all use an HTTP-01 fixture, which needs no
+        credentials, so nothing caught it.
+        """
+        ssl_dir = tmp_path / "ssl"
+        webroot_dir = tmp_path / "webroot"
+        webroot_dir.mkdir(parents=True)
+
+        acmesh_home = ssl_dir / "acmesh" / ".acme.sh"
+        acmesh_home.mkdir(parents=True)
+        (acmesh_home / "acme.sh").touch()
+        (acmesh_home / "account.conf").write_text("SAVED_CF_Token='stale_token'\n")
+
+        cert_dir = acmesh_home / "example.com_ecc"
+        cert_dir.mkdir(parents=True)
+        (cert_dir / "example.com.key").write_text("key")
+        (cert_dir / "fullchain.cer").write_text("cert")
+        (ssl_dir / "acmesh" / "example.com").mkdir(parents=True)
+
+        AcmeShCertificateService._acmesh_installed = False
+
+        captured_env: dict[str, str] = {}
+
+        def mock_stream_output(cmd, env, cwd, timeout=None):
+            captured_env.update(env)
+            yield ("exit_code", b"0")
+
+        def consume_generator(gen, **kwargs):
+            for _ in gen:
+                pass
+
+        mock_output_handler.live_lines.side_effect = consume_generator
+
+        with (
+            patch(
+                "frappe_manager.ssl_manager.ssl_utils.get_dns_credentials_for_certificate",
+                return_value={"CF_Token": "resolved_token"},
+            ),
+            patch(
+                "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+                side_effect=mock_stream_output,
+            ),
+        ):
+            service = AcmeShCertificateService(
+                ssl_service_dir=ssl_dir,
+                webroot_dir=webroot_dir,
+                output_handler=mock_output_handler,
+            )
+
+            assert service.renew_certificate(mock_dns_certificate) is True
+
+        assert "SAVED_CF_Token=" not in (acmesh_home / "account.conf").read_text()
+        assert captured_env.get("CF_Token") == "resolved_token"
+
+    def test_the_bench_dns_provider_tier_reaches_acme_sh(
+        self, mock_logger, tmp_path, mock_output_handler, mock_dns_certificate
+    ):
+        """`fm ssl dns-config cloudflare <bench>` must produce a credential issuance can use.
+
+        The service was built without a bench_config, so `get_dns_credentials_for_certificate` could
+        only ever reach the global `[cloudflare]` tier: a bench-scoped credential was written to
+        `[ssl.dns_challenge_providers]`, echoed by `--show`, and then unreachable. That made the
+        documented per-bench override a write-only feature, and it is the tier the credential
+        migration relocates a legacy cert-borne secret into, so it has to actually work.
+        """
+        from frappe_manager.site_manager.bench_config import BenchConfig
+        from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
+
+        ssl_dir = tmp_path / "ssl"
+        webroot_dir = tmp_path / "webroot"
+        webroot_dir.mkdir(parents=True)
+
+        acmesh_home = ssl_dir / "acmesh" / ".acme.sh"
+        acmesh_home.mkdir(parents=True)
+        (acmesh_home / "acme.sh").touch()
+        cert_dir = acmesh_home / "example.com_ecc"
+        cert_dir.mkdir(parents=True)
+        (cert_dir / "example.com.key").write_text("key")
+        (cert_dir / "fullchain.cer").write_text("cert")
+        (ssl_dir / "acmesh" / "example.com").mkdir(parents=True)
+
+        bench_config = BenchConfig(
+            name="example.com",
+            developer_mode=False,
+            admin_tools=False,
+            environment_type=FMBenchEnvType.prod,
+            root_path=tmp_path / "bench_config.toml",
+            dns_providers={"cloudflare": DNSProviderConfig(email=None, api_token="cf-bench-tier", api_key=None)},
+        )
+
+        AcmeShCertificateService._acmesh_installed = False
+        captured_env: dict[str, str] = {}
+
+        def mock_stream_output(cmd, env, cwd, timeout=None):
+            captured_env.update(env)
+            yield ("exit_code", b"0")
+
+        def consume_generator(gen, **kwargs):
+            for _ in gen:
+                pass
+
+        mock_output_handler.live_lines.side_effect = consume_generator
+
+        with (
+            _no_global_dns_credentials(),
+            patch(
+                "frappe_manager.ssl_manager.acmesh_certificate_service.stream_command_output",
+                side_effect=mock_stream_output,
+            ),
+        ):
+            service = AcmeShCertificateService(
+                ssl_service_dir=ssl_dir,
+                webroot_dir=webroot_dir,
+                output_handler=mock_output_handler,
+                bench_config=bench_config,
+            )
+
+            assert service.renew_certificate(mock_dns_certificate) is True
+
+        assert captured_env.get("CF_Token") == "cf-bench-tier"
+
 
 class TestAcmeShCertificateServiceLetsEncryptServer:
     """Tests for Let's Encrypt server hardcoding."""
 
-    def test_generate_certificate_uses_letsencrypt_production_by_default(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate):
+    def test_generate_certificate_uses_letsencrypt_production_by_default(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate
+    ):
         """Test that production Let's Encrypt server is used by default."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -800,7 +1026,6 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -814,9 +1039,11 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
             server_index = call_args.index("--server")
             assert call_args[server_index + 1] == LETSENCRYPT_PRODUCTION_SERVER
 
-    def test_generate_certificate_uses_letsencrypt_staging_with_env(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch):
-        """Test that staging Let's Encrypt server is used when FM_LETSENCRYPT_STAGING is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+    def test_generate_certificate_uses_letsencrypt_staging_with_env(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch
+    ):
+        """Test that staging Let's Encrypt server is used when FMX_LETSENCRYPT_STAGING is set."""
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -834,7 +1061,6 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -848,7 +1074,9 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
             server_index = call_args.index("--server")
             assert call_args[server_index + 1] == LETSENCRYPT_STAGING_SERVER
 
-    def test_renew_certificate_uses_letsencrypt_production_by_default(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate):
+    def test_renew_certificate_uses_letsencrypt_production_by_default(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate
+    ):
         """Test that production Let's Encrypt server is used for renewal by default."""
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -869,7 +1097,6 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,
@@ -883,9 +1110,11 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
             server_index = call_args.index("--server")
             assert call_args[server_index + 1] == LETSENCRYPT_PRODUCTION_SERVER
 
-    def test_renew_certificate_uses_letsencrypt_staging_with_env(self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch):
-        """Test that staging Let's Encrypt server is used for renewal when FM_LETSENCRYPT_STAGING is set."""
-        monkeypatch.setenv("FM_LETSENCRYPT_STAGING", "1")
+    def test_renew_certificate_uses_letsencrypt_staging_with_env(
+        self, mock_logger, tmp_path, mock_output_handler, mock_http_certificate, monkeypatch
+    ):
+        """Test that staging Let's Encrypt server is used for renewal when FMX_LETSENCRYPT_STAGING is set."""
+        monkeypatch.setenv("FMX_LETSENCRYPT_STAGING", "1")
 
         ssl_dir = tmp_path / "ssl"
         webroot_dir = tmp_path / "webroot"
@@ -906,7 +1135,6 @@ class TestAcmeShCertificateServiceLetsEncryptServer:
         AcmeShCertificateService._acmesh_installed = False
 
         service = AcmeShCertificateService(
-            logger=mock_logger,
             ssl_service_dir=ssl_dir,
             webroot_dir=webroot_dir,
             output_handler=mock_output_handler,

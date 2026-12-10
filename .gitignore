@@ -7,5 +7,41 @@ tmp/*
 **/__pycache__/**
 readme.org
 docs/stylesheets/extra.css
+docs/llms.txt
+docs/llms-full.txt
 .env
 .coverage
+
+# generated docs site (zensical/mkdocs output) and coverage html, both rewritten on every build/test run
+site/
+htmlcov/
+
+# Fumadocs/Next.js docs preview (website/): node_modules, Next's own caches, the
+# static export, and content/docs -- which scripts/docs_to_mdx.py generates from
+# docs/**/*.md on every build and is never hand-edited.
+website/node_modules/
+website/.next/
+website/out/
+website/content/docs/
+website/.source/
+website/public/reference/
+website/public/.docs-to-mdx-assets.json
+
+# transient marker written by scripts/mutation_test.py while source files are mutated
+.mutation-in-progress
+
+# Agent behavior rules: local to each checkout, never shared
+AGENTS.md
+.direnv/
+
+
+.omp/
+.site-v2/
+
+# The launch film renders here; the README embeds the copy GitHub hosts.
+media/launch-film/assets/music/
+media/launch-film/*.mp4
+media/launch-film/.hyperframes/
+media/launch-film/.media/
+media/launch-film/node_modules/
+media/launch-film/casts/*-raw.cast

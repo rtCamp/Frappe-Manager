@@ -1,83 +1,107 @@
-"""Remove SSL certificate command."""
-
 from typing import Annotated
 
 import typer
 from typer_examples import example
 
-from frappe_manager.logger.context import LoggerContext
-from frappe_manager.output_manager import temporary_stop
-from frappe_manager.utils.callbacks import prompt_for_bench_selection, sites_autocompletion_callback
+from frappe_manager.commands.arguments import BenchDomainArgument
+from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME, prompt_for_bench_selection
+from frappe_manager.utils.process_lock import bench_lock_scope
 
-from .bench_helpers import _remove_bench_certificate
+from .bench_helpers import _prompt_for_domain, _remove_bench_certificate, _resolve_certificates_to_remove
 from .external_helpers import _remove_external_certificate
 from .helpers import get_output_handler
 
 
 @example(
-    "Remove SSL certificate from a bench",
-    "{benchname} example.com",
-    detail="Removes the certificate from the bench and its nginx configuration. Use --yes to skip confirmation.",
+    "Delete a bench certificate",
+    "{benchname}/example.com",
+    detail="Naming just the bench with no domain offers its domains to pick from interactively.",
     benchname="mybench",
 )
 @example(
-    "Remove without confirmation",
-    "{benchname} example.com --yes",
-    detail="Removes the certificate immediately without prompting for confirmation.",
+    "Delete without the confirmation prompt",
+    "{benchname}/example.com --yes",
     benchname="mybench",
 )
 @example(
-    "Remove external (standalone) certificate",
+    "Delete every certificate the bench holds",
+    "{benchname}/all",
+    detail="Back to plain HTTP on every domain of that bench. Bare 'all' is refused here.",
+    benchname="mybench",
+)
+@example(
+    "Delete an external domain's certificate",
     "example.com --standalone",
-    detail="Removes a certificate managed in standalone mode for external Docker projects.",
 )
 def remove_certificate(
     ctx: typer.Context,
-    benchname: Annotated[
-        str | None,
-        typer.Argument(
-            help="Name of the bench (omit for standalone mode).",
-            autocompletion=sites_autocompletion_callback,
-        ),
-    ] = None,
-    domain: Annotated[str | None, typer.Argument(help="Domain name of the certificate to remove")] = None,
+    address: BenchDomainArgument = None,
     yes: Annotated[
         bool,
-        typer.Option("--yes", "-y", help="Skip confirmation prompt"),
+        typer.Option("--yes", "-y", help="Delete without asking for confirmation."),
     ] = False,
     standalone: Annotated[
         bool,
-        typer.Option("--standalone", help="Remove certificate for external (non-bench) domain"),
+        typer.Option("--standalone", help="Target an external (non-bench) domain."),
     ] = False,
 ):
     """
-    Remove an SSL certificate for a domain.
+    Delete an SSL certificate and go back to serving the domain over plain HTTP.
 
-    Works in bench mode (removes from a bench) or standalone mode for external Docker projects.
+    Naming just the bench offers the domains it serves to pick from. Asks for confirmation unless you pass --yes. --standalone deletes an external Docker project's certificate and nginx config instead of a bench's.
     """
 
+    # The address's second segment, put there by `bench_domain_callback`.
+    domain = ctx.obj.get("domain") if ctx.obj else None
+
+    if address == RESERVED_BENCH_NAME:
+        output = get_output_handler(ctx)
+        output.display_error(
+            "'all' is not accepted here: deleting every certificate of every bench would take every "
+            "domain fmx serves back to plain HTTP in one command. Name a bench, and use 'BENCH/all' "
+            "for every certificate of that one."
+        )
+        raise typer.Exit(2)
+
     if standalone:
-        # Standalone mode: domain can be first arg (as benchname) or second arg
-        actual_domain = domain if domain else benchname
+        if domain:
+            output = get_output_handler(ctx)
+            output.display_error(
+                "An external domain belongs to no bench, so --standalone takes a bare domain: "
+                f"use 'fmx ssl remove {domain} --standalone'."
+            )
+            raise typer.Exit(2)
 
-        if not actual_domain:
-            context = LoggerContext(operation="ssl-remove-external")
-            output = get_output_handler(ctx, context=context)
+        if not address:
+            output = get_output_handler(ctx)
             output.display_error("Domain is required in standalone mode")
-            with temporary_stop(output):
-                typer.echo(ctx.get_help())
-            raise typer.Exit(1)
+            output.data_raw(ctx.get_help())
+            raise typer.Exit(2)
 
-        _remove_external_certificate(ctx, actual_domain, yes)
-    else:
-        benchname = prompt_for_bench_selection(benchname)
+        _remove_external_certificate(ctx, address, yes)
+        return
 
-        if not benchname or not domain:
-            context = LoggerContext(operation="ssl-remove")
-            output = get_output_handler(ctx, context=context)
-            output.display_error("Both benchname and domain are required in bench mode")
-            with temporary_stop(output):
-                typer.echo(ctx.get_help())
-            raise typer.Exit(1)
+    address = prompt_for_bench_selection(address)
 
-        _remove_bench_certificate(ctx, benchname, domain, yes)
+    if address:
+        domain = _prompt_for_domain(ctx, address, domain)
+
+    if not address or not domain:
+        output = get_output_handler(ctx)
+        output.display_error(
+            "An address of the form BENCH/DOMAIN is required in bench mode, naming the certificate "
+            "to delete. 'BENCH/all' deletes every certificate the bench holds."
+        )
+        output.data_raw(ctx.get_help())
+        raise typer.Exit(2)
+
+    with bench_lock_scope(address, operation="ssl remove", ctx=ctx):
+        targets = _resolve_certificates_to_remove(ctx, address, domain)
+        if not targets:
+            get_output_handler(ctx).print(
+                f"'{address}' holds no SSL certificates; nothing to remove.", emoji_code=":information:"
+            )
+            return
+
+        for target in targets:
+            _remove_bench_certificate(ctx, address, target, yes)

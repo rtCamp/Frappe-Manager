@@ -24,10 +24,6 @@ from fmx.supervisor.api import stop_service, restart_service
 RUNNING = ProcessStates.RUNNING
 STOPPED = ProcessStates.STOPPED
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _make_api(initial_state=RUNNING, stopped_after_signal=True):
     """Return a mock supervisor API where the process transitions to STOPPED
@@ -44,11 +40,6 @@ def _make_api(initial_state=RUNNING, stopped_after_signal=True):
     api.getProcessInfo.side_effect = get_info
     api.getAllProcessInfo.return_value = [{'state': RUNNING, 'name': 'long-worker', 'group': None, 'pid': 1234}]
     return api
-
-
-# ---------------------------------------------------------------------------
-# Level 1 — _wait_for_process_stop: poll_interval forwarded to time.sleep
-# ---------------------------------------------------------------------------
 
 
 class TestWaitForProcessStop(unittest.TestCase):
@@ -97,11 +88,6 @@ class TestWaitForProcessStop(unittest.TestCase):
         mock_sleep.assert_called_once_with(3.0)
 
 
-# ---------------------------------------------------------------------------
-# Level 2 — _kill_process: timeout + poll_interval reach _wait_for_process_stop
-# ---------------------------------------------------------------------------
-
-
 class TestKillProcess(unittest.TestCase):
     def test_custom_timeout_and_poll_forwarded(self):
         with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=True) as mock_wait:
@@ -110,7 +96,9 @@ class TestKillProcess(unittest.TestCase):
 
             _kill_process(api, 'svc', 'long-worker', timeout=42, poll_interval=6.0)
 
-        mock_wait.assert_called_once_with(api, 'long-worker', timeout=42, poll_interval=6.0)
+        mock_wait.assert_called_once_with(
+            api, 'long-worker', timeout=42, poll_interval=6.0, original_pid=None
+        )
 
     def test_default_timeout_is_15_not_10(self):
         """Verify default timeout is 15 (not the old hardcoded 10)."""
@@ -134,10 +122,104 @@ class TestKillProcess(unittest.TestCase):
 
         api.stopProcess.assert_called_once_with('long-worker', True)
 
+    def test_sends_sigint_not_sigusr1(self):
+        """Warm shutdown must use RQ's own signal, not the old SIGUSR1."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
 
-# ---------------------------------------------------------------------------
-# Level 3 — _stop_single_process_with_logic: worker vs non-worker routing
-# ---------------------------------------------------------------------------
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=True):
+            _kill_process(api, 'svc', 'long-worker')
+
+        api.signalProcess.assert_called_once_with('long-worker', 'INT')
+
+    def test_second_signal_sent_immediately_after_warm_shutdown_timeout(self):
+        """After the warm shutdown timeout expires, escalate straight to a
+        second signal (RQ's cold shutdown) before ever touching supervisor's
+        own stopProcess."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
+
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', side_effect=[False, True]):
+            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
+
+        self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
+        api.stopProcess.assert_not_called()
+        self.assertTrue(result)
+
+    def test_stopprocess_is_the_last_resort_not_the_first_force_step(self):
+        """stopProcess only fires once everything RQ-native has been tried."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 4242}
+
+        with patch('fmx.supervisor.stop_helpers._wait_for_process_stop', return_value=False):
+            result = _kill_process(api, 'svc', 'long-worker', timeout=5, poll_interval=1.0)
+
+        self.assertEqual(api.signalProcess.call_args_list, [call('long-worker', 'INT'), call('long-worker', 'INT')])
+        api.stopProcess.assert_called_once_with('long-worker', True)
+        self.assertTrue(result)
+
+    def test_respawned_worker_is_not_resignalled(self):
+        """The core regression: a worker whose warm shutdown finishes and gets
+        auto-restarted (new pid) between polls must be treated as stopped --
+        NOT re-signalled, which would interrupt a fresh, job-free worker
+        instead of the one we actually meant to stop."""
+        api = MagicMock()
+        call_count = [0]
+
+        def get_info(name):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                return {'state': RUNNING, 'pid': 1234}
+            # autorestart already replaced it with a new pid, still RUNNING
+            return {'state': RUNNING, 'pid': 9999}
+
+        api.getProcessInfo.side_effect = get_info
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _kill_process(api, 'svc', 'short-worker', timeout=15, poll_interval=3.0)
+
+        self.assertTrue(result)
+        api.signalProcess.assert_called_once_with('short-worker', 'INT')
+        api.stopProcess.assert_not_called()
+
+
+class TestWaitForProcessStopRespawn(unittest.TestCase):
+    def test_pid_change_counts_as_stopped(self):
+        """autorestart=true can respawn a RUNNING process under the same name
+        before the next poll; a different pid for a still-RUNNING process
+        means the ORIGINAL process is gone, same as STOPPED_STATES."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 5555}
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _wait_for_process_stop(
+                api, 'short-worker', timeout=15, poll_interval=3.0, original_pid=1234
+            )
+
+        self.assertTrue(result)
+
+    def test_same_pid_still_running_times_out(self):
+        """A RUNNING process with the SAME pid as original is genuinely still
+        busy, not a respawn -- must keep waiting, not short-circuit."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': RUNNING, 'pid': 1234}
+
+        with patch('fmx.supervisor.stop_helpers.time.sleep'):
+            result = _wait_for_process_stop(
+                api, 'short-worker', timeout=2, poll_interval=1.0, original_pid=1234
+            )
+
+        self.assertFalse(result)
+
+    def test_no_original_pid_falls_back_to_state_only(self):
+        """original_pid=None (caller didn't know the pid) must not crash and
+        must behave exactly like the old state-only check."""
+        api = MagicMock()
+        api.getProcessInfo.return_value = {'state': STOPPED, 'pid': 9999}
+
+        result = _wait_for_process_stop(api, 'short-worker', timeout=15, poll_interval=3.0)
+
+        self.assertTrue(result)
 
 
 class TestStopSingleProcess(unittest.TestCase):
@@ -194,11 +276,6 @@ class TestStopSingleProcess(unittest.TestCase):
         api.stopProcess.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
-# Level 4 — _handle_stop: params reach _stop_single_process_with_logic
-# ---------------------------------------------------------------------------
-
-
 class TestHandleStop(unittest.TestCase):
     def test_custom_params_forwarded_to_stop_single(self):
         api = _make_api()
@@ -210,11 +287,6 @@ class TestHandleStop(unittest.TestCase):
         _, kwargs = mock_stop.call_args
         self.assertEqual(kwargs['worker_kill_timeout'], 77)
         self.assertEqual(kwargs['worker_kill_poll'], 5.5)
-
-
-# ---------------------------------------------------------------------------
-# Level 5 — _handle_restart: params reach _handle_stop
-# ---------------------------------------------------------------------------
 
 
 class TestHandleRestart(unittest.TestCase):
@@ -236,11 +308,6 @@ class TestHandleRestart(unittest.TestCase):
         _, kwargs = mock_stop.call_args
         self.assertEqual(kwargs['worker_kill_timeout'], 55)
         self.assertEqual(kwargs['worker_kill_poll'], 2.5)
-
-
-# ---------------------------------------------------------------------------
-# Level 6 — execute_supervisor_command: stop + restart actions
-# ---------------------------------------------------------------------------
 
 
 class TestExecuteSupervisorCommand(unittest.TestCase):
@@ -265,11 +332,6 @@ class TestExecuteSupervisorCommand(unittest.TestCase):
         _, kwargs = mock_restart.call_args
         self.assertEqual(kwargs['worker_kill_timeout'], 33)
         self.assertEqual(kwargs['worker_kill_poll'], 1.5)
-
-
-# ---------------------------------------------------------------------------
-# Level 7 — stop_service / restart_service: top of the Python API
-# ---------------------------------------------------------------------------
 
 
 class TestServiceAPI(unittest.TestCase):

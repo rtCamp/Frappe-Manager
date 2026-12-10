@@ -13,17 +13,25 @@ Key Features:
 """
 
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from git import GitCommandError, Repo  # type: ignore
-
-from frappe_manager.logger.contextual import ContextualLogger
+from frappe_manager.exceptions import FrappeManagerException
+from frappe_manager.logger import ctx_submit, get_logger
 from frappe_manager.output_manager import OutputHandler
 from frappe_manager.site_manager.bench_config import AppConfig, extract_app_python_module_name
+from frappe_manager.site_manager.clone_errors import (
+    _CLONE_MAX_ATTEMPTS,
+    _CLONE_RETRY_BACKOFF_SECONDS,
+    _clone_failure_detail,
+    _is_auth_clone_error,
+    _is_transient_clone_error,
+)
+from frappe_manager.utils.helpers import redact_credentials_in_text, strip_url_credentials
 
 
-class AppClonerError(Exception):
+class AppClonerError(FrappeManagerException):
     """Custom exception for app cloning errors."""
 
 
@@ -44,7 +52,6 @@ class AppCloner:
 
     def __init__(
         self,
-        logger: ContextualLogger,
         apps_dir: Path,
         github_token: str | None = None,
         output_handler: OutputHandler | None = None,
@@ -53,15 +60,16 @@ class AppCloner:
         Initialize AppCloner.
 
         Args:
-            logger: Contextual logger for audit/debug logging
             apps_dir: Path to bench apps directory (e.g., /benches/mybench/workspace/frappe-bench/apps)
             github_token: Optional GitHub personal access token for private repos
             output_handler: Optional output handler for progress updates
         """
-        self.logger = logger.child(component="app_cloner")
+        self.logger = get_logger(component="app_cloner")
         self.apps_dir = Path(apps_dir)
         self.github_token = github_token
         self.output = output_handler
+        # Apps whose directory already existed. The caller's count must not call these clones.
+        self.skipped_apps: list[str] = []
 
         self.apps_dir.mkdir(parents=True, exist_ok=True)
 
@@ -87,37 +95,34 @@ class AppCloner:
 
         self.logger.info(f"Starting parallel clone of {len(apps)} apps")
 
-        # Group apps by monorepo (same repo+ref with subdirs)
         monorepo_groups = {}
         standalone_apps = []
 
         for app in apps:
             if app.subdir_path:
-                # This is a monorepo app - group by repo+ref
                 key = f"{app.repo}:{app.ref or 'default'}"
                 if key not in monorepo_groups:
                     monorepo_groups[key] = []
                 monorepo_groups[key].append(app)
             else:
-                # Standalone app
                 standalone_apps.append(app)
 
         cloned_apps = {}
         failed_apps = []
 
-        # Clone standalone apps in parallel
         if standalone_apps:
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                future_to_app = {executor.submit(self._clone_app, app): app for app in standalone_apps}
+                future_to_app = {ctx_submit(executor, self._clone_app, app): app for app in standalone_apps}
 
                 for future in as_completed(future_to_app):
                     app = future_to_app[future]
                     try:
-                        app_name, clone_path = future.result()
+                        app_name, clone_path, freshly_cloned = future.result()
                         cloned_apps[app_name] = clone_path
-                        if self.output:
-                            self.output.print(f"Cloned {app_name}", emoji_code=":white_check_mark:")
-                        self.logger.info(f"Successfully cloned {app_name} to {clone_path}")
+                        verb = "Cloned" if freshly_cloned else "Reused existing"
+                        if not freshly_cloned:
+                            self.skipped_apps.append(app_name)
+                        self.logger.info(f"{verb} {app_name} at {clone_path}")
                     except Exception as e:
                         failed_apps.append((app.name, str(e)))
                         self.logger.error(f"Failed to clone {app.name}: {e}")
@@ -129,13 +134,12 @@ class AppCloner:
                 monorepo_results = self._clone_monorepo_apps(group_apps)
                 cloned_apps.update(monorepo_results)
             except Exception as e:
+                failed_apps.append((repo_key, str(e)))
                 for app in group_apps:
-                    failed_apps.append((app.name, str(e)))
                     self.logger.error(f"Failed to clone {app.name} from monorepo: {e}")
 
-        # Raise exception if any clones failed
         if failed_apps:
-            error_msg = "Failed to clone apps:\n" + "\n".join(f"  - {name}: {error}" for name, error in failed_apps)
+            error_msg = "\n".join(error for _name, error in failed_apps)
             raise AppClonerError(error_msg)
 
         return cloned_apps
@@ -160,11 +164,9 @@ class AppCloner:
         if not apps:
             return {}
 
-        # Use the first app's config for cloning (they all share repo+ref)
         first_app = apps[0]
         repo_name = first_app.repo.replace("/", "_")
 
-        # Clone monorepo to a temporary shared location
         shared_clone_path = self.apps_dir / f".tmp_monorepo_{repo_name}"
 
         if shared_clone_path.exists():
@@ -172,32 +174,50 @@ class AppCloner:
 
         self.logger.info(f"Cloning shared monorepo {first_app.repo} to {shared_clone_path}")
 
-        # Get auth methods and clone
         auth_methods = self._get_auth_methods(first_app)
         cloned = False
+        last_error: Exception | None = None
+        https_error: Exception | None = None
+        https_url: str | None = None
 
         for method_name, repo_url in auth_methods:
+            if method_name == "SSH" and not (https_error is not None and _is_auth_clone_error(https_error)):
+                # B156: HTTPS failing is not a credentials problem by itself; trying SSH (which
+                # usually has no key configured) only swapped a clear network error for a
+                # confusing "Host key verification failed" that hid the real HTTPS cause.
+                self.logger.debug(
+                    f"Skipping SSH for monorepo {first_app.repo}: HTTPS did not fail for an auth reason",
+                )
+                continue
+
             try:
                 self.logger.debug(f"Trying {method_name} for monorepo {first_app.repo}")
-                self._git_clone(repo_url, shared_clone_path, first_app)
+                self._git_clone_with_retry(repo_url, shared_clone_path, first_app)
                 self.logger.info(f"Successfully cloned monorepo using {method_name}")
                 cloned = True
                 break
             except Exception as e:
-                self.logger.debug(f"{method_name} failed for monorepo: {e}")
+                last_error = e
+                if method_name == "HTTPS":
+                    https_error = e
+                    https_url = repo_url
+                self.logger.debug(f"{method_name} failed for monorepo: {redact_credentials_in_text(str(e))}")
                 if shared_clone_path.exists():
                     shutil.rmtree(shared_clone_path)
                 continue
 
         if not cloned:
-            raise Exception(f"Failed to clone monorepo {first_app.repo}")
+            primary_error = https_error if https_error is not None else last_error
+            display_url = strip_url_credentials(https_url) if https_url else first_app.repo
+            detail = _clone_failure_detail(primary_error) if primary_error is not None else "unknown error"
+            raise Exception(
+                "\n".join(f"could not clone {app.name} from {display_url}: {detail}" for app in apps),
+            )
 
-        # Extract each app's subdirectory
         result = {}
 
         for app in apps:
             try:
-                # First, use the subdirectory name as temporary location
                 temp_app_path = self.apps_dir / app.name
 
                 if temp_app_path.exists():
@@ -213,18 +233,14 @@ class AppCloner:
                         f"Available: {[d.name for d in shared_clone_path.iterdir() if d.is_dir() and not d.name.startswith('.')]}",
                     )
 
-                # Copy subdirectory to temporary location
                 self.logger.info(f"Extracting {app.name} from {app.subdir_path}")
                 shutil.copytree(subdir_path, temp_app_path, symlinks=True)
 
-                # Extract actual Python module name from pyproject.toml or hooks.py
                 actual_app_name = extract_app_python_module_name(temp_app_path)
 
-                # If the actual app name differs from directory name, rename
                 if actual_app_name != app.name:
                     final_app_path = self.apps_dir / actual_app_name
                     if final_app_path.exists():
-                        # Target already exists - should not happen, but handle it
                         self.logger.warning(
                             f"App directory {actual_app_name} already exists. Using subdirectory name instead.",
                         )
@@ -238,32 +254,30 @@ class AppCloner:
                 else:
                     final_app_path = temp_app_path
 
-                # Update the AppConfig with the correct name
                 app.name = actual_app_name
                 result[actual_app_name] = final_app_path
 
                 if self.output:
-                    self.output.print(f"Extracted {actual_app_name}", emoji_code=":white_check_mark:")
+                    self.output.info(f"Extracted {actual_app_name}")
 
             except Exception as e:
                 self.logger.error(f"Failed to extract {app.name}: {e}")
                 raise
 
-        # Clean up shared monorepo
         if shared_clone_path.exists():
             self.logger.debug(f"Cleaning up shared monorepo at {shared_clone_path}")
             shutil.rmtree(shared_clone_path)
 
         return result
 
-    def _clone_app(self, app: AppConfig) -> tuple[str, Path]:
+    def _clone_app(self, app: AppConfig) -> tuple[str, Path, bool]:
         """
         Clone a single standalone app (non-subdirectory) with authentication fallback.
 
         NOTE: This method should ONLY be called for standalone apps (app.subdir_path is None).
         Subdirectory apps are handled by _clone_monorepo_apps() for efficiency.
 
-        If app.repo_url is set (by validate_repos_exist), it will be used directly
+        If app.repo_url is set (by AppConfig.validate_repository), it will be used directly
         without trying other authentication methods. This avoids redundant auth attempts.
 
         Args:
@@ -283,31 +297,42 @@ class AppCloner:
 
         clone_path = self.apps_dir / app.name
 
-        # Skip if already cloned
         if clone_path.exists():
+            # Reported as a SKIP, not a clone: the caller used to print "Cloned X" and count it,
+            # so a stale directory on the wrong branch was announced as a fresh checkout.
             self.logger.info(f"App {app.name} already exists at {clone_path}, skipping")
-            return (app.name, clone_path)
+            return (app.name, clone_path, False)
 
-        # Get authentication methods to try
-        # If app.repo_url is set (by validation), it will be tried first
-        # Otherwise, tries HTTPS → Token → SSH in order
         auth_methods = self._get_auth_methods(app)
         last_error = None
+        https_error: Exception | None = None
+        https_url: str | None = None
+        from git import GitCommandError
 
         for method_name, repo_url in auth_methods:
-            try:
-                self.logger.debug(f"Trying {method_name} for {app.name}: {repo_url}")
-                self._git_clone(repo_url, clone_path, app)
-                self.logger.info(f"Successfully cloned {app.name} using {method_name}")
+            if method_name == "SSH" and not (https_error is not None and _is_auth_clone_error(https_error)):
+                # B156: HTTPS failing is not a credentials problem by itself; trying SSH (which
+                # usually has no key configured) only swapped a clear network error for a
+                # confusing "Host key verification failed" that hid the real HTTPS cause.
+                self.logger.debug(f"Skipping SSH for {app.name}: HTTPS did not fail for an auth reason")
+                continue
 
-                # Detect actual Python module name from pyproject.toml or hooks.py
+            try:
+                self.logger.debug(f"Trying {method_name} for {app.name}: {strip_url_credentials(repo_url)}")
+                self._git_clone_with_retry(repo_url, clone_path, app)
+                self.logger.info(f"Successfully cloned {app.name} using {method_name}")
+                # File-only until now, while "which branch did I actually get, and did my token
+                # or my SSH key fetch it?" is the first question when a private-repo clone picks
+                # the wrong credential.
+                if self.output:
+                    ref = f" at {app.ref}" if getattr(app, "ref", None) else ""
+                    self.output.info(f"Cloned {app.name}{ref} via {method_name}")
+
                 actual_app_name = extract_app_python_module_name(clone_path)
 
-                # Rename directory if module name differs from initial name
                 if actual_app_name != app.name:
                     final_path = self.apps_dir / actual_app_name
                     if final_path.exists():
-                        # Target already exists - should not happen, but handle it
                         self.logger.warning(f"App directory {actual_app_name} already exists. Using repo name instead.")
                         actual_app_name = app.name
                         final_path = clone_path
@@ -320,25 +345,25 @@ class AppCloner:
                         shutil.move(str(clone_path), str(final_path))
                         clone_path = final_path
 
-                # Update the AppConfig with correct name
                 app.name = actual_app_name
 
-                return (actual_app_name, clone_path)
+                return (actual_app_name, clone_path, True)
 
             except (GitCommandError, Exception) as e:
                 last_error = e
-                self.logger.debug(f"{method_name} failed for {app.name}: {e}")
-                # Clean up failed clone attempt
+                if method_name == "HTTPS":
+                    https_error = e
+                    https_url = repo_url
+                self.logger.debug(f"{method_name} failed for {app.name}: {redact_credentials_in_text(str(e))}")
                 if clone_path.exists():
                     import shutil
 
                     shutil.rmtree(clone_path)
                 continue
 
-        # All methods failed
-        raise Exception(
-            f"Failed to clone {app.name} from {app.repo}. Tried all authentication methods. Last error: {last_error}",
-        )
+        primary_error = https_error if https_error is not None else last_error
+        display_url = strip_url_credentials(https_url) if https_url else app.repo
+        raise Exception(f"could not clone {app.name} from {display_url}: {_clone_failure_detail(primary_error)}")
 
     def _get_auth_methods(self, app: AppConfig) -> list[tuple[str, str]]:
         """
@@ -354,6 +379,36 @@ class AppCloner:
         """
         return app.get_auth_methods(github_token=self.github_token)
 
+    def _git_clone_with_retry(self, repo_url: str, clone_path: Path, app: AppConfig) -> None:
+        """Retry `_git_clone` a bounded number of times, but only for errors
+        `_is_transient_clone_error` recognises -- a reset or timeout mid-transfer is worth one
+        more attempt; bad credentials or a missing repository would just fail the same way
+        again, slower.
+        """
+        last_error: Exception | None = None
+
+        for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
+            try:
+                self._git_clone(repo_url, clone_path, app)
+                return
+            except Exception as e:
+                last_error = e
+                if clone_path.exists():
+                    import shutil
+
+                    shutil.rmtree(clone_path)
+                if attempt >= _CLONE_MAX_ATTEMPTS or not _is_transient_clone_error(e):
+                    raise
+                backoff = _CLONE_RETRY_BACKOFF_SECONDS * attempt
+                self.logger.debug(
+                    f"Transient clone error for {app.name} (attempt {attempt}/{_CLONE_MAX_ATTEMPTS}): "
+                    f"{redact_credentials_in_text(str(e))}; retrying in {backoff:.0f}s",
+                )
+                time.sleep(backoff)
+
+        if last_error is not None:
+            raise last_error
+
     def _git_clone(self, repo_url: str, clone_path: Path, app: AppConfig) -> None:
         """
         Execute git clone operation.
@@ -363,6 +418,8 @@ class AppCloner:
             clone_path: Destination path for clone
             app: AppConfig object with clone options
         """
+        from git import Repo
+
         clone_kwargs = {
             "branch": app.ref if app.ref and not app.is_commit else None,
             "depth": 1 if app.shallow_clone and not app.is_commit else None,
@@ -377,29 +434,19 @@ class AppCloner:
 
         clone_type = "shallow" if clone_kwargs.get("depth") == 1 else "full"
         ref_info = f" (ref: {app.ref})" if app.ref else ""
-        self.logger.debug(f"Cloning {app.name} from {repo_url}{ref_info} [{clone_type} clone]")
+        # The URL may carry the token; the log must not.
+        self.logger.debug(f"Cloning {app.name} from {strip_url_credentials(repo_url)}{ref_info} [{clone_type} clone]")
 
         repo = Repo.clone_from(repo_url, clone_path, **clone_kwargs)
+
+        # git records the URL it cloned FROM as the remote, so a token-bearing URL leaves the
+        # credential sitting in apps/<app>/.git/config forever -- outliving the command by any
+        # amount, readable by anything that can read the bench, and copied into every image baked
+        # from that workspace. Rewritten to the credential-free form immediately after the clone.
+        clean_url = strip_url_credentials(repo_url)
+        if clean_url != repo_url:
+            repo.remote().set_url(clean_url)
 
         if app.is_commit:
             self.logger.debug(f"Checking out commit {app.ref} for {app.name}")
             repo.git.checkout(app.ref)
-
-    @staticmethod
-    def validate_repos_exist(apps: list[AppConfig], github_token: str | None = None) -> tuple[bool, list[str]]:
-        """
-        Validate that all app repositories exist before attempting to clone.
-
-        DEPRECATED: This method now delegates to AppConfig.validate_repos_batch().
-        New code should call AppConfig.validate_repos_batch() directly.
-
-        Args:
-            apps: List of AppConfig objects to validate (modified in-place)
-            github_token: Optional GitHub token for private repos
-
-        Returns:
-            Tuple of (all_valid: bool, messages: List[str])
-            Messages include both success (✓) and error (❌) messages with auth method details
-        """
-        result = AppConfig.validate_repos_batch(apps, github_token)
-        return (result.all_valid, result.messages)

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #f3efe9; }
+      #root {
+        width: 100%; height: 100%;
+        background:
+          repeating-linear-gradient(to right, rgba(28, 28, 28, 0.07) 0 1px, transparent 1px 160px),
+          repeating-linear-gradient(to bottom, rgba(28, 28, 28, 0.07) 0 1px, transparent 1px 160px),
+          radial-gradient(circle at 50% 42%, #ffffff 0%, #f3efe9 72%);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="40.6" data-width="1920" data-height="1080">
+      <div id="titlecard" class="clip" data-composition-id="titlecard"
+        data-composition-src="compositions/titlecard.html" data-track-kind="graphics"
+        data-start="0" data-duration="2.8" data-track-index="2"
+        data-width="1920" data-height="1080" style="z-index: 3"></div>
+      <div id="step-s1bake" class="clip" data-composition-id="step_s1bake"
+        data-composition-src="compositions/step-s1bake.html" data-track-kind="graphics"
+        data-start="2.8" data-duration="6.0" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="step-s2create" class="clip" data-composition-id="step_s2create"
+        data-composition-src="compositions/step-s2create.html" data-track-kind="graphics"
+        data-start="8.8" data-duration="6.0" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="step-s3sites" class="clip" data-composition-id="step_s3sites"
+        data-composition-src="compositions/step-s3sites.html" data-track-kind="graphics"
+        data-start="14.8" data-duration="5.5" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="step-s4ssl" class="clip" data-composition-id="step_s4ssl"
+        data-composition-src="compositions/step-s4ssl.html" data-track-kind="graphics"
+        data-start="20.3" data-duration="5.5" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="step-s5switch" class="clip" data-composition-id="step_s5switch"
+        data-composition-src="compositions/step-s5switch.html" data-track-kind="graphics"
+        data-start="25.8" data-duration="6.0" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="step-s6back" class="clip" data-composition-id="step_s6back"
+        data-composition-src="compositions/step-s6back.html" data-track-kind="graphics"
+        data-start="31.8" data-duration="5.0" data-track-index="1"
+        data-width="1920" data-height="1080" style="z-index: 1"></div>
+      <div id="outro" class="clip" data-composition-id="outro"
+        data-composition-src="compositions/outro.html" data-track-kind="graphics"
+        data-start="36.8" data-duration="3.8" data-track-index="2"
+        data-width="1920" data-height="1080" style="z-index: 2"></div>
+
+      <audio id="music0" class="clip" data-start="0.0" data-duration="16.0" data-track-index="2" data-volume="0.10" data-media-start="0" data-fade-in="0.8" data-fade-out="0.05" src="assets/music/bgm.wav"></audio>
+      <audio id="music1" class="clip" data-start="16.0" data-duration="16.0" data-track-index="6" data-volume="0.10" data-media-start="0" data-fade-in="0.05" data-fade-out="0.05" src="assets/music/bgm.wav"></audio>
+      <audio id="music2" class="clip" data-start="32.0" data-duration="8.600000000000001" data-track-index="2" data-volume="0.10" data-media-start="0" data-fade-in="0.05" data-fade-out="2.5" src="assets/music/bgm.wav"></audio>
+      <audio id="k1" class="clip" data-start="3.0" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k2" class="clip" data-start="3.28" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k3" class="clip" data-start="3.56" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k4" class="clip" data-start="3.84" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k5" class="clip" data-start="4.12" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues1bake" class="clip" data-start="7.25" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+      <audio id="k6" class="clip" data-start="9.0" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k7" class="clip" data-start="9.28" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k8" class="clip" data-start="9.56" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k9" class="clip" data-start="9.84" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k10" class="clip" data-start="10.12" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues2create" class="clip" data-start="13.25" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+      <audio id="k11" class="clip" data-start="15.0" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k12" class="clip" data-start="15.28" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k13" class="clip" data-start="15.56" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k14" class="clip" data-start="15.84" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k15" class="clip" data-start="16.12" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues3sites" class="clip" data-start="18.75" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+      <audio id="k16" class="clip" data-start="20.5" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k17" class="clip" data-start="20.78" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k18" class="clip" data-start="21.06" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k19" class="clip" data-start="21.34" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k20" class="clip" data-start="21.62" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues4ssl" class="clip" data-start="24.25" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+      <audio id="k21" class="clip" data-start="26.0" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k22" class="clip" data-start="26.28" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k23" class="clip" data-start="26.56" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k24" class="clip" data-start="26.84" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k25" class="clip" data-start="27.12" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues5switch" class="clip" data-start="30.25" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+      <audio id="k26" class="clip" data-start="32.0" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key1.wav"></audio>
+      <audio id="k27" class="clip" data-start="32.28" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key2.wav"></audio>
+      <audio id="k28" class="clip" data-start="32.56" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key3.wav"></audio>
+      <audio id="k29" class="clip" data-start="32.84" data-duration="0.25" data-track-index="5" data-volume="0.09" src="assets/key4.wav"></audio>
+      <audio id="k30" class="clip" data-start="33.12" data-duration="0.25" data-track-index="3" data-volume="0.09" src="assets/key5.wav"></audio>
+      <audio id="cues6back" class="clip" data-start="35.25" data-duration="0.12" data-track-index="4" data-volume="0.10" src="assets/panel.ogg"></audio>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
