@@ -26,8 +26,17 @@ updates:
     # both redis login cards die with a PHP fatal error while the site-database card still works.
     # Measured on 6.3.1. Nothing in fm's login plugin can work around it; stay on 5 until
     # upstream fixes plugins/drivers/redis.php.
+    # The database majors are NOT ours to choose: a bench runs Frappe, and Frappe decides which
+    # MariaDB and Postgres it supports and tests against. Taking a major before Frappe does ships
+    # an engine its own code has never run on, and the breakage lands in someone's site rather
+    # than in our suite. Raise these when Frappe raises them, deliberately, with a migration
+    # story for the benches already on the old engine -- never by merging a bot PR.
     ignore:
       - dependency-name: "adminer"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "mariadb"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: "uv"
     directory: "/"

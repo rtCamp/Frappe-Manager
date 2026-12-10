@@ -329,3 +329,65 @@ def test_a_floating_tag_that_moved_in_the_registry_is_reported_as_moved():
     assert _check_with(
         images, local={"fm/frappe:v1": ["sha256:old"]}, published={"fm/frappe:v1": "sha256:new"}
     ) == {"fm/frappe:v1": ("moved", "sha256:new")}
+
+
+def test_one_registry_call_per_distinct_image_however_many_composes_name_it():
+    """The bench, workers and admin-tools composes all name fm's own frappe image. One call each
+    made `--check` take 33s on a host that was entirely up to date; the calls are seconds."""
+    same = {"name": "fm/frappe", "tag": "v1", "digest": None, "image": "fm/frappe:v1"}
+    images = {"bench": dict(same), "workers": dict(same), "tools": dict(same)}
+
+    docker = MagicMock(name="docker_client")
+    docker.registry_digest.side_effect = lambda ref: "sha256:new"
+    docker.image_repo_digests.side_effect = lambda ref: ["sha256:new"]
+    with (
+        patch("frappe_manager.docker.DockerClient", return_value=docker),
+        patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+    ):
+        from frappe_manager.utils.site import describe_docker_images
+
+        rows = describe_docker_images()
+
+    assert docker.registry_digest.call_count == 1
+    assert [row[0] for row in rows] == ["fm/frappe:v1"]
+
+
+def test_an_image_that_matches_is_reported_too_not_only_the_behind_ones():
+    """`--check` used to answer a bare verdict, so a silent skip and a real match looked the
+    same. The report names every image it judged, and how."""
+    images = {
+        "web": {"name": "fm/frappe", "tag": "v1", "digest": None, "image": "fm/frappe:v1"},
+        "db": {"name": "mariadb", "tag": "11.8", "digest": "sha256:aaa", "image": "mariadb:11.8@sha256:aaa"},
+    }
+
+    docker = MagicMock(name="docker_client")
+    docker.registry_digest.side_effect = lambda ref: "sha256:new"
+    docker.image_repo_digests.side_effect = lambda ref: ["sha256:new"]
+    docker.image_exists.side_effect = lambda ref: True
+    with (
+        patch("frappe_manager.docker.DockerClient", return_value=docker),
+        patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+    ):
+        from frappe_manager.utils.site import describe_docker_images
+
+        kinds = {row[0]: row[1] for row in describe_docker_images()}
+
+    assert kinds == {"fm/frappe:v1": "ok", "mariadb:11.8@sha256:aaa": "ok"}
+
+
+def test_a_registry_that_does_not_answer_is_said_so_never_counted_as_behind():
+    """Offline, rate-limited or private: a report that cannot be made is not a host that needs
+    to pull, and `fmx self update-images` would not fix it."""
+    images = {"web": {"name": "fm/frappe", "tag": "v1", "digest": None, "image": "fm/frappe:v1"}}
+
+    docker = MagicMock(name="docker_client")
+    docker.registry_digest.side_effect = lambda ref: None
+    docker.image_repo_digests.side_effect = lambda ref: ["sha256:local"]
+    with (
+        patch("frappe_manager.docker.DockerClient", return_value=docker),
+        patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+    ):
+        from frappe_manager.utils.site import check_docker_images, describe_docker_images
+
+        assert [row[1] for row in describe_docker_images()] == ["unreachable"]
+        assert check_docker_images() == {}

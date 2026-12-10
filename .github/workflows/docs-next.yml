@@ -12,8 +12,14 @@ name: Deploy Documentation
 
 on:
   push:
+    # Both, because this file lives in two repos with different default branches: the fork's is
+    # `main`, rtCamp's is `develop`. Each repo only ever has one of them, so neither publishes
+    # twice -- and a `dev` publish is overwritten in place anyway. Hardcoding `main` alone is why
+    # the rtCamp site never updated after a merge, leaving the advertised install URL a 404 until
+    # the next release tag.
     branches:
       - main
+      - develop
     tags:
       - 'v*'
     paths:
