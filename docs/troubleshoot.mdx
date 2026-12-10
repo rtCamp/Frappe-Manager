@@ -200,6 +200,22 @@ fmx will say it found no schema name to drop. That is the point of the message r
 
 **Fix:** address the site explicitly: `fmx shell mybench/other.localhost`. The full resolution order is in [Configuration: primary site](/lookup/configuration/bench-basics#primary-site).
 
+## Frappe's AI agent stops working after a restart [#frappes-ai-agent-stops-working-after-a-restart]
+
+**Symptom:** frappe's AI agent worked, and stopped after something recreated the bench's containers: `fmx stop` then `fmx start`, a switch, a reboot, a Docker daemon restart. `fmx restart` on its own does not cause this.
+
+**Meaning:** frappe forks that daemon once, detached, and nothing restarts it, so it dies with the container it was forked in.
+
+**Confirm.** Ask the daemon, inside the bench:
+
+```bash
+fmx shell mybench -c "bench flow-server status"
+```
+
+It answers `flow server running on ...` or `flow server not running`.
+
+**Fix.** Have fmx supervise it instead of frappe: upgrade, and the 1.0.0 migration adopts every existing bench. On a bench created since, check [`flow_server`](/lookup/configuration/bench-basics#flow-server) is on. A bench on frappe older than v16 has no such daemon and is not broken.
+
 ## A command refuses saying something else is busy [#a-command-refuses-saying-something-else-is-busy]
 
 **Symptom:** a command exits immediately with a line like one of these, instead of doing anything:

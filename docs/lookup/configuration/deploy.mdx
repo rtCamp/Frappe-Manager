@@ -64,7 +64,7 @@ Every key that drives the bake/switch pipeline (`fmx bake`, `fmx switch`, `fmx p
 | `rollback_db` | `false` | on failure, also restore every touched site's DB dump (requires `backup_db`). The image only rolls back once every touched site's dump has been restored; if any restore is declined or fails, the bench parks instead |
 | `install_apps` | `true` | during finalize, install apps the new image carries that a site does not have yet, computed per site from its own `bench list-apps` (the image is asked directly, so it works on any switch) |
 | `keep_releases` | `7` | retention used by `fmx prune` |
-| `common_site_config` | (none) | keys merged into `common_site_config.json` during finalize |
+| `common_site_config` | (none) | keys merged into `common_site_config.json` during finalize. fmx writes one key there itself: `flow_server_manager = "supervisor"`, whenever [`flow_server`](/lookup/configuration/bench-basics#flow-server) is on, which is what stops frappe forking its own copy of the AI agent daemon. With it off the key is absent rather than `false` |
 | `site_config` | (none) | keys merged into every site's `site_config.json` during finalize |
 | `hooks` | (none) | switch hooks, one table per phase: `before_migrate`, `after_migrate`, `before_restart`, `after_restart`, and the terminal `after_switch`. Each runs in the container, and each has a `host.*` variant that runs on the host; see [Run scripts around a deploy](/tasks/run-scripts-around-a-deploy) |
 

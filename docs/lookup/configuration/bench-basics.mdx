@@ -182,6 +182,26 @@ Avoid editing proxy or nginx files by hand; `fmx update` writes every layer cons
 
 ---
 
+### `flow_server` [#flow-server]
+
+<PropertyMeta defaultValue="`true`" type="`boolean`" fileKey="`flow_server`" />
+
+Run frappe's AI agent daemon (`bench flow-server`) under the bench's supervisor, so it is restarted with everything else.
+
+```toml
+flow_server = true
+```
+
+Frappe otherwise forks that daemon itself, once, detached, with nothing watching it: it dies whenever the container is recreated (`fmx stop` then `start`, a switch, a reboot, a Docker daemon restart) and never comes back. Supervising it is the difference between a daemon that survives those and one that does not.
+
+When this is on, fmx writes `flow_server_manager = "supervisor"` into the bench's `common_site_config.json`, which is what stops frappe forking a second copy of its own. **When it is off, fmx writes nothing there at all**: the key is absent rather than `false`, so frappe's own default governs. An operator who turns this off and goes looking for the key will not find it, which is the intended state, not a failed write.
+
+A bench on frappe older than v16 has no such daemon, and that is not an error: the program starts, finds no `flow` binary, says so once and stops, with no retry loop.
+
+**Change via:** `fmx create BENCH --flow-server enable|disable`. Existing benches are adopted by the 1.0.0 migration.
+
+---
+
 ### `restart_policy` [#restart-policy]
 
 <PropertyMeta defaultValue="`&quot;no&quot;` (dev), `&quot;unless-stopped&quot;` (prod)" type="`&quot;no&quot; | &quot;always&quot; | &quot;on-failure&quot; | &quot;unless-stopped&quot;`" fileKey="`restart_policy`" />
