@@ -17,19 +17,24 @@ from pathlib import Path
 
 CHANGELOG = Path(__file__).parent.parent / "docs" / "changelog.mdx"
 UNRELEASED = "## Unreleased"
+# The heading carries a docs anchor (`## Unreleased [#unreleased]`), so an exact-text match for
+# the heading alone finds nothing and the release stamp refuses a changelog that is perfectly
+# fine. Matched with the anchor optional, and the body is cut from the END of whatever matched.
+UNRELEASED_RE = re.compile(rf"^{re.escape(UNRELEASED)}(?: +\[#[^\]]+\])?[ \t]*$", re.M)
 
 
 def stamp(text: str, version: str, today: str) -> str:
-    start = text.find(f"{UNRELEASED}\n")
-    if start == -1:
+    heading = UNRELEASED_RE.search(text)
+    if heading is None:
         raise SystemExit(f"no '{UNRELEASED}' section in {CHANGELOG}")
 
-    end = text.find("\n## ", start + 1)
-    body = text[start + len(UNRELEASED) : (end if end != -1 else len(text))]
+    start, body_start = heading.start(), heading.end()
+    end = text.find("\n## ", body_start)
+    body = text[body_start : (end if end != -1 else len(text))]
     if not re.search(r"^\s*-\s+\S", body, re.M):
         raise SystemExit(f"'{UNRELEASED}' has no entries; nothing to release")
 
-    return text[:start] + f"{UNRELEASED}\n\n## v{version} - {today}" + text[start + len(UNRELEASED) :]
+    return text[:start] + f"{heading.group(0)}\n\n## v{version} - {today}" + text[body_start:]
 
 
 def main() -> int:
