@@ -20,6 +20,9 @@ on:
       - 'docs/**'
       - 'website/**'
       - 'scripts/generate_llms_txt.py'
+      # Without this, a change to the publish steps themselves never reaches
+      # the site: the push that fixes a deploy does not trigger the deploy.
+      - '.github/workflows/docs-next.yml'
   workflow_dispatch:
     inputs:
       version:
