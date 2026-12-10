@@ -1,0 +1,44 @@
+2:"$Sreact.fragment"
+3:"/Frappe-Manager/dev/_next/static/chunks/1xj20hqv7acgw.js"
+4:"/Frappe-Manager/dev/_next/static/chunks/41xfraflmkq7-.js"
+5:"/Frappe-Manager/dev/_next/static/chunks/039b2uykstso8.js"
+6:"/Frappe-Manager/dev/_next/static/chunks/3t7moh9ef4ihw.js"
+7:"/Frappe-Manager/dev/_next/static/chunks/39d0ax7ent3-4.js"
+8:I[39756,["$3","$4","$5","$6","$7"],"default"]
+9:I[37457,["$3","$4","$5","$6","$7"],"default"]
+10:"/Frappe-Manager/dev/_next/static/chunks/0qe-i0vyc8o2g.js"
+11:"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js"
+12:I[98330,["$3","$4","$5","$6","$7","$10","$11"],"DocsPage"]
+13:I[98330,["$3","$4","$5","$6","$7","$10","$11"],"DocsTitle"]
+14:I[98330,["$3","$4","$5","$6","$7","$10","$11"],"DocsDescription"]
+15:I[98330,["$3","$4","$5","$6","$7","$10","$11"],"DocsBody"]
+16:"DynamicCodeBlock"
+17:I[4143,["$3","$4","$5","$6","$7","$10","$11"],"$16"]
+1e:"ViewportBoundary"
+1f:I[97367,["$3","$4","$5","$6","$7"],"$1e"]
+20:"MetadataBoundary"
+21:I[97367,["$3","$4","$5","$6","$7"],"$20"]
+22:"$Sreact.suspense"
+b:X
+b:C
+c:X
+f:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$2","c",{"children":[["$","$L12",null,{"toc":[{"title":"The switch pipeline","url":"#the-switch-pipeline","depth":2},{"title":"The maintenance window","url":"#the-maintenance-window","depth":2},{"title":"Go deeper","url":"#go-deeper","depth":2}],"children":[["$","$L13",null,{"children":"How a switch works"}],["$","$L14",null,{"children":["The pipeline every ",["$","code",null,{"children":"fmx switch"}]," runs, the maintenance window it may raise, and the rolling swap that moves traffic."]}],["$","$L15",null,{"children":[["$","h2",null,{"id":"the-switch-pipeline","children":"The switch pipeline"}],["$","p",null,{"children":"Forward deploys and rollbacks are the same pipeline pointed at different images. Everything before the swap is reversible: an abort puts the bench back as it was."}],["$","div",null,{"className":"fd-steps","children":[["$","div",null,{"className":"fd-step","children":[["$","h3",null,{"children":"Fetch the image onto the daemon"}],["$","p",null,{"children":"The switch gets the image pair, app and nginx, onto the target daemon before anything else is touched."}]]}],["$","div",null,{"className":"fd-step","children":[["$","h3",null,{"children":"Snapshot and re-pin the compose files"}],["$","p",null,{"children":"A one-shot boot check runs, then the compose files are snapshotted and pinned to the new image."}]]}],["$","div",null,{"className":"fd-step","children":[["$","h3",null,{"children":"Page, drain, dump"}],["$","p",null,{"children":"If this run migrates, the maintenance page goes up; workers drain, then the DB dump is taken."}]]}],["$","div",null,{"className":"fd-step","children":[["$","h3",null,{"children":"Migrate and swap"}],["$","p",null,{"children":"From the first site's migrate onward, a failure parks the bench instead of unwinding it."}]]}]]}],["$","div",null,{"className":"flex gap-2 my-4 rounded-xl border bg-fd-card p-3 ps-1 text-sm text-fd-card-foreground","style":{"--callout-color":"var(--color-fd-info, var(--color-fd-muted))"},"children":[["$","div",null,{"role":"none","className":"w-0.5 bg-(--callout-color)/50 rounded-sm"}],["$","span",null,{"aria-hidden":true,"className":"block size-5 shrink-0 rounded-full","style":{"background":"var(--rt-brand-gradient)"}}],["$","div",null,{"className":"flex flex-col gap-2 min-w-0 flex-1","children":[["$","p",null,{"className":"font-medium my-0!","children":"The DB dump is exact."}],["$","div",null,{"className":"text-fd-muted-foreground prose-no-margin empty:hidden","children":"It's taken after the workers have drained, and, when a schema step put it up, with requests already on the maintenance page, so restoring it loses nothing that happened before the migrate."}]]}]]}],["$","h2",null,{"id":"the-maintenance-window","children":"The maintenance window"}],["$","p",null,{"children":["Set it with ",["$","code",null,{"children":"[switch].maintenance"}],", or override one run with"," ",["$","code",null,{"children":"--maintenance"}],"."]}],["$","table",null,{"children":[["$","thead",null,{"children":["$","tr",null,{"children":[["$","th",null,{"children":"Value"}],["$","th",null,{"children":"Sequence"}],["$","th",null,{"children":"Use it when"}]]}]}],["$","tbody",null,{"children":[["$","tr",null,{"children":[["$","td",null,{"children":["$","code",null,{"children":"drain"}]}],["$","td",null,{"children":"page UP → drain → dump → migrate → swap → page DOWN"}],["$","td",null,{"children":"the migration is not additive"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","code",null,{"children":"migrate"}]}],["$","td",null,{"children":"drain (site still serving) → page UP → dump → migrate → swap → page DOWN"}],["$","td",null,{"children":"the drain is the long part"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","code",null,{"children":"never"}]}],["$","td",null,{"children":"drain → dump → migrate → rolling swap, no page at any point"}],["$","td",null,{"children":"you assert the migration only adds"}]]}]]}]]}],["$","$L17",null,{"lang":"bash","code":"$$ fmx switch prodbench local/mybench:v2 --maintenance never\n  Maintenance window: never (this run only); fmx cannot check that this migration only adds things","codeblock":{"title":"terminal — fmx switch"}}],"$L18","$L19"]}]]}],["$L1a","$L1b"],"$L1c"]}],"p":"$@1d","v":null,"s":"$c"}}]]
+d:[["children",{"s":"switch-demo","h":96,"d":{"r":["$","$2","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@e","v":"$b","s":"$c"},"c":"$Qf"}]]
+1:[["children",{"s":"deploy","h":64,"d":{"r":["$","$2","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@a","v":"$b","s":"$c"},"c":"$Qd"}]]
+0:{"t":{"t":{"s":"","h":16,"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$L1f",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L21",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$22",null,{"name":"Next.Metadata","children":[]}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":"$@23","v":null,"s":"$c"}},"a":"$@24","u":"$@25","b":"5ufOoFyzjoxd5hb4p-mmh"}
+26:I[47873,["$3","$4","$5","$6","$7","$10","$11"],"default"]
+27:I[97367,["$3","$4","$5","$6","$7"],"OutletBoundary"]
+18:["$","h2",null,{"id":"go-deeper","children":"Go deeper"}]
+19:["$","div",null,{"children":[["$","$L26",null,{"href":"#","data-card":true,"className":"block rounded-xl border bg-fd-card p-4 text-fd-card-foreground transition-colors @max-lg:col-span-full hover:bg-fd-accent/80","children":[null,["$","h3",null,{"className":"not-prose mb-1 text-sm font-medium","children":"Switch hooks →"}],["$","p",null,{"className":"my-0! text-sm text-fd-muted-foreground","children":"Run your own scripts at fixed points of a deploy."}],["$","div",null,{"className":"text-sm text-fd-muted-foreground prose-no-margin empty:hidden"}]]}],["$","$L26",null,{"href":"#","data-card":true,"className":"block rounded-xl border bg-fd-card p-4 text-fd-card-foreground transition-colors @max-lg:col-span-full hover:bg-fd-accent/80","children":[null,["$","h3",null,{"className":"not-prose mb-1 text-sm font-medium","children":"Rollback →"}],["$","p",null,{"className":"my-0! text-sm text-fd-muted-foreground","children":"Back to the previous release, with or without the database."}],["$","div",null,{"className":"text-sm text-fd-muted-foreground prose-no-margin empty:hidden"}]]}],["$","$L26",null,{"href":"#","data-card":true,"className":"block rounded-xl border bg-fd-card p-4 text-fd-card-foreground transition-colors @max-lg:col-span-full hover:bg-fd-accent/80","children":[null,["$","h3",null,{"className":"not-prose mb-1 text-sm font-medium","children":"Transports →"}],["$","p",null,{"className":"my-0! text-sm text-fd-muted-foreground","children":"Registry, airgap, CI, CPU architectures."}],["$","div",null,{"className":"text-sm text-fd-muted-foreground prose-no-margin empty:hidden"}]]}]],"className":"grid grid-cols-2 gap-3 @container"}]
+1a:["$","script","script-0",{"src":"/Frappe-Manager/dev/_next/static/chunks/0qe-i0vyc8o2g.js","async":true}]
+1b:["$","script","script-1",{"src":"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js","async":true}]
+1c:["$","$L27",null,{"children":["$","$22",null,{"name":"Next.MetadataOutlet","children":"$@28"}]}]
+25:true
+c:300
+28:null
+c:C
+24:0
+e:"$undefined"
+a:"$undefined"
+23:"$undefined"
+1d:"$undefined"

@@ -1,0 +1,48 @@
+2:"$Sreact.fragment"
+3:"/Frappe-Manager/dev/_next/static/chunks/1xj20hqv7acgw.js"
+4:"/Frappe-Manager/dev/_next/static/chunks/41xfraflmkq7-.js"
+5:"/Frappe-Manager/dev/_next/static/chunks/039b2uykstso8.js"
+6:"/Frappe-Manager/dev/_next/static/chunks/3t7moh9ef4ihw.js"
+7:"/Frappe-Manager/dev/_next/static/chunks/39d0ax7ent3-4.js"
+8:I[39756,["$3","$4","$5","$6","$7"],"default"]
+9:I[37457,["$3","$4","$5","$6","$7"],"default"]
+e:"/Frappe-Manager/dev/_next/static/chunks/3es-qytv95b28.js"
+f:"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js"
+10:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsPage"]
+11:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsTitle"]
+12:"MarkdownCopyButton"
+13:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"$12"]
+14:"ViewOptionsPopover"
+15:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"$14"]
+16:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsBody"]
+17:I[94157,["$3","$4","$5","$6","$7","$e","$f"],"Heading"]
+18:I[2272,["$3","$4","$5","$6","$7","$e","$f"],"InlineCode"]
+22:"ViewportBoundary"
+23:I[97367,["$3","$4","$5","$6","$7"],"$22"]
+24:"MetadataBoundary"
+25:I[97367,["$3","$4","$5","$6","$7"],"$24"]
+26:"$Sreact.suspense"
+b:X
+b:C
+c:X
+d:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$2","c",{"children":[["$","$L10",null,{"toc":[{"depth":2,"url":"#certificate-file-locations","title":"File locations"},{"depth":2,"url":"#security-notes","title":"Credential security"}],"children":[["$","div",null,{"className":"rt-page-grid","aria-hidden":true}],["$","$L11",null,{"children":"Certificate files and credential security"}],["$","div",null,{"className":"flex flex-row gap-2 items-center border-b pb-6","children":[["$","$L13",null,{"markdownUrl":"/Frappe-Manager/dev/llms.mdx/lookup/ssl-certificate-files.md"}],["$","$L15",null,{"markdownUrl":"/Frappe-Manager/dev/llms.mdx/lookup/ssl-certificate-files.md","githubUrl":"https://github.com/rtCamp/Frappe-Manager/blob/main/docs/lookup/ssl-certificate-files.mdx"}]]}],["$","$L16",null,{"children":[["$","$L17",null,{"as":"h2","id":"certificate-file-locations","children":"File locations"}],"\n",["$","p",null,{"children":"Everything lives under the global nginx-proxy service directory."}],"\n",["$","div",null,{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead",null,{"children":["$","tr",null,{"children":[["$","th",null,{"children":"Path"}],["$","th",null,{"children":"Purpose"}]]}]}],["$","tbody",null,{"children":[["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/acmesh/.acme.sh/"}]}],["$","td",null,{"children":"acme.sh installation and its own certificate database"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/acmesh/<domain>/fullchain.pem"}]}],["$","td",null,{"children":"certificate chain fmx installs"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/acmesh/<domain>/key.pem"}]}],["$","td",null,{"children":"private key"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/dev/ca/"}]}],["$","td",null,{"children":["local dev CA (",["$","$L18",null,{"children":"rootCA.pem"}],", ",["$","$L18",null,{"children":"rootCA-key.pem"}],", ",["$","$L18",null,{"children":".installed"}]," sentinel)"]}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/dev/<domain>/"}]}],["$","td",null,{"children":"dev leaf certificate and key"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/ssl/custom/<domain>/"}]}],["$","td",null,{"children":["imported custom certificate: ",["$","$L18",null,{"children":"key.pem"}],", ",["$","$L18",null,{"children":"fullchain.pem"}],", and ",["$","$L18",null,{"children":"ca.pem"}]," when ",["$","$L18",null,{"children":"--ca"}]," was given"]}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/certs/<domain>.crt"}]}],["$","td",null,{"children":"symlink nginx-proxy reads for the chain"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/certs/<domain>.key"}]}],["$","td",null,{"children":"symlink nginx-proxy reads for the key"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/vhostd/<domain>"}]}],["$","td",null,{"children":"HTTP to HTTPS redirect snippet"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/confd/<domain>.conf"}]}],["$","td",null,{"children":"server block for a standalone domain"}]]}],["$","tr",null,{"children":[["$","td",null,{"children":["$","$L18",null,{"children":"~/frappe/services/nginx-proxy/external_domains.toml"}]}],["$","td",null,{"children":"registry of standalone domains"}]]}]]}]]}]}],"\n",["$","$L17",null,{"as":"h2","id":"security-notes","children":"Credential security"}],"\n",["$","div",null,{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead",null,{"children":["$","tr",null,{"children":[["$","th",null,{"children":"Fact"}],["$","th",null,{"children":"Detail"}]]}]}],["$","tbody",null,{"children":[["$","tr",null,{"children":[["$","td",null,{"children":"Where DNS credentials sit"}],["$","td",null,{"children":["plain text under ",["$","$L18",null,{"children":"[ssl.dns_providers]"}],": globally in ",["$","$L18",null,{"children":"~/frappe/fm_config.toml"}],", per bench in that bench's ","$L19"]}]]}],"$L1a","$L1b","$L1c"]}]]}]}],"\n","$L1d"]}]]}],["$L1e","$L1f"],"$L20"]}],"p":"$@21","v":null,"s":"$c"}}]]
+1:[["children",{"s":{"n":"slug","t":"oc","k":"lookup/ssl-certificate-files","s":["api","deploy","llms-full.txt","llms.mdx","llms.txt","og","variants"]},"h":64,"d":{"r":["$","$2","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@a","v":"$b","s":"$c"},"c":"$Qd"}]]
+0:{"t":{"t":{"s":"","h":16,"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$L23",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L25",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$26",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Certificate files and credential security"}],["$","meta","1",{"name":"description","content":"Where every certificate, key and DNS credential actually lives on disk, and what protects them."}],["$","meta","2",{"property":"og:title","content":"Certificate files and credential security"}],["$","meta","3",{"property":"og:description","content":"Where every certificate, key and DNS credential actually lives on disk, and what protects them."}],["$","meta","4",{"property":"og:image","content":"https://opensource.rtcamp.com/Frappe-Manager/dev/og/docs/lookup/ssl-certificate-files/image.png"}],["$","meta","5",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","6",{"name":"twitter:title","content":"Certificate files and credential security"}],["$","meta","7",{"name":"twitter:description","content":"Where every certificate, key and DNS credential actually lives on disk, and what protects them."}],["$","meta","8",{"name":"twitter:image","content":"https://opensource.rtcamp.com/Frappe-Manager/dev/og/docs/lookup/ssl-certificate-files/image.png"}]]}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":"$@27","v":null,"s":"$c"}},"a":"$@28","u":"$@29","b":"5ufOoFyzjoxd5hb4p-mmh"}
+2a:I[47873,["$3","$4","$5","$6","$7","$e","$f"],"default"]
+2b:I[97367,["$3","$4","$5","$6","$7"],"OutletBoundary"]
+19:["$","$L18",null,{"children":"bench_config.toml"}]
+1a:["$","tr",null,{"children":[["$","td",null,{"children":"Restrict access"}],["$","td",null,{"children":["$","$L18",null,{"children":"chmod 600 ~/frappe/fm_config.toml"}]}]]}]
+1b:["$","tr",null,{"children":[["$","td",null,{"children":"Removing a credential"}],["$","td",null,{"children":["see the ",["$","$L18",null,{"children":"--remove"}]," table on ",["$","$L2a",null,{"href":"/tasks/issue-certificate-when-port-80-is-closed#saving-more-than-one-credential-set","children":"Issue a certificate when port 80 is closed"}]," for exactly what gets deleted, and when fmx refuses to guess"]}]]}]
+1c:["$","tr",null,{"children":[["$","td",null,{"children":"Token scope"}],["$","td",null,{"children":"a per-zone Cloudflare API Token can be revoked in isolation; the Global API Key cannot"}]]}]
+1d:["$","p",null,{"children":[["$","strong",null,{"children":"See also:"}]," ",["$","$L2a",null,{"href":"/tasks/issue-https-certificate","children":"Issue an HTTPS certificate"}],", ",["$","$L2a",null,{"href":"/tasks/keep-certificates-renewed","children":"Keep certificates renewed"}],", ",["$","$L2a",null,{"href":"/lookup/configuration/security#dns-providers","children":"Configuration: DNS providers"}]]}]
+1e:["$","script","script-0",{"src":"/Frappe-Manager/dev/_next/static/chunks/3es-qytv95b28.js","async":true}]
+1f:["$","script","script-1",{"src":"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js","async":true}]
+20:["$","$L2b",null,{"children":["$","$26",null,{"name":"Next.MetadataOutlet","children":"$@2c"}]}]
+29:true
+c:300
+2c:null
+c:C
+28:0
+a:"$undefined"
+27:"$undefined"
+21:"$undefined"

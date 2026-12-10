@@ -1,0 +1,50 @@
+2:"$Sreact.fragment"
+3:"/Frappe-Manager/dev/_next/static/chunks/1xj20hqv7acgw.js"
+4:"/Frappe-Manager/dev/_next/static/chunks/41xfraflmkq7-.js"
+5:"/Frappe-Manager/dev/_next/static/chunks/039b2uykstso8.js"
+6:"/Frappe-Manager/dev/_next/static/chunks/3t7moh9ef4ihw.js"
+7:"/Frappe-Manager/dev/_next/static/chunks/39d0ax7ent3-4.js"
+8:I[39756,["$3","$4","$5","$6","$7"],"default"]
+9:I[37457,["$3","$4","$5","$6","$7"],"default"]
+e:"/Frappe-Manager/dev/_next/static/chunks/3es-qytv95b28.js"
+f:"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js"
+10:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsPage"]
+11:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsTitle"]
+12:"MarkdownCopyButton"
+13:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"$12"]
+14:"ViewOptionsPopover"
+15:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"$14"]
+16:I[98330,["$3","$4","$5","$6","$7","$e","$f"],"DocsBody"]
+17:I[2272,["$3","$4","$5","$6","$7","$e","$f"],"InlineCode"]
+18:I[94157,["$3","$4","$5","$6","$7","$e","$f"],"Heading"]
+19:I[63508,["$3","$4","$5","$6","$7","$e","$f"],"Mermaid"]
+24:"ViewportBoundary"
+25:I[97367,["$3","$4","$5","$6","$7"],"$24"]
+26:"MetadataBoundary"
+27:I[97367,["$3","$4","$5","$6","$7"],"$26"]
+28:"$Sreact.suspense"
+b:X
+b:C
+c:X
+d:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$2","c",{"children":[["$","$L10",null,{"toc":[{"depth":2,"url":"#one-bake-two-images","title":"One bake, two images"},{"depth":2,"url":"#where-the-code-actually-comes-from","title":"Where the code actually comes from"},{"depth":2,"url":"#why-an-image-bench-cant-be-baked-from","title":"Why an image bench can't be baked from"},{"depth":2,"url":"#why-baking-from-one-bench-deploys-to-a-different-one","title":"Why baking from one bench deploys to a different one"},{"depth":2,"url":"#see-also","title":"See also"}],"children":[["$","div",null,{"className":"rt-page-grid","aria-hidden":true}],["$","$L11",null,{"children":"How a bake works"}],["$","div",null,{"className":"flex flex-row gap-2 items-center border-b pb-6","children":[["$","$L13",null,{"markdownUrl":"/Frappe-Manager/dev/llms.mdx/understand/bake-pipeline.md"}],["$","$L15",null,{"markdownUrl":"/Frappe-Manager/dev/llms.mdx/understand/bake-pipeline.md","githubUrl":"https://github.com/rtCamp/Frappe-Manager/blob/main/docs/understand/bake-pipeline.mdx"}]]}],["$","$L16",null,{"children":[["$","p",null,{"children":[["$","strong",null,{"children":"Baking"}]," is a separate act from deploying: ",["$","$L17",null,{"children":"fmx bake"}]," only ever produces images, on this host's Docker daemon, and never touches a running bench. Nothing a bake does is live until something later chooses to run it."]}],"\n",["$","$L18",null,{"as":"h2","id":"one-bake-two-images","children":"One bake, two images"}],"\n",["$","p",null,{"children":["A bake builds an image ",["$","strong",null,{"children":"pair"}],": an app image carrying the code, the virtualenv and the built assets, and a matching nginx companion serving those same built assets statically. They're named together by a label precisely so they can never drift apart later: a deploy moves them together, and pruning keeps or removes them together, rather than treating the nginx half as an independent artifact someone could leave behind on an old release."]}],"\n",["$","$L19",null,{"chart":"%%{init: {\"flowchart\": {\"wrappingWidth\": 280, \"nodeSpacing\": 24, \"rankSpacing\": 52}}}%%\nflowchart TB\n    START([\"fmx bake\"]) --> MODE{apps from?}\n    MODE -->|bench named| APPS[\"its cloned repos<br/>or --source workspace\"]\n    MODE -->|standalone| APPS2[\"--apps / --config\"]\n    APPS --> PROV[provision a temp tree]\n    APPS2 --> PROV\n    PROV --> APPIMG[\"buildx: app image\"]\n    APPIMG --> NGINX[\"buildx: nginx companion\"]\n    NGINX --> PUSH{--push?}\n    PUSH -->|no| DONE([\"pair on this daemon\"])\n    PUSH -->|yes| DONE2([\"pair pushed\"])"}],"\n",["$","$L18",null,{"as":"h2","id":"where-the-code-actually-comes-from","children":"Where the code actually comes from"}],"\n",["$","p",null,{"children":"The default source for a bench-mode bake is not your workspace: for each app, it reads the cloned repo's own origin and branch and clones that fresh into the build, the same clone a brand new bench would do. That default exists so a bake is reproducible from source control rather than from whatever happens to be sitting on this one disk, uncommitted changes and unpushed commits included."}],"\n",["$","p",null,{"children":"Baking the workspace exactly as it stands, uncommitted changes and all, is a different, explicit choice: a snapshot of the bench's on-disk code, virtualenv and built assets as they are right now, rather than a clone of anything. The two are genuinely different artifacts, not two ways of asking for the same image, which is why picking the wrong one can silently ship code that looks right locally and isn't what the build actually contains."}],"\n","$L1a","\n","$L1b","\n","$L1c","\n","$L1d","\n","$L1e","\n","$L1f"]}]]}],["$L20","$L21"],"$L22"]}],"p":"$@23","v":null,"s":"$c"}}]]
+1:[["children",{"s":{"n":"slug","t":"oc","k":"understand/bake-pipeline","s":["api","deploy","llms-full.txt","llms.mdx","llms.txt","og","variants"]},"h":64,"d":{"r":["$","$2","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@a","v":"$b","s":"$c"},"c":"$Qd"}]]
+0:{"t":{"t":{"s":"","h":16,"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$28",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"How a bake works"}],["$","meta","1",{"name":"description","content":"Why fmx bake builds two images instead of one, why it never touches a running bench, and why the code it bakes isn't always the code sitting in your workspace."}],["$","meta","2",{"property":"og:title","content":"How a bake works"}],["$","meta","3",{"property":"og:description","content":"Why fmx bake builds two images instead of one, why it never touches a running bench, and why the code it bakes isn't always the code sitting in your workspace."}],["$","meta","4",{"property":"og:image","content":"https://opensource.rtcamp.com/Frappe-Manager/dev/og/docs/understand/bake-pipeline/image.png"}],["$","meta","5",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","6",{"name":"twitter:title","content":"How a bake works"}],["$","meta","7",{"name":"twitter:description","content":"Why fmx bake builds two images instead of one, why it never touches a running bench, and why the code it bakes isn't always the code sitting in your workspace."}],["$","meta","8",{"name":"twitter:image","content":"https://opensource.rtcamp.com/Frappe-Manager/dev/og/docs/understand/bake-pipeline/image.png"}]]}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":"$@29","v":null,"s":"$c"}},"a":"$@2a","u":"$@2b","b":"5ufOoFyzjoxd5hb4p-mmh"}
+2c:I[47873,["$3","$4","$5","$6","$7","$e","$f"],"default"]
+2d:I[97367,["$3","$4","$5","$6","$7"],"OutletBoundary"]
+1a:["$","$L18",null,{"as":"h2","id":"why-an-image-bench-cant-be-baked-from","children":"Why an image bench can't be baked from"}]
+1b:["$","p",null,{"children":["Baking needs an editable workspace to read code out of. An image-runtime bench has none: its apps already live inside the image it runs, not on the host. Building a new release from an image bench's own state means baking standalone or from a mount bench instead, the same way ",["$","$L2c",null,{"href":"/understand/runtimes#runtime-is-fixed-at-create-time","children":"a bench's runtime can't be changed after create"}]," in general."]}]
+1c:["$","$L18",null,{"as":"h2","id":"why-baking-from-one-bench-deploys-to-a-different-one","children":"Why baking from one bench deploys to a different one"}]
+1d:["$","p",null,{"children":["A mount bench can bake its own code into an image, but it can never switch itself onto that image: runtime is fixed at create time, and a mount bench stays mount. The image it produces is for a ",["$","em",null,{"children":"separate"}],", image-runtime bench, created once and then moved forward by later bakes and switches. A mount bench baking its own releases is normal: it's the development bench that produces what a production bench runs, not a production bench in waiting."]}]
+1e:["$","$L18",null,{"as":"h2","id":"see-also","children":"See also"}]
+1f:["$","div",null,{"children":[["$","$L2c",null,{"href":"/understand/deploy-pipeline","children":[null,["$","h3",null,{"className":"not-prose mb-1 text-sm font-medium","children":"How a switch works"}],null,["$","div",null,{"className":"text-sm text-fd-muted-foreground prose-no-margin empty:hidden","children":["$","p",null,{"children":"What deploys the image pair this page produces."}]}]],"data-card":true,"className":"block rounded-xl border bg-fd-card p-4 text-fd-card-foreground transition-colors @max-lg:col-span-full hover:bg-fd-accent/80"}],["$","$L2c",null,{"href":"/tasks/build-an-image","children":[null,["$","h3",null,{"className":"not-prose mb-1 text-sm font-medium","children":"Build an image"}],null,["$","div",null,{"className":"text-sm text-fd-muted-foreground prose-no-margin empty:hidden","children":["$","p",null,{"children":"The commands: standalone vs bench-mode bakes, flags, every way a bake can end."}]}]],"data-card":true,"className":"block rounded-xl border bg-fd-card p-4 text-fd-card-foreground transition-colors @max-lg:col-span-full hover:bg-fd-accent/80"}]],"className":"grid grid-cols-2 gap-3 @container"}]
+20:["$","script","script-0",{"src":"/Frappe-Manager/dev/_next/static/chunks/3es-qytv95b28.js","async":true}]
+21:["$","script","script-1",{"src":"/Frappe-Manager/dev/_next/static/chunks/36_yv-kagzqcv.js","async":true}]
+22:["$","$L2d",null,{"children":["$","$28",null,{"name":"Next.MetadataOutlet","children":"$@2e"}]}]
+2b:true
+c:300
+2e:null
+c:C
+2a:0
+a:"$undefined"
+29:"$undefined"
+23:"$undefined"
