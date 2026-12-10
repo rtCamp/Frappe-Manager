@@ -35,5 +35,7 @@ MIGRATION_CHECK_WHITELIST_COMMANDS: list[str] = [
 MIGRATION_CHECK_WHITELIST_BENCH_COMMANDS: list[str] = ["maintenance"]
 
 # The published reference, not the GitHub wiki: the wiki is unversioned and drifted from the
-# behaviour this command actually has. site_url in zensical.toml is the same base.
-MIGRATION_DOCS_URL = "https://opensource.rtcamp.com/Frappe-Manager/reference/migrations/"
+# behaviour this command actually has. Versioned under `latest/`, and `lookup/` not `reference/`:
+# the unversioned `/reference/migrations/` this printed before is a 404 on the live site, and the
+# page moved trees in this release.
+MIGRATION_DOCS_URL = "https://opensource.rtcamp.com/Frappe-Manager/latest/lookup/migrations/"

@@ -84,6 +84,20 @@ class TestTheFileMasksByFieldName:
         assert "fm_rel19" in logged
         assert "****" in logged
 
+    def test_a_secret_containing_a_newline_is_masked_whole(self):
+        """`validate_credentials` accepts a newline in a password, and the `auth` row's label does
+        not trigger the label-based fallback, so a span match that stops at the break writes the
+        rest of the password into fm.log in clear."""
+        card = Card(name="mybench", meta="running").fact(
+            "auth", "admin [fm.muted]/[/fm.muted] [fm.secret]first-half\nsecond-half[/fm.secret]"
+        )
+
+        logged = self._logged(card)
+
+        assert "first-half" not in logged
+        assert "second-half" not in logged
+        assert "admin" in logged
+
     def test_a_secret_labelled_row_never_reaches_the_file(self):
         card = Card(name="mybench", meta="running").fact("db password", "QPc97k1FEbFFAMtY")
 

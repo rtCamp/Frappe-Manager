@@ -35,10 +35,13 @@ def mask_value(value: str) -> str:
 
     The row reads `name / <secret>`, and only the marked half goes: a masked database NAME would
     make the log useless for the thing people read it for.
+
+    DOTALL because a password may contain a newline: `validate_credentials` accepts one, and
+    without it `.*?` stops at the break and the rest of the secret reaches fm.log in clear.
     """
     import re
 
-    return re.sub(rf"\[{SECRET_MARKUP}\].*?\[/{SECRET_MARKUP}\]", MASK, value)
+    return re.sub(rf"\[{SECRET_MARKUP}\].*?\[/{SECRET_MARKUP}\]", MASK, value, flags=re.DOTALL)
 
 
 @dataclass(frozen=True)
