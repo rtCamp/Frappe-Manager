@@ -35,6 +35,8 @@ The blocking checks:
 
 `character_set_server = utf8mb4` with `collation_server = utf8mb4_unicode_ci` is checked too, but only warns, since Frappe forces both per connection and per table.
 
+One thing to know before auditing the result: Frappe, not fmx, creates each site's database user, and it grants that user all privileges on its own schema with the host part `%`. On fmx's bundled server that is contained, since nothing publishes port 3306. On a server you expose it means the grant accepts a connection from any address, so narrowing the host part afterwards is your call: neither Frappe nor fmx will do it for you.
+
 ## Two ways to create the site [#creating-a-bench-on-it]
 
 fmx detects which one applies from the server rather than asking for a mode.
