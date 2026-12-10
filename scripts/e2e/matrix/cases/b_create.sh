@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Group B -- create, the axis cross (B1-B16). See notes/e2e-matrix.md section 4.
+# Group B -- create, the axis cross (B1-B16).
 #
 # External database cases (B4-B7, B9) read credentials from env and SKIP (not fail) when
 # unset, since a real external MariaDB/Postgres server is not something every host running
@@ -9,11 +9,11 @@
 # B16's external-redis portion reads FM_E2E_EXT_REDIS_URL (e.g. redis://host:6379, no path)
 # and is skipped on its own -- the rest of B16 still runs without it.
 #
-# B8/B9/B10/B11 need an app image, and there is no stock one (notes/e2e-matrix.md line 136).
+# B8/B9/B10/B11 need an app image, and there is no stock one.
 # FM_E2E_APP_IMAGE overrides with a ready-made one; left unset, each case bakes its OWN
 # fixture into a FIXED, content-addressed local tag via `fmx bake` and leaves it in the daemon
 # rather than `docker rmi`-ing it at case end: a bake is 5-10 min on the 2-core host this
-# matrix is budgeted for (notes/e2e-matrix.md section 2), and `docker image inspect` makes
+# matrix is budgeted for, and `docker image inspect` makes
 # every run after the first free. Remove `fm-e2e-shared-appimage:*` by hand when done with it.
 
 B_MARIADB_PORT="${FM_E2E_EXT_MARIADB_PORT:-3306}"
@@ -262,7 +262,7 @@ case_B8() {
     cleanup_bench e2eb8
     expect_http e2eb8.localhost 200
 
-    # The reported bug (notes/e2e-matrix.md section 1): this must be a regular FILE. Under the
+    # The reported bug: this must be a regular FILE. Under the
     # whole-dir sites/ bind apps.txt is no longer a bind target of its own, so the original
     # failure mode (Docker creating a directory for a missing single-file bind source) cannot
     # recur; the check stays as a plain sanity guard.
@@ -526,7 +526,7 @@ case_B17() {
     docker exec "$container" test -f /etc/fm-group-shared ||
         fail "the baked image carries no /etc/fm-group-shared marker; this fixture is not group-share at all"
 
-    local compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.yml"
+    local compose="$(_bench_root "$bench")/docker-compose.yml"
     cp "$compose" "$compose.b17.orig"
     sed -i -E 's/^([[:space:]]*)USERID:.*/\1USERID: 1001/; s/^([[:space:]]*)USERGROUP:.*/\1USERGROUP: 1001/' "$compose"
 
@@ -539,7 +539,7 @@ case_B17() {
     # mismatched host dirs. Chown them here too, through a throwaway root container (never
     # the matrix's own possibly-unprivileged user), exactly as the manual group-share proofs
     # (HostProofsDriver, GroupShareEdgeCases) did.
-    local bench_root="$EF_FRAPPE_HOME/sites/$bench"
+    local bench_root="$(_bench_root "$bench")"
     local -a b17_data_dirs=(
         "$bench_root/workspace/frappe-bench/sites"
         "$bench_root/workspace/frappe-bench/logs"

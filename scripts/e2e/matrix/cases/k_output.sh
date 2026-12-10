@@ -178,7 +178,7 @@ case_K7() {
     # The whole matrix otherwise runs --non-interactive, so this is the only case that
     # answers a prompt at all. A decline must read as "the thing I typed did not happen".
     fmx_answer "n" delete "$bench"
-    expect_dir "${FRAPPE_MANAGER_HOME:-$HOME/frappe}/sites/$bench"
+    expect_dir "$(_bench_root "$bench")"
     expect_http "${bench}.localhost" 200
 
     # A bare Enter is a decline too: every prompt defaults to No. Not prune -- a fresh bench

@@ -110,8 +110,7 @@ class TestPreRenameGuardRefuses:
     """A bench still carrying the pre-rename `[deploy_state]` table, with no `[deployments]`, is
     refused outright rather than silently loaded as "never deployed": `Deployments` is
     `extra="allow"`, so the old keys would otherwise be retained and ignored, and `fm switch`
-    skips the migration gate, so nothing else would ever catch this (see
-    notes/image-pairing-design.md, "The rename's one risk, and its guard").
+    skips the migration gate, so nothing else would ever catch this.
     """
 
     _OLD_SHAPED = '\n[deploy_state]\ncurrent_image = "local/mybench:v2"\nprevious_image = "local/mybench:v1"\n'

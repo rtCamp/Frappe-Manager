@@ -300,8 +300,7 @@ def resolve_recorded_nginx_image(docker: DockerClient, image: str, output=None) 
 
     The label lives INSIDE the image, so it cannot be read until the image itself is present on
     the daemon -- ``fetch_one`` first, then ``recorded_nginx_image``. None (never a raise) when
-    the label is absent: the caller decides between an explicit ``--nginx-image`` and refusing
-    (see notes/image-pairing-design.md, "Where the nginx reference comes from").
+    the label is absent: the caller decides between an explicit ``--nginx-image`` and refusing.
     """
     fetch_one(docker, image, output=output)
     return recorded_nginx_image(docker, image)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the fmx end-to-end matrix. See notes/e2e-matrix.md for what each case defends.
+# Run the fmx end-to-end matrix.
 #
 #   ./run.sh                 every case, in declaration order
 #   ./run.sh B               every case in group B

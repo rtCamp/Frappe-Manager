@@ -18,7 +18,7 @@ case_Z60() {
     cleanup_bench "$bench"
     expect_http_until "${bench}.localhost" 200
 
-    local compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.yml"
+    local compose="$(_bench_root "$bench")/docker-compose.yml"
     sed -i -E 's/^([[:space:]]*)USERID:.*/\1USERID: 1001/; s/^([[:space:]]*)USERGROUP:.*/\1USERGROUP: 1001/' "$compose"
 
     # Same as B17: the entrypoint's uid remap only reshapes the BAKED /workspace/frappe-bench
@@ -28,7 +28,7 @@ case_Z60() {
     # USERID/USERGROUP alone fakes a container identity no such host would ever pair with
     # mismatched host dirs. Chown them here too, through a throwaway root container, exactly as
     # B17 does.
-    local bench_root="$EF_FRAPPE_HOME/sites/$bench"
+    local bench_root="$(_bench_root "$bench")"
     local -a z60_data_dirs=(
         "$bench_root/workspace/frappe-bench/sites"
         "$bench_root/workspace/frappe-bench/logs"

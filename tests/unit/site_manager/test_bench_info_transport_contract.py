@@ -1605,7 +1605,7 @@ def test_list_benches_view_links_https_when_the_bench_has_a_certificate(tmp_path
 
 
 def test_list_benches_view_links_https_behind_a_trusted_front_with_no_certificate(tmp_path, monkeypatch, card_spy):
-    """notes/proxy-front-design.md #4.5: a fronted domain with no fm-side certificate is still
+    """A fronted domain with no fm-side certificate is still
     public HTTPS -- the printed URL must not understate it."""
     monkeypatch.setattr(railcard, "cards", lambda items: items)
     confd = tmp_path / "confd"

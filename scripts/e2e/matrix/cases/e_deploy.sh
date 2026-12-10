@@ -398,7 +398,7 @@ case_F1() {
     expect_res 'environment' 'prod'
     expect_res 'restart_policy' 'on-failure'
     expect_res 'sites.0.upload_limit' '50M'
-    grep -Eq 'developer_mode[[:space:]]*=[[:space:]]*false' "${EF_FRAPPE_HOME}/sites/${bench}/bench_config.toml" ||
+    grep -Eq 'developer_mode[[:space:]]*=[[:space:]]*false' "$(_bench_root "${bench}")/bench_config.toml" ||
         fail "developer_mode not persisted as disabled"
 }
 
@@ -415,7 +415,7 @@ case_F2() {
     expect_rc 0 "read the venv's python version"
     expect_out '3\.14'
 
-    local venv_dir="${EF_FRAPPE_HOME}/sites/${bench}/workspace/frappe-bench/env"
+    local venv_dir="$(_bench_root "${bench}")/workspace/frappe-bench/env"
     expect_dir "$venv_dir"
     # `recreate_venv` always builds a BRAND NEW `env/` (the old one is `mv`'d aside first), so a
     # real rebuild never keeps the old directory's inode -- unlike `find -newer` against a marker
@@ -506,7 +506,7 @@ case_F3() {
 
     fmx update "$bench" --redis-cache "${FM_E2E_EXT_REDIS_URL}/0" --redis-queue "${FM_E2E_EXT_REDIS_URL}/1" --yes
     expect_rc 0 "point both sides at the external redis"
-    grep -q '\[redis\]' "${EF_FRAPPE_HOME}/sites/${bench}/bench_config.toml" || fail "[redis] table not written"
+    grep -q '\[redis\]' "$(_bench_root "${bench}")/bench_config.toml" || fail "[redis] table not written"
 
     # fmx suppresses only the container for the side moved out: both sides moved here, so
     # neither per-bench redis container should be running (compose_shape.py:BENCH_REDIS_SERVICES).

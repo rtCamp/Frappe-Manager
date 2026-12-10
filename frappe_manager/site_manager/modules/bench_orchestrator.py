@@ -346,9 +346,8 @@ class BenchOrchestrator:
                 bench.info()
 
     def _resolve_companion_image(self, image: str, explicit: str | None) -> str:
-        """Where ``image``'s nginx companion comes from, in order (see
-        notes/image-pairing-design.md, "Where the nginx reference comes from"; there is no
-        fourth source, and nothing is ever computed):
+        """Where ``image``'s nginx companion comes from, in order (there is no fourth source,
+        and nothing is ever computed):
 
         1. ``explicit``, when already known -- ``fm create --nginx-image`` may have recorded it
            into ``[deployments].current.nginx_image`` before this ever runs.

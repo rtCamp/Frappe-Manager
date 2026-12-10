@@ -878,9 +878,8 @@ class DeployOrchestrator:
             raise DeployError(str(e)) from e
 
     def _resolve_nginx_image(self, image: str, explicit: str | None) -> str:
-        """Where ``image``'s nginx companion comes from, in order (see
-        notes/image-pairing-design.md, "Where the nginx reference comes from"; there is no
-        fourth source, and nothing is ever computed):
+        """Where ``image``'s nginx companion comes from, in order (there is no fourth source,
+        and nothing is ever computed):
 
         1. ``explicit``, when already known -- an operator's ``--nginx-image``, or a companion
            this orchestrator already recorded for this exact image (``deployments.current``).
@@ -2390,8 +2389,7 @@ class DeployOrchestrator:
         deployments.current = entry
         deployments.last_at = now
         # The SAME record for both `current` and the appended history row, not a copy: one
-        # object written by exactly one function is the kind that cannot drift (see
-        # notes/image-pairing-design.md, "Why current/previous carry the whole record").
+        # object written by exactly one function is the kind that cannot drift.
         deployments.history.append(entry)
         # Every call reaching `_record` is a committed, non-parked outcome by construction: every
         # parked branch raises its own error before (or instead of) calling this, so clearing here
@@ -2826,9 +2824,9 @@ class DeployOrchestrator:
         ``_switch_failure_details``), which ``main.py``'s generic handler renders into a failed
         ``--json`` run's envelope -- the one place a program can read outcome/parked/image/stage.
 
-        ``nginx_image`` is the operator's explicit ``--nginx-image``, if any -- the first source in
-        "Where the nginx reference comes from" (notes/image-pairing-design.md). Omitted, the
-        companion is resolved from ``new_image``'s own ``fm.nginx.image`` label.
+        ``nginx_image`` is the operator's explicit ``--nginx-image``, if any -- the first source
+        ``_resolve_nginx_image`` considers. Omitted, the companion is resolved from ``new_image``'s
+        own ``fm.nginx.image`` label.
         """
         old_image = self._current_deployed_image()
         self._deploy_outcome = None
@@ -2970,8 +2968,7 @@ class DeployOrchestrator:
         # must land on one of two known states, never a silently re-pinned compose with nothing
         # recorded. Either the render never ran (old compose, no park -- `deploy()`'s wrapper
         # clears this park since no schema moved) or it is mid-way and the try's handler below
-        # restores the snapshots, again leaving no schema-moved park behind. See Parking (notes/
-        # restarting-and-deploying-a-bench).
+        # restores the snapshots, again leaving no schema-moved park behind.
         self._begin_in_progress(new_image, new_nginx_image, old_image, bool(restore_db_dumps))
 
         requested = self.switch_config.migrate if migrate_override is None else migrate_override
@@ -3244,9 +3241,9 @@ class DeployOrchestrator:
             self._restore_compose(snaps)
             self._pin_workers(old_image, old_nginx_image)
             if self._schema_moved():
-                # Parking: leave the page up and the workers suspended (Parking, notes/
-                # restarting-and-deploying-a-bench) -- report that instead of today's message,
-                # except a KeyboardInterrupt, which must keep propagating as-is for exit 130.
+                # Parking: leave the page up and the workers suspended -- report that instead of
+                # today's message, except a KeyboardInterrupt, which must keep propagating as-is
+                # for exit 130.
                 self._deploy_outcome = "halted"
                 if isinstance(exc, KeyboardInterrupt):
                     self._report_parked()

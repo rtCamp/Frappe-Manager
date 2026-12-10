@@ -994,7 +994,7 @@ class ServicesManager:
 
         Only the HOST side moves (`8080:80`): the container keeps listening on 80/443 because every
         bench container resolves its own domains to the proxy at those ports, and moving the
-        listener breaks every server-side self-call a site makes (notes/proxy-front-design.md V5).
+        listener breaks every server-side self-call a site makes.
 
         The ports are ARGUMENTS, with `[proxy]` only as the default for callers reconciling an
         existing install. Re-reading the config here made the caller's write-then-call ordering

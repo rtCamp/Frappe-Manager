@@ -200,8 +200,8 @@ class FMProxyConfig(BaseModel):
 
     These are PUBLISH mappings (`8080:80`), never the ports nginx listens on inside the container:
     fm pins every served domain to the proxy's container address in the bench containers, so a
-    site's server-side calls to itself reach it on 443 and moving the listener breaks all of them
-    (see notes/proxy-front-design.md V5). `HTTP_PORT`/`HTTPS_PORT` are deliberately never set.
+    site's server-side calls to itself reach it on 443 and moving the listener breaks all of them.
+    `HTTP_PORT`/`HTTPS_PORT` are deliberately never set.
     """
 
     # extra="allow": see the design note on FMValidationConfig above; same file, same reasoning.

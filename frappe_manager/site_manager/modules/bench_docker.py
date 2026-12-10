@@ -242,7 +242,7 @@ class BenchDockerOps:
         ``rolling=True`` sheds container_name on the scaled web services so
         ``compose up --scale`` is accepted; the canonical render restores them.
         The companion is resolved by the caller (``DeployOrchestrator._resolve_nginx_image``) and
-        passed in here -- never derived (see notes/image-pairing-design.md, "The rule"). Returns
+        passed in here -- never derived. Returns
         ``nginx_image`` unchanged, for callers still shaped around a return value. Idempotent.
         """
         from frappe_manager.site_manager.bench_config import BenchRuntime

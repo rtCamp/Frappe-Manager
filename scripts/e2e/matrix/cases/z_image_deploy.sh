@@ -189,7 +189,7 @@ case_Z2() {
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
-    local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
+    local cfg="$(_bench_root "$bench")/bench_config.toml"
     _ef_toml_set_str "$cfg" switch.startup_timeout "120"
 
     fmx info "$bench" --json
@@ -467,7 +467,7 @@ case_Z7() {
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
-    local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
+    local cfg="$(_bench_root "$bench")/bench_config.toml"
     local img
     img="$(_s_build_schema_diff_image "$EF_APP_IMAGE" e2e_z7_extra)"
     [[ -n "$img" ]] || {

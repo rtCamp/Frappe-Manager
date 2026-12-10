@@ -1246,7 +1246,7 @@ class SSLOperationRecord(BaseModel):
 class Deployment(BaseModel):
     """One recorded image deploy: the SAME record used three times by :class:`Deployments`
     (``current``, ``previous``, and each ``history[]`` row) instead of six flat keys saying two
-    things (see notes/image-pairing-design.md, "Config: [deployments]").
+    things.
 
     `deployed_at` IS this record's identity; there is no separate id. A deploy holds the bench
     lock for the whole operation, so two deploys cannot share a timestamp.
@@ -1263,8 +1263,7 @@ class Deployment(BaseModel):
         None,
         description="Its nginx companion (full reference). Written by 'fmx create --nginx-image', by "
         "'fmx switch'/rollback's own resolver, and by the 1.0.0 migration's backfill on every "
-        "pre-existing record (see notes/image-pairing-design.md, 'Where the nginx reference comes "
-        "from'). None means no companion is recorded yet: the image predates the fm.nginx.image "
+        "pre-existing record. None means no companion is recorded yet: the image predates the fm.nginx.image "
         "label, or was never resolved (e.g. an unmigrated legacy record).",
     )
     deployed_at: str = Field(..., description="ISO timestamp of the deploy; also this record's identity.")
@@ -1649,8 +1648,7 @@ def recognised_deployments_keys() -> frozenset[str]:
     remainder: a key in neither group is passed straight through (`extra="allow"`), so
     `collect_unknown_keys` finds it structurally instead of needing its own hand-list the way
     `[ssl]` still does. No pre-rename spelling to tolerate here: a bench still carrying the OLD
-    `[deploy_state]` shape is refused outright by the guard in `import_from_toml` (see
-    "The rename's one risk, and its guard" in notes/image-pairing-design.md) before this
+    `[deploy_state]` shape is refused outright by the guard in `import_from_toml` before this
     function is ever consulted, so `[deployments]` itself is only ever the current shape.
     """
     return frozenset(Deployments.model_fields)
@@ -2841,8 +2839,7 @@ class BenchConfig(BaseModel):
         data = tomlkit.parse(path.read_text())
         data["root_path"] = str(path)
 
-        # `DeployState`/`[deploy_state]` never shipped in a release (see notes/image-pairing-design.md,
-        # "The rename's one risk, and its guard"): every carrier is a dev bench that will re-run the
+        # `DeployState`/`[deploy_state]` never shipped in a release: every carrier is a dev bench that will re-run the
         # 1.0.0 migration. But `Deployments` is `extra="allow"`, so an unmigrated bench's `[deploy_state]`
         # would otherwise be silently retained as an unrecognised top-level stray and read back as "no
         # deployments" -- losing the rollback target with no signal at all, on exactly the commands

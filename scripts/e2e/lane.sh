@@ -541,6 +541,11 @@ DB_ROOT_PW_FILE="$FM_HOME/services/secrets/db_root_password.txt"
 POSTGRES_ROOT_PW_FILE="$FM_HOME/services/secrets/postgres_root_password.txt"
 SNAP_VOLUMES=(fm-sockets redis-queue-data redis-cache-data mailpit-data)
 
+# 1.0.0 moved benches to ~/frappe/benches and the migration moves an existing host, so BOTH
+# layouts are live on the hosts this runs against: resolved per call, never cached, because a
+# `services migrate` inside a case moves the folder under a long-lived variable.
+FM_BENCHES() { [[ -d "$FM_HOME/benches" ]] && printf '%s/benches' "$FM_HOME" || printf '%s/sites' "$FM_HOME"; }
+
 _snap_dir() { printf '%s/snapshots/%s' "$LANE_RUN" "$1"; }
 
 # Exits 2 for "no such snapshot" specifically, so lib.sh's snapshot_bench can tell that apart
@@ -576,7 +581,7 @@ _snap_dump() { docker exec -i fm_mariadb mariadb-dump -uroot -p"$(_snap_root_pw)
 _snap_sites() {
     local d
     shopt -s nullglob
-    for d in "$FM_HOME/sites/$1/workspace/frappe-bench/sites"/*/; do
+    for d in "$(FM_BENCHES)/$1/workspace/frappe-bench/sites"/*/; do
         [[ -f "${d}site_config.json" ]] && basename "$d"
     done
 }
@@ -622,7 +627,7 @@ _snap_bench_engine() {
     local bench="$1" site
     site="$(_snap_sites "$bench" | head -1)"
     [[ -n "$site" ]] || { echo fm-mariadb; return; }
-    _snap_site_engine "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+    _snap_site_engine "$(FM_BENCHES)/$bench/workspace/frappe-bench/sites/$site/site_config.json"
 }
 
 _snap_ext_mariadb_ready() {
@@ -723,7 +728,7 @@ cmd_snapshot() {
 _snap_save() {
     local name="${1:-}" bench="${2:-}"
     [[ -n "$name" && -n "$bench" ]] || die "snapshot save needs NAME and BENCH"
-    [[ -d "$FM_HOME/sites/$bench" ]] || die "no bench directory at $FM_HOME/sites/$bench to save"
+    [[ -d "$(FM_BENCHES)/$bench" ]] || die "no bench directory at $(FM_BENCHES)/$bench to save"
     local dir; dir="$(_snap_dir "$name")"
     mkdir -p "$dir/db" "$dir/volumes"
 
@@ -748,15 +753,15 @@ _snap_save() {
     esac
 
     echo "lane: archiving $bench" >&2
-    tar -I 'zstd -T0' -cf "$dir/bench.tar.zst" -C "$FM_HOME/sites" "$bench" ||
-        die "archiving $FM_HOME/sites/$bench failed"
+    tar -I 'zstd -T0' -cf "$dir/bench.tar.zst" -C "$(FM_BENCHES)" "$bench" ||
+        die "archiving $(FM_BENCHES)/$bench failed"
 
     # Rollback never touches code/venv, so it replays only common_site_config.json and each
     # site's own directory -- the ~20KB a live bench's config costs, not the full bench dir.
     local -a site_paths=()
     while IFS= read -r site; do site_paths+=("workspace/frappe-bench/sites/$site"); done < <(_snap_sites "$bench")
-    if [[ -f "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/common_site_config.json" ]]; then
-        tar -I 'zstd -T0' -cf "$dir/sitefiles.tar.zst" -C "$FM_HOME/sites/$bench" \
+    if [[ -f "$(FM_BENCHES)/$bench/workspace/frappe-bench/sites/common_site_config.json" ]]; then
+        tar -I 'zstd -T0' -cf "$dir/sitefiles.tar.zst" -C "$(FM_BENCHES)/$bench" \
             workspace/frappe-bench/sites/common_site_config.json "${site_paths[@]}" ||
             die "archiving site files for $bench failed"
     fi
@@ -784,8 +789,8 @@ _snap_save_fm_mariadb() {
     : >"$dir/db/dump.sql"
     : >"$dir/db/grants.sql"
     while IFS= read -r site; do
-        db_name="$(_snap_site_db "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
-        db_user="$(_snap_site_dbuser "$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        db_name="$(_snap_site_db "$(FM_BENCHES)/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
+        db_user="$(_snap_site_dbuser "$(FM_BENCHES)/$bench/workspace/frappe-bench/sites/$site/site_config.json")"
         [[ -n "$db_name" ]] || continue
         _snap_dump --databases "$db_name" >>"$dir/db/dump.sql" || die "mariadb-dump of $db_name failed"
         while IFS= read -r who; do
@@ -821,7 +826,7 @@ _snap_save_generic() {
     mkdir -p "$dir/db/data"
     : >"$dir/db/roles.tsv"
     while IFS= read -r site; do
-        cfg="$FM_HOME/sites/$bench/workspace/frappe-bench/sites/$site/site_config.json"
+        cfg="$(FM_BENCHES)/$bench/workspace/frappe-bench/sites/$site/site_config.json"
         db_name="$(_snap_site_field "$cfg" db_name)"
         [[ -n "$db_name" ]] || continue
         db_user="$(_snap_site_field "$cfg" db_user)"
@@ -833,7 +838,7 @@ _snap_save_generic() {
 
 _snap_restore_volumes() {
     local dir="$1" bench="$2" vol tarball vname
-    local bench_dir="$FM_HOME/sites/$bench"
+    local bench_dir="$(FM_BENCHES)/$bench"
     # Provision every compose-owned volume THROUGH compose, before the tar restore below ever
     # touches one directly. Docker only stamps a volume with the `com.docker.compose.*` labels
     # compose itself checks for when COMPOSE is what creates it; a raw `docker volume create`
@@ -1021,12 +1026,12 @@ _snap_restore() {
     [[ "$saved_as" == "$bench" ]] ||
         die "snapshot '$name' was saved from '$saved_as' -- fmx has no rename, restore must use that name"
 
-    if [[ -d "$FM_HOME/sites/$bench" ]]; then
+    if [[ -d "$(FM_BENCHES)/$bench" ]]; then
         echo "lane: deleting the live $bench before restore" >&2
         "$LANE_FM_BIN" --non-interactive delete "$bench" --yes --all-sites --delete-fm-managed-db \
             >/dev/null 2>&1 || echo "lane: delete refused or partial -- forcing cleanup" >&2
     fi
-    rm -rf "$FM_HOME/sites/$bench"
+    rm -rf "$(FM_BENCHES)/$bench"
     local vol vname
     for vol in "${SNAP_VOLUMES[@]}"; do
         vname="fm__${bench}__${vol}"
@@ -1039,7 +1044,7 @@ _snap_restore() {
             die "volume $vname survived removal -- something still holds it; not restoring over stale data"
     done
 
-    tar -I zstd -xf "$dir/bench.tar.zst" -C "$FM_HOME/sites" || die "extracting $dir/bench.tar.zst failed"
+    tar -I zstd -xf "$dir/bench.tar.zst" -C "$(FM_BENCHES)" || die "extracting $dir/bench.tar.zst failed"
     _snap_restore_volumes "$dir" "$bench"
     _snap_restore_db "$dir"
 
@@ -1055,11 +1060,11 @@ _snap_rollback() {
     local saved_as; saved_as="$(cat "$dir/bench.name")"
     [[ "$saved_as" == "$bench" ]] ||
         die "snapshot '$name' was saved from '$saved_as' -- fmx has no rename, rollback must use that name"
-    [[ -d "$FM_HOME/sites/$bench" ]] || die "no live bench at $FM_HOME/sites/$bench to roll back"
+    [[ -d "$(FM_BENCHES)/$bench" ]] || die "no live bench at $(FM_BENCHES)/$bench to roll back"
     [[ -f "$dir/sitefiles.tar.zst" ]] || die "snapshot '$name' has no site-files archive to roll back to"
 
     _snap_restore_db "$dir"
-    tar -I zstd -xf "$dir/sitefiles.tar.zst" -C "$FM_HOME/sites/$bench" ||
+    tar -I zstd -xf "$dir/sitefiles.tar.zst" -C "$(FM_BENCHES)/$bench" ||
         die "extracting $dir/sitefiles.tar.zst failed"
     _snap_verify "$bench" rollback
     echo "lane: rolled $bench back to '$name'" >&2

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every `describe ID` in cases/*.sh must be reachable from a slice's "cases" string or an M
 group's own list in .github/workflows/e2e-matrix.yml -- otherwise it is defined, counted
-in notes/e2e-matrix.md's case total, and never actually run by any CI dispatch. Measured twice
+in the matrix's case total, and never actually run by any CI dispatch. Measured twice
 in one day (2026-12-07): V11 and Z7 both landed with no slice naming them, each passing review
 because nothing re-derives the wired set from the workflow the way this script does.
 

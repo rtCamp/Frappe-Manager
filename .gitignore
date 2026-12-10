@@ -34,8 +34,6 @@ website/public/.docs-to-mdx-assets.json
 AGENTS.md
 .direnv/
 
-# Design/working notes: local scratch, never part of the repo
-notes/
 
 .omp/
 .site-v2/

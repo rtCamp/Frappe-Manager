@@ -370,8 +370,8 @@ NEW_KEY_TO_OLD_NETWORK = {
 # Real benches deployed before fm's vhost.d BLOCK markers existed hold this exact unmarked text
 # as the whole vhost.d file body (`_LEGACY_RE` below is `re.escape()` of it) -- the three comment
 # lines are a content-addressed identifier and must survive verbatim even though the body fm now
-# writes moved to `$fm_client_scheme`/`$fm_https_suffix` (notes/proxy-front-design.md #4.2). One
-# character of drift here breaks legacy-block removal on every one of them.
+# writes moved to `$fm_client_scheme`/`$fm_https_suffix`. One character of drift here breaks
+# legacy-block removal on every one of them.
 _LEGACY_HTTPS_REDIRECT_CONFIG = """# Enable HTTPS redirect for this domain only
 # This domain has a valid SSL certificate
 # Internal service API calls allowed over HTTP (Cookie header lost on redirect)
@@ -2541,7 +2541,7 @@ class MigrationV100(MigrationBase):
         """``[deploy_state]`` becomes ``[deployments]``: one ``Deployment`` record (``app_image``,
         ``nginx_image``, ``deployed_at``, ``migrate_status``, ``backups``) used three times
         (``current``, ``previous``, each ``history[]`` row) instead of six flat keys saying two
-        things. See notes/image-pairing-design.md, "Config: [deployments]".
+        things.
 
         Ordering: must run AFTER ``_rename_deploy_tag_keys`` and ``_rewrite_deploy_history``.
         Both still manipulate the OLD flat shape (tag-era key spellings; the single `backup`

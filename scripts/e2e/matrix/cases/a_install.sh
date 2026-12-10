@@ -92,7 +92,7 @@ real: $real_summary"
     expect_absent "$HOME/.cache/fm"
     expect_container_running e2ea1-foreign
 
-    # Known open defect (notes/e2e-matrix.md#8): images built by `fmx bake` survive, because the
+    # Known open defect: images built by `fmx bake` survive, because the
     # plan's image scan is compose/container-based and a standalone bake's image is neither.
     # This pins the PROMISE in uninstall.py's own docstring, so it fails while that holds.
     if docker image inspect "$baked_tag" >/dev/null 2>&1; then

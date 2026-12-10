@@ -268,9 +268,8 @@ def test_swap_park_fires_halted_not_aborted(tmp_path):
 
 
 def test_a_ctrl_c_mid_migrate_park_fires_halted_not_aborted(tmp_path):
-    """A Ctrl-C after a site is marked 'started' parks (Parking, notes/restarting-and-deploying-a-
-    bench) instead of a clean abort -- the schema may have moved, so this must be `halted`, not
-    `aborted`."""
+    """A Ctrl-C after a site is marked 'started' parks instead of a clean abort -- the schema may
+    have moved, so this must be `halted`, not `aborted`."""
     orch = _orch(tmp_path, _switch(migrate=True), deployments=_current_state(OLD))
 
     def _migrate_interrupted(image):

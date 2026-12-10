@@ -6,7 +6,7 @@ that is already serving:
 
 * a published port is fixed when a container is CREATED, so applying one has to recreate the
   proxy -- and the port the proxy listens on INSIDE the container must never move with it, or
-  every bench's server-side calls to itself break (notes/proxy-front-design.md V5);
+  every bench's server-side calls to itself break;
 * `$fm_client_scheme` must be defined even when nothing is trusted, because every per-domain
   redirect block references it and nginx refuses to start on an undefined variable.
 """

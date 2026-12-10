@@ -83,7 +83,7 @@ case_C2() {
     expect_rc 1 "create against TEST-NET"
     cleanup_bench "$bench"
 
-    # Was 83s, now ~17s (notes/e2e-matrix.md C2): bounded well above the current time, far below
+    # Was 83s, now ~17s: bounded well above the current time, far below
     # the old one, so a regression toward it fails without pinning an exact number.
     if (( elapsed > 35 )); then
         fail "unreachable db-host took ${elapsed}s to refuse (regression toward the old 83s)"

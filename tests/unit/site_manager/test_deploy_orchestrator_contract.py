@@ -3781,7 +3781,7 @@ class TestRollingSwap:
 class TestResolveNginxImage:
     """`_resolve_nginx_image`: explicit beats the label; the label needs `image` pulled first
     because it lives INSIDE the image; absent both, refuse naming --nginx-image, the bench and
-    the image (see notes/image-pairing-design.md, "Where the nginx reference comes from")."""
+    the image."""
 
     def test_an_explicit_companion_short_circuits_without_touching_the_daemon(self, tmp_path):
         orch = make_orch(tmp_path)
@@ -4016,8 +4016,7 @@ class TestPruneReleases:
     @staticmethod
     def _paired(tag: str) -> str:
         """The nginx companion a fully paired record carries -- test data only, in the naming
-        `fm bake` still mints one by; prune itself no longer derives anything (see notes/
-        image-pairing-design.md, "The rule")."""
+        `fm bake` still mints one by; prune itself no longer derives anything."""
         name, _, version = tag.partition(":")
         return f"{name}-nginx:{version}"
 
@@ -4059,8 +4058,7 @@ class TestPruneReleases:
 
     def test_a_record_with_no_recorded_companion_contributes_only_its_app_image(self, tmp_path):
         """A record with no `nginx_image` (a pre-label bake, or one fm never paired) is pruned
-        for its app image alone -- prune never falls back to deriving one, unlike before (see
-        notes/image-pairing-design.md, "The rule")."""
+        for its app image alone -- prune never falls back to deriving one, unlike before."""
         orch = self._pruner(tmp_path, ["untagged", "repo:b"], keep_releases=1, nginx_images={"untagged": None})
         summary = orch.prune_releases()
         assert summary["images"] == ["untagged"]

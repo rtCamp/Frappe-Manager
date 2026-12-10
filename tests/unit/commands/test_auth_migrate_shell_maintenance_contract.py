@@ -2386,7 +2386,7 @@ def test_the_bypass_cookie_gets_secure_only_on_the_domains_that_have_tls(out, tm
 
 
 def test_the_bypass_cookie_is_secure_behind_a_trusted_front_with_no_fm_certificate(out, tmp_path):
-    """notes/proxy-front-design.md #4.5: the public connection can be TLS via a trusted front
+    """The public connection can be TLS via a trusted front
     holding the certificate instead of fm; the Secure flag must follow `public_scheme` (cert OR
     trusted front), not certificate presence alone."""
     services, dropins, _ = _maint_services(tmp_path)

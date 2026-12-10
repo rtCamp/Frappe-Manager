@@ -17,7 +17,7 @@ _s_container_image() {
 # _s_maintenance_on <bench> -- "1" when frappe's own maintenance_mode flag is set in
 # common_site_config.json, "" otherwise (including when the file is missing).
 _s_maintenance_on() {
-    local csc="$EF_FRAPPE_HOME/sites/$1/workspace/frappe-bench/sites/common_site_config.json"
+    local csc="$(_bench_root "$1")/workspace/frappe-bench/sites/common_site_config.json"
     [[ -f "$csc" ]] || return 0
     json_get maintenance_mode <"$csc"
 }
@@ -163,7 +163,7 @@ case_S1() {
     bench="$SNAPSHOT_BENCH"
     expect_http_until "${bench}.localhost" 200
 
-    local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
+    local cfg="$(_bench_root "$bench")/bench_config.toml"
     local before_image before_compose
     fmx info "$bench" --json
     before_image="$(json_res 'image')"
@@ -321,13 +321,13 @@ case_S3() {
     fmx switch "$bench" "$second" --migrate
     expect_rc 1 "a migrating switch on a stopped bench refuses"
     expect_out "is stopped, and this switch migrates. Start it first \('fmx start $bench'\)"
-    [[ -d "$EF_FRAPPE_HOME/sites/$bench/backups" ]] && compgen -G "$EF_FRAPPE_HOME/sites/$bench/backups/deploy-*" >/dev/null &&
+    [[ -d "$(_bench_root "$bench")/backups" ]] && compgen -G "$(_bench_root "$bench")/backups/deploy-*" >/dev/null &&
         fail "the refused switch still wrote a deploy backup directory"
 
     fmx switch "$bench" "$second" --no-migrate
     expect_rc 0 "a non-migrating switch on a stopped bench proceeds"
 
-    local backup_dirs=("$EF_FRAPPE_HOME/sites/$bench/backups/deploy-"*)
+    local backup_dirs=("$(_bench_root "$bench")/backups/deploy-"*)
     local backup_dir="${backup_dirs[-1]}"
     [[ -d "$backup_dir" ]] || fail "no backups/deploy-* directory for this switch"
     local dumps=("$backup_dir"/db-*.sql)
@@ -523,7 +523,7 @@ case_S6() {
     expect_rc 0 "add a second site, so the park has two to name" || return
     expect_http_until "$site2" 200
 
-    local cfg="$EF_FRAPPE_HOME/sites/$bench/bench_config.toml"
+    local cfg="$(_bench_root "$bench")/bench_config.toml"
     local img
     img="$(_s_build_schema_diff_image "$EF_APP_IMAGE" e2e_s6_extra)"
     [[ -n "$img" ]] || {
@@ -715,7 +715,7 @@ _s8_assert_clean_bench() {
     [[ "$nc" == "fm__${bench}__nginx" ]] ||
         fail "$what: expected exactly one nginx container named fm__${bench}__nginx, got: ${nc:-<none>}"
 
-    local compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.yml"
+    local compose="$(_bench_root "$bench")/docker-compose.yml"
     grep -q "container_name: fm__${bench}__frappe" "$compose" ||
         fail "$what: docker-compose.yml has no container_name for frappe"
     grep -q "container_name: fm__${bench}__nginx" "$compose" ||
@@ -837,7 +837,7 @@ case_S8() {
     local retag_b
     retag_b="${EF_APP_IMAGE%:*}:s8b-$(date +%s)"
     docker tag "$EF_APP_IMAGE" "$retag_b"
-    local bench_dir="$EF_FRAPPE_HOME/sites/$bench"
+    local bench_dir="$(_bench_root "$bench")"
     # Restored however this case exits: a read-only bench directory left behind would fail
     # every later case that touches it.
     trap 'chmod u+w "'"$bench_dir"'" 2>/dev/null || true; trap - RETURN' RETURN
@@ -903,7 +903,7 @@ case_S9() {
     bench_a="$SNAPSHOT_BENCH"
     expect_http_until "${bench_a}.localhost" 200
 
-    local cfg_a="$EF_FRAPPE_HOME/sites/$bench_a/bench_config.toml"
+    local cfg_a="$(_bench_root "$bench")_a/bench_config.toml"
     local retag_a
     retag_a="${EF_APP_IMAGE%:*}:s9a-$(date +%s)"
     docker tag "$EF_APP_IMAGE" "$retag_a"
@@ -1030,7 +1030,7 @@ case_S11() {
     # gone (a plain docker reference has no character that forces one), so the image: line
     # reads `image: repo:tag`, not `image: "repo:tag"` -- the quoted-only pattern this used to
     # be matched nothing and silently read as "" instead of failing loudly on a mismatch.
-    local workers_compose="$EF_FRAPPE_HOME/sites/$bench/docker-compose.workers.yml"
+    local workers_compose="$(_bench_root "$bench")/docker-compose.workers.yml"
     local file_images
     file_images="$(sed -nE 's/^[[:space:]]*image: *"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$workers_compose" | sort -u)"
     [[ "$file_images" == "$img" ]] ||
