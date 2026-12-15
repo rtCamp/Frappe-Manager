@@ -246,10 +246,6 @@ def test_a_volume_that_grows_before_the_copy_still_verifies(step, tmp_path, monk
 
     monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
     monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
-    # Both the source re-measurement and `_verify_volume_copy`'s own destination read go
-    # through this same name; one fixed value for both stands in for "the copy actually
-    # matches the grown source", regardless of which volume name asks.
-    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 150))
     monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: ""))
 
     result = step._copy_volume_with_disk_gate("fm-mariadb-data")  # must not raise
@@ -262,14 +258,10 @@ def test_a_genuinely_short_volume_copy_still_fails(step, tmp_path, monkeypatch):
     step.backup_manager = MagicMock()
     step.backup_manager.backup_dir = tmp_path / "backups"
     step.backup_manager.migration_timestamp = "20260101010101"
-    backup_volume = "fm-mariadb-data-pre-upgrade-20260101010101"
-
-    def total_bytes_for(volume_name):
-        return 100 if volume_name == backup_volume else 150  # the destination is genuinely short
 
     monkeypatch.setattr(step, "_choose_volume_disk_tier", lambda _v, _s: {"tier": "copy", "total_bytes": 100})
     monkeypatch.setattr(step, "_run_container_with_disk_watch", lambda **k: None)
-    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(total_bytes_for))
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: "< 150 ibdata1\n> 100 ibdata1\n"))
 
     with pytest.raises(FrappeManagerException, match="does not match its source"):
         step._copy_volume_with_disk_gate("fm-mariadb-data")

@@ -3573,7 +3573,6 @@ class MigrationV100(MigrationBase):
                 command="cp -a /from/. /to/",
                 watch_free_bytes=self._volume_free_bytes,
             )
-            verify_total_bytes = self._volume_total_bytes(volume)
         else:
             dest = session_dir / "mariadb-volume.tar.gz"
             self._run_container_with_disk_watch(
@@ -3583,7 +3582,7 @@ class MigrationV100(MigrationBase):
             )
 
         if decision["tier"] == "copy":
-            self._verify_volume_copy(volume, backup_volume, verify_total_bytes)
+            self._verify_volume_copy(volume, backup_volume)
             return {"tier": "copy", "volume": backup_volume, "total_bytes": decision["total_bytes"]}
         return {
             "tier": "archive",
@@ -3593,27 +3592,24 @@ class MigrationV100(MigrationBase):
         }
 
     @staticmethod
-    def _verify_volume_copy(src_volume: str, dest_volume: str, total_bytes: int) -> None:
-        """Aggregate bytes first (cheap, reuses the probe container already needed to measure
-        the source); then a per-file listing from BOTH volumes compared inside one more
-        throwaway container. Volumes are not reachable from the host process at all on a mac,
-        so there is no rglob/stat to fall back on the way `_verify_datadir_copy` has for a
-        bind-mounted datadir -- the aggregate total alone would pass a file short by exactly
-        what another is long, the same gap that check's own docstring warns about.
+    def _verify_volume_copy(src_volume: str, dest_volume: str) -> None:
+        """Per-file listing from BOTH volumes, compared inside one throwaway container. Volumes
+        are not reachable from the host process at all on a mac, so there is no rglob/stat to
+        fall back on the way `_verify_datadir_copy` has for a bind-mounted datadir.
+
+        Deliberately NOT gated on an aggregate `du` total first: `du` counts each DIRECTORY's
+        own inode size, which depends on the order entries were written, not on what the
+        directory holds. `cp -a` rebuilds directories in its own order, so a byte-perfect copy
+        legitimately measures bigger -- measured on a real upgrade, 61,440 bytes across one
+        site's schema directory, which refused a correct backup and rolled the migration back.
+        The per-file comparison is the check that actually holds; the total never added a
+        signal it does not already carry.
         """
-        dest_bytes = MigrationV100._volume_total_bytes(dest_volume)
-        if dest_bytes != total_bytes:
-            raise FrappeManagerException(
-                f"The pre-upgrade volume copy {dest_volume} does not match its source {src_volume}: "
-                f"{format_size(dest_bytes)}/{format_size(total_bytes)} bytes. Refusing to upgrade on "
-                "an unverified backup."
-            )
         diff = MigrationV100._volume_file_diff(src_volume, dest_volume)
         if diff:
             raise FrappeManagerException(
                 f"The pre-upgrade volume copy {dest_volume} does not match its source {src_volume} "
-                f"per file, though the aggregate total matched:\n{diff}\nRefusing to upgrade on an "
-                "unverified backup."
+                f"per file:\n{diff}\nRefusing to upgrade on an unverified backup."
             )
 
     @staticmethod

@@ -64,22 +64,23 @@ def test_too_little_space_anywhere_refuses_and_names_skip_db_backup(step, tmp_pa
 
 
 def test_verify_volume_copy_catches_a_short_copy(step, monkeypatch):
-    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 50))
+    """A file the copy got wrong is the failure this refuses on."""
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: "< 200 a\n> 50 a\n"))
 
     with pytest.raises(FrappeManagerException, match="does not match its source"):
-        step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS", total_bytes=200)
+        step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS")
 
 
-def test_verify_volume_copy_catches_a_per_file_mismatch_with_a_matching_aggregate(step, monkeypatch):
-    """Two files wrong by the same amount in opposite directions keep the aggregate byte
-    total identical to the source -- the aggregate-only check this used to be would pass
-    this copy, the same gap `_verify_datadir_copy`'s own per-file loop closes for a
-    bind-mounted datadir."""
-    monkeypatch.setattr(MigrationV100, "_volume_total_bytes", staticmethod(lambda _v: 200))
-    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: "< 90 a\n> 110 a\n"))
+def test_a_byte_perfect_copy_is_not_refused_over_directory_inode_size(step, monkeypatch):
+    """`du` counts each DIRECTORY's own size, which tracks the order entries were written, so
+    `cp -a` rebuilding a schema directory made a correct copy measure 61,440 bytes bigger and
+    refused a real upgrade. Only the per-file listing decides."""
+    monkeypatch.setattr(
+        MigrationV100, "_volume_total_bytes", staticmethod(lambda v: 5278470135 if "pre-upgrade" in v else 5278408695)
+    )
+    monkeypatch.setattr(MigrationV100, "_volume_file_diff", staticmethod(lambda *_a: ""))
 
-    with pytest.raises(FrappeManagerException, match="per file"):
-        step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS", total_bytes=200)
+    step._verify_volume_copy("mariadb-data", "mariadb-data-pre-upgrade-TS")
 
 
 def _engine(volumes, top_level_volumes=None):
