@@ -724,11 +724,6 @@ class MigrationV100(MigrationBase):
         # Set only once the engine step actually stops the live container; None means the
         # rollback has nothing of this migration's to undo at the datadir level.
         self._engine_rollback_state: _EngineUpgradeRollbackState | None = None
-        # Siblings `_write_sites_table` discovers on disk that compose never named: a
-        # pre-decoupling bench's own primary was always in VIRTUAL_HOST at create time, but
-        # `bench new-site` never touched compose, so any OTHER site it recorded here is one
-        # nginx has never heard of. Keyed by bench name; `migrate_bench` republishes for these.
-        self._newly_recorded_sites: dict[str, set[str]] = {}
 
     def bench_basic_backup(self, bench: MigrationBench):
         # `_service_rename_bench` reapplies this same rewrite later in `migrate_bench`, but
@@ -751,11 +746,16 @@ class MigrationV100(MigrationBase):
         self._service_rename_bench(bench)
         self._cap_container_logs(bench.path)
         self._apply_bench_compose_drift(bench)
-        # Only once the bench's compose and config are on their final 1.0.0 shape, and only
-        # for a bench the migration is not about to leave stopped: `republish_site_map`
-        # force-recreates nginx, and running that against a bench this migration left down
-        # would start one the operator stopped on purpose.
-        if getattr(self, "_newly_recorded_sites", {}).get(bench.name) and bench.running:
+        # Every RUNNING bench, not only one whose sites this run just discovered: a 0.20.0
+        # compose carries `SITE_MAPPINGS: my-site.localhost`, a bare domain, and the 1.0.0 nginx
+        # image reads that key as JSON. The old spelling parses to nothing, the rendered config
+        # gets no `server { listen 80; }` at all, and the container comes up listening on no
+        # port -- so the shared proxy answers 502 for a bench whose containers are all healthy
+        # (measured on a real upgrade). Only `republish_site_map` re-derives that value from
+        # `[sites]`; `_rewrite_bench_files` hand-patches the YAML and never touches it. Still
+        # gated on `bench.running`, because this force-recreates nginx and must not start a
+        # bench the operator stopped on purpose.
+        if bench.running:
             self._republish_site_map(bench)
         else:
             # The checklist row still resolves (− nothing to do): the row exists because the
@@ -796,17 +796,19 @@ class MigrationV100(MigrationBase):
     @step(
         area="benches",
         order=33,
-        does="re-publish a bench's nginx site map for a site just recorded but not yet routed",
+        does="re-render the bench's nginx site map into the 1.0.0 JSON shape and recreate nginx",
     )
     def _republish_site_map(self, bench: MigrationBench) -> None:
-        """Re-render nginx's SITE_MAPPINGS and recreate it so a site `_write_sites_table` just
-        discovered is actually reachable, not only recorded.
+        """Re-render nginx's `VIRTUAL_HOST`/`SITE_MAPPINGS` from `[sites]` and recreate the
+        container, so the bench routes on the 1.0.0 image at all.
 
-        `_rewrite_bench_files` only ever hand-patches the compose YAML already on disk (renames,
-        retags, network aliases); nothing in this migration re-derives VIRTUAL_HOST/SITE_MAPPINGS
-        from `[sites]`, which is the one thing `Bench.republish_site_map` does. Without this, a
-        second site this run just recorded and dumped answers 503 from its own bench's nginx
-        forever, because no OTHER fm command re-renders compose on its own.
+        Two failures ride on this. A 0.20.0 compose spells `SITE_MAPPINGS` as a bare domain; the
+        1.0.0 nginx image reads it as JSON, parses nothing, renders no `listen` directive, and
+        the container serves nothing while looking healthy. And a site `_write_sites_table` just
+        discovered is recorded but unrouted. `_rewrite_bench_files` only hand-patches the compose
+        YAML (renames, retags, network aliases) and never re-derives these two keys, which is the
+        one thing `Bench.republish_site_map` does -- and no OTHER fm command re-renders compose
+        on its own, so nothing else would ever fix either case.
         """
         from frappe_manager.services_manager.services import ServicesManager
         from frappe_manager.site_manager.site import Bench
@@ -2216,14 +2218,6 @@ class MigrationV100(MigrationBase):
         for name in created:
             site_entry(name)
         primary = site_entry(primary_name) if primary_name else None
-        # Not the primary: its domain was already in VIRTUAL_HOST at create time, pre-dating
-        # `[sites]` entirely. Only a sibling `bench new-site` added is unserved by compose.
-        # `getattr`/assign rather than relying on `init()`: several tests call this step
-        # directly on a `MigrationV100` built with `__new__`, bypassing both `__init__` and
-        # `init()` entirely.
-        if not hasattr(self, "_newly_recorded_sites"):
-            self._newly_recorded_sites = {}
-        self._newly_recorded_sites[bench.name] = {name for name in created if name != primary_name}
 
         # `alias_domains` was bench-level; moving it under the primary site preserves the same
         # routing with real attribution instead of inference. With no resolvable primary the key
@@ -3244,7 +3238,13 @@ class MigrationV100(MigrationBase):
 
         copy_floor = DISK_SAFETY_FLOOR_BYTES if reflink else total_bytes + DISK_SAFETY_FLOOR_BYTES
         if free_bytes >= copy_floor:
-            return {"tier": "copy", "total_bytes": total_bytes, "free_bytes": free_bytes, "reflink": reflink}
+            return {
+                "tier": "copy",
+                "total_bytes": total_bytes,
+                "free_bytes": free_bytes,
+                "reflink": reflink,
+                "take_bytes": copy_floor,
+            }
 
         estimated_archive_bytes = self._estimate_archive_bytes(datadir, total_bytes)
         if free_bytes >= estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES:
@@ -3254,6 +3254,7 @@ class MigrationV100(MigrationBase):
                 "free_bytes": free_bytes,
                 "estimated_archive_bytes": estimated_archive_bytes,
                 "reflink": reflink,
+                "take_bytes": estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES,
             }
 
         raise FrappeManagerException(
@@ -3450,7 +3451,12 @@ class MigrationV100(MigrationBase):
 
         copy_floor = total_bytes + DISK_SAFETY_FLOOR_BYTES
         if copy_free_bytes >= copy_floor:
-            return {"tier": "copy", "total_bytes": total_bytes, "free_bytes": copy_free_bytes}
+            return {
+                "tier": "copy",
+                "total_bytes": total_bytes,
+                "free_bytes": copy_free_bytes,
+                "take_bytes": copy_floor,
+            }
 
         estimated_archive_bytes = self._estimate_volume_archive_bytes(volume, total_bytes)
         if archive_free_bytes >= estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES:
@@ -3459,6 +3465,7 @@ class MigrationV100(MigrationBase):
                 "total_bytes": total_bytes,
                 "free_bytes": archive_free_bytes,
                 "estimated_archive_bytes": estimated_archive_bytes,
+                "take_bytes": estimated_archive_bytes + DISK_SAFETY_FLOOR_BYTES,
             }
 
         raise FrappeManagerException(
@@ -4044,29 +4051,31 @@ class MigrationV100(MigrationBase):
         return image_missing, self._innodb_log_file_size_bytes(database_manager)
 
     def _restore_headroom_facts(
-        self, decision: dict, target_image: str, headroom: dict | None, error: Exception | None
+        self, decision: dict, target_image: str, headroom: dict | None, error: Exception | None, where: str
     ) -> list[Fact]:
-        """What a FAILED migration's rollback needs beyond the backup's own bytes: the target
-        engine image if this host has not pulled it yet, the redo log the restarted engine
-        writes up to, and a constant for the rest (container writable layers, fmx's own logs,
-        index-rebuild temp space). The disk-tier gate above already refused a run whose BACKUP
-        does not fit; this is whether the backup, once actually needed, can be put back
-        without running out of disk partway through -- with the database down, the worst
-        place to stop.
+        """One `disk` row: what is free, WHERE, what taking the backup costs now, and what a
+        rollback would need later.
+
+        One row rather than the three this used to print (`restore needs`, `free space`,
+        `restore headroom`), which put the small number beside the big one and left the pair an
+        operator actually compares -- the backup's own cost against free space -- off the card
+        entirely. `where` is load-bearing on macOS: a docker volume lives inside the Docker VM,
+        so its free space is NOT what `df` reports in the operator's own terminal. The
+        512/redo/256 breakdown survives only in the branch where it is actionable -- the host
+        that is short, which is also told how much to free.
         """
         free_bytes = decision["free_bytes"]
+        take = format_size(decision["take_bytes"])
+        free = f"{format_size(free_bytes)} free {where}"
+
         if headroom is None:
-            # `str(error)` only, never a Hint with `action=None`: that renders in `document()`
-            # (the --json envelope) but `Hint.render()` returns None whenever `action` is falsy,
-            # so the card -- what every non-JSON caller, including a plain `--yes` run, prints --
-            # showed bare "could not be measured" with the actual reason visible nowhere an
-            # operator would see it. The first line only: `_restore_headroom_inputs`'s own
-            # checks raise a single short sentence, but an unanticipated exception type could
-            # still be a multi-line `DockerException` dump, which would wreck the card's layout.
+            # `str(error)`'s first line only: `_restore_headroom_inputs`'s own checks raise one
+            # short sentence, but an unanticipated DockerException dump would wreck the card.
             return [
                 Fact(
-                    "restore headroom",
-                    f"could not be measured: {str(error).splitlines()[0]}",
+                    "disk",
+                    f"{free} -- {take} to take the backup now; what a rollback would need could not be "
+                    f"measured: {str(error).splitlines()[0]}",
                 )
             ]
 
@@ -4082,36 +4091,29 @@ class MigrationV100(MigrationBase):
         items.append(f"{format_size(RESTORE_HEADROOM_OTHER_BYTES)} for everything else a restart writes")
         breakdown = "; ".join(items)
 
-        facts = [
-            Fact("restore needs", Size(needed, estimated=True)),
-            Fact("free space", Size(free_bytes, estimated=False)),
-        ]
-
         if free_bytes >= needed:
-            facts.append(
+            return [
                 Fact(
-                    "restore headroom",
-                    f"{format_size(needed)} keeps a failed migration's rollback from running out of disk "
-                    f"with the database down ({breakdown})",
+                    "disk",
+                    f"{free} -- {take} to take the backup now, {format_size(needed)} still free when a "
+                    "rollback runs",
                 )
-            )
-            return facts
+            ]
 
         # Freeing exactly the shortfall reaches zero spare bytes the moment the restore
         # finishes computing it -- another floor's worth on top is the difference between
         # "fits" and "fits with room to still be working when it matters".
         action_free_bytes = (needed - free_bytes) + DISK_SAFETY_FLOOR_BYTES
-        facts.append(
+        return [
             Fact(
-                "restore headroom",
-                f"cannot be safely restored on this host: a rollback needs {format_size(needed)} free to "
-                f"finish ({breakdown}) and only {format_size(free_bytes)} is free. Free at least "
-                f"{format_size(action_free_bytes)} before relying on this backup -- enough to finish with "
-                "room to work, not just enough to reach zero.",
+                "disk",
+                f"{free}, enough to take the backup, but it cannot be safely restored on this host: a "
+                f"rollback needs {format_size(needed)} free to finish ({breakdown}). Free at least "
+                f"{format_size(action_free_bytes)} before relying on this backup -- enough to finish "
+                "with room to work, not just enough to reach zero.",
                 level="warning",
             )
-        )
-        return facts
+        ]
 
     def _engine_plan_facts(self) -> list[Fact] | None:
         """Read-only twin of `_upgrade_global_db_engine`'s own "would I run" check: the same
@@ -4193,14 +4195,20 @@ class MigrationV100(MigrationBase):
             backup_size = Size(decision["estimated_archive_bytes"], estimated=True)
         facts.append(Fact("backup", backup_size))
 
+        # `where` names the disk the free-space figure was READ FROM, which is not always the
+        # one an operator would think to check: a volume copy lands inside the Docker VM on
+        # macOS, a different number entirely from `df` in their terminal.
         if datadir is not None:
             name = "mariadb-datadir" if decision["tier"] == "copy" else "mariadb-datadir.tar.gz"
             location = str(self.backup_manager.backup_dir / name)
+            where = f"on {self.backup_manager.backup_dir}'s disk"
         elif decision["tier"] == "copy":
             location = f"docker volume {volume}-pre-upgrade-{self.backup_manager.migration_timestamp}"
+            where = "where docker keeps its volumes (not the host disk, on macOS)"
         else:
             location = str(self.backup_manager.backup_dir / "mariadb-volume.tar.gz")
-        facts.append(Fact("location", location))
+            where = f"on {self.backup_manager.backup_dir}'s disk"
+        facts.append(Fact("kept at", location))
 
         try:
             headroom_inputs: tuple[bool, int] | None = self._restore_headroom_inputs(target_image)
@@ -4257,7 +4265,7 @@ class MigrationV100(MigrationBase):
             )
         )
 
-        facts.extend(self._restore_headroom_facts(decision, target_image, headroom, headroom_error))
+        facts.extend(self._restore_headroom_facts(decision, target_image, headroom, headroom_error, where))
         return facts
 
     def on_migration_success(self) -> None:
@@ -5229,12 +5237,11 @@ class MigrationV100(MigrationBase):
             bench.compose.down(
                 remove_orphans=True, volumes=False, timeout=DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS, stream=False
             )
-            # `migrate_bench` calls `_republish_site_map` for this bench right after this
-            # returns whenever `_write_sites_table` flagged an unserved sibling site -- which
-            # recreates frappe/nginx again and is the first point the proxy can route here, so
-            # the external wait inside `_start_bench` would just burn its full deadline.
-            pending_republish = bool(getattr(self, "_newly_recorded_sites", {}).get(bench.name))
-            self._start_bench(bench, verify_externally=not pending_republish)
+            # `migrate_bench` calls `_republish_site_map` for every running bench right after
+            # this returns, which recreates frappe/nginx again and is the first point the proxy
+            # can route here, so the external wait inside `_start_bench` would just burn its
+            # full deadline.
+            self._start_bench(bench, verify_externally=False)
 
     def _check_bench_tier_images_pullable(self) -> None:
         """Abort the migration, with every bench still up, if the bench-tier images this

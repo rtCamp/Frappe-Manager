@@ -98,17 +98,19 @@ The engine upgrade is the one genuinely one-way step in either tier: the datadir
 
 Which first rung a host gets depends on its free disk when the backup was taken, so "the backup" is not one thing: a host with room keeps a full copy, a tighter one keeps a compressed archive, and a host with room for neither is refused up front rather than migrated without a way back. The archive tier is also where the dump rung matters most, because the host that took it is the one with least room to recover by hand. On that tier the directory step 1 moves aside is compressed where it lies rather than kept whole, since keeping an uncompressed copy would spend exactly the space step 2 needs.
 
-### The plan's restore headroom warning [#restore-headroom]
+### The plan's disk row [#restore-headroom]
 
-Before any of this runs, `fmx services migrate`'s plan card carries a `restore headroom` fact for the datadir backup above. It answers a different question than the disk-tier refusal in the paragraph above: that refusal is checked when the backup is actually TAKEN, and stops the run outright if the backup itself would not fit. `restore headroom` is checked ahead of time, on the plan alone, and only ever warns whether a rollback that later needs to RESTORE that backup would run out of disk with the database already down.
+Before any of this runs, `fmx services migrate`'s plan card carries one `disk` fact for the datadir backup above. It states free space and the disk it was read from, what taking the backup costs now, and what a rollback would still need later. That last figure answers a different question than the disk-tier refusal in the paragraph above: the refusal is checked when the backup is actually TAKEN, and stops the run outright if the backup itself would not fit. The rollback figure is checked ahead of time, on the plan alone, and only ever warns whether a rollback that later needs to RESTORE that backup would run out of disk with the database already down.
 
-It never blocks a run by itself, measured or not. When it cannot read what it needs (the current engine's own redo log size, which needs global-db running to ask), the fact says why instead of a figure:
+Naming the disk matters on macOS, where a copy into a docker volume lands inside the Docker VM: its free space is not the number `df` reports in your own terminal.
+
+It never blocks a run by itself, measured or not. When it cannot read what it needs (the current engine's own redo log size, which needs global-db running to ask), the row says why instead of a figure:
 
 ```
-restore headroom   could not be measured: global-db is not running right now, so the redo log size a restart would need cannot be read
+disk   20.9 GB free on /home/frappe/frappe/backups's disk -- 512.0 MB to take the backup now; what a rollback would need could not be measured: global-db is not running right now, so the redo log size a restart would need cannot be read
 ```
 
-(`migrate_1_0_0.py:3780`, surfaced into the fact at `migrate_1_0_0.py:3811-3814`.) A row like this means only that the figure could not be computed, not that anything is blocked, the same as a measured row showing a shortfall: that one still only warns. The hard refusal lives on the disk-tier check instead, with its own message:
+A row like this means only that the figure could not be computed, not that anything is blocked, the same as a measured row showing a shortfall: that one still only warns, and it is the one case that prints the full breakdown (safety floor, redo log, restart writes, and the engine image if this host has yet to pull it) along with how much to free. The hard refusal lives on the disk-tier check instead, with its own message:
 
 ```
 Not enough disk space to safely take the stopped-engine pre-upgrade copy: the datadir is

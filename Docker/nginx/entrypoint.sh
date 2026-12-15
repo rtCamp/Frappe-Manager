@@ -58,6 +58,17 @@ render_site_map() {
 	previous=$(mktemp)
 	mappings=${SITE_MAPPINGS:-'{}'}
 
+	# An unparseable value used to fall through to `sites = {}` below, which renders a config
+	# with no `listen` directive at all: nginx comes up healthy and serves nothing, and the
+	# shared proxy answers 502 for a bench whose containers are all running. A pre-1.0 compose
+	# spells this key as a bare domain, so this is reachable by upgrading, not only by hand.
+	if ! printf '%s' "$mappings" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+		echo "fm: SITE_MAPPINGS is not JSON and was left alone -- expected {\"domain\": \"site\"}, got: $mappings" >&2
+		echo "fm: run 'fmx restart <bench>' on the host to rewrite it; nginx would otherwise listen on no port." >&2
+		rm -f "$rendered" "$previous"
+		return 0
+	fi
+
 	printf '%s' "$mappings" | python3 -c '
 import json, os, sys
 try:

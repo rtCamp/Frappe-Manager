@@ -661,13 +661,17 @@ class BenchOrchestrator:
                 )
                 status_code = "".join(result.stdout).strip()
 
-                if status_code in ["200", "404"]:
-                    # 404 is healthy, not just tolerated: at this point in EVERY create the named
-                    # site's directory does not exist yet -- or, on `bench_only`, will never exist
-                    # this run -- so the Host-less request above resolves to a site Frappe cannot
-                    # find and 404s. A 200 covers the rarer case of an already-serving domain
-                    # answering immediately. Either way gunicorn is up and answering, which is
-                    # everything this check claims to verify.
+                if status_code.isdigit() and 200 <= int(status_code) < 500:
+                    # Any answer the application itself produced proves gunicorn is up, which is
+                    # everything this check claims to verify. 404 is the COMMON case: at this
+                    # point in every create the named site's directory does not exist yet -- or,
+                    # on `bench_only`, never will -- so this Host-less request resolves to a site
+                    # Frappe cannot find. 301 is equally normal on an existing bench: a
+                    # logged-out visitor to `/` is redirected to `/login` whenever the home page
+                    # is the desk, which used to fail this check for 60s and report a healthy
+                    # bench as "not being served" (measured on a 1.0.0 upgrade). 5xx stays a
+                    # failure -- the process answered, but with its own collapse -- and so does
+                    # curl's 000, which means nothing accepted the connection at all.
                     self.output.print("Bench server is responding correctly")
                     self.output.info(f"gunicorn answered {status_code} on attempt {i + 1}")
                     return

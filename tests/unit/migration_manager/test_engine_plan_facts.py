@@ -84,10 +84,10 @@ def test_a_declared_engine_move_names_both_images_and_the_copy_tier(step, tmp_pa
     assert isinstance(by_label["backup"].value, Size)
     assert by_label["backup"].value.bytes >= 4096
     assert by_label["backup"].value.estimated is False
-    assert Path(by_label["location"].value) == step.backup_manager.backup_dir / "mariadb-datadir"
+    assert Path(by_label["kept at"].value) == step.backup_manager.backup_dir / "mariadb-datadir"
     assert "near-instant" in by_label["if it fails"].value
     assert by_label["if it fails"].hints == ()
-    assert by_label["restore headroom"].level == "fact"
+    assert by_label["disk"].level == "fact"
 
 
 def test_a_stopped_engine_names_itself_as_the_reason_instead_of_a_bare_could_not(step, tmp_path, monkeypatch):
@@ -107,9 +107,9 @@ def test_a_stopped_engine_names_itself_as_the_reason_instead_of_a_bare_could_not
     facts = step._engine_plan_facts()
 
     by_label = {f.label: f for f in facts}
-    assert by_label["restore headroom"].value == (
-        "could not be measured: global-db is not running right now, so the redo log size a "
-        "restart would need cannot be read"
+    assert by_label["disk"].value.endswith(
+        "what a rollback would need could not be measured: global-db is not running right now, so "
+        "the redo log size a restart would need cannot be read"
     )
     step.logger.exception.assert_called_once()
 
@@ -141,12 +141,12 @@ class TestAirgappedEngineImagePresence:
 
         assert step._image_present_locally(target_image) is False
 
-    def _plan_with_image_presence(self, step, tmp_path, monkeypatch, docker_image_exists):
+    def _plan_with_image_presence(self, step, tmp_path, monkeypatch, docker_image_exists, free=10**12):
         target_image = upstream_images()["mariadb"]
         datadir = _datadir(tmp_path, os.urandom(4096))
         _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
         monkeypatch.setattr(migrate_mod, "CLI_DIR", tmp_path)
-        monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=10**12))
+        monkeypatch.setattr(shutil, "disk_usage", lambda _p: MagicMock(free=free))
         monkeypatch.setattr(step, "_probe_reflink", lambda *_a: True)
         # `_restore_headroom_inputs` builds a real `MariaDBManager` to read the redo log;
         # these tests are about image presence alone, so that piece is stubbed out.
@@ -166,28 +166,32 @@ class TestAirgappedEngineImagePresence:
             step, tmp_path / "present", monkeypatch, self._only_present_by(paired_tag)
         )
 
-        by_label = {f.label: f for f in facts}
-        assert "to pull" not in by_label["restore headroom"].value
-        assert target_image not in by_label["restore headroom"].value
-        # No bytes set aside for a fetch that is never going to happen.
-        bare_needed = by_label["restore needs"].value.bytes
+        # reflink copy tier: the floor alone, plus the stubbed redo log and the restart constant.
+        bare_needed = DISK_SAFETY_FLOOR_BYTES + 256 * 1024 * 1024 + migrate_mod.RESTORE_HEADROOM_OTHER_BYTES
+        present = {f.label: f for f in facts}["disk"].value
+        assert target_image not in present
+        assert format_size(bare_needed) in present
 
         missing_facts, _ = self._plan_with_image_presence(step, tmp_path / "missing", monkeypatch, lambda _ref: False)
-        missing_needed = {f.label: f for f in missing_facts}["restore needs"].value.bytes
-        assert missing_needed - bare_needed == migrate_mod.ESTIMATED_MISSING_IMAGE_BYTES
+        missing = {f.label: f for f in missing_facts}["disk"].value
+        # No bytes set aside for a fetch that is never going to happen.
+        assert format_size(bare_needed + migrate_mod.ESTIMATED_MISSING_IMAGE_BYTES) in missing
 
     def test_a_genuinely_absent_image_is_still_claimed_as_a_pull_and_reserved(self, step, tmp_path, monkeypatch):
-        facts, target_image = self._plan_with_image_presence(step, tmp_path, monkeypatch, lambda _ref: False)
+        """Named only where it is actionable: a host short on disk reads the breakdown, so the
+        pull it still owes is part of the number it is being asked to free."""
+        facts, target_image = self._plan_with_image_presence(
+            step, tmp_path, monkeypatch, lambda _ref: False, free=600 * 1024 * 1024
+        )
 
-        by_label = {f.label: f for f in facts}
-        assert f"to pull {target_image}" in by_label["restore headroom"].value
+        assert f"to pull {target_image}" in {f.label: f for f in facts}["disk"].value
 
 
 
 def test_skip_db_backup_names_the_run_as_unrecoverable_instead_of_a_backup_location(step, tmp_path, monkeypatch):
     """Mirrors `_upgrade_global_db_engine`'s own `skip_dump` gate: a real run under
     --skip-db-backup never takes the datadir copy or the dump, so the plan must not promise a
-    "backup"/"location" the run will not have -- and must say plainly that it cannot be undone."""
+    "backup"/"kept at" the run will not have -- and must say plainly that it cannot be undone."""
     datadir = _datadir(tmp_path, os.urandom(4096))
     _wire(step, tmp_path, image="mariadb:10.6", datadir=datadir)
     step.migration_executor = MagicMock(skip_backup=False, skip_db_backup=True)
@@ -201,7 +205,7 @@ def test_skip_db_backup_names_the_run_as_unrecoverable_instead_of_a_backup_locat
 
     by_label = {f.label: f for f in facts}
     assert "backup" not in by_label
-    assert "location" not in by_label
+    assert "kept at" not in by_label
     assert "cannot be undone" in by_label["if it fails"].value
     assert "--skip-db-backup" in by_label["if it fails"].value
 
@@ -229,7 +233,7 @@ def test_little_free_space_falls_back_to_the_archive_tier_and_hints_the_shortfal
     facts = step._engine_plan_facts()
 
     by_label = {f.label: f for f in facts}
-    assert Path(by_label["location"].value) == step.backup_manager.backup_dir / "mariadb-datadir.tar.gz"
+    assert Path(by_label["kept at"].value) == step.backup_manager.backup_dir / "mariadb-datadir.tar.gz"
     assert by_label["backup"].value.estimated is True
     assert "minutes of archive extraction" in by_label["if it fails"].value
     (hint,) = by_label["if it fails"].hints
@@ -256,11 +260,14 @@ def test_asking_on_a_dry_run_leaves_no_session_directory_behind(step, tmp_path, 
 
 
 class TestRestoreHeadroom:
-    """`_restore_headroom_facts` turns a disk-tier decision into free-space advice an operator
-    can act on: a restore keeps writing after the backup's own bytes land (an image this host
-    has not pulled, the engine's own redo log, a restart's writable layers), so "enough to
+    """`_restore_headroom_facts` turns a disk-tier decision into one `disk` row an operator can
+    act on: what is free and WHERE, what taking the backup costs now, and what a rollback would
+    still need later -- a restore keeps writing after the backup's own bytes land (an image this
+    host has not pulled, the engine's own redo log, a restart's writable layers), so "enough to
     reach zero" is never the right number to hand back.
     """
+
+    WHERE = "where docker keeps its volumes (not the host disk, on macOS)"
 
     def _decision(self, **over):
         decision = {
@@ -268,6 +275,7 @@ class TestRestoreHeadroom:
             "total_bytes": 10 * 1024**3,
             "free_bytes": 11 * 1024**3,
             "estimated_archive_bytes": 2 * 1024**3,
+            "take_bytes": 2 * 1024**3 + DISK_SAFETY_FLOOR_BYTES,
         }
         decision.update(over)
         return decision
@@ -285,9 +293,8 @@ class TestRestoreHeadroom:
 
     def test_the_cannot_restore_case_is_a_warning_with_an_action_line(self, step):
         decision = self._decision(free_bytes=1024)
-        headroom = self._headroom()
 
-        *_numbers, headline = step._restore_headroom_facts(decision, "mariadb:11.8", headroom, None)
+        (headline,) = step._restore_headroom_facts(decision, "mariadb:11.8", self._headroom(), None, self.WHERE)
 
         assert headline.level == "warning"
         assert "cannot be safely restored" in headline.value
@@ -299,35 +306,64 @@ class TestRestoreHeadroom:
         bare_shortfall = headroom["needed"] - decision["free_bytes"]
         action_free_bytes = bare_shortfall + DISK_SAFETY_FLOOR_BYTES
 
-        *_numbers, headline = step._restore_headroom_facts(decision, "mariadb:11.8", headroom, None)
+        (headline,) = step._restore_headroom_facts(decision, "mariadb:11.8", headroom, None, self.WHERE)
 
         assert format_size(action_free_bytes) in headline.value
         assert format_size(bare_shortfall) != format_size(action_free_bytes)
 
-    def test_a_host_missing_the_engine_image_is_told_more_than_one_that_has_it(self, step):
-        decision = self._decision(tier="copy", free_bytes=100 * 1024**3)
-        present = self._headroom(image_missing=False, image_bytes=0, needed=10 * 1024**3 + DISK_SAFETY_FLOOR_BYTES)
+    def test_a_host_with_room_is_told_both_costs_against_the_one_free_figure(self, step):
+        """The pairing the three-row version lost: what the backup costs NOW and what a rollback
+        needs LATER, both beside the free space they are measured against, and the disk named."""
+        decision = self._decision(tier="copy", free_bytes=100 * 1024**3, take_bytes=10 * 1024**3)
+        headroom = self._headroom(needed=10 * 1024**3 + DISK_SAFETY_FLOOR_BYTES)
+
+        (row,) = step._restore_headroom_facts(decision, "mariadb:11.8", headroom, None, self.WHERE)
+
+        assert row.label == "disk"
+        assert format_size(decision["free_bytes"]) in row.value
+        assert format_size(decision["take_bytes"]) in row.value
+        assert format_size(headroom["needed"]) in row.value
+        assert self.WHERE in row.value
+
+    def test_the_breakdown_is_kept_for_the_host_that_can_act_on_it(self, step):
+        """512/redo/256 is arithmetic nobody acts on with 100 GB free; it is the whole argument
+        on a host that is short, so it survives in that branch alone."""
+        headroom = self._headroom(redo_log_bytes=96 * 1024 * 1024)
+
+        (ample,) = step._restore_headroom_facts(
+            self._decision(tier="copy", free_bytes=100 * 1024**3), "mariadb:11.8", headroom, None, self.WHERE
+        )
+        (short,) = step._restore_headroom_facts(
+            self._decision(free_bytes=1024), "mariadb:11.8", headroom, None, self.WHERE
+        )
+
+        assert "redo log" not in ample.value
+        assert "redo log" in short.value
+
+    def test_a_host_missing_the_engine_image_is_told_so_where_it_matters(self, step):
+        decision = self._decision(free_bytes=1024)
+        present = self._headroom(image_missing=False, image_bytes=0)
         missing = self._headroom(
             image_missing=True,
             image_bytes=migrate_mod.ESTIMATED_MISSING_IMAGE_BYTES,
             needed=present["needed"] + migrate_mod.ESTIMATED_MISSING_IMAGE_BYTES,
         )
 
-        *_x, present_line = step._restore_headroom_facts(decision, "mariadb:11.8", present, None)
-        *_y, missing_line = step._restore_headroom_facts(decision, "mariadb:11.8", missing, None)
+        (present_line,) = step._restore_headroom_facts(decision, "mariadb:11.8", present, None, self.WHERE)
+        (missing_line,) = step._restore_headroom_facts(decision, "mariadb:11.8", missing, None, self.WHERE)
 
-        assert len(missing_line.value) > len(present_line.value)
         assert "mariadb:11.8" in missing_line.value
         assert "mariadb:11.8" not in present_line.value
 
-    def test_the_json_document_carries_integer_byte_figures(self, step):
-        decision = self._decision(tier="copy", free_bytes=100 * 1024**3)
-        headroom = self._headroom(needed=10 * 1024**3 + DISK_SAFETY_FLOOR_BYTES)
+    def test_an_unmeasurable_rollback_still_reports_what_the_backup_costs(self, step):
+        """The measurement that fails is the ROLLBACK's; what taking the backup needs was
+        measured by the gate and must not vanish with it."""
+        decision = self._decision(tier="copy", free_bytes=100 * 1024**3, take_bytes=10 * 1024**3)
 
-        needs, free, _headline = step._restore_headroom_facts(decision, "mariadb:11.8", headroom, None)
+        (row,) = step._restore_headroom_facts(
+            decision, "mariadb:11.8", None, RuntimeError("global-db is not running\nstack trace"), self.WHERE
+        )
 
-        assert needs.document()["value"]["bytes"] == headroom["needed"]
-        assert isinstance(needs.document()["value"]["bytes"], int)
-        assert free.document()["value"]["bytes"] == decision["free_bytes"]
-        assert isinstance(free.document()["value"]["bytes"], int)
-
+        assert format_size(decision["take_bytes"]) in row.value
+        assert "global-db is not running" in row.value
+        assert "stack trace" not in row.value

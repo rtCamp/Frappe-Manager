@@ -933,9 +933,11 @@ def test_an_image_bench_waits_far_longer_for_supervisord(tmp_path):
     assert image_timeout >= 300
 
 
-@pytest.mark.parametrize("status", ["200", "404"])
-def test_the_server_check_accepts_a_site_that_is_not_there_yet(tmp_path, status):
-    """Phase 3 runs BEFORE the site exists, so a 404 is the expected healthy answer."""
+@pytest.mark.parametrize("status", ["200", "301", "302", "404"])
+def test_the_server_check_accepts_any_answer_the_app_produced(tmp_path, status):
+    """Phase 3 runs BEFORE the site exists, so 404 is the expected healthy answer; and on an
+    existing bench whose home page is the desk, a logged-out `/` is a 301 to `/login`, which
+    used to be rejected for 60s and reported as a bench that is not being served."""
     harness = _Harness(_config(tmp_path), tmp_path)
     harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
         stdout=[status], stderr=[], combined=[status], exit_code=0
@@ -944,6 +946,21 @@ def test_the_server_check_accepts_a_site_that_is_not_there_yet(tmp_path, status)
     harness.orchestrator().verify_bench_server_responding()
 
     assert harness.bench.docker_client.compose.exec.call_count == 1
+
+
+@pytest.mark.timeout(15)
+@pytest.mark.parametrize("status", ["500", "502", "000"])
+def test_the_server_check_still_rejects_a_collapsed_or_absent_server(tmp_path, status):
+    """A 5xx is the process answering with its own collapse, and curl's 000 means nothing
+    accepted the connection -- neither proves gunicorn is serving."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
+        stdout=[status], stderr=[], combined=[status], exit_code=0
+    )
+
+    with pytest.raises(Exception, match="Bench server not responding"):
+        harness.orchestrator().verify_bench_server_responding()
+
 
 def test_the_server_check_probe_is_bounded_so_a_wedged_daemon_fails_not_hangs(tmp_path):
     """A wedged docker daemon must fail this exec within `exec_timeout`, not hang the retry

@@ -90,8 +90,6 @@ def test_migrate_bench_call_sequence_follows_bench_checklist_steps_order():
     region jumps around its own rows (the services lesson -- writing the order test there found
     dir()-alphabetical ordering and a duplicated order)."""
     migration = MigrationV100.__new__(MigrationV100)
-    # Condition TRUE so the conditional republish step is actually called.
-    migration._newly_recorded_sites = {"bench": {"second.localhost"}}
     recorded = []
     for name in MigrationV100.bench_checklist_steps:
         declaration = _declaration(name)
@@ -129,10 +127,9 @@ def test_the_republish_row_resolves_skipped_when_its_condition_holds_it_back():
     event stream hears the same fact."""
     handle = _TreeHandle()
     migration = _v100_with_drive(handle)
-    migration._newly_recorded_sites = {}
     bench = MagicMock()
     bench.name = "bench"
-    bench.running = True
+    bench.running = False
     bench.path = Path("/bench")
 
     migration.migrate_bench(bench)
@@ -141,14 +138,13 @@ def test_the_republish_row_resolves_skipped_when_its_condition_holds_it_back():
     migration.output.step_noop.assert_called_once_with(_declaration("_republish_site_map").does, CHECKLIST_SKIP_REASON)
 
 
-def test_the_republish_row_runs_when_a_recorded_site_needs_routing():
+def test_the_republish_row_runs_for_a_running_bench():
     """The same row, same position, driven start/done when execution decides there IS work --
     never absent in either case."""
     from unittest.mock import patch
 
     handle = _TreeHandle()
     migration = _v100_with_drive(handle)
-    migration._newly_recorded_sites = {"bench": {"second.localhost"}}
     migration.benches_dir = Path("/benches")
     bench = MagicMock()
     bench.name = "bench"

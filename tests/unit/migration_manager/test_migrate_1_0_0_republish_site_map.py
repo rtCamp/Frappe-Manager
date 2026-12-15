@@ -1,12 +1,14 @@
-"""`MigrationV100.migrate_bench` republishes nginx's site map for a bench this run recorded an
-unserved sibling site for (`_write_sites_table`'s `_newly_recorded_sites`, migrate_1_0_0.py).
+"""`MigrationV100.migrate_bench` re-derives nginx's VIRTUAL_HOST/SITE_MAPPINGS for every RUNNING
+bench (`republish_site_map`, site_manager/site.py).
 
-Before this, `_write_sites_table` could record a second site `bench new-site` added and
-`bench_basic_backup` would dump its schema, but nothing ever re-derived nginx's
-VIRTUAL_HOST/SITE_MAPPINGS from the now-updated `[sites]` table: that site answered 503 from its
-own bench's nginx forever. `republish_site_map` (site_manager/site.py) is the one thing that does,
-and it force-recreates nginx -- so it is only called for a bench this migration is not about to
-leave stopped, the same restraint `_refresh_nginx_default_conf` already takes.
+Two failures ride on this. A 0.20.0 compose spells `SITE_MAPPINGS` as a bare domain and the 1.0.0
+nginx image reads that key as JSON: it parses to nothing, the rendered config carries no `listen`
+directive, and the container serves nothing while looking healthy -- measured on a real upgrade as
+a 502 from the shared proxy for a bench whose containers were all up. Separately, a sibling site
+`_write_sites_table` just recorded is on disk and dumped but unrouted. Nothing else re-derives
+those two keys: `_rewrite_bench_files` hand-patches the compose YAML and no other fm command
+re-renders compose on its own. It force-recreates nginx, so it is only called for a bench this
+migration is not about to leave stopped, the same restraint `_refresh_nginx_default_conf` takes.
 """
 
 from unittest.mock import MagicMock, patch
@@ -30,6 +32,7 @@ def step():
     migration._service_rename_bench = MagicMock()
     migration._cap_container_logs = MagicMock()
     migration._apply_bench_compose_drift = MagicMock()
+    migration._skip_step = MagicMock()
     return migration
 
 
@@ -40,9 +43,10 @@ def _bench(name="shop", running=True):
     return bench
 
 
-def test_a_newly_recorded_sibling_on_a_running_bench_republishes_the_site_map(step):
+def test_a_running_bench_has_its_site_map_republished(step):
+    """The upgrade case: a bench whose sites were all already known still carries the pre-1.0.0
+    SITE_MAPPINGS spelling, and only this rewrites it."""
     bench = _bench(running=True)
-    step._newly_recorded_sites = {"shop": {"second.localhost"}}
 
     with patch(SERVICES) as services_cls, patch(BENCH) as bench_cls:
         step.migrate_bench(bench)
@@ -54,50 +58,23 @@ def test_a_newly_recorded_sibling_on_a_running_bench_republishes_the_site_map(st
     bench_cls.get_object.return_value.republish_site_map.assert_called_once()
 
 
-def test_a_newly_recorded_sibling_on_a_stopped_bench_is_not_republished(step):
+def test_a_stopped_bench_is_not_republished(step):
     """`republish_site_map` would force-recreate nginx and bring the whole bench back up with
-    it; a bench the migration left down must stay down, not start as a side effect of recording
-    a site on disk."""
+    it; a bench the migration left down must stay down."""
     bench = _bench(running=False)
-    step._newly_recorded_sites = {"shop": {"second.localhost"}}
 
     with patch(SERVICES) as services_cls, patch(BENCH) as bench_cls:
         step.migrate_bench(bench)
 
     services_cls.assert_not_called()
     bench_cls.get_object.assert_not_called()
-
-
-def test_a_bench_with_no_newly_recorded_sibling_is_left_alone(step):
-    bench = _bench()
-    step._newly_recorded_sites = {"shop": set()}
-
-    with patch(SERVICES) as services_cls, patch(BENCH) as bench_cls:
-        step.migrate_bench(bench)
-
-    services_cls.assert_not_called()
-    bench_cls.get_object.assert_not_called()
-
-
-def test_a_bench_absent_from_newly_recorded_sites_is_left_alone(step):
-    bench = _bench()
-    step._newly_recorded_sites = {}
-
-    with patch(SERVICES) as services_cls, patch(BENCH) as bench_cls:
-        step.migrate_bench(bench)
-
-    services_cls.assert_not_called()
-    bench_cls.get_object.assert_not_called()
+    step._skip_step.assert_called_once_with(step._republish_site_map)
 
 
 def test_migrate_bench_never_crashes_when_init_never_ran(step):
-    """Several existing tests build `MigrationV100` with `__new__` and skip `init()` entirely
-    (no `_newly_recorded_sites` attribute at all); `migrate_bench` must still run."""
-    bench = _bench()
-    assert not hasattr(step, "_newly_recorded_sites")
+    """Several existing tests build `MigrationV100` with `__new__` and skip `init()` entirely;
+    `migrate_bench` must still run."""
+    bench = _bench(running=False)
 
-    with patch(SERVICES) as services_cls, patch(BENCH) as bench_cls:
+    with patch(SERVICES), patch(BENCH):
         step.migrate_bench(bench)
-
-    services_cls.assert_not_called()
-    bench_cls.get_object.assert_not_called()
