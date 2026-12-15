@@ -89,7 +89,7 @@ Detecting one flips fmx to `--non-interactive` and plain `--progress` automatica
 | Variable | Effect |
 |---|---|
 | `FMX_THEME` | Output color theme override (`default`, `mono`, `high-contrast`); wins over `[output] theme` |
-| `FMX_STYLE` | Output layout override (`rail`, `box`, `flat`, `ascii`); wins over `[output] style` |
+| `FMX_STYLE` | Output layout override (`none`, `box`, `rail`); wins over `[output] style`. Both the help page and the cards read it, so one setting dresses the whole CLI. On a terminal whose encoding cannot carry `┃`, the glyphs fall back to 7-bit on their own |
 | `NO_COLOR` | Disables colored output entirely |
 | `GITHUB_TOKEN`, `GIT_TOKEN` | GitHub token for private app repos (`fmx create` / `fmx bake`); either name works, and whichever is set is forwarded into the containers that provision apps |
 | `NGROK_AUTHTOKEN` | ngrok auth token for `fmx ngrok` |

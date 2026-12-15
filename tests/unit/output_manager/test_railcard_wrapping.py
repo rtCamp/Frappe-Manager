@@ -8,12 +8,16 @@ the card. 80 columns is the default terminal width, so this was the common case.
 from rich.console import Console
 
 from frappe_manager.output_manager.railcard import Card
+from frappe_manager.output_manager.style import set_output_style
 
 DIGEST = "127.0.0.1:5000/acmeapp@sha256:a65f4eb59910b6462cb0ea271811721815de020b1f8641e9c6d7fc35448c26b3"
 SERVICES = "● frappe   ● nginx   ● redis-cache   ● redis-queue   ● schedule   ● socketio"
 
 
 def _render(card: Card, width: int) -> list[str]:
+    # The rail is what these tests are about, and `none` is the default style, so it is asked
+    # for explicitly rather than inherited.
+    set_output_style("rail")
     console = Console(width=width, force_terminal=False, no_color=True)
     with console.capture() as captured:
         console.print(card.render())

@@ -111,14 +111,25 @@ def test_unknown_style_fails_loudly():
 
 
 def test_env_style_wins(monkeypatch):
-    monkeypatch.setenv("FMX_STYLE", "ascii")
+    monkeypatch.setenv("FMX_STYLE", "rail")
     set_output_style("box")
-    assert get_output_style().name == "ascii"
+    assert get_output_style().name == "rail"
 
 
-def test_ascii_style_is_seven_bit_clean():
-    ascii_style = STYLES["ascii"]
-    for glyph in (ascii_style.rail_active, ascii_style.rail_inactive, ascii_style.dot_ok, ascii_style.dot_bad):
+def test_glyphs_fall_back_to_seven_bit_on_a_terminal_that_cannot_carry_them(monkeypatch):
+    """There is no `ascii` style to pick: a bare console degrades on its own, or it shows
+    mojibake where a rail should be."""
+    import io
+    import sys
+
+    class AsciiOut(io.StringIO):
+        encoding = "ascii"
+
+    monkeypatch.setattr(sys, "stdout", AsciiOut())
+    set_output_style("rail")
+    style = get_output_style()
+
+    for glyph in (style.rail_active, style.rail_inactive, style.dot_ok, style.dot_bad):
         assert glyph.isascii()
 
 

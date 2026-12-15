@@ -312,26 +312,54 @@ def _render_help_on_stderr() -> None:
     decorators.echo = _stderr_echo
 
 
-class _FlatPanel:
-    """Typer's help panels without the drawn frame: a heading, then the rows indented under it.
+class _StyledPanel:
+    """A help group drawn in whatever style `output_manager.style` resolved.
 
-    The frame costs four columns of every row (`│ ` and ` │`), which is description text, and the
-    heading already does the grouping the box was drawing. The ERROR panel keeps its frame, since
-    there the box is what makes a refusal look different from output as it scrolls past -- so this
-    stands in for `Panel` only while a help page renders.
+    `none` is a heading with the rows indented under it; `rail` puts the same `┃` down the left
+    that a bench carries in `fmx info`; `box` keeps typer's own frame. The point is that one
+    setting governs the help page and the cards, so the two cannot drift into looking like
+    different products.
+
+    The ERROR panel is never drawn through this -- there the frame is what makes a refusal look
+    different from output as it scrolls past.
     """
 
-    def __init__(self, renderable, title=None, **_):
+    def __init__(self, renderable, title=None, **kwargs):
         self.renderable = renderable
         self.title = title
+        self.kwargs = kwargs
 
-    def __rich__(self):
-        from rich.console import Group
-        from rich.padding import Padding
+    def __rich_console__(self, console, options):
+        from rich.panel import Panel
+        from rich.segment import Segment
+        from rich.style import Style
         from rich.text import Text
 
-        heading = Text.from_markup(str(self.title or ""), style="bold")
-        return Group(Text(""), heading, Padding(self.renderable, (0, 0, 0, 2)))
+        from frappe_manager.output_manager.style import get_output_style
+
+        style = get_output_style()
+        title = str(self.title or "")
+
+        if style.card == "box":
+            # typer passes its own title_align/border_style, so they are not re-specified here.
+            self.kwargs.setdefault("title_align", "left")
+            yield Panel(self.renderable, title=title, **self.kwargs)
+            return
+
+        yield Segment.line()
+        yield from console.render(Text(title, style="bold"), options)
+
+        glyph = style.rail_active if style.card == "rail" else ""
+        # `render_lines` is what makes the rail survive wrapping: the mark is re-drawn on every
+        # physical line rather than concatenated onto a string that rich then wraps where it likes.
+        # "green" literally, not the `fm.rail.active` token: typer renders help through its own
+        # console, which does not carry fmx's theme, and an unknown token raises mid-page.
+        prefix = Segment(f"{glyph} " if glyph else "  ", Style.parse("green") if glyph else None)
+        inner = options.update(width=options.max_width - 2)
+        for line in console.render_lines(self.renderable, inner, pad=False):
+            yield prefix
+            yield from line
+            yield Segment.line()
 
 
 def _flatten_help_panels() -> None:
@@ -357,7 +385,7 @@ def _flatten_help_panels() -> None:
 
     def _flat_format_help(*args, **kwargs):
         typer_panel, examples_panel = rich_utils.Panel, _renderer.Panel
-        rich_utils.Panel = _renderer.Panel = _FlatPanel
+        rich_utils.Panel = _renderer.Panel = _StyledPanel
         try:
             return render(*args, **kwargs)
         finally:

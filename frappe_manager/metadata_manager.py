@@ -151,8 +151,8 @@ class FMOutputConfig(BaseModel):
         description="Output color theme: default, mono (color-blind safe), high-contrast. Env: FMX_THEME.",
     )
     style: str = Field(
-        default="rail",
-        description="Output layout style: rail, box, flat, ascii. Env: FMX_STYLE.",
+        default="none",
+        description="Output layout: none (default), box, rail. Env: FMX_STYLE.",
     )
     colors: dict[str, str] = Field(
         default={},

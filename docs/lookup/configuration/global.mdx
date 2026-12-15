@@ -125,18 +125,20 @@ api_token = "token-for-the-client-account"
 
 ### `output.theme`, `output.style`, `output.colors` [#output]
 
-<PropertyMeta defaultValue="`theme = &quot;default&quot;`, `style = &quot;rail&quot;`, `colors = {}`" fileKey="`[output]` → `theme` / `style` / `colors`" />
+<PropertyMeta defaultValue="`theme = &quot;default&quot;`, `style = &quot;none&quot;`, `colors = {}`" fileKey="`[output]` → `theme` / `style` / `colors`" />
 
-Terminal output appearance for the `fmx` CLI.
+Terminal output appearance for the `fmx` CLI. `style` dresses BOTH the help page and the cards `fmx info` and `fmx list` print, so the two cannot drift into looking like different products.
 
 ```toml
 [output]
 theme = "default"          # default | mono (color-blind safe) | high-contrast
-style = "rail"             # rail | box | flat | ascii
+style = "none"             # none (headings and indentation) | box (a drawn border) | rail (a ┃ down the left)
 
 [output.colors]
 "fm.env.prod" = "bold magenta"   # per-token style overrides
 ```
+
+There is no ascii style to choose: on a terminal whose encoding cannot carry `┃`, `box` and `rail` fall back to 7-bit characters on their own, so a bare console shows `|` rather than mojibake.
 
 **Env overrides:** `FMX_THEME` and `FMX_STYLE` win over the config file. `NO_COLOR` is honored automatically.
 

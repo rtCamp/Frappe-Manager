@@ -155,7 +155,7 @@ class Card:
         style = get_output_style()
         if style.card == "box":
             return self._render_box(style)
-        return self._render_rail(style)  # "rail" and "flat" share the line layout
+        return self._render_rail(style)  # "rail" and "none" share the layout; "none" has no glyph
 
     def _render_rail(self, style) -> RenderableType:
         rail_token = "fm.rail.active" if self.active else "fm.rail.inactive"
