@@ -445,13 +445,15 @@ case_I3() {
 
     fmx services prune --only backups --dry-run
     expect_rc 0 "services prune --only backups --dry-run"
-    expect_out 'Backups *:'
+    # The summary row is a column now, not a `label:` -- `blocks.total` aligns the name and the
+    # value instead of punctuating them, so the colon this matched on is gone and the row is not.
+    expect_out 'Backups +[A-Za-z0-9]'
     [[ "$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)" == "$before_backups" ]] ||
         fail "services prune --only backups --dry-run changed $backups_dir"
 
     fmx services prune --only logs --keep-logs 1 --rotate-over 1K --dry-run
     expect_rc 0 "services prune --only logs --keep-logs --rotate-over --dry-run"
-    expect_out 'Logs *:'
+    expect_out 'Logs +[A-Za-z0-9]'
     [[ "$(ls -la "$maria_logs" 2>/dev/null)" == "$before_maria" ]] ||
         fail "services prune --only logs --dry-run changed $maria_logs"
     [[ "$(ls -la "$proxy_logs" 2>/dev/null)" == "$before_proxy" ]] ||

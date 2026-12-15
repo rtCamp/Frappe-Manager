@@ -9,34 +9,35 @@
 # True when nothing of fmx's has touched this host yet (CLI_FM_CONFIG_PATH absent).
 _bare_host() { [[ ! -e "$HOME/frappe/fm_config.toml" ]]; }
 
-# Child command/group names from one `--help` page: any box panel whose title ends in
+# Child command/group names from one `--help` page: any SECTION whose heading ends in
 # "commands" (rich's own "Commands" for a group, or the top app's "BENCH[...] commands"
-# panels) lists them one per row, continuation lines padded flush with the name column.
+# sections) lists them one per row, continuation lines padded flush with the name column.
+#
+# The sections are borderless now -- a heading flush left, its rows indented two spaces -- so
+# the old parser, which keyed on box-drawing characters, read every page as having no children
+# and the walk stopped after one page while the CLI was fine.
 _a6_children() {
-    local line inpanel=0 title content name
+    local line inpanel=0 name
     while IFS= read -r line; do
-        case "$line" in
-        "╭"*)
-            title="${line//─/}"
-            title="${title//╭/}"
-            title="${title//╮/}"
-            title="${title#"${title%%[![:space:]]*}"}"
-            title="${title%"${title##*[![:space:]]}"}"
-            [[ "${title,,}" == *commands ]] && inpanel=1 || inpanel=0
-            continue
-            ;;
-        "╰"*)
+        # A blank line ends a section. Without this the epilog's own indented lines ("fmx --help
+        # --json") are read as two more commands called `fmx`, since its heading is indented and
+        # so never closed the section above it.
+        if [[ -z "${line//[[:space:]]/}" ]]; then
             inpanel=0
             continue
-            ;;
-        esac
-        [[ $inpanel -eq 1 && "$line" == "│"* ]] || continue
-        content="${line#│}"
-        content="${content%│}"
-        content="${content# }"
-        [[ -n "$content" && "$content" != " "* ]] || continue
-        name="${content%% *}"
-        printf '%s\n' "$name"
+        fi
+        # A flush-left line is a heading: it opens a section or closes the one open.
+        if [[ "$line" != " "* ]]; then
+            [[ "${line,,}" == *commands ]] && inpanel=1 || inpanel=0
+            continue
+        fi
+        # Rows are indented; a continuation line is indented FURTHER than the name column, which
+        # is what the four-space test rejects -- a description wrapping onto its own line is not
+        # a command.
+        [[ $inpanel -eq 1 && "$line" == "  "* && "$line" != "    "* ]] || continue
+        name="${line#"${line%%[![:space:]]*}"}"
+        name="${name%% *}"
+        [[ -n "$name" ]] && printf '%s\n' "$name"
     done
 }
 
@@ -64,8 +65,10 @@ case_A1() {
     local dry_out="$FM_OUT" dry_summary
     [[ "$dry_out" != *"To remove fmx itself"* ]] ||
         fail "--dry-run already printed the package-removal hint, which only a real run should"
-    # Every plan line starts with one space (output.print with an empty emoji), so the anchor allows it.
-    dry_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$dry_out")"
+    # Every plan line starts with one space, and its name and value are ALIGNED COLUMNS rather
+    # than `name: value` -- `blocks.total` punctuates nothing, so the colon this used to anchor on
+    # is gone while the rows are not ("Files       124.2 KB", "Images      10").
+    dry_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]{2,}' <<<"$dry_out")"
     # Empty-equals-empty would pass on a renamed header; make the comparison below actually test something.
     [[ -n "$dry_summary" ]] || fail "--dry-run printed no recognizable summary line (Benches/Container/.../Trust) -- the equality check below would be vacuous"
     # Files' own line names freed bytes, which keep growing between this dry-run and the real run
@@ -74,15 +77,15 @@ case_A1() {
     # "delete" entries the line represents -- a count neither command's own logging can drift.
     local dry_files_count
     dry_files_count="$(grep -c '^[[:space:]]*delete ' <<<"$dry_out")"
-    dry_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]*:).*/\\1 ${dry_files_count} file(s)/" <<<"$dry_summary")"
+    dry_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]{2,}).*/\\1${dry_files_count} file(s)/" <<<"$dry_summary")"
 
     fmx self uninstall --yes
     expect_rc 0 "self uninstall --yes"
     local real_summary real_files_count
-    real_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]*:' <<<"$FM_OUT")"
+    real_summary="$(grep -E '^[[:space:]]*(Benches|Container|Networks|Volumes|Files|Images|Trust)[[:space:]]{2,}' <<<"$FM_OUT")"
     [[ -n "$real_summary" ]] || fail "the real run printed no recognizable summary line -- same vacuous-comparison risk as the dry-run extract"
     real_files_count="$(grep -c '^[[:space:]]*delete ' <<<"$FM_OUT")"
-    real_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]*:).*/\\1 ${real_files_count} file(s)/" <<<"$real_summary")"
+    real_summary="$(sed -E "s/^([[:space:]]*Files[[:space:]]{2,}).*/\\1${real_files_count} file(s)/" <<<"$real_summary")"
     [[ "$dry_summary" == "$real_summary" ]] ||
         fail "--dry-run plan differs from what the real run removed:
 dry : $dry_summary
