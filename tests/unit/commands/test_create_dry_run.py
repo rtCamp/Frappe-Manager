@@ -271,3 +271,35 @@ def test_json_dry_run_carries_the_same_apps_the_toml_preview_shows(cli, benches)
     apps = {app["name"]: app for app in payload["config"]["apps"]}
     assert apps["erpnext"]["ref"] == "develop"
     assert apps["frappe"]["ref"] == STABLE_APP_BRANCH_MAPPING_LIST["frappe"]
+
+
+def test_a_site_added_to_an_existing_bench_is_previewed_not_created(cli, benches, capsys):
+    """The only `if dry_run:` used to sit past this branch's own `return`, so `--dry-run` on an
+    existing bench performed the REAL add -- starting the bench's workers and reconciling the
+    shared database services before dying on a ServicesManager that --dry-run had deliberately
+    left unwired ('no attribute database_manager')."""
+    bench_dir = benches / "mybench"
+    bench_dir.mkdir()
+    config = bench_dir / "bench_config.toml"
+    config.write_text(
+        'name = "mybench"\ndeveloper_mode = true\nenvironment = "dev"\n'
+        'frappe_branch = "version-15"\nadmin_pass = "admin"\nname_servers = []\n'
+    )
+    before = config.read_text()
+
+    with (
+        patch("frappe_manager.commands.create.CLI_BENCHES_DIRECTORY", benches),
+        patch("frappe_manager.commands.create._add_site_to_bench") as add_site,
+        patch("frappe_manager.commands.create.BenchService") as bench_service_cls,
+    ):
+        result = runner.invoke(
+            cli,
+            ["mybench/zeel", "--dry-run"],
+            obj={"services": MagicMock(), "verbose": False, "fm_config_manager": MagicMock(), "site": "zeel"},
+        )
+
+    assert result.exit_code == 0, result.output
+    add_site.assert_not_called()
+    bench_service_cls.assert_not_called()
+    assert config.read_text() == before, "a dry run must not write the bench's config"
+    assert "zeel" in result.output

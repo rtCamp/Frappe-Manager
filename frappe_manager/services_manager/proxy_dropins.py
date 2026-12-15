@@ -65,14 +65,24 @@ class ProxyDropins:
         return self.fmd_dir / "vhost" / domain / f"{ORDER[name]:02d}-{name}.conf"
 
     def _ensure_bootstrap(self, domain: str) -> bool:
+        """Exactly ONE include block, whatever the file held on entry.
+
+        Every block is stripped and one re-prepended, rather than trusting a `startswith` fast
+        path and removing a single block: a file carrying the block twice satisfies `startswith`
+        and was left alone forever. nginx refuses a config that includes the same fragment twice
+        ("directive is duplicate"), so every later reload fails and the proxy loses its routes
+        the moment something forces one -- measured on a real host, 503 for every site. Healing
+        here means any command that touches a fragment repairs such a file.
+        """
         vhost_file = self.vhostd_dir / domain
         desired = _bootstrap(domain)
         existing = vhost_file.read_text() if vhost_file.exists() else ""
-        if existing.startswith(desired):
+        remainder = _INCLUDE_RE.sub("", existing)
+        wanted = desired + remainder
+        if existing == wanted:
             return False
-        remainder = _INCLUDE_RE.sub("", existing, count=1)
         self.vhostd_dir.mkdir(parents=True, exist_ok=True)
-        vhost_file.write_text(desired + remainder)
+        vhost_file.write_text(wanted)
         return True
 
     def set(self, domain: str, name: str, content: str) -> bool:
@@ -97,7 +107,7 @@ class ProxyDropins:
             vhost_file = self.vhostd_dir / domain
             if vhost_file.exists():
                 existing = vhost_file.read_text()
-                remainder = _INCLUDE_RE.sub("", existing, count=1)
+                remainder = _INCLUDE_RE.sub("", existing)
                 # Truthiness of the exact remainder, not `.strip()`: whitespace a foreign
                 # writer left in this shared file is still that writer's bytes, not ours to
                 # discard just because it looks empty to a human.

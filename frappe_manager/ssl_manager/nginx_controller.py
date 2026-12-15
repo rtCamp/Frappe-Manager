@@ -81,6 +81,38 @@ class NginxController:
         self.docker_client = docker_client
         self.output = output_handler or get_global_output_handler()
 
+    def _reload_failure_reason(self) -> str:
+        """Why the reload failed, asked of nginx itself rather than assumed.
+
+        Every failure here used to be reported as the docker-gen race, which is benign. A config
+        nginx refuses outright is not: it means no reload can EVER succeed until the file is
+        fixed, while the running config survives and hides it -- measured on a real host as a
+        duplicated include that only surfaced, as 503 for every site, when something finally
+        forced a reload hours later.
+        """
+        try:
+            output = self.docker_client.compose.exec(
+                service=self.service_name,
+                command="nginx -t",
+                stream=False,
+                expected_failure=True,
+                exec_timeout=NGINX_RELOAD_EXEC_TIMEOUT_SECONDS,
+            )
+        except DockerException:
+            return "nginx reload raced the docker-gen render; docker-gen's own notify completes the reload"
+        lines = [
+            line.strip()
+            for line in (list(getattr(output, "stdout", None) or []) + list(getattr(output, "stderr", None) or []))
+            if line.strip()
+        ]
+        problem = next((line for line in lines if "emerg" in line), "")
+        if any("syntax is ok" in line for line in lines) and any("test is successful" in line for line in lines):
+            return "nginx reload raced the docker-gen render; docker-gen's own notify completes the reload"
+        return (
+            "the proxy is running a config nginx will not load, so no reload can take effect until it is "
+            f"fixed: {problem or 'nginx -t failed'}"
+        )
+
     def reload(self) -> bool:
         """
         Reload nginx configuration without stopping the service.
@@ -152,9 +184,7 @@ class NginxController:
                     except DockerException:
                         if attempt == 2:
                             reloaded = False
-                            self.output.warning(
-                                "nginx reload raced the docker-gen render; docker-gen's own notify completes the reload"
-                            )
+                            self.output.warning(self._reload_failure_reason())
                         else:
                             time.sleep(0.5)
             else:

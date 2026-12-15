@@ -1266,13 +1266,18 @@ class MigrationV100(MigrationBase):
         for name, content in fragments.items():
             dropins.set(domain, name, content)
 
-        # `dropins.set()` above already ensured the bootstrap, but against the file as it stood
-        # before this rewrite (old markers still in it); re-read it for the bootstrap it just
-        # wrote and pair that with `text`, which already holds the fully stripped remainder.
+        # `text` is this file's remainder with the old markers stripped -- but NOT with an
+        # include block stripped, and the file may well have carried one already: `fmx
+        # maintenance` is whitelisted past the migration gate and writes one, and a retried
+        # migration finds the one `dropins.set()` above wrote on its first pass. Pairing the
+        # bootstrap read back from disk with a `text` that still holds its own emitted the same
+        # include TWICE, which makes nginx refuse the whole config ("directive is duplicate")
+        # and every later reload fail -- measured on a real host as 503 for every site. One
+        # block by construction: strip every block out of the remainder, prepend exactly one.
         current = vhost_file.read_text()
         bootstrap_match = bootstrap_re.search(current)
         bootstrap = bootstrap_match.group(0) if bootstrap_match else ""
-        vhost_file.write_text(bootstrap + text)
+        vhost_file.write_text(bootstrap + bootstrap_re.sub("", text))
         return True
 
     def _reload_proxy(self):

@@ -1393,6 +1393,25 @@ def create(
             redis_cache=None,
             redis_queue=None,
         )
+        if dry_run:
+            # BEFORE `_add_site_to_bench`, not after it: the only `if dry_run` used to sit past
+            # this branch's own `return`, so `--dry-run` on an existing bench performed the REAL
+            # add. It started the bench's workers and admin tools and reconciled the shared
+            # database services before dying on `'ServicesManager' object has no attribute
+            # 'database_manager'` -- `--dry-run` skips the startup checks that wire it up, so the
+            # add it must never have reached ran without a database connection.
+            # `record_site` is pure, so the preview is the bench's config on disk with this
+            # site's entry applied in memory. Nothing is started, nothing is written.
+            bench_config = BenchConfig.import_from_toml(CLI_BENCHES_DIRECTORY / address / "bench_config.toml")
+            bench_config.sites = record_site(
+                bench_config.sites, added_site, database_config or DatabaseConfig(), alias_domains
+            )
+            if output_early.wants_structured_data:
+                output_early.print_data({"kind": "config", "config": _resolved_config_data(bench_config)})
+            else:
+                _print_resolved_config(output_early, f"{address}/{added_site}", bench_config)
+            return
+
         _add_site_to_bench(
             # `benchname`, not `address`: this helper takes a bench DIRECTORY name, and the site it
             # adds arrives separately. A future rename of this command's `address` parameter must

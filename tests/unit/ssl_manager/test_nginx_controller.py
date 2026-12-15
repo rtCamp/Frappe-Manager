@@ -489,3 +489,45 @@ class TestNginxControllerStreamParameter:
         call_kwargs = mock_docker_client.compose.restart.call_args.kwargs
         assert "stream" in call_kwargs
         assert call_kwargs["stream"] is False
+
+
+class TestReloadFailureReason:
+    """A reload that fails because nginx REFUSES the config is not the docker-gen race: no reload
+    can ever succeed until the file is fixed, while the running config hides it. Reporting both
+    as the benign race is what let a duplicated include sit on a real host until something forced
+    a reload and dropped every site to 503."""
+
+    def _controller(self, mocker, mock_compose_file_manager, mock_docker_client, test_output):
+        from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+        mock_docker_client.compose.exec = mocker.MagicMock(
+            return_value=SubprocessOutput(stdout=[], stderr=test_output, combined=test_output, exit_code=0)
+        )
+        return NginxController(
+            "nginx-proxy", mock_compose_file_manager, mock_docker_client, output_handler=mocker.Mock()
+        )
+
+    def test_a_config_nginx_refuses_is_named_with_its_own_message(
+        self, mocker, mock_compose_file_manager, mock_docker_client
+    ):
+        controller = self._controller(
+            mocker,
+            mock_compose_file_manager,
+            mock_docker_client,
+            ['nginx: [emerg] "proxy_connect_timeout" directive is duplicate in /etc/nginx/fm.d/x.conf:1'],
+        )
+
+        reason = controller._reload_failure_reason()
+
+        assert "no reload can take effect" in reason
+        assert "directive is duplicate" in reason
+
+    def test_a_valid_config_still_reports_the_race(self, mocker, mock_compose_file_manager, mock_docker_client):
+        controller = self._controller(
+            mocker,
+            mock_compose_file_manager,
+            mock_docker_client,
+            ["nginx: configuration file /etc/nginx/nginx.conf syntax is ok", "nginx: configuration file test is successful"],
+        )
+
+        assert "docker-gen" in controller._reload_failure_reason()

@@ -353,3 +353,20 @@ class TestSeededFragments:
         dropins = ProxyDropins.for_services_path(services_dir)
         assert migration._seed_proxy_fragments(dropins) is True
         assert migration._seed_proxy_fragments(dropins) is False
+
+
+def test_a_file_that_already_carries_the_include_gets_exactly_one(tmp_path, monkeypatch):
+    """`fmx maintenance` is whitelisted past the migration gate and plants the include block, so
+    the conversion routinely runs on a file that already has one. Keeping that one AND writing a
+    new one made nginx refuse the whole config ("directive is duplicate"), which fails every
+    later reload and drops every site to 503 the moment something forces one."""
+    services_dir = _setup(tmp_path, monkeypatch)
+    domain = "already.test"
+    bootstrap = f"# fm:include BEGIN\ninclude /etc/nginx/fm.d/vhost/{domain}/*.conf;\n# fm:include END\n"
+    (_vhostd(services_dir) / domain).write_text(bootstrap + MAINTENANCE_BLOCK)
+
+    migration = _migration()
+    migration._reload_proxy = Mock()
+    migration._convert_proxy_vhostd_to_fragments()
+
+    assert (_vhostd(services_dir) / domain).read_text().count("# fm:include BEGIN") == 1

@@ -115,3 +115,20 @@ class TestActive:
 
     def test_a_missing_domain_directory_returns_empty_without_raising(self, dropins):
         assert dropins.active("nope.example.com") == []
+
+
+def test_an_already_duplicated_include_is_healed_by_the_next_write(tmp_path):
+    """The repair path for a host that already has the broken file: `startswith` saw a file
+    carrying the block twice as correct and left it forever, so nginx kept refusing the config.
+    Any command that touches a fragment now reduces it to one block."""
+    dropins = ProxyDropins(tmp_path / "vhostd", tmp_path / "fmd")
+    domain = "dup.test"
+    block = f"# fm:include BEGIN\ninclude /etc/nginx/fm.d/vhost/{domain}/*.conf;\n# fm:include END\n"
+    (tmp_path / "vhostd").mkdir()
+    (tmp_path / "vhostd" / domain).write_text(block + block + "client_max_body_size 50m;\n")
+
+    dropins.set(domain, "maintenance", "set $fm_maintenance 1;\n")
+
+    text = (tmp_path / "vhostd" / domain).read_text()
+    assert text.count("# fm:include BEGIN") == 1
+    assert "client_max_body_size 50m;" in text, "foreign content in the shared file is not ours to drop"
