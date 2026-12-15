@@ -449,8 +449,11 @@ case_I3() {
         expect_rc 0 "services start all, to give I3 something to prune"
     fi
     before_backups="$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)"
-    before_maria="$(ls -la "$maria_logs" 2>/dev/null)"
-    before_proxy="$(ls -la "$proxy_logs" 2>/dev/null)"
+    # Names, not `ls -la`: a RUNNING proxy appends to error.log while this case runs, so sizes
+    # and timestamps drift on their own and a byte-exact compare can never hold. What a prune
+    # would do is rotate or delete, and both change the NAMES in the directory.
+    before_maria="$(ls -A "$maria_logs" 2>/dev/null | sort)"
+    before_proxy="$(ls -A "$proxy_logs" 2>/dev/null | sort)"
 
     fmx services prune --only backups --dry-run
     expect_rc 0 "services prune --only backups --dry-run"
@@ -463,9 +466,9 @@ case_I3() {
     fmx services prune --only logs --keep-logs 1 --rotate-over 1K --dry-run
     expect_rc 0 "services prune --only logs --keep-logs --rotate-over --dry-run"
     expect_out 'Logs +[A-Za-z0-9]'
-    [[ "$(ls -la "$maria_logs" 2>/dev/null)" == "$before_maria" ]] ||
+    [[ "$(ls -A "$maria_logs" 2>/dev/null | sort)" == "$before_maria" ]] ||
         fail "services prune --only logs --dry-run changed $maria_logs"
-    [[ "$(ls -la "$proxy_logs" 2>/dev/null)" == "$before_proxy" ]] ||
+    [[ "$(ls -A "$proxy_logs" 2>/dev/null | sort)" == "$before_proxy" ]] ||
         fail "services prune --only logs --dry-run changed $proxy_logs"
 
     fmx services prune --only bogus
