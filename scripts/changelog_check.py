@@ -63,6 +63,7 @@ COVERED = {
     "67993359",  # stop: workers before services, entry written in the next commit
     "f8be413d",  # migrate: the plan's step gutter, entry written in the commit beside it
     "a0a70073",  # migrate: the capped label column, same plan-layout entry; already pushed, so no trailer was possible
+    "860f688a",  # images: the fork's nightly and FMX_IMAGE_PREFIX, entry written in the commit after it; already pushed, so no trailer was possible
     # Merged in from develop, where the entries live in that branch's own release notes.
     # A merged commit can never touch THIS changelog, so the entry covering each was written
     # in the merge: see "Bug Fixes" (migration/migrate/deps) and "Features" (cli: fmx).
