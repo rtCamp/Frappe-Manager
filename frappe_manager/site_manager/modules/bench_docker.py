@@ -467,7 +467,7 @@ class BenchDockerOps:
         Args:
             timeout: Timeout in seconds for stopping containers
         """
-        self.output.change_head("Stopping bench services")
+        self.output.change_head("Stopping bench services", limit=f"{timeout}s each")
         self.docker_client.compose.stop(services=[], timeout=timeout)
         self.output.effect("Stopped bench services")
 

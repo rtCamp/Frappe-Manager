@@ -34,7 +34,7 @@ class SilentOutputHandler(OutputHandler):
         """
         super().__init__(verbose)
 
-    def start(self, text: str) -> None:
+    def start(self, text: str, limit: str | None = None) -> None:
         """
         Start a new operation (no-op).
 
@@ -43,7 +43,7 @@ class SilentOutputHandler(OutputHandler):
         """
         super().start(text)
 
-    def change_head(self, text: str, style: str | None = None) -> None:
+    def change_head(self, text: str, style: str | None = None, limit: str | None = None) -> None:
         """
         Update the current operation status message (no-op).
 
@@ -52,7 +52,7 @@ class SilentOutputHandler(OutputHandler):
             style: Optional style hint (ignored)
         """
 
-    def update_head(self, text: str) -> None:
+    def update_head(self, text: str, limit: str | None = None) -> None:
         """
         Update the head text (no-op).
 

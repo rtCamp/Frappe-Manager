@@ -838,7 +838,7 @@ class Bench:
         self.logger.debug(f"Stopping bench: {self.name}", extra_fields=extra)
         try:
             if self.workers.compose_file_manager.exists():
-                self.output.change_head("Stopping bench workers services")
+                self.output.change_head("Stopping bench workers services", limit="10s each")
                 self.workers.docker_client.compose.stop(services=[], timeout=10)
                 self.output.effect("Stopped bench workers services")
 

@@ -49,23 +49,25 @@ def stop(
     services_manager = ctx.obj["services"]
 
     output = get_global_output_handler()
-    bench = Bench.get_object(benchname, services_manager, output_handler=output)
+    # Started before the bench is resolved: reaching its containers takes seconds on a loaded
+    # host, and until a head appears the command has printed nothing at all, which reads as a hang.
+    with spinner(output, f"Stopping {benchname}"):
+        bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
-    orchestrator = DeployOrchestrator(bench, output_handler=output)
-    if drain:
-        # On timeout the workers are resumed and the stop aborts, leaving the bench exactly as
-        # found so it can be retried or forced with --no-drain.
-        # The `with` body is deliberately empty: `rq:suspended` is a redis key the bench's
-        # RDB-persisted queue keeps, so it must clear BEFORE containers stop, or the flag survives
-        # into `fm start` and workers come up silently processing nothing.
-        with rq_suspended(orchestrator, output, action="stop"):
-            pass
-    else:
-        kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
-        output.warning(
-            f"Stopping WITHOUT draining: in-flight jobs are interrupted "
-            f"(container stop grace is 10s, force-stop after {kill_timeout}s)",
-        )
+        orchestrator = DeployOrchestrator(bench, output_handler=output)
+        if drain:
+            # On timeout the workers are resumed and the stop aborts, leaving the bench exactly as
+            # found so it can be retried or forced with --no-drain.
+            # The `with` body is deliberately empty: `rq:suspended` is a redis key the bench's
+            # RDB-persisted queue keeps, so it must clear BEFORE containers stop, or the flag survives
+            # into `fm start` and workers come up silently processing nothing.
+            with rq_suspended(orchestrator, output, action="stop"):
+                pass
+        else:
+            kill_timeout = (bench.bench_config.workers or WorkersConfig()).kill_timeout
+            output.warning(
+                f"Stopping WITHOUT draining: in-flight jobs are interrupted "
+                f"(container stop grace is 10s, force-stop after {kill_timeout}s)",
+            )
 
-    with spinner(output, f"Stopping {bench.name}"):
         bench.stop()

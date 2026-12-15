@@ -1,6 +1,7 @@
 import contextlib
 import re
 import threading
+import time
 from collections import deque
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -17,6 +18,34 @@ from frappe_manager.output_manager.console_singleton import get_stderr_console, 
 from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 
 EMOJI_WORKING = "⚙️"
+
+
+class _ElapsedSpinner(Spinner):
+    """Spinner whose head grows a live elapsed counter once a step outlives SHOW_AFTER_SECONDS.
+
+    Computed at render time, not written into the text: the Live's own refresh thread is what
+    redraws this while the main thread sits blocked inside docker or an exec, and a counter
+    baked into the head would freeze there -- which is the state an operator reads as a hang.
+    """
+
+    SHOW_AFTER_SECONDS = 2.0
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.head_started_at = time.monotonic()
+        self.head_limit: str | None = None
+
+    def restart_clock(self, limit: str | None = None) -> None:
+        self.head_started_at = time.monotonic()
+        self.head_limit = limit
+
+    def render(self, render_time: float) -> Any:
+        rendered = super().render(render_time)
+        elapsed = time.monotonic() - self.head_started_at
+        if elapsed < self.SHOW_AFTER_SECONDS or not isinstance(rendered, Text):
+            return rendered
+        suffix = f" · {int(elapsed)}s" + (f"/{self.head_limit}" if self.head_limit else "")
+        return Text.assemble(rendered, Text(suffix, style="fm.muted"))
 
 
 class RichOutputHandler(OutputHandler):
@@ -42,7 +71,7 @@ class RichOutputHandler(OutputHandler):
         self.previous_head = None
         self.current_head = None
 
-        self.spinner = Spinner(text=Text(""), name="dots2", speed=1)
+        self.spinner = _ElapsedSpinner(text=Text(""), name="dots2", speed=1)
         self.live = Live(self.spinner, console=self.stderr, transient=True)
 
         self._spinner_active = False
@@ -73,7 +102,7 @@ class RichOutputHandler(OutputHandler):
         """Check if spinner is currently active."""
         return self._spinner_active
 
-    def start(self, text: str) -> None:
+    def start(self, text: str, limit: str | None = None) -> None:
         """
         Start a new operation with a status message.
 
@@ -82,12 +111,14 @@ class RichOutputHandler(OutputHandler):
 
         Args:
             text: The initial status message to display
+            limit: how long this step may run before it gives up ("120s"), shown beside the counter
         """
         with self._lock:
             super().start(text)
 
             self.current_head = self.previous_head = Text(text=text, style="fm.accent")
-            self.spinner = Spinner(text=self.current_head, name="dots2", speed=1)
+            self.spinner = _ElapsedSpinner(text=self.current_head, name="dots2", speed=1)
+            self.spinner.restart_clock(limit)
 
             self._spinner_active = True
             self._current_text = text
@@ -113,13 +144,14 @@ class RichOutputHandler(OutputHandler):
         self._last_ni_head = text
         self._emit(self.stderr, f"{EMOJI_WORKING}  {text}")
 
-    def change_head(self, text: str, style: str | None = "fm.accent") -> None:
+    def change_head(self, text: str, style: str | None = "fm.accent", limit: str | None = None) -> None:
         """
         Update the current operation status message.
 
         Args:
             text: The new status message
             style: Rich style/token for the spinner text (honored; None = unstyled)
+            limit: how long this step may run before it gives up ("120s"), shown beside the counter
         """
         if not self._animates:
             self._print_noninteractive_head(text)
@@ -131,14 +163,16 @@ class RichOutputHandler(OutputHandler):
             self.spinner.update(text=Text(self.current_head, style=style))
         else:
             self.spinner.update(text=self.current_head)
+        self.spinner.restart_clock(limit)
         self.live.refresh()
 
-    def update_head(self, text: str) -> None:
+    def update_head(self, text: str, limit: str | None = None) -> None:
         """
         Update the head text and print the previous head.
 
         Args:
             text: The new head text
+            limit: how long this step may run before it gives up ("120s"), shown beside the counter
         """
         if not self._animates:
             self._print_noninteractive_head(text)
@@ -148,6 +182,7 @@ class RichOutputHandler(OutputHandler):
         self.current_head = text
         self.live.console.print(self.previous_head, style="fm.info")
         self.spinner.update(text=Text(self.current_head, style="fm.accent"), style="fm.accent")
+        self.spinner.restart_clock(limit)
 
     def stop(self) -> None:
         """Stop the spinner so the next write is not corrupted by it.

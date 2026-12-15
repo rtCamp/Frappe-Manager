@@ -27,20 +27,22 @@ def start(
 
     output = get_global_output_handler()
 
-    check_bench_migration_required(benchname)
-
-    services_manager = ctx.obj["services"]
-
-    bench = Bench.get_object(benchname, services_manager, output_handler=output)
-
-    from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
-
-    warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
-    parked = warning is not None
-    if warning:
-        output.warning(warning)
-
+    # Started before the migration gate and bench resolution, which take seconds on a loaded host
+    # and until now printed nothing at all, which reads as a hang.
     with spinner(output, f"Starting {benchname}"):
+        check_bench_migration_required(benchname)
+
+        services_manager = ctx.obj["services"]
+
+        bench = Bench.get_object(benchname, services_manager, output_handler=output)
+
+        from frappe_manager.site_manager.modules.deploy_progress import unfinished_switch_warning
+
+        warning = unfinished_switch_warning(bench.name, bench.bench_config.deployments)
+        parked = warning is not None
+        if warning:
+            output.warning(warning)
+
         bench.start()
 
         # Mismatched containers are reported by the `@bench_lock` leftovers hook (same wording

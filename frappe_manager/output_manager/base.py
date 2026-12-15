@@ -352,7 +352,7 @@ class OutputHandler(ABC):
         self.result_fields = fields or None
 
     @abstractmethod
-    def start(self, text: str) -> None:
+    def start(self, text: str, limit: str | None = None) -> None:
         """
         Start a new operation with a status message.
 
@@ -363,7 +363,7 @@ class OutputHandler(ABC):
         self._current_text = text
 
     @abstractmethod
-    def change_head(self, text: str, style: str | None = None) -> None:
+    def change_head(self, text: str, style: str | None = None, limit: str | None = None) -> None:
         """
         Update the current operation status message.
 
@@ -373,7 +373,7 @@ class OutputHandler(ABC):
         """
 
     @abstractmethod
-    def update_head(self, text: str) -> None:
+    def update_head(self, text: str, limit: str | None = None) -> None:
         """
         Update the head text (similar to change_head but with different semantics).
 

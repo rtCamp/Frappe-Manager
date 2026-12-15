@@ -1841,9 +1841,9 @@ class DeployOrchestrator:
         at all -- that is not a timeout and callers must not report it as one."""
         if not (self.workers_config.drain and self._frappe_running()):
             return True
-        self.output.change_head("Draining RQ workers")
         timeout = self.workers_config.drain_timeout
         poll = self.workers_config.drain_poll
+        self.output.change_head("Draining RQ workers", limit=f"{timeout}s")
         skip_stale = self.workers_config.skip_stale
         stale_timeout = self.workers_config.stale_timeout
         py = (

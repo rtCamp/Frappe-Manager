@@ -60,22 +60,22 @@ class SinkOutputHandler(OutputHandler):
         for sink in self.sinks:
             sink.emit(record)
 
-    def start(self, text: str) -> None:
+    def start(self, text: str, limit: str | None = None) -> None:
         self._emit("start", text)
         self._scope_open = True
         if self.terminal is not None:
-            self.terminal.start(text)
+            self.terminal.start(text, limit=limit)
         super().start(text)
 
-    def change_head(self, text: str, style: str | None = None) -> None:
+    def change_head(self, text: str, style: str | None = None, limit: str | None = None) -> None:
         self._emit("change_head", text, style=style)
         if self.terminal is not None:
-            self.terminal.change_head(text, style)
+            self.terminal.change_head(text, style, limit=limit)
 
-    def update_head(self, text: str) -> None:
+    def update_head(self, text: str, limit: str | None = None) -> None:
         self._emit("change_head", text)
         if self.terminal is not None:
-            self.terminal.update_head(text)
+            self.terminal.update_head(text, limit=limit)
 
     def stop(self) -> None:
         self._emit("stop")

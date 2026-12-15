@@ -502,7 +502,10 @@ def app_callback(
 
         output = get_global_output_handler()
 
-        with spinner(output, "Working"):
+        # "Working" names nothing, and this block owns the seconds before a command's own first
+        # head appears: the docker probe, the services container checks and the migration gate all
+        # run under it, so an operator watching a slow host was told only that something was happening.
+        with spinner(output, "Checking fmx's own setup"):
             if not CLI_DIR.is_dir():
                 if CLI_DIR.exists():
                     output.display_error(f"{CLI_DIR} exists but is not a directory! Aborting!")
@@ -554,6 +557,7 @@ def app_callback(
             # exactly where fm's leftovers would otherwise be permanent: `ssl ca` only ever touches
             # host trust stores, and `self uninstall` reports the docker half as un-removable and
             # still deletes the files and the CA.
+            output.change_head("Checking the docker daemon")
             if not tolerates_broken_host(ctx) and not DockerClient().server_running():
                 # An unreachable socket is not always a dead daemon: to a user outside the
                 # docker group it answers exactly the same (B251). The group check prints
@@ -779,6 +783,7 @@ def app_callback(
                 invoked_subcommand=full_command,
             )
 
+            output.change_head("Checking fmx's shared services")
             services_manager.init()
 
             # The global stack (mariadb, nginx-proxy) is a bench RUNTIME
