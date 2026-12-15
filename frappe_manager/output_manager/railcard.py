@@ -20,6 +20,8 @@ from rich.console import Group, RenderableType
 
 from frappe_manager.output_manager.style import get_output_style
 
+LABEL_COLUMN_CAP = 20
+
 
 class _RailLine:
     """One card line whose rail survives wrapping.
@@ -126,11 +128,13 @@ class Card:
         return f"[{token}]{name_markup}[/{token}]   {self.meta}"
 
     def _label_width(self) -> int:
-        # The style profile sets a MINIMUM, not a cap: one label longer than it would otherwise
-        # push its own value a column left of every other row, which reads as two words rather
-        # than a label and a value. Widening for the whole card keeps one column.
+        # The style profile sets a MINIMUM; LABEL_COLUMN_CAP sets the maximum. Widening for the
+        # whole card keeps one column, but WITHOUT the cap a single sentence-shaped label (the
+        # migration plan uses a step's whole `does` as one) pushed the value column past 95
+        # characters, folding every value in the card into a 5-character ribbon. A label past
+        # the cap takes its own line instead (`_render_rail`), so nothing is shortened.
         width = get_output_style().label_width
-        labels = [label for kind, label, _ in self._rows if kind == "fact"]
+        labels = [label for kind, label, _ in self._rows if kind == "fact" and len(label) <= LABEL_COLUMN_CAP]
         return max([width, *(len(label) for label in labels)]) if labels else width
 
     def _step_width(self) -> int:
@@ -163,6 +167,9 @@ class Card:
                 lines.append(_RailLine(rail, "", "", f"[fm.section]{label}[/fm.section]"))
             elif kind == "step":
                 lines.append(_RailLine(rail, "  ", f"[fm.muted]{label:>{step_width}}[/fm.muted]  ", value))
+            elif len(label) > width:
+                lines.append(_RailLine(rail, "  ", "", f"[fm.label]{label}[/fm.label]"))
+                lines.append(_RailLine(rail, "  " + " " * (width + 1), "", value))
             else:
                 lines.append(_RailLine(rail, "  ", f"[fm.label]{label:<{width}}[/fm.label] ", value))
         return Group(*lines)
@@ -179,6 +186,9 @@ class Card:
                 lines.append(f"[fm.section]{label}[/fm.section]")
             elif kind == "step":
                 lines.append(f"[fm.muted]{label:>{self._step_width()}}[/fm.muted]  {value}")
+            elif len(label) > self._label_width():
+                lines.append(f"[fm.label]{label}[/fm.label]")
+                lines.append(f"{' ' * (self._label_width() + 1)}{value}")
             else:
                 lines.append(self._fact_line(label, value, ""))
         border = "fm.rail.active" if self.active else "fm.rail.inactive"

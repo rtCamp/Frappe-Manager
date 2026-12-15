@@ -85,3 +85,18 @@ def test_a_step_row_does_not_pay_for_the_cards_longest_fact_label():
     step_row = next(row for row in rows if "1." in row)
 
     assert step_row.index("rename") - step_row.index("1.") == 4
+
+
+def test_one_sentence_shaped_label_does_not_squeeze_every_value_in_the_card():
+    # The migration plan uses a step's whole sentence as a fact label. Unchecked, that pushed the
+    # value column past 95 characters and folded every other value into a 5-character ribbon.
+    card = Card("migration plan", "v0.20.0 to v1.0.0").fact("engine", "10.6 -> 11.8")
+    card.fact("retag and rewrite this bench's compose onto the renamed services", "this bench's compose")
+
+    rows = _fact_rows(_render(card, 100))
+    engine_row = next(row for row in rows if "engine" in row)
+
+    assert engine_row.index("10.6") < 20, "a long label elsewhere must not move this value"
+    assert any(
+        row.lstrip("┃ ") == "retag and rewrite this bench's compose onto the renamed services" for row in rows
+    ), "the long label takes its own line rather than being shortened"
