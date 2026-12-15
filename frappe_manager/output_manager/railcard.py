@@ -20,7 +20,10 @@ from rich.console import Group, RenderableType
 
 from frappe_manager.output_manager.style import get_output_style
 
-LABEL_COLUMN_CAP = 20
+# Every label literal in the tree is at most 17 characters; past 32 a label is DATA (a long
+# domain) or a sentence (the migration plan hands a step's whole `does` text as one), and one
+# of those must not set the column width for every other row in the card.
+LABEL_COLUMN_CAP = 32
 
 
 class _RailLine:
