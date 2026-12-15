@@ -73,3 +73,15 @@ def test_a_stopped_card_keeps_its_own_rail_glyph_on_continuations():
 
     assert len(rows) > 1
     assert len({row[0] for row in rows}) == 1
+
+
+def test_a_step_row_does_not_pay_for_the_cards_longest_fact_label():
+    # Steps used to share the fact column, so one `services` label pushed every step 13 columns
+    # in and wrapped each of them twice in a tiled pane.
+    card = Card("migration plan", "v0.20.0 to v1.0.0").fact("services", "mariadb, nginx-proxy")
+    card.step("1.", "rename the shared services from global-* to their plain names")
+
+    rows = _fact_rows(_render(card, 100))
+    step_row = next(row for row in rows if "1." in row)
+
+    assert step_row.index("rename") - step_row.index("1.") == 4

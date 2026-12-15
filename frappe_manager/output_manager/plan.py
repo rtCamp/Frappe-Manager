@@ -250,7 +250,7 @@ class Plan:
         if self.steps:
             card.section("steps")
             for index, step in enumerate(self.steps, start=1):
-                card.fact(f"{index}.", step.render())
+                card.step(f"{index}.", step.render())
         return card.render()
 
     def document(self) -> dict:

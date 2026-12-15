@@ -75,6 +75,13 @@ class Card:
         self._rows.append(("fact", label, value))
         return self
 
+    def step(self, label: str, value: str) -> "Card":
+        """Gutter sized against the other STEP numbers only: sharing the fact column cost every
+        step the width of the card's longest label (13 columns for a card carrying `services`),
+        which wrapped every step twice in a tiled pane."""
+        self._rows.append(("step", label, value))
+        return self
+
     def section(self, title: str) -> "Card":
         self._rows.append(("section", title, ""))
         return self
@@ -108,7 +115,7 @@ class Card:
             "meta": Text.from_markup(self.meta).plain,
             "active": self.active,
             "facts": {
-                label: Text.from_markup(value).plain for kind, label, value in self._rows if kind == "fact"
+                label: Text.from_markup(value).plain for kind, label, value in self._rows if kind in ("fact", "step")
             },
         }
 
@@ -125,6 +132,10 @@ class Card:
         width = get_output_style().label_width
         labels = [label for kind, label, _ in self._rows if kind == "fact"]
         return max([width, *(len(label) for label in labels)]) if labels else width
+
+    def _step_width(self) -> int:
+        labels = [label for kind, label, _ in self._rows if kind == "step"]
+        return max((len(label) for label in labels), default=0)
 
     def _fact_line(self, label: str, value: str, prefix: str) -> str:
         width = self._label_width()
@@ -144,11 +155,14 @@ class Card:
         glyph = style.rail_active if self.active else style.rail_inactive
         rail = f"[{rail_token}]{glyph}[/{rail_token}] " if glyph else "  "
         width = self._label_width()
+        step_width = self._step_width()
         lines: list[RenderableType] = [_RailLine("", "", "", self._headline())]
         for kind, label, value in self._rows:
             if kind == "section":
                 lines.append(_RailLine(rail, "", "", ""))
                 lines.append(_RailLine(rail, "", "", f"[fm.section]{label}[/fm.section]"))
+            elif kind == "step":
+                lines.append(_RailLine(rail, "  ", f"[fm.muted]{label:>{step_width}}[/fm.muted]  ", value))
             else:
                 lines.append(_RailLine(rail, "  ", f"[fm.label]{label:<{width}}[/fm.label] ", value))
         return Group(*lines)
@@ -163,6 +177,8 @@ class Card:
                 if lines:
                     lines.append("")
                 lines.append(f"[fm.section]{label}[/fm.section]")
+            elif kind == "step":
+                lines.append(f"[fm.muted]{label:>{self._step_width()}}[/fm.muted]  {value}")
             else:
                 lines.append(self._fact_line(label, value, ""))
         border = "fm.rail.active" if self.active else "fm.rail.inactive"
