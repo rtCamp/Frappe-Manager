@@ -174,7 +174,16 @@ def _bench_paths(benches: list[str], incomplete: list[str]) -> list[PathEntry]:
         )
         for name in benches + incomplete
     ]
-    residue = dir_size(CLI_BENCHES_DIRECTORY) - sum(entry.size for entry in entries)
+    # The residue is everything in the folder that is NOT one of the benches above. Summing the
+    # siblings rather than re-measuring the whole folder: `dir_size(CLI_BENCHES_DIRECTORY)` walks
+    # every byte of every bench a second time, which on a multi-GB host doubled the longest wait
+    # in the teardown plan for a number already known.
+    counted = {entry.path for entry in entries}
+    residue = sum(
+        dir_size(child) if child.is_dir() else child.stat().st_size
+        for child in CLI_BENCHES_DIRECTORY.iterdir()
+        if child not in counted
+    )
     entries.append(PathEntry(CLI_BENCHES_DIRECTORY, max(residue, 0), _needs_sudo(CLI_BENCHES_DIRECTORY)))
     return entries
 
