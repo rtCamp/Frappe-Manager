@@ -1491,3 +1491,54 @@ PYEOF
     expect_http_until "$bench" 200
     _assert_host_healthy "$bench"
 }
+describe M22 "an upgrade whose datadir has HISTORY: the pre-upgrade backup check survives a directory whose own size diverges from its copy"
+# Every other migration case migrates a datadir built minutes earlier and never written to
+# since, and on a pristine directory `du` on the source and on the copy agree by construction --
+# so no fixture can show what a real one does. A directory's OWN inode size grows as entries are
+# added and does not shrink when they go, while `cp -a` rebuilds it at the size its final
+# contents need. On an operator's host that divergence refused a byte-perfect backup and rolled
+# the whole migration back (B256). This case manufactures the history a year of use produces:
+# three thousand files created and all but a handful removed, inside the engine's own data
+# directory, before the services tier runs its upgrade.
+case_M22() {
+    _m_allowed || return 0
+    local bench volume before after
+    _m_source prod || return 1
+    bench="$M_SOURCE_BENCH"
+
+    # The pre-rename datadir is a NAMED volume, which is the tier whose verifier this exercises;
+    # a bind-mounted datadir takes the other one (_verify_datadir_copy).
+    volume="services_fm-global-db-data"
+    docker volume inspect "$volume" >/dev/null 2>&1 || { skip_case "no $volume on this host; the fixture's datadir is not the named-volume tier"; return 0; }
+
+    (cd "$HOME/frappe/services" && docker compose stop global-db) >>"$CURRENT_LOG" 2>&1
+    # In the engine's own directory, never a new one: a stray top-level directory reads as a
+    # database to mariadb-dump, and this case must not change what the dump contains.
+    docker run --rm -v "$volume:/d" alpine:3 sh -c '
+        d=$(find /d -mindepth 1 -maxdepth 1 -type d ! -name mysql ! -name performance_schema ! -name sys | head -1)
+        [ -n "$d" ] || exit 7
+        i=0; while [ $i -lt 3000 ]; do : > "$d/e2e_m22_$i"; i=$((i+1)); done
+        i=0; while [ $i -lt 3000 ]; do rm -f "$d/e2e_m22_$i"; i=$((i+1)); done
+    ' >>"$CURRENT_LOG" 2>&1
+    case $? in
+        0) ;;
+        7) skip_case "the fixture datadir holds no site schema directory to age"; return 0 ;;
+        *) setup_error "could not age the datadir"; return 1 ;;
+    esac
+
+    before="$(docker run --rm -v "$volume:/d:ro" alpine:3 du -sb /d | cut -f1)"
+    (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
+
+    _m_migrate_tiers
+    # The refusal this case exists to catch names the backup, not the engine, so a plain rc 0 on
+    # a run that rolled back cleanly would read as a pass.
+    expect_not_out "Refusing to upgrade on an unverified backup"
+
+    after="$(docker run --rm -v "fm-mariadb-data:/d:ro" alpine:3 du -sb /d 2>/dev/null | cut -f1)"
+    log "  $(c_dim "datadir du before=$before after=${after:-unreadable}")"
+
+    fmx start "$bench"
+    expect_rc 0 "fmx start after migrating an aged datadir"
+    expect_http_until "$bench" 200
+    _assert_host_healthy "$bench"
+}
