@@ -1526,12 +1526,13 @@ case_M22() {
         return 0
     fi
 
-    # The WHOLE services project, not just global-db: stopping one service left the old proxy
-    # running, and `fmx services migrate` then recreated the stack around a container still
-    # holding port 80 -- "driver failed programming external connectivity on endpoint
-    # fm_global-nginx-proxy", measured on a runner (49607408048). The migration brings the
-    # stack back up itself, so nothing here starts it again.
-    (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
+    # The engine stays UP. Taking the stack down to age the datadir -- one service or the whole
+    # project, both measured (49607408048, 49610900747) -- ended the same way: the migration
+    # brought it back and could not bind port 80, "driver failed programming external
+    # connectivity on endpoint fm_nginx-proxy", four failures none of which were this case's
+    # subject. Every case that passes leaves the stack alone, and this one has no reason not to:
+    # the files below are created and removed inside one schema directory, which grows that
+    # directory's own inode without the engine reading or writing any of them.
     # In the engine's own directory, never a new one: a stray top-level directory reads as a
     # database to mariadb-dump, and this case must not change what the dump contains.
     #
@@ -1559,7 +1560,6 @@ case_M22() {
     [[ -n "$before" && -n "$after" ]] || { setup_error "could not size the aged datadir"; return 1; }
     if [[ "$after" -le "$before" ]]; then
         skip_case "this filesystem reclaims directory space (${before}B -> ${after}B), so there is no divergence for the backup check to survive"
-        (cd "$HOME/frappe/services" && docker compose up -d) >>"$CURRENT_LOG" 2>&1
         return 0
     fi
 
