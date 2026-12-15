@@ -2265,13 +2265,16 @@ class DeployOrchestrator:
                 # that remap and drops the name-based user override entirely. exec-entrypoint.sh
                 # never cds, and the image's own WORKDIR is /workspace (one level above the
                 # bench), so bench needs the same --workdir those call sites pass.
+                # No `stream=False`: the compose decorator tees a streamed run, so this still
+                # returns a SubprocessOutput for the migrate log AND puts bench's own progress on
+                # screen. It is the longest wait in a deploy, and the only one whose child says
+                # what it is doing while it does it.
                 result = self.docker.compose.run(
                     service=FRAPPE_SERVICE,
                     entrypoint="/exec-entrypoint.sh",
                     command=argv,
                     workdir=CONTAINER_BENCH_DIR,
                     rm=True,
-                    stream=False,
                 )
             except DockerException as e:
                 out = getattr(e, "output", None)
