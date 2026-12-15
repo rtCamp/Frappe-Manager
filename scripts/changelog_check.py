@@ -43,6 +43,7 @@ COVERED = {
     "c7aab7e4",  # migrate: render the plan outside the spinner
     "bb817939",  # help: the agent epilog's indent, folded into the epilog entry it corrects; already pushed, so no trailer was possible
     "41d25f6b",  # docs-site: llms.txt origin and clean-checkout build, entry written after the push
+    "dfcc2f23",  # output: the second progress sweep, same theme as the entry the first one wrote; already pushed
     "5d6f0f46",  # migrate: checklist escape decode, entry written in the merging commit
     "a9c08d52",  # cli: operator suggestions on the exception base
     "65c651df",  # create: announce dotted bench names
