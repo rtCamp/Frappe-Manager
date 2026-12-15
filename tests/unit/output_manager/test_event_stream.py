@@ -297,3 +297,25 @@ class TestTheSurfacesDoNotDriftApart:
 
         assert logger.warning.call_count == 1
         assert "incomplete" in str(logger.warning.call_args.args[0])
+
+
+def test_every_event_carries_its_message_under_text(stream):
+    """One key answers "what does this event say", whatever the event is.
+
+    An error used to carry its message only under `error` and a step only under `step`, so a
+    reader that asked for `text` silently matched nothing on exactly the events worth watching --
+    which is what sent the e2e harness looking for two keys.
+    """
+    sink, buf = stream
+    sink.emit(OutputRecord(kind="start", text="Stopping shop"))
+    sink.emit(OutputRecord(kind="warning", text="workers are still busy"))
+    sink.emit(OutputRecord(kind="error", text="could not drain"))
+
+    said = {}
+    for line in buf.getvalue().splitlines():
+        event = json.loads(line)
+        said.setdefault(event["event"], event.get("text"))
+
+    assert said["step.started"] == "Stopping shop"
+    assert said["warning"] == "workers are still busy"
+    assert said["error"] == "could not drain"

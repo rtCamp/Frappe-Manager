@@ -184,6 +184,18 @@ class EventSink:
             if isinstance(value, str):
                 fields[key] = Text.from_markup(value).plain
 
+        # EVERY event carries its human message under `text`. Three events used to put it
+        # somewhere else -- an error under `error`, a step under `step` -- so a reader asking
+        # "what does this event say" had to know which of three keys applied, and one that
+        # read only `text` silently matched nothing on exactly the events that matter. The
+        # original keys stay beside it: this adds a way to read the stream, it removes none.
+        if "text" not in fields:
+            for key in ("error", "step"):
+                value = fields.get(key)
+                if isinstance(value, str):
+                    fields["text"] = value
+                    break
+
         run = current_context().correlation_id
         payload = {
             "event": event,

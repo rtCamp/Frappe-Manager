@@ -163,8 +163,10 @@ $ fmx --events json info 2>&1
 | `command.finished` | that process exits | `cmd`, `exit`, `expected` when fmx asked for a failure |
 | `effect` | fmx changed something | `text`, `changed` |
 | `result` | the command's own answer | `data` or `text` |
-| `warning`, `error` | as they occur | `text`, or `error` and `exception` |
+| `warning`, `error` | as they occur | `text`, plus `error`, `exception` and `next` on an error |
 | `run.finished` | last line of every run | `ok`, `code` |
+
+**Every event carries its own message under `text`.** An error also carries it under `error`, and a step under `step`, which is where those two used to carry it alone: a reader that asked `.text` matched nothing on exactly the events worth watching. Read `text` and you never have to know which event you are holding.
 
 | Field | Trap |
 |---|---|
