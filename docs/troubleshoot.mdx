@@ -61,6 +61,30 @@ mybench : Waiting for service mariadb:3306 timed out. 120
 fmx create shop/erp.localhost --apps erpnext --remove-on-failure
 ```
 
+## A command looks stuck [#a-command-looks-stuck]
+
+**Symptom:** fmx sits on one line and nothing moves.
+
+**What to read first.** A step that outlives two seconds grows a counter, and where the step has a deadline it shows that too:
+
+```
+⚙️  Draining RQ workers · 18s/120s
+```
+
+A counter that is still climbing means fmx is waiting on something, not wedged. The number after the slash is when it gives up by itself, so a drain at `18s/120s` has a hundred seconds to go before it refuses.
+
+**A step with no number after the slash has no deadline**, because the thing it waits on has none to quote: a `docker pull`, a `git clone`, a database dump, `bench build`. Those end when they end, and the elapsed count is the only honest signal fmx can give.
+
+**Some waits show nothing at all, and that is Docker, not fmx.** `docker pull` writes no progress when its output is a pipe rather than a terminal, which is how fmx runs it: measured on a 2.25 GB image, zero output for 22 seconds and then every line at once. The counter beside the step is what to watch there.
+
+**When a child does print progress**, such as `bench migrate` during a deploy or an app install, its last lines appear under the step, redrawing in place. A bar that stops advancing while the counter keeps climbing is the one shape worth investigating: that is the child stalled, not fmx.
+
+**Confirm from outside** if you want certainty about which container is busy:
+
+```bash
+fmx logs mybench --service frappe
+```
+
 ## fmx warns about something, unprompted [#fmx-warns-about-something-unprompted]
 
 **Symptom:** a command you ran for another reason opens by warning about state it did not create.
