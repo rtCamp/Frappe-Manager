@@ -27,7 +27,7 @@ A local bench to develop against, on `.localhost`, nothing to configure.
 
 ## Install fmx [#install-fmx]
 
-One command installs fmx, and Docker with it if you don't already have it.
+One command installs fmx. It does not install Docker: on a machine without one it names your options and stops. Add `--with-docker` and it installs one for you, Docker Desktop on macOS and Docker Engine on Ubuntu.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://opensource.rtcamp.com/Frappe-Manager/install.sh | bash

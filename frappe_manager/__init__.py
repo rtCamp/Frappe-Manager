@@ -119,16 +119,28 @@ OBSERVE_ONLY_COMMANDS: frozenset[str] = frozenset(
 # never "migrate" -- so `entrypoint_checks(start=invoked_command != "migrate")` always resolves
 # `start=True` for both of them, and a never-installed host was measured minting secrets and a
 # subnet before either command's own (already-correct) dry-run body ever ran. Keyed by full
-# command path, matching OBSERVE_ONLY_COMMANDS above. `delete` deliberately stays off this set:
-# its `--dry-run` was already correct (`BrokenHostCommand` skips `entrypoint_checks` outright),
-# so adding it here would change nothing but invite someone to "complete the set". `ssl ca remove`
-# is included for the same reason it is named in the design that approved this set, even though
-# it is ALSO already exempt today, by the same `tolerates_broken_host` route as `delete`
-# (`ca_command` is a `BrokenHostGroup` -- see commands/ssl/ca/__init__.py): membership here is
-# then a no-op, not a behaviour change, and keeps the set naming every command the bug report
-# called out.
+# command path, matching OBSERVE_ONLY_COMMANDS above. `ssl ca remove` is included for the same
+# reason it is named in the design that approved this set, even though it is ALSO exempt from
+# `entrypoint_checks` by the `tolerates_broken_host` route (`ca_command` is a `BrokenHostGroup`
+# -- see commands/ssl/ca/__init__.py), so its membership here is about the config write below.
+#
+# `delete` and `self uninstall` were left off on the reasoning that `BrokenHostCommand` already
+# skips `entrypoint_checks` for them. It does, but this set ALSO gates the `export_to_toml()`
+# write-back, and measured on a bare FMX_HOME both of them minted an fm_config.toml under
+# `--dry-run` while the other five did not -- the exact mutation the comment at that call site
+# says a dry run promises not to make.
 DRY_RUN_PLAN_COMMANDS: frozenset[str] = frozenset(
-    {"create", "prune", "update", "migrate", "ssl ca remove", "services migrate", "services prune"}
+    {
+        "create",
+        "prune",
+        "update",
+        "migrate",
+        "delete",
+        "self uninstall",
+        "ssl ca remove",
+        "services migrate",
+        "services prune",
+    }
 )
 
 # Commands that must run BEFORE a host has any services, because they configure what creating

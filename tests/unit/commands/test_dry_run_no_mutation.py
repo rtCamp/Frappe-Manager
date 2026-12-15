@@ -139,11 +139,16 @@ class TestEntrypointChecksNeverRuns:
             cli.services.entrypoint_checks.assert_not_called()
 
 
-class TestNeverInstalledHostPrintsThePlanOnlyMessage:
-    """`ssl ca remove` is excluded: it never reaches the `entrypoint_checks` gate at all
-    (`tolerates_broken_host` via `BrokenHostGroup`), so it never prints this line either."""
+# These never reach the `entrypoint_checks` gate at all (`tolerates_broken_host` via
+# `BrokenHostCommand`/`BrokenHostGroup`), so they never print this line: a teardown has to run on
+# a host whose services are already gone, and prints its own plan instead.
+SKIPS_THE_GATE_ENTIRELY = {"ssl ca remove", "delete", "self uninstall"}
 
-    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
+
+class TestNeverInstalledHostPrintsThePlanOnlyMessage:
+    """The line a plan prints when the host has no services to plan against."""
+
+    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - SKIPS_THE_GATE_ENTIRELY))
     def test_prints_the_approved_line_and_exits_0(self, tmp_path, monkeypatch, full_command):
         with cli_env(tmp_path, monkeypatch, services_installed=False) as cli:
             result = cli.invoke(_argv(full_command))
@@ -151,7 +156,7 @@ class TestNeverInstalledHostPrintsThePlanOnlyMessage:
             cli.output.print.assert_called_once_with(APPROVED_LINE, emoji_code="")
             assert result.exit_code == 0
 
-    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
+    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - SKIPS_THE_GATE_ENTIRELY))
     def test_a_json_run_answers_a_plan_document_instead(self, tmp_path, monkeypatch, full_command):
         """A --json caller gets the envelope, never prose-on-stderr with an empty stdout: the
         shape the pytest gate's first CI run caught on a bare runner."""
@@ -165,7 +170,7 @@ class TestNeverInstalledHostPrintsThePlanOnlyMessage:
             assert document["status"] == "not_installed"
             assert result.exit_code == 0
 
-    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
+    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - SKIPS_THE_GATE_ENTIRELY))
     def test_an_installed_but_stopped_host_does_not_print_it(self, tmp_path, monkeypatch, full_command):
         """Stopped is not "never installed": the plan-only promise is kept by never calling
         `entrypoint_checks` (tested above), not by printing a substitute message here."""
@@ -176,7 +181,7 @@ class TestNeverInstalledHostPrintsThePlanOnlyMessage:
 
 
 class TestPrefetchIsSkipped:
-    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - {"ssl ca remove"}))
+    @pytest.mark.parametrize("full_command", sorted(DRY_RUN_PLAN_COMMANDS - SKIPS_THE_GATE_ENTIRELY))
     def test_dry_run_never_checks_or_pulls_stock_images(self, tmp_path, monkeypatch, full_command):
         with cli_env(tmp_path, monkeypatch, services_installed=True) as cli:
             cli.invoke(_argv(full_command))

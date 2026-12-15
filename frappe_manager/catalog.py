@@ -95,7 +95,7 @@ CONCEPTS: dict[str, Any] = {
         "--yes/-y answers a confirmation prompt; never expands what a command does",
         "a decision that changes behaviour gets its own named flag, never --yes alone",
         "--force selects a stronger action; never skips a question",
-        "--dry-run prints the plan, changes nothing: exit 0, never prompts",
+        "--dry-run prints the plan and changes nothing you would have to undo: no container, image, volume, network, bench or config file. Exit 0, never prompts. It still RUNS, so it writes fmx's own log under ~/frappe and takes the host lock while it reads",
         "--json implies --non-interactive: a command that would confirm refuses instead",
         "exit answers 'did the thing happen', not 'did anything go wrong'",
     ],
