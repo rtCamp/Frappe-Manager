@@ -46,6 +46,12 @@ def _run_app(app) -> None:
     streams_events = _argv_streams_events()
     machine_readable = wants_json_result or streams_events
 
+    # Both help paths below render through typer's Panel, and ONLY a help page is flattened:
+    # `rich_format_error` draws refusals through that same Panel, where the frame is what makes a
+    # failure look different from output as it scrolls past.
+    if _argv_asks_for_help():
+        _flatten_help_panels()
+
     if not machine_readable:
         # Standalone mode would otherwise render and exit on a usage error before any `except`
         # here could run, so the hint is attached to the message at RAISE time instead -- the
@@ -307,6 +313,39 @@ def _render_help_on_stderr() -> None:
         echo(message, file=file, nl=nl, err=True, color=color)
 
     decorators.echo = _stderr_echo
+
+
+class _FlatPanel:
+    """Typer's help panels without the drawn frame: a heading, then the rows indented under it.
+
+    The frame costs four columns of every row (`│ ` and ` │`), which is description text, and the
+    heading already does the grouping the box was drawing. The ERROR panel keeps its frame, since
+    there the box is what makes a refusal look different from output as it scrolls past -- so this
+    stands in for `Panel` only while a help page renders.
+    """
+
+    def __init__(self, renderable, title=None, **_):
+        self.renderable = renderable
+        self.title = title
+
+    def __rich__(self):
+        from rich.console import Group
+        from rich.padding import Padding
+        from rich.text import Text
+
+        heading = Text.from_markup(str(self.title or ""), style="bold")
+        return Group(Text(""), heading, Padding(self.renderable, (0, 0, 0, 2)))
+
+
+def _flatten_help_panels() -> None:
+    """Draw help without panel frames, leaving `rich_format_error`'s own panel alone."""
+    from typer import rich_utils
+
+    if getattr(rich_utils.Panel, "_fm_flat", False):
+        return
+
+    _FlatPanel._fm_flat = True
+    rich_utils.Panel = _FlatPanel
 
 
 def _emit_event_failure(
