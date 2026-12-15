@@ -34,6 +34,7 @@ from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
 from frappe_manager.exceptions import FrappeManagerException, NonInteractiveError
 from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import blocks
 from frappe_manager.services_manager.database_service_manager import (
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
@@ -2130,12 +2131,12 @@ class DeployOrchestrator:
         if common:
             self.output.change_head("Merging common_site_config keys")
             self.bench.set_common_bench_config(common)
-            self.output.print(f"Merged common_site_config keys: {', '.join(common)}")
+            blocks.fact(self.output, "Merged common_site_config keys", ", ".join(common))
         if site_keys:
             for site in self.sites:
                 self.output.change_head(f"Merging site_config keys into {site}")
                 self.bench.set_bench_site_config(site, site_keys)
-                self.output.print(f"Merged site_config keys into {site}: {', '.join(site_keys)}")
+                blocks.fact(self.output, f"Merged site_config keys into {site}", ", ".join(site_keys))
 
     def _hook_script(self, value: str, deploy_image: str, extra_env: dict[str, str] | None = None) -> str:
         """``set -e`` + exported env + resolved content, so no exec env passthrough is needed."""
@@ -2788,7 +2789,7 @@ class DeployOrchestrator:
             return
         source = "this run only" if overridden else "from \\[switch].maintenance"
         suffix = "; fmx cannot check that this migration only adds things" if switch_maintenance == "never" else ""
-        self.output.print(f"  Maintenance window: {switch_maintenance} ({source}){suffix}", emoji_code="")
+        blocks.fact(self.output, "Maintenance window", f"{switch_maintenance} ({source}){suffix}")
 
     def deploy(
         self,

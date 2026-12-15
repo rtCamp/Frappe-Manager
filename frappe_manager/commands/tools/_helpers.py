@@ -7,7 +7,7 @@ the exact same guards.
 
 import typer
 
-from frappe_manager.output_manager import OutputHandler, spinner
+from frappe_manager.output_manager import OutputHandler, blocks, spinner
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme, public_url
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import RESERVED_BENCH_NAME
@@ -97,7 +97,5 @@ def route_sites(bench: Bench, site: str, output: OutputHandler, *, wanted: bool)
     if fanning and not wanted:
         # Otherwise this reads as `fm tools disable BENCH`, and the running containers look like
         # the command failing to do what it said.
-        output.print(
-            f"The Adminer and Mailpit containers are still running; stop them with "
-            f"'fmx tools disable {bench.name}'"
-        )
+        output.print("The Adminer and Mailpit containers are still running", emoji_code="")
+        blocks.hint(output, f"fmx tools disable {bench.name}", because="stops them")

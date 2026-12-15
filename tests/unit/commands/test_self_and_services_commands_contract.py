@@ -1514,7 +1514,7 @@ def test_services_prune_protects_a_volume_a_live_rollback_marker_points_at(tmp_p
     assert r.exit is None
     assert docker.removed_volumes == []
     prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
-    assert f"Kept     : {volume}" in prints
+    assert f"Kept        {volume}" in prints
 
 
 def test_services_prune_protects_a_backup_session_a_live_rollback_marker_points_into(tmp_path, out):
@@ -1531,7 +1531,7 @@ def test_services_prune_protects_a_backup_session_a_live_rollback_marker_points_
     assert (r.sessions / "s0").exists()  # the one a live marker still needs survives the sweep
     assert sorted(p.name for p in r.sessions.iterdir()) == ["s0", "s2", "s3", "s4"]
     prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
-    assert "Kept     :" in prints and "s0" in prints
+    assert "Kept        " in prints and "s0" in prints
 
 def test_services_prune_rejects_an_unknown_category(tmp_path, out):
     import pytest as _pytest

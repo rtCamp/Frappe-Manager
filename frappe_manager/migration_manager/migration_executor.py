@@ -24,6 +24,7 @@ from frappe_manager.migration_manager.migration_orchestrator import MigrationOrc
 from frappe_manager.migration_manager.migration_validator import BenchFilter, MigrationValidator
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import blocks
 from frappe_manager.output_manager.context_managers import temporary_stop
 from frappe_manager.output_manager.base import plain_label
 from frappe_manager.output_manager.plan import Fact, Plan, Section
@@ -909,11 +910,12 @@ class MigrationExecutor:
                     self.output.print("Proceeding with migration (--yes)", emoji_code="")
 
             if continue_migration == "no":
-                self.output.print(
-                    f"\nMigration aborted. To revert to v{self.prev_version.version!s}, run:",
-                    emoji_code="",
+                blocks.aborted(self.output, "nothing was migrated")
+                blocks.hint(
+                    self.output,
+                    command=f"uv tool install frappe-manager=={self.prev_version.version!s}",
+                    because=f"reverts to v{self.prev_version.version!s}",
                 )
-                self.output.print(f"  uv tool install frappe-manager=={self.prev_version.version!s}\n", emoji_code="")
                 return False
 
         if self.dry_run:
@@ -989,10 +991,10 @@ class MigrationExecutor:
             if not stale:
                 continue
             size = sum(dir_size(p) for p in stale)
-            self.output.print(
-                f"Found {len(stale)} backup session(s) beyond the configured keep of {keep} "
-                f"({format_size(size)}); trim with '{command}'",
-                emoji_code="",
+            blocks.hint(
+                self.output,
+                command=command,
+                because=f"{len(stale)} backup session(s) beyond the configured keep of {keep} ({format_size(size)})",
             )
 
     def set_bench_data(

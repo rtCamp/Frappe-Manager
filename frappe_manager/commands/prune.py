@@ -36,7 +36,7 @@ from frappe_manager.commands.arguments import (
     _apply_fields,
 )
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import BenchRuntime
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import get_container_name_prefix
@@ -102,12 +102,12 @@ def report_session_plans(output, plans: list[SessionPrune], dry_run: bool) -> in
         parts.append(f"{plan.root.name}: {plan.count} session(s) beyond keep {plan.kept} ({format_size(plan.size)})")
     verb = "would remove" if dry_run else "removed"
     if parts:
-        output.print(f"Backups  : {verb} " + " · ".join(parts), emoji_code="")
+        blocks.total(output, "Backups", f"{verb} " + " · ".join(parts))
         for plan in plans:
             for stale in plan.stale:
-                output.print(f"session     {stale}", emoji_code="", prefix="  ")
+                blocks.row(output, "session", stale)
     else:
-        output.print("Backups  : nothing beyond retention", emoji_code="")
+        blocks.total(output, "Backups", "nothing beyond retention")
     return total
 
 
@@ -117,7 +117,7 @@ def report_log_plan(output, plan: LogPrune, dry_run: bool) -> int:
     old archive leaving the disk. Returns bytes."""
     verb = "would rotate" if dry_run else "rotated"
     if not plan.rotations and not plan.drop_count:
-        output.print("Logs     : nothing over the rotation threshold", emoji_code="")
+        blocks.total(output, "Logs", "nothing over the rotation threshold")
         return 0
     parts = []
     if plan.rotations:
@@ -125,13 +125,13 @@ def report_log_plan(output, plan: LogPrune, dry_run: bool) -> int:
         parts.append(f"{verb} {names}")
     if plan.drop_count:
         parts.append(f"{'would drop' if dry_run else 'dropped'} {plan.drop_count} old archive(s)")
-    output.print("Logs     : " + " · ".join(parts), emoji_code="")
+    blocks.total(output, "Logs", " · ".join(parts))
     for rotation in plan.rotations:
-        output.print(f"rotate      {rotation.path}", emoji_code="", prefix="  ")
+        blocks.row(output, "rotate", rotation.path)
         for old in rotation.archives_to_drop:
-            output.print(f"drop        {old}", emoji_code="", prefix="  ")
+            blocks.row(output, "drop", old)
     for old in plan.archives_to_drop:
-        output.print(f"drop        {old}", emoji_code="", prefix="  ")
+        blocks.row(output, "drop", old)
     return plan.rotate_size
 
 
@@ -289,7 +289,7 @@ def prune(
     release_applicable = False
     if PruneCategory.releases in categories:
         if bench.bench_config.runtime != BenchRuntime.image:
-            output.print("Releases : not an image-runtime bench, nothing to prune", emoji_code="")
+            blocks.total(output, "Releases", "not an image-runtime bench, nothing to prune")
         else:
             release_applicable = True
             try:
@@ -300,9 +300,10 @@ def prune(
                 output.display_error(str(e))
                 raise typer.Exit(1) from e
             if not release_summary["entries"]:
-                output.print(
-                    f"Releases : nothing to prune ({release_summary['kept']} release(s) recorded, all within retention)",
-                    emoji_code="",
+                blocks.total(
+                    output,
+                    "Releases",
+                    f"nothing to prune ({release_summary['kept']} release(s) recorded, all within retention)",
                 )
             else:
                 detail = f"would prune {release_summary['entries']} release(s), keep {release_summary['kept']}"
@@ -310,11 +311,11 @@ def prune(
                     detail += f" · {len(release_summary['backups'])} backup dir(s)"
                 if release_summary["images"]:
                     detail += f" · {len(release_summary['images'])} image(s)"
-                output.print(f"Releases : {detail}", emoji_code="")
+                blocks.total(output, "Releases", detail)
                 for backup_dir in release_summary["backups"]:
-                    output.print(f"backup dir  {backup_dir}", emoji_code="", prefix="  ")
+                    blocks.row(output, "backup dir", backup_dir)
                 for image in release_summary["images"]:
-                    output.print(f"image       {image}", emoji_code="", prefix="  ")
+                    blocks.row(output, "image", image)
 
     session_plans = []
     backups_bytes = 0
@@ -347,16 +348,16 @@ def prune(
             known = set(bench.docker_client.container_names(get_container_name_prefix(bench.name)))
             leaked_containers = leaked_run_containers(bench.docker_client, [str(bench.path)], known=known)
             if leaked_containers:
-                output.print(f"Containers: {len(leaked_containers)}  leaked 'docker compose run' container(s)", emoji_code="")
+                blocks.total(output, "Containers", f"{len(leaked_containers)}  leaked 'docker compose run' container(s)")
                 for name in leaked_containers:
-                    output.print(f"rm          {name}", emoji_code="", prefix="  ")
+                    blocks.row(output, "rm", name)
             else:
-                output.print("Containers: none leaked", emoji_code="")
+                blocks.total(output, "Containers", "none leaked")
         else:
-            output.print("Containers: docker is not reachable, skipped", emoji_code="")
+            blocks.total(output, "Containers", "docker is not reachable, skipped")
 
     if total:
-        output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
+        blocks.total(output, "Total", f"~{format_size(total)} reclaimable")
 
     # `kind` tells a reader WHICH document this is without consulting documentation: every
     # `--dry-run --json` answers "plan" except `fmx create`, whose dry run is the resolved config.
@@ -396,7 +397,7 @@ def prune(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched", emoji_code="")
+            blocks.aborted(output)
             raise typer.Exit(1)
 
     reclaimed = 0

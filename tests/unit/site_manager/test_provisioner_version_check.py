@@ -74,8 +74,8 @@ def test_incompatible_version_refuses_with_exit_2_and_the_validator_reason():
 
     assert exc.value.exit_code == 2
     output.display_error.assert_called_once_with("Python 3.9 does not satisfy >=3.11,<3.13", emoji_code=":cross_mark:")
-    hints = [c.args[0] for c in output.print.call_args_list if "Hint" in str(c.args[0])]
-    assert hints == ["Hint: Try --python 3.12"]
+    hints = [c.args[0] for c in output.print.call_args_list if "--python" in str(c.args[0])]
+    assert hints == ["Run '--python 3.12'"]
 
 
 def test_no_hint_when_the_requirement_yields_no_runtime_version():
@@ -88,7 +88,7 @@ def test_no_hint_when_the_requirement_yields_no_runtime_version():
             output, label="Node", flag="--node", wanted="16", requirement="weird-spec", validate=validate, suggest=suggest
         )
 
-    assert not [c for c in output.print.call_args_list if "Hint" in str(c.args[0])]
+    assert not [c for c in output.print.call_args_list if "--node" in str(c.args[0])]
 
 
 # -- provision(): the create/bake path actually wired to the gate --

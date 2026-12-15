@@ -8,7 +8,7 @@ from frappe_manager.commands.arguments import (
     JsonResultOption,
     _apply_fields,
 )
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
@@ -114,9 +114,7 @@ def remove_domain(
                 f"a Let's Encrypt one costs a rate-limited reissue and a custom one fmx cannot recreate, "
                 f"since it stores the bytes and never the files you imported."
             )
-            output.print(
-                f"Remove it first: 'fmx ssl remove {bench.name}/{domain}', then run this again", emoji_code=""
-            )
+            blocks.hint(output, f"fmx ssl remove {bench.name}/{domain}", because="then run this again")
             raise typer.Exit(1)
 
     # Recreates the bench nginx, waits on the shared proxy and reloads it: three waits whose

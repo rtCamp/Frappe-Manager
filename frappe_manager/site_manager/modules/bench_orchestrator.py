@@ -29,7 +29,7 @@ from frappe_manager import CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.logger import get_logger
-from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import OutputHandler, blocks, get_global_output_handler
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
@@ -336,9 +336,10 @@ class BenchOrchestrator:
             # console on the bench's own hostname, and `--environment dev` is not always a laptop.
             # Naming the command here is the whole cost of that default, so it is not optional.
             if not bench.bench_config.admin_tools:
-                self.output.print(
-                    f"Database console and mail catcher are off. Turn them on with 'fmx tools enable {bench.name}'.",
-                    emoji_code="",
+                blocks.hint(
+                    self.output,
+                    f"fmx tools enable {bench.name}",
+                    because="database console and mail catcher are off",
                 )
 
             if ".localhost" not in bench.primary_domain:
@@ -488,7 +489,7 @@ class BenchOrchestrator:
                 self.output.change_head(f"Pulling base image {base_image}")
                 pull_result = bench.docker_client.pull(base_image, stream=False)
                 if pull_result.exit_code == 0:
-                    self.output.print(f"Pulled base image {base_image}")
+                    blocks.fact(self.output, "Pulled base image", base_image)
         # Seeded creates get .uv/.fnm (and everything else) from the SEED image --
         # pre-copying runtimes from the base image would version-mismatch the venv.
         bench.create_compose_dirs(
@@ -981,7 +982,7 @@ class BenchOrchestrator:
             config.get_site_config_data(site, provisioning=decision.flow is db_probe.Flow.provision),
             site=site,
         )
-        self.output.print(f"Wrote sites/{site}/site_config.json")
+        blocks.fact(self.output, "Wrote", f"sites/{site}/site_config.json")
 
         if self._attaching:
             self._disable_migrate_for_attach()
@@ -1914,9 +1915,8 @@ class BenchOrchestrator:
 
             if added_domains:
                 self.confirm_proxy_serving_domains(added_domains)
-                self.output.print("To add SSL certificates for new alias domains, use:", emoji_code="")
                 for domain in added_domains:
-                    self.output.print(f"  fmx ssl add {bench.name}/{domain}", emoji_code="")
+                    blocks.hint(self.output, f"fmx ssl add {bench.name}/{domain}", because="adds SSL for the new alias domain")
 
         except Exception as e:
             entry.alias_domains = backup_aliases

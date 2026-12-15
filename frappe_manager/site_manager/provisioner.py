@@ -28,6 +28,7 @@ from frappe_manager import CONTAINER_BENCH_DIR
 from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.output_manager import OutputHandler
+from frappe_manager.output_manager import blocks
 from frappe_manager.site_manager.bench_config import (
     AppConfig,
     extract_node_version_requirement,
@@ -57,13 +58,13 @@ def _refuse_incompatible_runtime(output, *, label, flag, wanted, requirement, va
     compatible, reason = validate(wanted, requirement)
     if compatible:
         return
-    output.print(f"{label}: {wanted}")
-    output.print(f"Frappe requires: {requirement}")
+    blocks.fact(output, label, wanted)
+    blocks.fact(output, "Frappe requires", requirement)
     output.display_error(reason, emoji_code=":cross_mark:")
     suggested = suggest(requirement)
     if suggested:
-        output.print(f"Hint: Try {flag} {suggested}", emoji_code=":light_bulb:")
-    output.print("Use --skip-version-check to bypass this validation (not recommended)")
+        blocks.hint(output, f"{flag} {suggested}")
+    blocks.hint(output, "--skip-version-check", because="bypasses this validation (not recommended)")
     raise typer.Exit(code=2)
 
 

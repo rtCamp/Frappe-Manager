@@ -23,6 +23,7 @@ from frappe_manager.migration_manager.migration_helpers import (
 )
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import blocks
 from frappe_manager.services_manager.database_service_manager import (
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
@@ -406,7 +407,7 @@ class MigrationBase(ABC):
 
             service_config["image"] = new_image
             changed = True
-            self.output.print(f"Re-tagged {service_name} in {filename}: v{old_tag} -> {effective_tag}")
+            blocks.row(self.output, "retag", f"{service_name} in {filename}: v{old_tag} -> {effective_tag}")
 
         return changed
 
@@ -433,7 +434,7 @@ class MigrationBase(ABC):
             if result.exit_code != 0:
                 raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
 
-        self.output.print(f"Images ready ({self._get_image_tag_for_migration()})", emoji_code="✅")
+        blocks.fact(self.output, "Images ready", self._get_image_tag_for_migration())
 
     def init(self):
         if getattr(self, "services_manager", None) is not None:
@@ -625,7 +626,7 @@ class MigrationBase(ABC):
                 continue
 
             if bench_name in self.migration_executor.exclude_benches:
-                self.output.print(f"Skipping {bench_name} (--exclude-bench)", emoji_code="")
+                blocks.row(self.output, "skip", f"{bench_name} (--exclude-bench)")
                 continue
 
             bench = MigrationBench(name=bench_name, path=bench_path.parent, output=self.output)
@@ -641,7 +642,7 @@ class MigrationBase(ABC):
             if bench.name in self.migration_executor.migrate_benches.keys():
                 bench_info = self.migration_executor.migrate_benches[bench.name]
                 if bench_info["exception"]:
-                    self.output.print(f"Skipping migration for failed bench [fm.info]{bench.name}[/fm.info]")
+                    blocks.row(self.output, "skip", bench.name)
                     main_error = True
                     continue
 

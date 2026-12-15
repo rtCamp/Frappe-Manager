@@ -19,6 +19,7 @@ from frappe_manager.docker import DOCKER_LINE_NOISE, ComposeFile, DockerClient
 from frappe_manager.logger import get_logger, set_context
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import blocks
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.services_manager.proxy_failover import upstream_retry_conf
 from frappe_manager.services_manager.services import ServicesManager
@@ -2089,7 +2090,7 @@ class Bench:
             # one is the same answer the prompt was asking the operator to invent, without stopping
             # a recovery path to ask. `--admin-pass` still wins.
             admin_pass = generate_password()
-            self.output.print(f"No admin password recorded; minted one for {target}: {admin_pass}")
+            blocks.fact(self.output, f"No admin password recorded; minted one for {target}", admin_pass)
 
         self.output.change_head(f"Resetting bench site {target}")
 

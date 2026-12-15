@@ -215,7 +215,7 @@ class TestAddressScope:
         world.bench.app_manager._container_run.assert_not_called()
         world.bench.restart_web_containers_services.assert_not_called()
         world.bench.restart_workers_containers_services.assert_not_called()
-        assert any("Install it with 'fmx apps add" in p for p in world.prints)
+        assert any("fmx apps add" in p and "/all" in p for p in world.prints)
 
     def test_one_site_installs_migrates_and_restarts(self, world):
         world.run(site="site-a")

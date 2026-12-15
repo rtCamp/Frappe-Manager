@@ -11,7 +11,7 @@ from frappe_manager import EnableDisableOptionsEnum
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.update_plan import UpdatePlan, build_plan, plan_update, report_plan
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import (
     AppConfig,
     FMBenchEnvType,
@@ -470,7 +470,7 @@ def update(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Aborted; the bench is untouched", emoji_code="")
+            blocks.aborted(output, "the bench is untouched")
             raise typer.Exit(1)
 
     with spinner(output, "Updating bench configuration"):

@@ -40,11 +40,9 @@ from frappe_manager.services_manager.services_exceptions import (
     ServicesNotCreated,
 )
 
-EXPECTED_WARNING = (
-    "Warning: Could not verify/start global services. "
-    "Migration may fail if services are not running. "
-    "Try manually: fmx services start"
-)
+# What this defends is the CHANNEL and the recovery command, not the sentence: a tolerated
+# services failure must warn, and must name what to run.
+EXPECTED_IN_WARNING = "fmx services start"
 
 
 def docker_failure() -> DockerException:
@@ -86,7 +84,7 @@ def stub_services(**attrs):
 
 
 def warning_calls(output):
-    return [call for call in output.print.call_args_list if call.args and call.args[0] == EXPECTED_WARNING]
+    return [call for call in output.warning.call_args_list if call.args and EXPECTED_IN_WARNING in call.args[0]]
 
 
 class TestToleratedServiceFailures:
@@ -118,7 +116,7 @@ class TestToleratedServiceFailures:
 
         matched = warning_calls(orchestrator.executor.output)
         assert len(matched) == 1
-        assert matched[0].kwargs["emoji_code"] == ":warning:"
+        # No emoji assertion: the warning channel draws its own marker.
 
     @pytest.mark.timeout(15)
     def test_tolerated_failure_is_logged_with_traceback(self):

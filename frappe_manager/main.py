@@ -8,6 +8,7 @@ from frappe_manager import CLI_LOG_DIRECTORY
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.logger import get_logger, log
 from frappe_manager.output_manager.globals import get_global_output_handler, set_global_output_handler
+from frappe_manager.output_manager import blocks
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 
 # frappe_manager.commands, utils.docker and utils.helpers are imported at their use sites BELOW
@@ -544,7 +545,7 @@ def cli_entrypoint():
             for suggestion in getattr(e, "suggestions", None) or []:
                 output.print(f"  • {suggestion}", emoji_code="")
 
-            output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
+            blocks.fact(output, "More info about error is logged in", str(CLI_LOG_DIRECTORY / "fm.log"))
 
         output.stop()
 
@@ -574,7 +575,7 @@ def cli_entrypoint():
 
         if not rendered_as_json:
             output.display_error(f"[fm.error]Unexpected Error[/fm.error] {str(e).strip()}")
-            output.print(f"More info about error is logged in {CLI_LOG_DIRECTORY / 'fm.log'}", emoji_code=":mag:")
+            blocks.fact(output, "More info about error is logged in", str(CLI_LOG_DIRECTORY / "fm.log"))
         output.stop()
 
         from frappe_manager.utils.helpers import capture_and_format_exception

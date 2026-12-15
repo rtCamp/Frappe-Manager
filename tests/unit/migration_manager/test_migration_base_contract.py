@@ -610,7 +610,7 @@ def test_a_bench_that_failed_an_earlier_migration_is_skipped_and_fails_the_run(b
         migration.migrate_benches()
 
     assert calls == []
-    assert any("failed bench" in str(c.args) for c in output.print.call_args_list)
+    assert any(c.args and "skip" in str(c.args[0]) and "alpha" in str(c.args[0]) for c in output.print.call_args_list)
 
 
 def test_a_bench_recorded_without_an_exception_is_migrated_normally(bench_loop, calls):

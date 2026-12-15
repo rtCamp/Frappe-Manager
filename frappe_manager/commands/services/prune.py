@@ -36,7 +36,7 @@ from frappe_manager import CLI_DIR, CLI_SERVICES_DIRECTORY
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerClient
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.prune import (
     execute_log_prune,
@@ -172,21 +172,21 @@ def prune_services(
                 parts.append(f"rollback volumes: {len(rollback.stale)}")
         total += backups_bytes
         if parts:
-            output.print("Backups  : would remove " + " · ".join(parts), emoji_code="")
+            blocks.total(output, "Backups", "would remove " + " · ".join(parts))
             for stale in plan.stale:
-                output.print(f"session     {stale}", emoji_code="", prefix="  ")
+                blocks.row(output, "session", stale)
             for stale in legacy:
-                output.print(f"session     {stale}", emoji_code="", prefix="  ")
+                blocks.row(output, "session", stale)
             if rollback is not None:
                 for name in rollback.stale:
-                    output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+                    blocks.row(output, "volume rm", name)
         else:
-            output.print("Backups  : nothing beyond retention", emoji_code="")
+            blocks.total(output, "Backups", "nothing beyond retention")
         for stale in plan.protected:
-            output.print(f"Kept     : {stale}  (a live rollback marker still points into it)", emoji_code="")
+            blocks.total(output, "Kept", f"{stale}  (a live rollback marker still points into it)")
         if rollback is not None:
             for name in rollback.protected:
-                output.print(f"Kept     : {name}  (a live rollback marker still points at it)", emoji_code="")
+                blocks.total(output, "Kept", f"{name}  (a live rollback marker still points at it)")
 
     log_plan = None
     logs_bytes = 0
@@ -208,16 +208,16 @@ def prune_services(
             known = {name for name in ("fm_mariadb", "fm_postgres", "fm_nginx-proxy") if name in existing}
             leaked_containers = leaked_run_containers(docker, [str(CLI_SERVICES_DIRECTORY)], known=known)
             if leaked_containers:
-                output.print(f"Containers: {len(leaked_containers)}  leaked 'docker compose run' container(s)", emoji_code="")
+                blocks.total(output, "Containers", f"{len(leaked_containers)}  leaked 'docker compose run' container(s)")
                 for name in leaked_containers:
-                    output.print(f"rm          {name}", emoji_code="", prefix="  ")
+                    blocks.row(output, "rm", name)
             else:
-                output.print("Containers: none leaked", emoji_code="")
+                blocks.total(output, "Containers", "none leaked")
         else:
-            output.print("Containers: docker is not reachable, skipped", emoji_code="")
+            blocks.total(output, "Containers", "docker is not reachable, skipped")
 
     if total:
-        output.print(f"Total    : ~{format_size(total)} reclaimable", emoji_code="")
+        blocks.total(output, "Total", f"~{format_size(total)} reclaimable")
 
     from frappe_manager.commands.prune import log_plan_payload, session_plan_rows
 
@@ -262,7 +262,7 @@ def prune_services(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched", emoji_code="")
+            blocks.aborted(output)
             raise typer.Exit(1)
 
     reclaimed = 0

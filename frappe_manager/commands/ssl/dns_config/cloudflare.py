@@ -3,7 +3,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import blocks, get_global_output_handler
 from frappe_manager.ssl_manager import DNS_PROVIDER
 from frappe_manager.utils.callbacks import sites_autocompletion_callback
 
@@ -102,16 +102,16 @@ def dns_config_cloudflare(
     if not api_token and not api_key:
         output = get_global_output_handler()
         output.display_error("Either [bold]--api-token[/bold] or [bold]--api-key[/bold] must be provided")
-        output.print("\n[fm.ok]Recommended:[/fm.ok] Use --api-token for better security and scoped permissions")
-        output.print("[fm.warn]Legacy:[/fm.warn] Use --api-key with --email for Global API Key authentication")
-        output.print("\n[fm.muted]Create API Token at: https://dash.cloudflare.com/profile/api-tokens[/fm.muted]")
+        blocks.hint(output, "--api-token", because="better security and scoped permissions")
+        blocks.hint(output, "--api-key --email", because="Global API Key authentication")
+        blocks.fact(output, "Create API Token at", "https://dash.cloudflare.com/profile/api-tokens")
         raise typer.Exit(2)
 
     if api_key and not email:
         output = get_global_output_handler()
         output.display_error("[bold]--email[/bold] is required when using [bold]--api-key[/bold] (Global API Key)")
         output.print("\n[fm.warn]Note:[/fm.warn] API Key authentication requires your Cloudflare account email")
-        output.print("[fm.ok]Better option:[/fm.ok] Use --api-token instead (doesn't require email)")
+        blocks.hint(output, "--api-token", because="doesn't require email")
         raise typer.Exit(2)
 
     _configure_dns_credentials(ctx, provider_name, benchname, api_token, api_key, email, name)

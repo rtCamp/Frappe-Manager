@@ -9,7 +9,7 @@ from typer_examples import example
 from frappe_manager import BENCH_PYTHON, CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import blocks, get_global_output_handler
 from frappe_manager.site_manager import NON_BASH_SUPPORTED_SERVICES
 from frappe_manager.site_manager.bench_config import BenchRuntime
 from frappe_manager.site_manager.modules.ssh_agent import SSHAgentUnavailableError, ssh_agent_run_args
@@ -221,7 +221,7 @@ def shell(
     available_services = bench.get_available_services()
     if service not in available_services:
         output.display_error(f"Service '{service}' not found")
-        output.print(f"Available services: {', '.join(sorted(available_services))}")
+        blocks.fact(output, "Available services", ", ".join(sorted(available_services)))
         raise typer.Exit(2)
 
     # `--run` always goes through /exec-entrypoint.sh, which gosu-drops to the bench's host

@@ -5,7 +5,7 @@ from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.process_lock import bench_lock
 
@@ -94,7 +94,7 @@ def reset(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Cancelled", emoji_code=":x:")
+            blocks.aborted(output, "the site is untouched")
             raise typer.Exit(1)
 
     with spinner(output, f"Resetting {site}"):

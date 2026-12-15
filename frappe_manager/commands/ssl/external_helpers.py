@@ -7,7 +7,7 @@ import typer
 
 from frappe_manager import CLI_BENCHES_DIRECTORY, SSL_RENEW_BEFORE_DAYS
 from frappe_manager.logger import get_logger, set_context
-from frappe_manager.output_manager import railcard, spinner
+from frappe_manager.output_manager import blocks, railcard, spinner
 from frappe_manager.output_manager.silent_output import SilentOutputHandler
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.bench_service import BenchService
@@ -157,8 +157,8 @@ def _add_external_certificate(
     if external_manager.domain_exists(domain):
         output.display_error(f"Certificate already exists for external domain '{domain}'")
         output.print("To update certificate:", emoji_code="")
-        output.print(f"  1. Remove existing: fmx ssl remove --standalone {domain}", emoji_code="")
-        output.print(f"  2. Add new: fmx ssl add --standalone {domain}", emoji_code="")
+        blocks.hint(output, f"fmx ssl remove --standalone {domain}", because="removes the existing certificate")
+        blocks.hint(output, f"fmx ssl add --standalone {domain}", because="adds the new one")
         raise typer.Exit(1)
 
     _refuse_if_already_served(services_manager, domain, output)
@@ -219,8 +219,7 @@ def _add_external_certificate(
                         output.display_error("DNS propagation timeout")
                         output.print("", emoji_code="")
                         output.print("CNAME record did not propagate within 5 minutes", emoji_code="")
-                        output.print("Expected CNAME:", emoji_code="")
-                        output.print(f"  _acme-challenge.{domain}  →  _acme-challenge.{cname}", emoji_code="")
+                        blocks.fact(output, "Expected CNAME", f"_acme-challenge.{domain}  →  _acme-challenge.{cname}")
                         output.print("", emoji_code="")
                         output.print("Please verify your DNS configuration and try again", emoji_code="")
                         raise typer.Exit(1)
@@ -233,13 +232,10 @@ def _add_external_certificate(
                         output.display_error("DNS validation failed")
                         output.print("", emoji_code="")
                         output.print(f"Domain: {domain}", emoji_code="")
-                        output.print("Expected CNAME:", emoji_code="")
-                        output.print(f"  _acme-challenge.{domain}  →  _acme-challenge.{cname}", emoji_code="")
+                        blocks.fact(output, "Expected CNAME", f"_acme-challenge.{domain}  →  _acme-challenge.{cname}")
 
                         if validation.actual_value:
-                            output.print("", emoji_code="")
-                            output.print("Current CNAME:", emoji_code="")
-                            output.print(f"  _acme-challenge.{domain}  →  {validation.actual_value}", emoji_code="")
+                            blocks.fact(output, "Current CNAME", f"_acme-challenge.{domain}  →  {validation.actual_value}")
                             output.print("", emoji_code="")
                             output.print("The CNAME record exists but points to the wrong target", emoji_code="")
                         else:
@@ -250,8 +246,8 @@ def _add_external_certificate(
                         output.print("Please update your DNS to match the expected value above", emoji_code="")
                         output.print("DNS changes may take up to 5 minutes to propagate", emoji_code="")
                         output.print("", emoji_code="")
-                        output.print("To skip this check, use: --skip-dns-check", emoji_code="")
-                        output.print("To wait for propagation, use: --wait-for-dns", emoji_code="")
+                        blocks.hint(output, "--skip-dns-check")
+                        blocks.hint(output, "--wait-for-dns")
                         raise typer.Exit(1)
 
                     output.info("CNAME record verified", emoji_code=":white_check_mark:")

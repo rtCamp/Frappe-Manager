@@ -436,7 +436,7 @@ def test_a_wrong_answer_removes_nothing(two_sites, answer):
 def test_a_wrong_answer_says_what_went_wrong_and_that_nothing_happened(two_sites):
     said = _run([BENCH, "--all-sites"], root=two_sites, sites=[SITE_A, SITE_B], answer="nope").said
     assert "not the bench name" in said
-    assert "Nothing was removed" in said
+    assert "nothing was removed" in said.lower()
 
 
 def test_surrounding_whitespace_in_the_typed_name_is_tolerated(two_sites):

@@ -762,8 +762,8 @@ class TestPythonAndNodeVersions:
         assert world.config.python_version == "3.11"
         assert world.output.display_error.call_args.args[0] == "Python 3.9 does not satisfy >=3.11,<3.13"
         assert world.output.display_error.call_args.kwargs == {"emoji_code": ":cross_mark:"}
-        assert "Hint: Try --python 3.12" in world.prints
-        assert "Use --skip-version-check to bypass this validation (not recommended)" in world.prints
+        assert "Run '--python 3.12'" in world.prints
+        assert any("--skip-version-check" in line and "bypasses this validation" in line for line in world.prints)
         world.bench.app_manager.setup_python_and_node_environments.assert_not_called()
         assert world.saves == 0
 
@@ -831,7 +831,7 @@ class TestPythonAndNodeVersions:
 
         assert exc.value.exit_code == 2
         assert world.config.node_version == "18"
-        assert "Hint: Try --node 18" in world.prints
+        assert "Run '--node 18'" in world.prints
         world.bench.app_manager.setup_python_and_node_environments.assert_not_called()
 
     def test_a_node_refusal_leaves_the_python_change_of_the_same_run_unapplied(self, world):
@@ -1659,7 +1659,7 @@ class TestPrune:
         self._releases_only(ship)
 
         assert ship.errors == []
-        assert ship.prints == ["Releases : not an image-runtime bench, nothing to prune"]
+        assert ship.prints == ["Releases    not an image-runtime bench, nothing to prune"]
         ship.orchestrator_cls.assert_not_called()
 
     def test_nothing_to_prune_reports_the_retained_count(self, ship):
@@ -1671,7 +1671,7 @@ class TestPrune:
         # and no prompt.
         ship.orchestrator.prune_releases.assert_called_once_with(keep=None, dry_run=True)
         ship.output.prompt_ask.assert_not_called()
-        assert ship.prints == ["Releases : nothing to prune (4 release(s) recorded, all within retention)"]
+        assert ship.prints == ["Releases    nothing to prune (4 release(s) recorded, all within retention)"]
 
     def test_dry_run_lists_every_backup_dir_and_image(self, ship):
         ship.orchestrator.prune_releases.return_value = {
@@ -1685,7 +1685,7 @@ class TestPrune:
 
         ship.orchestrator.prune_releases.assert_called_once_with(keep=3, dry_run=True)
         assert ship.prints == [
-            "Releases : would prune 2 release(s), keep 3 · 2 backup dir(s) · 1 image(s)",
+            "Releases    would prune 2 release(s), keep 3 · 2 backup dir(s) · 1 image(s)",
             "backup dir  /b/deploy-1",
             "backup dir  /b/deploy-2",
             "image       local/mybench:t1",
@@ -1708,7 +1708,7 @@ class TestPrune:
             call(keep=3, dry_run=False),
         ]
         ship.output.prompt_ask.assert_not_called()
-        assert ship.prints[0] == "Releases : would prune 2 release(s), keep 3 · 1 backup dir(s) · 1 image(s)"
+        assert ship.prints[0] == "Releases    would prune 2 release(s), keep 3 · 1 backup dir(s) · 1 image(s)"
         assert ship.effects[-1].startswith("Done     :")
 
     def test_without_yes_the_prompt_gates_execution_and_default_no_aborts(self, ship):
@@ -1751,10 +1751,10 @@ class TestPruneAllCategories:
         ship.prune(dry_run=True)
 
         assert ship.prints == [
-            "Releases : nothing to prune (4 release(s) recorded, all within retention)",
-            "Backups  : nothing beyond retention",
-            "Logs     : nothing over the rotation threshold",
-            "Containers: none leaked",
+            "Releases    nothing to prune (4 release(s) recorded, all within retention)",
+            "Backups     nothing beyond retention",
+            "Logs        nothing over the rotation threshold",
+            "Containers  none leaked",
         ]
 
     def test_backups_category_removes_stale_sessions_and_reports_size(self, ship):
@@ -1775,9 +1775,9 @@ class TestPruneAllCategories:
         ship.prune(only=[PruneCategory.backups], yes=True)
 
         assert sorted(p.name for p in root.iterdir()) == ["s2", "s3", "s4"]  # newest 3 kept
-        assert any(p.startswith("Backups  : would remove migrations: 2 session(s) beyond keep 3") for p in ship.prints)
+        assert any(p.startswith("Backups     would remove migrations: 2 session(s) beyond keep 3") for p in ship.prints)
         assert any(p.startswith("Done     :") for p in ship.effects)
-        assert any(p.startswith("Total    :") for p in ship.prints)  # reclaimable, in the plan
+        assert any(p.startswith("Total       ~") and "reclaimable" in p for p in ship.prints)  # reclaimable, in the plan
 
     def test_logs_category_rotates_in_place_and_keeps_the_inode(self, ship):
         from frappe_manager.commands.prune import PruneCategory

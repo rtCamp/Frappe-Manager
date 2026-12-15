@@ -5,7 +5,7 @@ from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchNameArgument
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import blocks, get_global_output_handler
 from frappe_manager.site_manager.site import Bench
 
 
@@ -56,7 +56,7 @@ def logs(
         available_services = bench.get_available_services()
         if service not in available_services:
             output.display_error(f"Service '{service}' not found")
-            output.print(f"Available services: {', '.join(sorted(available_services))}")
+            blocks.fact(output, "Available services", ", ".join(sorted(available_services)))
             raise typer.Exit(2)
 
     # The host log files outlive the containers, which is the point (see the docstring), but with

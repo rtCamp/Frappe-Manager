@@ -286,7 +286,7 @@ class TestMigrationExecutorUserPrompt:
         # "yes" runs the migration and reports success
         assert yes_result is True
         yes_migration.up.assert_called_once_with()
-        assert not any("Migration aborted" in str(call) for call in yes_output.print.call_args_list)
+        assert not any("Aborted;" in str(call) for call in yes_output.print.call_args_list)
 
         # The pre-migration services check ran against the stub and, seeing everything
         # already running, did not ask for anything to be started.
@@ -300,7 +300,7 @@ class TestMigrationExecutorUserPrompt:
         no_output.prompt_ask.assert_called_once()
         assert no_result is False
         no_migration.up.assert_not_called()
-        assert any("Migration aborted" in str(call) for call in no_output.print.call_args_list)
+        assert any("Aborted;" in str(call) for call in no_output.print.call_args_list)
 
     @pytest.mark.timeout(15)
     def test_a_failing_migration_is_actually_rolled_back(self, mock_fm_config):
@@ -406,7 +406,7 @@ class TestMigrationExecutorUserPrompt:
             assert result is False
 
             print_calls = [str(call) for call in mock_output.print.call_args_list]
-            assert any("Migration aborted" in call for call in print_calls)
+            assert any("Aborted;" in call for call in print_calls)
 
 
 class TestUnknownVersionRefusal:

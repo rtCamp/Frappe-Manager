@@ -23,7 +23,7 @@ from frappe_manager import (
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.auth._helpers import read_password_from_stdin
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.services_manager.services import ServicesManager
 from frappe_manager.site_manager.bench_config import (
     AppConfig,
@@ -665,7 +665,7 @@ def _add_site_to_bench(
         output.display_error(
             f"Could not start {benchname}'s workers, so {site} was not created; nothing was changed."
         )
-        output.print(f"  Start the bench first: fmx start {benchname}", emoji_code="")
+        blocks.hint(output, f"fmx start {benchname}")
         raise typer.Exit(1) from e
 
     database = database or DatabaseConfig()
@@ -1368,7 +1368,8 @@ def create(
             )
         except DomainConflictError as e:
             output_early.display_error(str(e))
-            output_early.print("\nTo proceed anyway, use: --allow-domain-conflicts", emoji_code="")
+            output_early.print("", emoji_code="")
+            blocks.hint(output_early, "--allow-domain-conflicts", because="proceeds anyway")
             raise typer.Exit(1) from e
         # `configured=None`: there is no `--config` overlay on this path (unlike the bench-create
         # path below), so there is never an already-merged `[database]` entry to defer to.
@@ -1608,7 +1609,8 @@ def create(
     except DomainConflictError as e:
         if not skip_check:
             output.display_error(str(e))
-            output.print("\nTo proceed anyway, use: --allow-domain-conflicts", emoji_code="")
+            output.print("", emoji_code="")
+            blocks.hint(output, "--allow-domain-conflicts", because="proceeds anyway")
             raise typer.Exit(1) from e
         output.warning(str(e))
         output.warning(

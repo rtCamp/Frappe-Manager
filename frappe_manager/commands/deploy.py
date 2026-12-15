@@ -11,7 +11,7 @@ from frappe_manager.commands.arguments import (
     _apply_fields,
 )
 from frappe_manager.docker import DockerException
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 from frappe_manager.site_manager.site import Bench
@@ -191,8 +191,8 @@ def _warn_backward_migrate(output, bench: Bench, state, target: str) -> None:
         f"type and index changes, and will DELETE doctypes that {target} does not know about",
         emoji_code="",
     )
-    output.print(f"  Sites affected: {sites}", emoji_code="")
-    output.print(f"  Backups taken before that migration: {backup_dir}", emoji_code="")
+    blocks.fact(output, "Sites affected", sites)
+    blocks.fact(output, "Backups taken before that migration", backup_dir)
     choice = output.prompt_ask(
         prompt="Proceed with the migration? (default: no)",
         choices=["yes", "no"],
@@ -200,7 +200,7 @@ def _warn_backward_migrate(output, bench: Bench, state, target: str) -> None:
         required_flag="--allow-backward-migrate",
     )
     if choice != "yes":
-        output.print("Aborted; nothing touched", emoji_code="")
+        blocks.aborted(output)
         raise typer.Exit(1)
 
 

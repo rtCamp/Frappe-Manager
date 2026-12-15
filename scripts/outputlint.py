@@ -41,10 +41,16 @@ PACKAGE = Path(__file__).resolve().parent.parent / "frappe_manager"
 # Recorded on the commit that finished the reclassification. Lower these when you improve a line;
 # never raise one to make a new line fit.
 BASELINE = {
-    "gerund": 17,
+    "gerund": 14,
     "successfully": 1,
-    "trailing_period": 13,
-    "value_first": 13,
+    "trailing_period": 11,
+    "value_first": 11,
+    # Every raw print is a sentence written by hand, which is where the four faults above come
+    # from in the first place. The blocks vocabulary is what replaces them; this counter is what
+    # stops the pile growing back one message at a time.
+    # 318 before the vocabulary landed; what remains is prose that no block fits -- explanations,
+    # worked examples, blank spacers. It may fall, never rise.
+    "handwritten": 178,
 }
 
 EXPLAIN = {
@@ -52,6 +58,7 @@ EXPLAIN = {
     "successfully": "says 'successfully' (nothing prints it on failure)",
     "trailing_period": "ends in a full stop or ellipsis",
     "value_first": "opens with an interpolated value instead of a verb",
+    "handwritten": "is a hand-written line (use output_manager.blocks: row/total/aborted/hint/fact)",
 }
 
 # Not verbs, they just end that way. "Nothing was changed" is not narration.
@@ -108,6 +115,7 @@ def collect() -> tuple[dict[str, list[str]], list[str]]:
                 findings["trailing_period"].append(where)
             if text.lstrip().startswith("{}"):
                 findings["value_first"].append(where)
+            findings["handwritten"].append(where)
 
         for func in ast.walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):

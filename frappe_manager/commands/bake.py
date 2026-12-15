@@ -12,7 +12,7 @@ from frappe_manager import (
     STABLE_APP_BRANCH_MAPPING_LIST,
 )
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig, BenchRuntime, BuildConfig
 from frappe_manager.site_manager.deploy_config_overlay import (
     ConfigOverlayError,
@@ -65,13 +65,10 @@ def _mount_bench_bake_notice(name: str) -> str:
     )
 
 
-def _mount_bench_bake_next_step(name: str, tag: str) -> str:
+def _mount_bench_bake_next_step(name: str) -> str:
     """The same fact once the tag exists, so the operator has a command to run rather than a
     constraint to remember."""
-    return (
-        f"'{name}' is mount runtime, so this image cannot be deployed to it. Run it as a new bench: "
-        f"fmx create NAME --runtime image --app-image {tag}"
-    )
+    return f"'{name}' is mount runtime, so this image cannot be deployed to it."
 
 
 def _bake_result(built_tag: str, bake_manager: BakeManager, *, standalone: bool) -> dict:
@@ -467,7 +464,8 @@ def bake(
         # did not exist yet, and a constraint stated four minutes ago has scrolled off the screen by
         # the time the operator needs the command.
         if not standalone and bench_config.runtime != BenchRuntime.image:
-            output.print(_mount_bench_bake_next_step(resolved_name, built_tag), emoji_code=":information:")
+            output.print(_mount_bench_bake_next_step(resolved_name), emoji_code=":information:")
+            blocks.hint(output, f"fmx create NAME --runtime image --app-image {built_tag}", because="runs it as a new bench")
 
         if output.wants_structured_data:
             output.print_data(_bake_result(built_tag, bake_manager, standalone=standalone))

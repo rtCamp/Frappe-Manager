@@ -115,4 +115,4 @@ class TestMigrationRollback:
             assert result is False
             # Verify rollback message was displayed
             print_calls = [str(call) for call in mock_output.print.call_args_list]
-            assert any("Migration aborted" in call for call in print_calls)
+            assert any("Aborted;" in call for call in print_calls)

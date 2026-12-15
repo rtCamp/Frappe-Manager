@@ -11,7 +11,7 @@ from typer_examples import example, install
 
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.logger import get_logger
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.services_manager.proxy_recreate import recreate_proxy_or_restore
 from frappe_manager.site_manager.modules.realip import (
     CLOUDFLARE_FALLBACK_RANGES,
@@ -314,7 +314,7 @@ def set_trusted(
     else:
         _apply_downstream_trust(services, output)
         if services.nginx_controller.reload():
-            output.print(f"Trusted proxies active: {summary}")
+            blocks.fact(output, "Trusted proxies active", summary)
         else:
             output.warning(
                 f"Trusted proxies written and validated ({summary}), but the proxy did not reload; "
@@ -419,10 +419,10 @@ def _refresh_bench_web_servers(ctx, output) -> None:
             output.warning(f"Could not update {path.name}'s web server configuration ({e})")
 
     if changed:
-        output.print(
-            f"Run 'fmx restart {' '.join(changed)}' to apply this to the web server; "
-            "the proxy change above does not reach an already-running gunicorn",
-            emoji_code="",
+        blocks.hint(
+            output,
+            f"fmx restart {' '.join(changed)}",
+            because="the proxy change above does not reach an already-running gunicorn",
         )
 
 
@@ -472,6 +472,8 @@ def _report_self_call_risk(ctx, output) -> None:
         return
 
     output.print(
-        f"TLS for {', '.join(affected)} is now your front's alone; fmx holds no certificate for them, so their own server-side calls to themselves will fail. Run 'fmx ssl add --dev <domain>' to give each one an internal certificate.",
+        f"TLS for {', '.join(affected)} is now your front's alone; fmx holds no certificate for them, "
+        "so their own server-side calls to themselves will fail.",
         emoji_code="",
     )
+    blocks.hint(output, "fmx ssl add --dev <domain>", because="gives each one an internal certificate")

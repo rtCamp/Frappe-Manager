@@ -36,6 +36,7 @@ import typer
 from pydantic import ValidationError
 
 from frappe_manager import EnableDisableOptionsEnum
+from frappe_manager.output_manager import blocks
 from frappe_manager.output_manager.plan import Hint, Plan
 from frappe_manager.site_manager.bench_config import (
     BenchRuntime,
@@ -463,26 +464,26 @@ def plan_update(
             is_compatible, error_msg = validate_python_version_compatibility(python_version, frappe_python_req)
             if not is_compatible:
                 output.change_head("Python version validation failed")
-                output.print(f"Python: {current_versions.get('python') or 'not set'} -> {python_version}")
-                output.print(f"Frappe requires: {frappe_python_req}")
+                blocks.fact(output, "Python", f"{current_versions.get('python') or 'not set'} -> {python_version}")
+                blocks.fact(output, "Frappe requires", frappe_python_req)
                 output.display_error(f"{error_msg}", emoji_code=":cross_mark:")
                 suggested = parse_python_version_for_runtime(frappe_python_req)
                 if suggested:
-                    output.print(f"Hint: Try --python {suggested}", emoji_code=":light_bulb:")
-                output.print("Use --skip-version-check to bypass this validation (not recommended)")
+                    blocks.hint(output, f"--python {suggested}")
+                blocks.hint(output, "--skip-version-check", because="bypasses this validation (not recommended)")
                 raise typer.Exit(code=2)
 
         if node_version and frappe_node_req and not skip_version_check:
             is_compatible, error_msg = validate_node_version_compatibility(node_version, frappe_node_req)
             if not is_compatible:
                 output.change_head("Node version validation failed")
-                output.print(f"Node: {current_versions.get('node') or 'not set'} -> {node_version}")
-                output.print(f"Frappe requires: {frappe_node_req}")
+                blocks.fact(output, "Node", f"{current_versions.get('node') or 'not set'} -> {node_version}")
+                blocks.fact(output, "Frappe requires", frappe_node_req)
                 output.display_error(f"{error_msg}", emoji_code=":cross_mark:")
                 suggested = parse_node_version_for_runtime(frappe_node_req)
                 if suggested:
-                    output.print(f"Hint: Try --node {suggested}", emoji_code=":light_bulb:")
-                output.print("Use --skip-version-check to bypass this validation (not recommended)")
+                    blocks.hint(output, f"--node {suggested}")
+                blocks.hint(output, "--skip-version-check", because="bypasses this validation (not recommended)")
                 raise typer.Exit(code=2)
 
     if db_ca is not None:

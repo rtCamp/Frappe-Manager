@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 import typer
 
 from frappe_manager import CLI_SERVICES_DIRECTORY
-from frappe_manager.output_manager import OutputHandler, railcard, spinner
+from frappe_manager.output_manager import OutputHandler, blocks, railcard, spinner
 from frappe_manager.site_manager.modules.cdn_detection import CDNProxyStatus, detect_cloudflare_proxy
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme
 from frappe_manager.site_manager.modules.realip import trusted_ranges
@@ -128,16 +128,13 @@ def _apply_bench_compose_regen(bench: Bench, output, benchname: str) -> None:
     if not _regenerate_bench_compose(bench, output):
         return
     if bench.running:
-        output.print(
-            f"Run 'fmx restart {benchname} --recreate' to apply it (drains the workers first; "
-            "running jobs are undisturbed until then)",
-            emoji_code=":information:",
+        blocks.hint(
+            output,
+            f"fmx restart {benchname} --recreate",
+            because="drains the workers first; running jobs are undisturbed until then",
         )
     else:
-        output.print(
-            f"Run 'fmx start {benchname}' once it is started, to pick up the compose change",
-            emoji_code=":information:",
-        )
+        blocks.hint(output, f"fmx start {benchname}", because="picks up the compose change")
 
 
 def _replace_existing_custom_certificate(
@@ -190,7 +187,7 @@ def _replace_existing_custom_certificate(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Aborted; the existing certificate is untouched", emoji_code=":information:")
+            blocks.aborted(output, "the existing certificate is untouched")
             raise typer.Exit(1)
 
     try:
@@ -394,7 +391,7 @@ def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, y
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Cancelled", emoji_code=":x:")
+            blocks.aborted(output, "the certificate is untouched")
             raise typer.Exit(1)
 
     output.change_head(f"Removing SSL certificate for {domain}")
@@ -625,11 +622,8 @@ def _list_bench_certificates(ctx: typer.Context, benchname: str):
     if not any(row["status"] != "none" or row.get("pending") for row in rows):
         # No domain in the bench has a certificate, or anything pending, at all: a card per domain
         # would be a page of identical "no ssl" cards, so this says so once instead.
-        output.print(
-            f"No SSL certificates configured for bench '{benchname}'. "
-            f"Add one with 'fmx ssl add {benchname}/<domain>'.",
-            emoji_code=":information:",
-        )
+        output.print(f"No SSL certificates configured for bench '{benchname}'.", emoji_code=":information:")
+        blocks.hint(output, f"fmx ssl add {benchname}/<domain>")
         return
 
     output.print_data(railcard.cards([_bench_certificate_card(row, benchname) for row in rows]))

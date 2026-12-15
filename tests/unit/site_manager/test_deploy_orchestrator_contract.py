@@ -985,14 +985,14 @@ class TestMaintenanceWindowReport:
         r = rig(switch=SwitchConfig(migrate=True, maintenance="migrate"))
         r.orch.deploy(NEW_TAG)
         lines = [line for line in self._lines(r) if "Maintenance window" in line]
-        assert lines == ["  Maintenance window: migrate (from \\[switch].maintenance)"]
+        assert lines == ["Maintenance window: migrate (from \\[switch].maintenance)"]
 
     def test_flag_override_names_this_run_only_and_never_names_what_fmx_cannot_check(self, rig):
         r = rig(switch=SwitchConfig(migrate=True, maintenance="drain"))
         r.orch.deploy(NEW_TAG, maintenance_override="never")
         lines = [line for line in self._lines(r) if "Maintenance window" in line]
         assert lines == [
-            "  Maintenance window: never (this run only); fmx cannot check that this "
+            "Maintenance window: never (this run only); fmx cannot check that this "
             "migration only adds things"
         ]
 

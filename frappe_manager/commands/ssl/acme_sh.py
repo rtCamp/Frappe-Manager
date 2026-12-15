@@ -3,6 +3,7 @@ import os
 import typer
 from typer_examples import example
 
+from frappe_manager.output_manager import blocks
 from frappe_manager.utils.subprocess import stream_command_output
 
 from .helpers import get_output_handler
@@ -49,7 +50,7 @@ def acmesh_passthrough(
         output.display_error("acme.sh is not installed yet")
         # print, not info: this is the one thing to do about the error just displayed, and before
         # `-v` reached the renderer it never appeared at all.
-        output.print("Run 'fmx ssl add <benchname>/<domain>' to install acme.sh first", emoji_code="")
+        blocks.hint(output, "fmx ssl add <benchname>/<domain>", because="installs acme.sh first")
         raise typer.Exit(1)
 
     cmd = [str(acmesh_bin), "--home", str(acmesh_home)]

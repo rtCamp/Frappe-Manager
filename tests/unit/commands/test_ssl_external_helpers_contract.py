@@ -230,8 +230,8 @@ def test_add_rejects_domain_that_already_has_a_certificate(h):
     h.output.display_error.assert_called_once_with(f"Certificate already exists for external domain '{DOMAIN}'")
     assert h.prints() == [
         "To update certificate:",
-        f"  1. Remove existing: fmx ssl remove --standalone {DOMAIN}",
-        f"  2. Add new: fmx ssl add --standalone {DOMAIN}",
+        f"Run 'fmx ssl remove --standalone {DOMAIN}' -- removes the existing certificate",
+        f"Run 'fmx ssl add --standalone {DOMAIN}' -- adds the new one",
     ]
     h.SSLStorageConfig.assert_not_called()
 
@@ -311,13 +311,12 @@ def test_add_cname_validation_failure_with_wrong_target_reports_current_value(h)
         "DNS validation failed",
     ]
     prints = h.prints()
-    assert f"  _acme-challenge.{DOMAIN}  →  _acme-challenge.deleg.fm.com" in prints
-    assert "Current CNAME:" in prints
-    assert f"  _acme-challenge.{DOMAIN}  →  _acme-challenge.other.com" in prints
+    assert f"Expected CNAME: _acme-challenge.{DOMAIN}  →  _acme-challenge.deleg.fm.com" in prints
+    assert f"Current CNAME: _acme-challenge.{DOMAIN}  →  _acme-challenge.other.com" in prints
     assert "The CNAME record exists but points to the wrong target" in prints
     assert "CNAME record not found" not in prints
-    assert "To skip this check, use: --skip-dns-check" in prints
-    assert "To wait for propagation, use: --wait-for-dns" in prints
+    assert "Run '--skip-dns-check'" in prints
+    assert "Run '--wait-for-dns'" in prints
     h.SSLStorageConfig.assert_not_called()
 
 

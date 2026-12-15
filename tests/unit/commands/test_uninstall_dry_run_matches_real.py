@@ -19,7 +19,8 @@ from frappe_manager.output_manager import set_global_output_handler
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreEntry
 from frappe_manager.utils.uninstall import PathEntry, TeardownPlan
 
-SUMMARY_LABEL = re.compile(r"^(Benches|Container|Networks|Volumes|Files|Images|Trust)\s*:")
+# `blocks.total` pads the label into a column instead of following it with a colon.
+SUMMARY_LABEL = re.compile(r"^(Benches|Container|Networks|Volumes|Files|Images|Trust)\s")
 
 
 def _run(plan: TeardownPlan, tmp_path, *, dry_run: bool) -> list[str]:

@@ -52,7 +52,7 @@ from frappe_manager.migration_manager.bench_migration_state import (
 )
 from frappe_manager.migration_manager.migration_executor import MigrationExecutor
 from frappe_manager.migration_manager.version import Version
-from frappe_manager.output_manager import OutputHandler, get_global_output_handler, spinner, temporary_stop
+from frappe_manager.output_manager import OutputHandler, blocks, get_global_output_handler, spinner, temporary_stop
 from frappe_manager.output_manager.sink_handler import SinkOutputHandler
 from frappe_manager.output_manager.sinks import EventSink, FileSink
 from frappe_manager.services_manager.services import ServicesManager
@@ -150,7 +150,7 @@ def check_bench_migration_required(bench_name: str | None) -> None:
             )
 
         output.warning(f"Bench migration required: {bench_name} (v{bench_version} → v{fm_version})\n", emoji_code="")
-        output.print(f"Run: [fm.info]fmx migrate {bench_name}[/fm.info]\n", emoji_code="")
+        blocks.hint(output, f"fmx migrate {bench_name}")
         # Exit 1, not 0: this refuses the command without doing anything, so `fm start x && ...`
         # and any CI step or systemd unit checking $? must see a failure.
         raise typer.Exit(1)
@@ -170,11 +170,11 @@ def _prompt_and_run_migration(
     start_emoji: str,
     executor_kwargs: dict[str, Any],
     failure_error: str,
-    failure_hint: str,
+    failure_command: str,
     record_version: Callable[[], None] | None,
     success_notice: str,
     skip_error: str,
-    skip_hint: str,
+    skip_command: str,
     skip_warning: str | None = None,
     skip_note: str | None = None,
 ) -> None:
@@ -218,7 +218,8 @@ def _prompt_and_run_migration(
         # (`--yes` is the only confirmation bypass; see the CLI flag vocabulary).
         command = required_flag.split("'")[1]
         output.display_error(skip_error)
-        output.print(f"No terminal to confirm; run '{command} --yes' to proceed without a prompt", emoji_code="")
+        output.print("No terminal to confirm", emoji_code="")
+        blocks.hint(output, f"{command} --yes", because="proceeds without a prompt")
         raise typer.Exit(1) from None
 
     if choice == "update":
@@ -235,7 +236,7 @@ def _prompt_and_run_migration(
 
         if not migration_status:
             output.display_error(failure_error)
-            output.print(failure_hint, emoji_code="")
+            blocks.hint(output, failure_command)
             raise typer.Exit(1)
 
         if record_version is not None:
@@ -252,7 +253,7 @@ def _prompt_and_run_migration(
         output.print("", emoji_code="")
 
     output.display_error(skip_error)
-    output.print(skip_hint, emoji_code="")
+    blocks.hint(output, skip_command)
     raise typer.Exit(1)
 
 
@@ -703,11 +704,11 @@ def app_callback(
                             "on_failure": "rollback",
                         },
                         failure_error="Global services & configuration update failed",
-                        failure_hint="Please run 'fmx services migrate' manually to fix.",
+                        failure_command="fmx services migrate",
                         record_version=None,
                         success_notice=f"Global services & configuration updated to v{current_version}\n",
                         skip_error="Cannot proceed - fmx's global services & configuration need migration",
-                        skip_hint="Run 'fmx services migrate' when ready",
+                        skip_command="fmx services migrate",
                     )
 
                 # Scenario 2: Bench needs migration -- nested after the infra update above, or
@@ -737,13 +738,13 @@ def app_callback(
                             "on_failure": "rollback",
                         },
                         failure_error=f"Bench migration failed for '{bench_arg}'",
-                        failure_hint=f"Please run 'fmx migrate {bench_arg}' manually.",
+                        failure_command=f"fmx migrate {bench_arg}",
                         record_version=record_bench_version,
                         success_notice=f"Bench '{bench_arg}' migrated to v{current_version}\n",
                         skip_warning=f"Skipped bench migration. Run 'fmx migrate {bench_arg}' when ready.",
                         skip_note="Note: Bench may not work correctly until migrated.",
                         skip_error=f"Cannot {invoked_command} '{bench_arg}' - migration required",
-                        skip_hint=f"Run 'fmx migrate {bench_arg}' first",
+                        skip_command=f"fmx migrate {bench_arg}",
                     )
 
             # Every state-touching command holds the host lock SHARED for its lifetime: the

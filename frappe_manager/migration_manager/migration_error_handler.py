@@ -12,6 +12,7 @@ import typer
 
 from frappe_manager import CLI_DIR, CLI_SITES_ARCHIVE
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
+from frappe_manager.output_manager import blocks
 
 if TYPE_CHECKING:
     from frappe_manager.migration_manager.migration_executor import MigrationExecutor
@@ -114,9 +115,7 @@ class MigrationErrorHandler:
             "exactly as the failure left it."
         )
         if backup_dirs:
-            self.executor.output.print(
-                "Backups taken before the failure: " + ", ".join(sorted(backup_dirs)), emoji_code=""
-            )
+            blocks.fact(self.executor.output, "Backups taken before the failure", ", ".join(sorted(backup_dirs)))
         self.executor.output.print(
             "After inspecting, either fix and re-run the migration, or restore the backups by hand",
             emoji_code="",
@@ -198,10 +197,11 @@ class MigrationErrorHandler:
 
             if rollback_decision == "yes":
                 return "no"
-            self.executor.output.print("\nSkipping rollback. Bench remains in current state", emoji_code="")
-            self.executor.output.print(
-                f"You can manually fix the bench or retry with: fmx migrate {bench_name}",
-                emoji_code="",
+            blocks.aborted(self.executor.output, "the bench remains in current state")
+            blocks.hint(
+                self.executor.output,
+                command=f"fmx migrate {bench_name}",
+                because="manually fix the bench, or retry",
             )
             return "skip"
 
@@ -295,13 +295,10 @@ class MigrationErrorHandler:
             self.executor.output.display_error(f"Rollback failed: nothing could be restored ({named})", emoji_code="")
 
         if show_cli_downgrade_instructions:
-            self.executor.output.print(
-                f"To revert FMX CLI to v{self.executor.rollback_version.version!s}, run:",
-                emoji_code="",
-            )
-            self.executor.output.print(
-                f"  uv tool install frappe-manager=={self.executor.rollback_version.version!s}",
-                emoji_code="",
+            blocks.hint(
+                self.executor.output,
+                command=f"uv tool install frappe-manager=={self.executor.rollback_version.version!s}",
+                because=f"reverts the FMX CLI to v{self.executor.rollback_version.version!s}",
             )
 
         if summary.pending_failure is not None:

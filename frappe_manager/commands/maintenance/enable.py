@@ -18,7 +18,7 @@ from frappe_manager.commands.maintenance._helpers import (
     proxy_paths,
     write_maintenance_fragments,
 )
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import blocks, get_global_output_handler
 from frappe_manager.site_manager.modules.public_scheme import host_proxy_state, public_scheme, public_url
 from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, bench_site_callback
 
@@ -186,7 +186,7 @@ def enable(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched", emoji_code="")
+            blocks.aborted(output)
             raise typer.Exit(1)
 
     # Reuse the existing token when re-running (idempotent) unless a rotation was requested.
@@ -231,8 +231,8 @@ def enable(
         output.info(f"Allowed IPs: {', '.join(allow_ip)}")
     if allow_path:
         output.info(f"Allowed paths: {', '.join(allow_path)}")
-    output.print(f"Bypass (sets a cookie so you see the real site): {base}/fm-bypass/{token}")
-    output.print(f"Drop the bypass again: {base}/fm-bypass/off")
+    blocks.fact(output, "Bypass (sets a cookie so you see the real site)", f"{base}/fm-bypass/{token}")
+    blocks.fact(output, "Drop the bypass again", f"{base}/fm-bypass/off")
 
     if output.wants_structured_data:
         # Not masked: the plain path already prints this bypass URL in cleartext above, so the

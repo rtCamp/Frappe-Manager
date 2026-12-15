@@ -7,7 +7,7 @@ from typer_examples import example
 
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.commands.ssl.ca.helpers import ca_paths
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import blocks, get_global_output_handler
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 
 
@@ -57,13 +57,13 @@ def ca_remove(
         output.warning(f"This will remove fmx's dev CA from {len(entries)} trust store(s):")
         for entry in entries:
             suffix = "  (needs sudo)" if entry.privileged else ""
-            output.print(f"{entry.store:<28} {entry.location}{suffix}", emoji_code="", prefix="  ")
+            blocks.row(output, entry.store, f"{entry.location}{suffix}")
 
     # Same filter the prose loop below applies: only paths that exist are "would delete".
     delete_ca_paths = [path for path in (paths.cert, paths.key, paths.sentinel) if path.exists()] if delete_ca else []
     if delete_ca:
         for path in delete_ca_paths:
-            output.print(f"delete      {path}", emoji_code="", prefix="  ")
+            blocks.row(output, "delete", path)
 
     if dry_run:
         if output.wants_structured_data:
@@ -98,7 +98,7 @@ def ca_remove(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched", emoji_code="")
+            blocks.aborted(output)
             raise typer.Exit(1)
 
     removed, failures = manager.uninstall()

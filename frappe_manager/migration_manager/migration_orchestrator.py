@@ -13,6 +13,7 @@ import typer
 from frappe_manager.logger import bind, get_logger
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench, TerminalRollbackFailure
 from frappe_manager.utils.helpers import capture_and_format_exception
+from frappe_manager.output_manager import blocks
 
 if TYPE_CHECKING:
     from frappe_manager.migration_manager.migration_base import MigrationBase
@@ -276,9 +277,9 @@ class MigrationOrchestrator:
         except tolerated_service_failures as e:
             self.logger.error(f"Failed to ensure global services are running: {e}\n{capture_and_format_exception()}")
             with temporary_stop(self.executor.output):
-                self.executor.output.print(
-                    "Warning: Could not verify/start global services. "
-                    "Migration may fail if services are not running. "
-                    "Try manually: fmx services start",
-                    emoji_code=":warning:",
+                # A failure belongs on the warning channel, not in a hint: this was a `print`
+                # wearing a warning emoji, which is why it read as one and was not treated as one.
+                self.executor.output.warning(
+                    "Could not verify/start global services; the migration may fail if they are not running. "
+                    "Run 'fmx services start' first."
                 )

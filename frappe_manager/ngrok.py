@@ -8,6 +8,7 @@ import ngrok
 
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.output_manager import get_global_output_handler, set_global_output_handler, spinner
+from frappe_manager.output_manager import blocks
 from frappe_manager.output_manager.rich_output import RichOutputHandler
 
 
@@ -60,7 +61,7 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
             # after the printed message was already clean. The scrubbed text is the whole content.
             raise NgrokTunnelError(_scrub(str(e), auth_token)) from None
 
-    output.print(f"Ingress established at: {tunnel_url}")
+    blocks.fact(output, "Ingress established at", tunnel_url)
 
     # 130 on both interrupt paths, not 0: the tunnel was asked to run until stopped, so a stop is
     # the command not finishing, and at 0 a script cannot tell a tunnel that served traffic from

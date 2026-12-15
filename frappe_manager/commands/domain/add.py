@@ -6,7 +6,7 @@ from typer_examples import example
 from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.domain_conflict import DomainConflictError, validate_domains_unique
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
@@ -127,7 +127,8 @@ def add_domain(
     except DomainConflictError as e:
         if not skip_check:
             output.display_error(str(e))
-            output.print("\nTo proceed anyway, use: --allow-domain-conflicts", emoji_code="")
+            output.print("", emoji_code="")
+            blocks.hint(output, "--allow-domain-conflicts", because="proceeds anyway")
             raise typer.Exit(1) from e
         output.warning(str(e))
         output.warning(

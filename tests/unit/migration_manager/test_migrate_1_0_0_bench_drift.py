@@ -223,6 +223,6 @@ class TestRetagLineNamesItsBench:
         migration._rewrite_bench_files(bench)
 
         retag_lines = [
-            str(c.args[0]) for c in migration.output.print.call_args_list if "Re-tagged" in str(c.args[0])
+            str(c.args[0]) for c in migration.output.print.call_args_list if c.args and "docker-compose.yml" in str(c.args[0])
         ]
-        assert retag_lines == ["Re-tagged frappe in shop.localhost's docker-compose.yml: v0.20.0 -> v1.0.0"]
+        assert retag_lines == ["retag       frappe in shop.localhost's docker-compose.yml: v0.20.0 -> v1.0.0"]

@@ -9,7 +9,7 @@ from typer_examples import example
 from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.exceptions import MissingArgumentError
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
 from frappe_manager.site_manager.site import Bench, SiteSchema
@@ -235,7 +235,7 @@ def _confirm_bench_name(output, benchname: str) -> None:
     if typed.strip() != benchname:
         # The typed value is deliberately not echoed: it goes through rich markup, where a stray
         # bracket in a typo would render as nothing and make the refusal look like it lost the input.
-        output.print("Cancelled: that is not the bench name. Nothing was removed.", emoji_code=":x:")
+        blocks.aborted(output, "that is not the bench name; nothing was removed")
         raise typer.Exit(1)
 
 
@@ -497,7 +497,7 @@ def delete(
                 required_flag="--yes or -y",
             )
             if choice != "yes":
-                output.print("Cancelled", emoji_code=":x:")
+                blocks.aborted(output)
                 raise typer.Exit(1)
 
         bench.remove_site(
@@ -525,9 +525,9 @@ def delete(
 
     dir_bytes = _print_deletion_plan(output, address, schemas, delete_fm_managed_db, certificates=certificates)
     if images:
-        output.print(f"  Images built from this bench ({_plural(len(images), 'image')}):", emoji_code="")
+        blocks.total(output, "Images", f"built from this bench ({_plural(len(images), 'image')})")
         for image in images:
-            output.print(f"image       {image}", emoji_code="", prefix="    ")
+            blocks.row(output, "image", image, indent="    ")
     if dry_run:
         output.print("Dry run: nothing deleted", emoji_code="")
         if output.wants_structured_data:

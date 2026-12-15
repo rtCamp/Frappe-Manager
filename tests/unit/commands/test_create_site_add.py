@@ -350,7 +350,7 @@ def test_a_worker_start_failure_is_reported_and_exits_cleanly(monkeypatch):
     output.display_error.assert_called_once_with(
         f"Could not start {BENCH}'s workers, so {SECOND} was not created; nothing was changed."
     )
-    output.print.assert_called_once_with(f"  Start the bench first: fmx start {BENCH}", emoji_code="")
+    assert f"fmx start {BENCH}" in output.print.call_args.args[0]
 
 
 def test_a_bench_that_cannot_resolve_keeps_its_own_message(monkeypatch):

@@ -2,7 +2,7 @@ import typer
 
 from frappe_manager import CLI_FM_CONFIG_PATH
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import OutputHandler, blocks, get_global_output_handler
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.ssl_manager import DNS_PROVIDER
 from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
@@ -10,18 +10,12 @@ from frappe_manager.ssl_manager.dns_provider import DNSProviderConfig
 from .helpers import get_output_handler
 
 
-def _print_credential_lines(output: OutputHandler, config: DNSProviderConfig, emoji_code: str = "") -> None:
+def _print_credential_lines(output: OutputHandler, config: DNSProviderConfig) -> None:
     """Print one credential set with its secrets masked."""
-    output.print(f"  Provider: [fm.ok]{config.provider.value}[/fm.ok]", emoji_code=emoji_code)
-    output.print(f"  Email: {config.email if config.email else '[fm.muted]Not set[/fm.muted]'}", emoji_code=emoji_code)
-    output.print(
-        f"  API Token: {'[fm.ok]*** (set)[/fm.ok]' if config.api_token else '[fm.muted]Not set[/fm.muted]'}",
-        emoji_code=emoji_code,
-    )
-    output.print(
-        f"  API Key: {'[fm.warn]*** (set)[/fm.warn]' if config.api_key else '[fm.muted]Not set[/fm.muted]'}",
-        emoji_code=emoji_code,
-    )
+    blocks.fact(output, "Provider", f"[fm.ok]{config.provider.value}[/fm.ok]")
+    blocks.fact(output, "Email", config.email if config.email else "[fm.muted]Not set[/fm.muted]")
+    blocks.fact(output, "API Token", "[fm.ok]*** (set)[/fm.ok]" if config.api_token else "[fm.muted]Not set[/fm.muted]")
+    blocks.fact(output, "API Key", "[fm.warn]*** (set)[/fm.warn]" if config.api_key else "[fm.muted]Not set[/fm.muted]")
 
 
 def _show_dns_credentials(
@@ -237,8 +231,5 @@ def _configure_dns_credentials(
             "[fm.muted]This is the default set: every bench uses it unless a certificate names another[/fm.muted]"
         )
     else:
-        output.print(
-            "[fm.muted]Bind a certificate to it with: fmx ssl add <bench>/<domain> --challenge dns01 "
-            f"--dns-provider {label}[/fm.muted]"
-        )
+        blocks.hint(output, f"fmx ssl add <bench>/<domain> --challenge dns01 --dns-provider {label}")
     output.info(f"[fm.muted]Saved to: \\[ssl.dns_providers.{label}] in {CLI_FM_CONFIG_PATH}[/fm.muted]")

@@ -12,7 +12,7 @@ from frappe_manager import CLI_DIR
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerClient
 from frappe_manager.exceptions import FrappeManagerException
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 from frappe_manager.utils.prune import format_size
 from frappe_manager.utils.uninstall import Scope, TeardownPlan, plan_teardown
@@ -20,68 +20,71 @@ from frappe_manager.utils.uninstall import Scope, TeardownPlan, plan_teardown
 
 def _print_plan(output, plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> None:
     if plan.benches:
-        output.print(f"Benches  : {len(plan.benches)}  {', '.join(plan.benches)}", emoji_code="")
+        blocks.total(output, "Benches", f"{len(plan.benches)}  {', '.join(plan.benches)}")
     if plan.incomplete:
-        output.print(
-            f"Partial  : {len(plan.incomplete)}  {', '.join(plan.incomplete)}  (never finished creating)",
-            emoji_code="",
+        blocks.total(
+            output,
+            "Partial",
+            f"{len(plan.incomplete)}  {', '.join(plan.incomplete)}  (never finished creating)",
         )
     if plan.containers:
-        output.print(f"Container: {len(plan.containers)}", emoji_code="")
+        blocks.total(output, "Container", str(len(plan.containers)))
         for name in plan.containers:
-            output.print(f"rm          {name}", emoji_code="", prefix="  ")
+            blocks.row(output, "rm", name)
     if plan.networks:
-        output.print(f"Networks : {len(plan.networks)}", emoji_code="")
+        blocks.total(output, "Networks", str(len(plan.networks)))
         for name in plan.networks:
-            output.print(f"network rm  {name}", emoji_code="", prefix="  ")
+            blocks.row(output, "network rm", name)
     for name, benches in plan.networks_in_use:
-        output.print(f"Kept     : {name}  (bench(es) still on it: {', '.join(benches)})", emoji_code="")
+        blocks.total(output, "Kept", f"{name}  (bench(es) still on it: {', '.join(benches)})")
     if plan.volumes:
-        output.print(f"Volumes  : {len(plan.volumes)}  (data inside them is gone for good)", emoji_code="")
+        blocks.total(output, "Volumes", f"{len(plan.volumes)}  (data inside them is gone for good)")
         for name in plan.volumes:
-            output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+            blocks.row(output, "volume rm", name)
     if plan.rollback_volumes:
-        output.print(
-            f"Volumes  : {len(plan.rollback_volumes)}  (engine-upgrade rollback copies, data inside them is gone for good)",
-            emoji_code="",
+        blocks.total(
+            output,
+            "Volumes",
+            f"{len(plan.rollback_volumes)}  (engine-upgrade rollback copies, data inside them is gone for good)",
         )
         for name in plan.rollback_volumes:
-            output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+            blocks.row(output, "volume rm", name)
     if plan.legacy_volumes:
-        output.print(
-            f"Volumes  : {len(plan.legacy_volumes)}  (pre-1.0.0 database, kept until now as its own rollback path)",
-            emoji_code="",
+        blocks.total(
+            output,
+            "Volumes",
+            f"{len(plan.legacy_volumes)}  (pre-1.0.0 database, kept until now as its own rollback path)",
         )
         for name in plan.legacy_volumes:
-            output.print(f"volume rm   {name}", emoji_code="", prefix="  ")
+            blocks.row(output, "volume rm", name)
     if plan.paths:
-        output.print(f"Files    : {format_size(plan.total_size)}", emoji_code="")
+        blocks.total(output, "Files", format_size(plan.total_size))
         for entry in plan.paths:
             suffix = "  (needs sudo)" if entry.privileged else ""
-            output.print(f"delete      {entry.path}  ({format_size(entry.size)}){suffix}", emoji_code="", prefix="  ")
+            blocks.row(output, "delete", f"{entry.path}  ({format_size(entry.size)}){suffix}")
     if plan.images:
-        output.print(f"Images   : {len(plan.images)}", emoji_code="")
+        blocks.total(output, "Images", str(len(plan.images)))
         for image in plan.images:
-            output.print(f"rmi         {image}", emoji_code="", prefix="  ")
+            blocks.row(output, "rmi", image)
     elif not keep_images:
-        output.print("Images   : none of fmx's images are present", emoji_code="")
+        blocks.total(output, "Images", "none of fmx's images are present")
     if plan.trust:
-        output.print("Trust    : fmx's dev CA is removed from", emoji_code="")
+        blocks.total(output, "Trust", "fmx's dev CA is removed from")
         for entry in plan.trust:
             suffix = "  (needs sudo)" if entry.privileged else ""
-            output.print(f"untrust     {entry.store}: {entry.location}{suffix}", emoji_code="", prefix="  ")
+            blocks.row(output, "untrust", f"{entry.store}: {entry.location}{suffix}")
 
     if keep_backups:
         # CLI_DIR, not a literal: FRAPPE_MANAGER_HOME moves fm's home, and every other line in
         # this plan prints a resolved path. A hardcoded ~/frappe would name a directory that
         # does not exist on such a host, in the one line that claims something SURVIVES.
-        output.print(f"Kept     : {CLI_DIR / 'backups'}", emoji_code="")
+        blocks.total(output, "Kept", str(CLI_DIR / "backups"))
     if keep_images:
-        output.print("Kept     : fmx's docker images (--keep-images)", emoji_code="")
+        blocks.total(output, "Kept", "fmx's docker images (--keep-images)")
     # An image another project's container runs is not fm's to delete, and `rmi -f` would untag
     # it out from under a stopped container. Name the holder: that is what makes it checkable.
     for image, container in plan.images_in_use:
-        output.print(f"Kept     : {image}  (container '{container}' still uses it)", emoji_code="")
+        blocks.total(output, "Kept", f"{image}  (container '{container}' still uses it)")
 
 
 def _plan_data(plan: TeardownPlan, *, keep_backups: bool, keep_images: bool) -> dict:
@@ -287,7 +290,7 @@ def uninstall(
             required_flag="--yes or -y",
         )
         if typed.strip() != "uninstall":
-            output.print("Aborted; nothing was removed", emoji_code=":x:")
+            blocks.aborted(output, "nothing was removed")
             raise typer.Exit(1)
 
     failures: list[str] = []

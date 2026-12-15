@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import blocks
 
 # Store labels. Shared by the probes, the removal dispatch and the rendered plan, so a label can
 # never drift out of the branch that acts on it.
@@ -107,7 +108,7 @@ class TrustStoreManager:
             installer = self._install_linux
         else:
             self.output.warning(f"Unsupported platform '{sys.platform}' for automatic trust store installation.")
-            self.output.print(f"Manually trust the CA certificate at: {ca_cert_path}")
+            blocks.fact(self.output, "Manually trust the CA certificate at", str(ca_cert_path))
             return False
 
         installed = False

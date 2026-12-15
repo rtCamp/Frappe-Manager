@@ -6,7 +6,7 @@ from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteAllArgument, JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import AppConfig, BenchRuntime, WorkersConfig
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
@@ -231,7 +231,5 @@ def add_apps(
     if targets:
         output.effect(f"Grafted apps applied to {', '.join(targets)}: {', '.join(a.name for a in apps_overrides)}")
     else:
-        output.print(
-            f"Grafted app code into the bench: {', '.join(a.name for a in apps_overrides)}. "
-            f"Install it with 'fmx apps add {bench.name}/all ...' or name one site."
-        )
+        output.print(f"Grafted app code into the bench: {', '.join(a.name for a in apps_overrides)}.", emoji_code="")
+        blocks.hint(output, f"fmx apps add {bench.name}/all ...", because="or name one site")

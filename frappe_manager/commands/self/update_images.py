@@ -3,7 +3,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.output_manager import get_global_output_handler, spinner
+from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.utils.site import check_docker_images, pull_docker_images
 
 
@@ -63,7 +63,7 @@ def update_images(
         output.print_data(card)
 
         if behind:
-            output.print("Run 'fmx self update-images' to pull them")
+            blocks.hint(output, "fmx self update-images", because="pulls them")
         return
     with spinner(output, "Pulling latest Docker images"):
         pull_docker_images()
