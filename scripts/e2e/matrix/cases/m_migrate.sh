@@ -1569,3 +1569,30 @@ case_M22() {
     expect_http_until "$bench" 200
     _assert_host_healthy "$bench"
 }
+
+describe M23 "a tolerated services failure leaves on the WARNING channel, not a print wearing a warning emoji"
+# The one thing every other case here is blind to. Asserting on sentences cannot see which
+# channel carried them, and migration_orchestrator._ensure_global_services_running shipped this
+# exact line as a `print` with a warning emoji: it read as a warning to a human and was not one
+# to anything that treats warnings as warnings, and all 22 text assertions in this group passed
+# it. On `--events json` the channel IS the event name, so one assertion settles it.
+#
+# ServicesComposeNotExist is the cheapest honest trigger -- the orchestrator's own tolerated
+# list names it "services dir present but its docker-compose.yml is gone" -- and it needs no
+# broken daemon, no port clash and no timing.
+case_M23() {
+    _m_allowed || return 0
+    local compose
+    _m_source prod || return 1
+
+    compose="$HOME/frappe/services/docker-compose.yml"
+    [[ -f "$compose" ]] || { skip_case "no services compose to take away at $compose"; return 0; }
+
+    mv "$compose" "$compose.m23"
+    # The migration is expected to struggle here; its outcome is not this case's subject, and
+    # the compose file goes back before anything asserts so a failure cannot strand the host.
+    fmx --events json migrate all --yes
+    mv "$compose.m23" "$compose"
+
+    expect_event warning "fmx services start"
+}

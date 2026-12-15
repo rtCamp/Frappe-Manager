@@ -306,6 +306,36 @@ expect_not_out() {
     return 0
 }
 
+# expect_event <event> <substring>  -- the last `fmx --events json ...` call emitted that
+# event carrying that text.
+#
+# The one thing asserting on sentences cannot see: WHICH channel a line went out on. A print
+# wearing a warning emoji reads as a warning to a human and is not one to anything else, and
+# that shape shipped in migration_orchestrator._ensure_global_services_running -- every text
+# assertion in this matrix passed it. On the event stream the channel IS the event name
+# (output_manager/sinks.py: warning -> "warning", error/display_error -> "error"), so one grep
+# over the stream settles it.
+#
+# Only sees runs driven with `--events json`, and the flag goes BEFORE the command
+# (`fmx --events json migrate`, never `fmx migrate --events json`). A case asserting on plain
+# text keeps the blind spot, so this belongs in the cases that are converted, not assumed.
+expect_event() {
+    local event="$1" needle="$2" line kind text
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        kind="$(json_get 'event' <<<"$line")"
+        [[ "$kind" == "$event" ]] || continue
+        # `text` for most kinds, `error` for the error event: sinks.py writes the message under
+        # a different key there, and a helper that only read `text` would silently never match.
+        text="$(json_get 'text' <<<"$line")"
+        [[ "$text" != "<missing>" ]] || text="$(json_get 'error' <<<"$line")"
+        [[ "$text" == *"$needle"* ]] && return 0
+    done <<<"$FM_STDOUT"
+    fail "no '$event' event carrying \"$needle\" on the event stream"
+    return 0
+}
+
 # jq is not installable on every host this must run on (the throwaway box has no passwordless
 # sudo); python3 is already there, because fmx runs on it.
 # json_get <dotted.path>  -- reads the document on stdin; `.` descends dicts, an integer
