@@ -79,7 +79,12 @@ def test_a_bare_host_still_answers_the_envelope(argv, tmp_path):
         stdin=subprocess.DEVNULL,
         timeout=120,
         check=False,
-        env={**os.environ, "FRAPPE_MANAGER_HOME": str(tmp_path / "frappe")},
+        # FMX_HOME too, and emptied from the environment is not enough: the suite sets a shared
+        # FMX_HOME (pyproject) to keep tests off the real ~/frappe, and FMX_HOME WINS over
+        # FRAPPE_MANAGER_HOME -- so setting only the legacy name sent this bare-host check at a
+        # directory other tests had already filled, and `status` was absent rather than
+        # `not_installed`.
+        env={**os.environ, "FMX_HOME": str(tmp_path / "frappe"), "FRAPPE_MANAGER_HOME": str(tmp_path / "frappe")},
     )
     assert done.returncode == 0, done.stderr
     envelope = json.loads(done.stdout)
