@@ -106,6 +106,19 @@ class InvalidBenchNameError(FrappeManagerException):
     exit_code = 2
 
 
+class DockerUnreachableError(FrappeManagerException):
+    """The docker daemon did not answer on the socket this host points at.
+
+    Typed rather than a bare message so the `--events json` stream carries `exception` and `next`
+    for it the way it does for a wrong command line. Automation watching the stream could not
+    otherwise tell "the daemon is still starting, retry" from "docker is not installed here"
+    without matching on free text, and this is the single most common way an fmx run fails.
+    """
+
+    exit_code = 1
+
+
+
 class AddressRefusalError(FrappeManagerException):
     """A `BENCH[/SITE]`/`BENCH[/DOMAIN]` address shaped wrong for what the command accepts: an
     unknown separator, a site where only a bench is taken, a name the bench does not serve, or an

@@ -42,7 +42,7 @@ from frappe_manager.commands.self import self_app
 from frappe_manager.commands.services import services_app
 from frappe_manager.commands.ssl import ssl_app
 from frappe_manager.docker import ComposeFile, DockerClient
-from frappe_manager.exceptions import NonInteractiveError
+from frappe_manager.exceptions import DockerUnreachableError, NonInteractiveError
 from frappe_manager.logger import log, set_context
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.migration_manager.bench_migration_state import (
@@ -590,7 +590,13 @@ def app_callback(
                 # the group fix itself; only a user who could reach the socket is told to
                 # start the service.
                 if is_current_user_in_group("docker"):
-                    output.display_error("Docker daemon not running. Please start docker service")
+                    raise DockerUnreachableError(
+                        "Docker daemon not running. Please start docker service",
+                        suggestions=[
+                            "Start Docker Desktop, or 'sudo systemctl start docker' on Linux",
+                            "Check which socket fmx is reaching with 'docker context ls'",
+                        ],
+                    )
                 raise typer.Exit(1)
 
             invoked_command = ctx.invoked_subcommand or "no-command"

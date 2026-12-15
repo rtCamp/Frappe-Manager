@@ -109,11 +109,11 @@ CONCEPTS: dict[str, Any] = {
     },
     "home": "~/frappe, moved with FMX_HOME; fmx's log is logs/fm.log under it; no command renders it",
     "channels": {
-        "--events json": "the run, as it happens: one JSON line per event",
+        "--events json": "the run, as it happens: one JSON line per event on stdout, always sealed with a run.finished event -- on success, on failure, and when the run is killed with SIGINT or SIGTERM. A failure arrives as an 'error' event carrying 'exception' and 'next'; the human-readable page a group prints when given no subcommand goes to stderr, so stdout stays parseable",
         "command --json": "the answer: one document on clean stdout",
         "command --dry-run --json": "the plan, BEFORE it happens: what would change, with sizes as raw bytes",
         "kind": "on a DRY-RUN document only, saying which it is: 'plan', or 'config' from fmx create, which resolves a config rather than listing changes. A real result carries none -- ok already says the run finished",
-        "details": "a failure carries its own facts there, beside error_type and exit_code: a switch that could not finish says whether the bench is parked and what it is running now",
+        "details": "on a command's own --json failure document, NOT on an event: a failure carries its own facts there, beside error_type and exit_code, so a switch that could not finish says whether the bench is parked and what it is running now. The event stream names the class in 'exception' instead",
     },
 }
 

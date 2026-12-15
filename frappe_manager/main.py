@@ -532,6 +532,16 @@ def cli_entrypoint():
     # Deferred on purpose: see the import comment at the top of this module.
     from frappe_manager.commands import app
 
+    # SIGTERM seals the stream the way SIGINT does. `--events json` promises a run "sealed with a
+    # terminal exit event"; a consumer killed by an orchestrator otherwise reads a stream that
+    # stops mid-event, indistinguishable from a crashed writer or a truncated pipe. 143 is the
+    # shell's own code for it (128 + SIGTERM).
+    def _seal_on_sigterm(_signum, _frame):
+        _emit_json_exit(ok=False, code=143)
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _seal_on_sigterm)
+
     try:
         _run_app(app)
         _emit_json_exit(ok=True, code=0)
