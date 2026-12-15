@@ -289,9 +289,11 @@ jobs:
           BASE: ${{ steps.repo.outputs.site }}${{ steps.repo.outputs.root }}
           SLUG: ${{ steps.ver.outputs.slug }}
         run: |
+          # Writes to a file rather than stdout: `$(curl ...)` strips trailing newlines, so a
+          # byte-for-byte diff against the source could never match.
           fetch() {
             for _ in $(seq 1 20); do
-              body=$(curl -fsSL --max-time 20 "$1?cb=$RANDOM$RANDOM" 2>/dev/null) && { printf '%s' "$body"; return 0; }
+              curl -fsSL --max-time 20 -o "$2" "$1?cb=$RANDOM$RANDOM" 2>/dev/null && return 0
               sleep 15
             done
             echo "::error::$1 did not answer after 5 minutes" >&2
@@ -302,9 +304,10 @@ jobs:
 
           # The advertised one-liner. Compare against the source in this commit, so a stale
           # root copy fails rather than merely existing.
-          fetch "$BASE/install.sh" > /tmp/published-install.sh
+          fetch "$BASE/install.sh" /tmp/published-install.sh
           if ! diff -q scripts/install.sh /tmp/published-install.sh >/dev/null; then
             echo "::error::$BASE/install.sh is not scripts/install.sh from this commit" >&2
+            diff scripts/install.sh /tmp/published-install.sh | head -20 >&2
             exit 1
           fi
           # It is piped straight into bash by every reader of the README: a truncated or
@@ -312,8 +315,9 @@ jobs:
           bash -n /tmp/published-install.sh
 
           # The root is a redirect into latest/, and the version switcher reads versions.json.
-          fetch "$BASE/" | grep -q 'latest/' || { echo "::error::root does not redirect to latest/" >&2; exit 1; }
-          fetch "$BASE/versions.json" > /tmp/versions.json
+          fetch "$BASE/" /tmp/root-index.html
+          grep -q 'latest/' /tmp/root-index.html || { echo "::error::root does not redirect to latest/" >&2; exit 1; }
+          fetch "$BASE/versions.json" /tmp/versions.json
           uv run python -c "
           import json, os, sys
           versions = json.load(open('/tmp/versions.json'))
@@ -326,7 +330,7 @@ jobs:
           # rebase it onto this build. A link still naming the upstream origin means the rebase
           # stopped working and every agent reading it is sent to another site's pages.
           for f in llms.txt llms-full.txt; do
-            fetch "$BASE/$SLUG/$f" > "/tmp/$f"
+            fetch "$BASE/$SLUG/$f" "/tmp/$f"
             if [ "$BASE" != "https://opensource.rtcamp.com/Frappe-Manager" ] &&
                grep -q 'opensource\.rtcamp\.com' "/tmp/$f"; then
               echo "::error::$SLUG/$f still links to the upstream site" >&2
