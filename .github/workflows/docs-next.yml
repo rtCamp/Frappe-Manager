@@ -288,6 +288,7 @@ jobs:
         env:
           BASE: ${{ steps.repo.outputs.site }}${{ steps.repo.outputs.root }}
           SLUG: ${{ steps.ver.outputs.slug }}
+          IS_RELEASE: ${{ steps.ver.outputs.mode == 'release' && '1' || '' }}
         run: |
           # Writes to a file rather than stdout: `$(curl ...)` strips trailing newlines, so a
           # byte-for-byte diff against the source could never match.
@@ -338,5 +339,16 @@ jobs:
             fi
             grep -q "$BASE/$SLUG/" "/tmp/$f" || { echo "::error::$SLUG/$f carries no link to its own build" >&2; exit 1; }
           done
+
+          # Every deep link in README.md points at `latest/`, which only moves when a release is
+          # tagged: between the docs restructure and the first tag carrying it, all six of them
+          # 404ed against the release still holding the alias. Checked here because this is the
+          # run that moves the alias, and the only moment the breakage is fixable.
+          if [ -n "${IS_RELEASE:-}" ]; then
+            for path in $(grep -oE 'Frappe-Manager/latest/[a-z/-]*' README.md | sed 's#.*latest/##' | sort -u); do
+              curl -fsSL --max-time 20 -o /dev/null "$BASE/latest/$path" ||
+                { echo "::error::README links $BASE/latest/$path, which the published site does not serve" >&2; exit 1; }
+            done
+          fi
 
           echo "Published site matches this commit."

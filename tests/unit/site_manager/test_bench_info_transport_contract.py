@@ -1496,6 +1496,31 @@ def test_list_benches_data_lists_a_broken_bench_instead_of_raising(tmp_path):
     assert rows["good.localhost"]["error"] is None
 
 
+def test_a_half_created_bench_row_names_the_config_it_could_not_find(tmp_path):
+    """The row read "bench config not found at None" on the one failure it exists for.
+
+    `BenchConfigNotFoundError` chains explicitly rather than through `FileNotFoundError.__init__`
+    -- deliberately, so the message does not come out as "[Errno <bench name>]" -- which leaves
+    `.filename` unset. The test above missed it by raising a plain FileNotFoundError, which has
+    one.
+    """
+    from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError
+
+    _bench_dir(tmp_path, "broken.localhost")
+    good_path = _bench_dir(tmp_path, "good.localhost")
+    config = tmp_path / "broken.localhost" / "bench_config.toml"
+
+    def get_bench(name, **_):
+        if name == "broken.localhost":
+            raise BenchConfigNotFoundError("broken.localhost", config)
+        return _listable_bench(good_path, name)
+
+    with patch.object(BenchService, "get_bench", side_effect=get_bench):
+        rows = {r["name"]: r for r in _service(tmp_path).list_benches_data()}
+
+    assert rows["broken.localhost"]["error"] == f"bench config not found at {config}"
+
+
 def test_list_benches_data_lists_a_bench_whose_config_is_not_valid_toml(tmp_path):
     """A malformed bench_config.toml raises tomlkit's ParseError -- a ValueError, NOT a
     FileNotFoundError -- so it used to escape the per-bench handler and abort `fm list`

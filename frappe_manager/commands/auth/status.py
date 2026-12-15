@@ -100,7 +100,10 @@ def status(
         # there is nothing recorded to check enforcement against -- this is what a bench gets
         # before `fm auth enable` ever runs, not a state that can drift from what nginx serves.
         card = railcard.Card(scope, "not configured; bench defaults apply", active=True)
-        card.fact("tools", "protected (default)")
+        # "open", not "protected (default)": `BenchAuthConfig.tools` defaults to False, and the
+        # same run's --json said `"tools": false` while the card said the opposite. A surface is
+        # protected because `fmx auth enable` protected it, never because a model default did.
+        card.fact("tools", "open (default)")
         card.fact("web", "open (default)")
         card.fact("mint credentials", f"fmx auth enable {bench.name} --web")
         output.print_data(card)

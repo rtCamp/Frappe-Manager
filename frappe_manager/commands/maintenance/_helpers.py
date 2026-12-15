@@ -9,6 +9,7 @@ import typer
 
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_BENCHES_DIRECTORY
 from frappe_manager.services_manager.proxy_dropins import INCLUDE_BEGIN, INCLUDE_END, ProxyDropins
+from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError
 from frappe_manager.site_manager.modules.public_scheme import host_has_trusted_front, public_scheme
 from frappe_manager.utils.callbacks import bench_site_callback
 
@@ -144,6 +145,11 @@ def _bench_domains(benchname: str, site: str | None = None) -> tuple[list[str], 
     narrowed list it would read a SIBLING site's live maintenance as an orphan and take it down.
     """
     config_path = CLI_BENCHES_DIRECTORY / benchname / CLI_BENCH_CONFIG_FILE_NAME
+    if not config_path.is_file():
+        # Raised rather than let through: the raw read reported "[Errno 2] No such file or
+        # directory" with no bench name and no way out, while every sibling command answers a
+        # half-created bench by naming it and offering `fmx delete`.
+        raise BenchConfigNotFoundError(benchname, config_path)
     data = tomlkit.parse(config_path.read_text())
     # Raw-TOML read, not BenchConfig: maintenance must keep working on a bench whose config the
     # model would refuse. Aliases live per-site under `[sites]`, not at the top level.

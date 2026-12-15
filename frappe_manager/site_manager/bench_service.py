@@ -366,7 +366,11 @@ class BenchService:
                 # TOML, schema violation) belongs in that bench's own row: `fm list` is the
                 # operator's overview and must keep showing every OTHER bench.
                 if isinstance(e, FileNotFoundError):
-                    error = f"bench config not found at {e.filename}"
+                    # `.path` first: BenchConfigNotFoundError chains explicitly rather than
+                    # through FileNotFoundError.__init__, so `.filename` is None on exactly the
+                    # case this row exists for, and the row read "not found at None".
+                    missing = getattr(e, "path", None) or e.filename
+                    error = f"bench config not found at {missing}"
                 else:
                     error = f"bench config unreadable: {e}"
                 rows.append(

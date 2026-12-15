@@ -324,10 +324,16 @@ def test_allow_path_is_rejected_when_the_result_leaves_web_unprotected(out, tmp_
 
 # --- reporting paths (status) ----------------------------------------------- #
 def test_bare_status_on_an_unconfigured_bench_reports_the_model_defaults(out, tmp_path):
+    """Both surfaces are open until `fmx auth enable` closes one.
+
+    The card used to say tools were "protected (default)" while the same run's `--json` said
+    `"tools": false`, and the model default is False: nothing protects the admin tools until
+    somebody asks for it.
+    """
     bench = _auth_bench(tmp_path, stored=None)
     r = _status_card(bench)
     assert r.card.meta == "not configured; bench defaults apply"
-    assert r.card.facts["tools"] == "protected (default)"
+    assert r.card.facts["tools"] == "open (default)"
     assert r.card.facts["web"] == "open (default)"
     assert r.card.facts["mint credentials"] == "fmx auth enable mybench --web"
     bench.save_bench_config.assert_not_called()
