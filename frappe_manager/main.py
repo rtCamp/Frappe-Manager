@@ -384,12 +384,32 @@ def _flatten_help_panels() -> None:
         return
 
     def _flat_format_help(*args, **kwargs):
+        from frappe_manager.commands import _AGENT_EPILOG_SHORT
+
+        obj = args[0] if args else kwargs.get("obj")
+        # typer prints the epilog BEFORE typer-examples appends its Examples block, which puts
+        # the agent line mid-page. Held back and printed last, so a page ends where it should.
+        held = getattr(obj, "epilog", None) if getattr(obj, "epilog", None) == _AGENT_EPILOG_SHORT else None
+        if held:
+            obj.epilog = None
+
         typer_panel, examples_panel = rich_utils.Panel, _renderer.Panel
         rich_utils.Panel = _renderer.Panel = _StyledPanel
         try:
-            return render(*args, **kwargs)
+            result = render(*args, **kwargs)
         finally:
             rich_utils.Panel, _renderer.Panel = typer_panel, examples_panel
+            if held:
+                obj.epilog = held
+
+        if held:
+            from rich.text import Text
+
+            console = rich_utils._get_rich_console()  # noqa: SLF001 -- the console typer just drew on
+            console.print()
+            console.print(Text.from_markup(held))
+
+        return result
 
     _flat_format_help._fm_flat = True  # noqa: SLF001 -- marks the swap so a second run is a no-op
     rich_utils.rich_format_help = _flat_format_help

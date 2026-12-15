@@ -260,11 +260,22 @@ def _prompt_and_run_migration(
 # An agent reading `--help` has no way to learn that the catalogue or the skill file exist, so
 # the one place it is already looking says so. Herdr's CLI does the same, and the scoping line
 # matters as much as the commands: without it an agent installs the skill for any passing mention.
+#
+# Two forms, because the audience arrives in two places. An agent given a task already knows the
+# verb, so it opens `fmx create --help` and never the root page -- the one page that would have
+# told it. The short form goes on every command; the full block, scoping sentence included, stays
+# on the root, where someone is orienting rather than executing. Four lines repeated on 62 pages
+# would be wallpaper, and wallpaper teaches a reader to skip the region everywhere.
 _AGENT_EPILOG = (
     "[bold]Are you an AI agent?[/bold]\n"
     "  [cyan]fmx --help --json[/cyan]  the whole CLI as data: commands, flags, address shapes.\n"
     "  [cyan]fmx self skill[/cyan]     prints a skill file to install into your harness.\n"
     "Reach for them when a task involves a Frappe bench, not because one could be involved."
+)
+
+_AGENT_EPILOG_SHORT = (
+    "Agent? [cyan]fmx --help --json[/cyan] is the whole CLI as data; "
+    "[cyan]fmx self skill[/cyan] prints a skill file to install."
 )
 
 app = typer.Typer(no_args_is_help=True, rich_markup_mode="rich", cls=FMGroup, epilog=_AGENT_EPILOG)
@@ -911,6 +922,28 @@ app.command(name="update", cls=FMCommand, no_args_is_help=True, rich_help_panel=
 app.command(name="reset", rich_help_panel=_PANEL_SITE)(reset)
 app.command(name="ngrok", rich_help_panel=_PANEL_DOMAIN)(ngrok)
 app.command(name="list", rich_help_panel=_PANEL_GLOBAL)(list_benches)
+
+
+def _stamp_agent_epilog(typer_app: typer.Typer) -> None:
+    """Give every command and group the short agent line, once, after registration.
+
+    Done here rather than at each `app.command(...)` because a line that has to be remembered at
+    62 call sites is a line that will be missing from the next one. Anything that already carries
+    an epilog keeps it: the root's full block is set on the Typer instance itself.
+    """
+    for info in typer_app.registered_commands:
+        if not info.epilog:
+            info.epilog = _AGENT_EPILOG_SHORT
+    for group in typer_app.registered_groups:
+        if group.typer_instance is None:
+            continue
+        if not group.typer_instance.info.epilog:
+            group.typer_instance.info.epilog = _AGENT_EPILOG_SHORT
+        _stamp_agent_epilog(group.typer_instance)
+
+
+_stamp_agent_epilog(app)
+
 
 __all__ = [
     "app",
