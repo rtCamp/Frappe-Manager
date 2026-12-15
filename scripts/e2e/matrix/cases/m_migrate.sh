@@ -1581,18 +1581,23 @@ describe M23 "a tolerated services failure leaves on the WARNING channel, not a 
 # to anything that treats warnings as warnings, and all 22 text assertions in this group passed
 # it. On `--events json` the channel IS the event name, so one assertion settles it.
 #
-# ServicesComposeNotExist is the cheapest honest trigger -- the orchestrator's own tolerated
-# list names it "services dir present but its docker-compose.yml is gone" -- and it needs no
-# broken daemon, no port clash and no timing.
+# ComposeFileException is the cheapest honest trigger -- the orchestrator's own tolerated list
+# names it "services compose is empty or has no services: section" -- and it needs no broken
+# daemon, no port clash and no timing.
 case_M23() {
     _m_allowed || return 0
     local compose
     _m_source prod || return 1
 
     compose="$HOME/frappe/services/docker-compose.yml"
-    [[ -f "$compose" ]] || { skip_case "no services compose to take away at $compose"; return 0; }
+    [[ -f "$compose" ]] || { skip_case "no services compose to break at $compose"; return 0; }
 
-    mv "$compose" "$compose.m23"
+    # EMPTIED, not removed. Taking the file away is no trigger at all: fmx writes it back and
+    # the migration finishes ok (measured, 49613330634). An empty one survives that and raises
+    # ComposeFileException, which the orchestrator's own tolerated list names "services compose
+    # is empty or has no services: section".
+    cp "$compose" "$compose.m23"
+    : >"$compose"
     # `services migrate`, not `migrate all`: with the services tier still at the old version,
     # `migrate all` refuses on that gate alone ("global services & configuration are behind")
     # and never reaches _ensure_global_services_running, so the case asserted on a path it had
