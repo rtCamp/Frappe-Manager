@@ -439,6 +439,14 @@ case_I3() {
     local backups_dir="$HOME/frappe/backups" maria_logs="$HOME/frappe/services/mariadb/logs" \
         proxy_logs="$HOME/frappe/services/nginx-proxy/logs"
     local before_backups before_maria before_proxy
+    # Its own precondition. The prune summary exists only once fmx's shared services do, and this
+    # case used to inherit them from whichever case ran before it in the same slice -- so running
+    # it on its own reported "aren't installed on this host" and matched nothing, which looks
+    # exactly like the regression this case is here to catch.
+    if [[ ! -d "$HOME/frappe/services" ]]; then
+        fmx services start
+        expect_rc 0 "services start, to give I3 something to prune"
+    fi
     before_backups="$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)"
     before_maria="$(ls -la "$maria_logs" 2>/dev/null)"
     before_proxy="$(ls -la "$proxy_logs" 2>/dev/null)"
