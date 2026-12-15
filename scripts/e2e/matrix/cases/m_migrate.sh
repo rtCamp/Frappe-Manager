@@ -1526,7 +1526,12 @@ case_M22() {
         return 0
     fi
 
-    (cd "$HOME/frappe/services" && docker compose stop global-db) >>"$CURRENT_LOG" 2>&1
+    # The WHOLE services project, not just global-db: stopping one service left the old proxy
+    # running, and `fmx services migrate` then recreated the stack around a container still
+    # holding port 80 -- "driver failed programming external connectivity on endpoint
+    # fm_global-nginx-proxy", measured on a runner (49607408048). The migration brings the
+    # stack back up itself, so nothing here starts it again.
+    (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
     # In the engine's own directory, never a new one: a stray top-level directory reads as a
     # database to mariadb-dump, and this case must not change what the dump contains.
     #
@@ -1554,10 +1559,9 @@ case_M22() {
     [[ -n "$before" && -n "$after" ]] || { setup_error "could not size the aged datadir"; return 1; }
     if [[ "$after" -le "$before" ]]; then
         skip_case "this filesystem reclaims directory space (${before}B -> ${after}B), so there is no divergence for the backup check to survive"
-        (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
+        (cd "$HOME/frappe/services" && docker compose up -d) >>"$CURRENT_LOG" 2>&1
         return 0
     fi
-    (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
 
     _m_migrate_tiers
     # The refusal this case exists to catch names the backup, not the engine, so a plain rc 0 on
