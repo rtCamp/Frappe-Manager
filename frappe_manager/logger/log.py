@@ -258,8 +258,12 @@ def _resolve_level(name: str) -> int:
     level = getattr(logging, name.upper(), None)
     if not isinstance(level, int):
         raise ConfigurationError(
-            f"Invalid log level: {name!r}",
-            details={"valid": "DEBUG, INFO, WARNING, ERROR, CRITICAL"},
+            f"Invalid log level {name!r} in fm_config.toml",
+            suggestions=[
+                # Escaped: an unescaped \[logs] is markup to rich, and the table name vanished.
+                "Set \\[logs] file_level to one of: debug, info, warning, error, critical",
+                "Delete the line to fall back to the default",
+            ],
         )
     return level
 

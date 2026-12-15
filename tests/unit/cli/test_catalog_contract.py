@@ -92,7 +92,7 @@ class TestTheIndex:
         # The CODES, not their wording: a reader branches on the number, and pinning the sentence
         # makes every rephrasing a test failure. 130 belongs here because an agent that reads it
         # as an unknown failure retries a `fmx ngrok` that ended exactly as asked.
-        assert set(concepts["exit_codes"]) == {"0", "1", "2", "130"}
+        assert set(concepts["exit_codes"]) == {"0", "1", "2", "130", "143"}
         assert "ngrok" in concepts["exit_codes"]["130"]
 
     def test_the_summary_comes_from_the_commands_own_docstring(self):

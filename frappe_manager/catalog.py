@@ -104,10 +104,11 @@ CONCEPTS: dict[str, Any] = {
     "exit_codes": {
         "0": "done",
         "1": "fmx tried and could not",
-        "2": "the command line was wrong",
+        "2": "the command line was wrong, including an address naming a bench that is not there",
         "130": "interrupted (Ctrl-C or Ctrl-D), on every command, including fmx ngrok",
+        "143": "killed with SIGTERM; the --events json stream is sealed before fmx goes",
     },
-    "home": "~/frappe, moved with FMX_HOME; fmx's log is logs/fm.log under it; no command renders it",
+    "home": "~/frappe, moved with FMX_HOME (FRAPPE_MANAGER_HOME is the older spelling and still works); fmx's log is logs/fm.log under it; no command renders it",
     "channels": {
         "--events json": "the run, as it happens: one JSON line per event on stdout, always sealed with a run.finished event -- on success, on failure, and when the run is killed with SIGINT or SIGTERM. A failure arrives as an 'error' event carrying 'exception' and 'next'; the human-readable page a group prints when given no subcommand goes to stderr, so stdout stays parseable",
         "command --json": "the answer: one document on clean stdout",

@@ -514,7 +514,12 @@ def app_callback(
     help_called = will_print_help(ctx)
     ctx.obj["is_help_called"] = help_called
 
-    if not help_called:
+    # `self skill` prints a static text file and reads nothing about this host, so it must not
+    # CREATE one: the block below mints ~/frappe, writes fm_config.toml and starts the shared
+    # stack. Treated like a help page, which is what it is -- documentation on stdout.
+    prints_only = command_path(ctx) == "self skill"
+
+    if not help_called and not prints_only:
         # Read BEFORE the line below, which creates CLI_DIR as a side effect of opening its log
         # file. Asking afterwards always answered "it already existed", which quietly disabled the
         # first-install cleanup: a host whose very first `fm` command failed to pull its images was

@@ -127,7 +127,12 @@ def _run_app(app) -> None:
         else:
             wrapped = MissingArgumentError(message, hints)
             wrapped.error_type = kind
-            _emit_json_error(wrapped, get_global_output_handler(), exit_code=e.exit_code)
+            # A global flag's bad value is refused before the callback runs, so nothing has marked
+            # this run as wanting JSON yet and the envelope is declined -- which left `fmx
+            # --log-level banana list --json` printing NOTHING at all, exit 2 with no reason. The
+            # human rendering is the floor: a refusal always says something.
+            if not _emit_json_error(wrapped, get_global_output_handler(), exit_code=e.exit_code):
+                _render_click_error_like_standalone_would(app, e)
         raise SystemExit(e.exit_code) from e
 
 
@@ -561,7 +566,13 @@ def cli_entrypoint():
         except Exception:
             file_level = "DEBUG"
 
-        log.get_logger(file_level=file_level)
+        try:
+            log.get_logger(file_level=file_level)
+        except Exception:
+            # The failure being reported may BE the config this reads: a bad `[logs] file_level`
+            # made the handler raise the same error again, so a one-line typo came out as a raw
+            # traceback. The last handler standing renders, it never re-raises.
+            log.get_logger(file_level="DEBUG")
         logger = get_logger(component="main")
         output = get_global_output_handler()
 

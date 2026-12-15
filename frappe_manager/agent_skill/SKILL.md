@@ -51,7 +51,7 @@ Every `--json` command returns the same envelope, success or failure:
 
 Trim large results with `--fields name,status`. For a long or failing run you want to narrate, use `--events json` instead: one JSON line per event, sealed by `run.finished` carrying `ok` and `code`. Ignore event types you do not recognise rather than treating the line as malformed.
 
-Commands with `"json": false` either stream or hand over a session (`shell`, `code`, `compose`, `logs`, `ngrok`, `services shell`) or have not grown one yet (`start`, `stop`, `reset`, `self upgrade`, `auth enable`/`disable`, `ssl remove`, the `services start`/`stop`/`restart` trio). That set moves, so ask the index rather than trusting this paragraph:
+Some commands have no `--json`: they stream, they hand over a session, or they have not grown one yet. The set moves, so read it rather than memorising it:
 
 ```bash
 fmx --help --json | jq -r '[.result.commands[] | select(.json | not) | .name] | join(" ")'
@@ -84,8 +84,9 @@ Exit codes:
 |---|---|
 | `0` | done, including "nothing to do" |
 | `1` | fmx tried and could not |
-| `2` | the command line was wrong |
-| `130` | interrupted |
+| `2` | the command line was wrong, including an address naming a bench that is not there |
+| `130` | interrupted (Ctrl-C) |
+| `143` | killed with SIGTERM; the `--events json` stream is sealed before fmx goes |
 
 Declining a confirmation exits non-zero: the command was asked to act and did not. A non-interactive run missing `--yes` gives the same answer, so neither reads as success.
 
