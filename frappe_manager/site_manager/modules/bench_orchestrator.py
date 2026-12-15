@@ -63,6 +63,11 @@ BENCH_VENV_BIN = f"{CONTAINER_BENCH_DIR}/env/bin"
 # curl, since dispatch/startup overhead on top of curl's own timer is not covered by it.
 BENCH_SERVER_PROBE_EXEC_TIMEOUT_SECONDS = 10
 
+# The sleep between probe attempts. Multiplied by the attempt count, this is the wall clock an
+# operator waits, which is the number shown beside the step and quoted when it gives up.
+BENCH_SERVER_PROBE_POLL_INTERVAL_SECONDS = 2
+SUPERVISORD_POLL_INTERVAL_SECONDS = 2
+
 # `compose run --rm` narrates the throwaway container's lifecycle on the same stream as the
 # command's own output (" Container <name> Creating", "... Created", and so on). The probe parses
 # the FIRST line of a reply positionally, so an unfiltered lifecycle line is read as the query
@@ -634,18 +639,26 @@ class BenchOrchestrator:
         # image, against the 30s that is ample for a mount bench, where the workspace is a bind
         # mount with nothing to copy. One number for both made `fm create --runtime image` fail
         # deterministically, every time, on a container that then came up fine a minute later.
-        supervisord_timeout = 600 if bench.bench_config.runtime == BenchRuntime.image else 30
+        supervisord_retries = 600 if bench.bench_config.runtime == BenchRuntime.image else 30
+        # `is_supervisord_running`'s `timeout` counts ITERATIONS, each followed by a 2s sleep, so
+        # the wall clock an operator waits -- and the number quoted when it gives up -- is twice
+        # the figure passed in.
+        supervisord_seconds = supervisord_retries * SUPERVISORD_POLL_INTERVAL_SECONDS
 
-        self.output.change_head("Verifying bench server is responding", limit=f"{supervisord_timeout}s")
+        self.output.change_head("Waiting for supervisord inside the bench", limit=f"{supervisord_seconds}s")
 
-        if not bench.supervisor.is_supervisord_running(timeout=supervisord_timeout):
+        if not bench.supervisor.is_supervisord_running(
+            timeout=supervisord_retries, interval=SUPERVISORD_POLL_INTERVAL_SECONDS
+        ):
             raise Exception(
-                f"Supervisord did not start within {supervisord_timeout}s. On an image bench the "
+                f"Supervisord did not start within {supervisord_seconds}s. On an image bench the "
                 "entrypoint prepares the baked workspace before supervisord runs, so a very large "
                 f"image can outlast this; check 'fmx logs {bench.name}' for where it stopped."
             )
 
         max_retries = 30
+        probe_seconds = max_retries * BENCH_SERVER_PROBE_POLL_INTERVAL_SECONDS
+        self.output.change_head("Verifying bench server is responding", limit=f"{probe_seconds}s")
 
         last_seen = "nothing"
         for i in range(max_retries):
@@ -683,11 +696,11 @@ class BenchOrchestrator:
                 last_seen = f"HTTP {status_code}" if status_code else "no response"
 
             if i < max_retries - 1:
-                time.sleep(2)
+                time.sleep(BENCH_SERVER_PROBE_POLL_INTERVAL_SECONDS)
 
         # "Not responding" covered refused, 502 and timeout alike; the last observation decides
         # whether to raise the startup timeout or go read the app's logs.
-        raise Exception(f"Bench server not responding after 60 seconds (last: {last_seen})")
+        raise Exception(f"Bench server not responding after {probe_seconds} seconds (last: {last_seen})")
 
     def verify_site_reachable_through_nginx(self) -> None:
         """Verify the site answers THROUGH the bench nginx, not just inside the app container.
@@ -708,7 +721,7 @@ class BenchOrchestrator:
         proves the chain this exists to prove.
         """
         bench = self.bench
-        self.output.change_head("Verifying the site answers through nginx")
+        self.output.change_head("Verifying the site answers through nginx", limit="30s")
 
         for attempt in range(15):
             try:
@@ -756,6 +769,9 @@ class BenchOrchestrator:
         SHARED across every bench it fronts, so an unscoped ``ip in config_text`` can be
         satisfied by an entirely different bench's live address."""
         bench = self.bench
+        self.output.change_head(
+            "Waiting for the shared proxy to route the bench", limit=f"{int(PROXY_SERVE_CONFIRM_DEADLINE)}s"
+        )
         nginx_container = bench.compose_file_manager.get_container_names().get("nginx")
         ip = container_network_ip(bench.docker_client, nginx_container) if nginx_container else None
         if not ip or not wait_for_proxy_upstream_ip(
@@ -771,6 +787,10 @@ class BenchOrchestrator:
         network, leaving an empty upstream that answers every request 502. Checking for the
         comment alone (`wait_for_proxy_text`) would report success for exactly that domain;
         `wait_for_proxy_upstream_live` waits for an actual `server host:port;` line instead."""
+        self.output.change_head(
+            "Waiting for the shared proxy to route the new domain(s)",
+            limit=f"{int(PROXY_SERVE_CONFIRM_DEADLINE)}s",
+        )
         if not wait_for_proxy_upstream_live(domains, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
             self._warn_proxy_not_serving()
 
@@ -780,6 +800,10 @@ class BenchOrchestrator:
         re-render (`NginxController.reload`), but never replaces the bench's own nginx container,
         so `confirm_proxy_serving`'s IP check proves nothing about whether the NEW certificate is
         actually live yet."""
+        self.output.change_head(
+            f"Waiting for the shared proxy to serve the new certificate for {domain}",
+            limit=f"{int(PROXY_SERVE_CONFIRM_DEADLINE)}s",
+        )
         marker = f"ssl_certificate /etc/nginx/certs/{domain}.crt;"
         if not wait_for_proxy_text(marker, deadline=PROXY_SERVE_CONFIRM_DEADLINE):
             self._warn_proxy_not_serving()

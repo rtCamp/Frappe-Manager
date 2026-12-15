@@ -752,7 +752,12 @@ class _RichStepChecklist(StepChecklist):
             # Spinner renders `frame + " " + text`; the leading space in the text and the pad
             # line its label up with the frozen rows' glyph column -- one cell for a parent,
             # three for a child (the two-space tree indent).
-            spinner = self._spinners[key] = Spinner(text=Text(" " + self.row_suffix(key)), name="dots", speed=1)
+            # `_ElapsedSpinner`, so a migration step that runs for minutes shows its own age: the
+            # checklist is where the longest waits in fmx live, and a frozen row there is exactly
+            # what an operator reads as a stuck migration.
+            spinner = self._spinners[key] = _ElapsedSpinner(
+                text=Text(" " + self.row_suffix(key)), name="dots", speed=1
+            )
         return Padding(spinner, (0, 0, 0, 1 if key[1] is None else 3))
 
     def _freeze(self, keys: Sequence[tuple[int, int | None]]) -> None:

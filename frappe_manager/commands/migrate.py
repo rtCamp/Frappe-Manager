@@ -239,7 +239,12 @@ def migrate(
     )
     # A dry run changes nothing, so it must never claim to be "starting" one -- the spinner
     # label names what this run actually does instead.
-    with guard, spinner(output_handler, "Checking migration plan..." if dry_run else "Starting migration..."):
+    # The spinner opens BEFORE the guard: the guard puts up a maintenance page and drains every
+    # target bench's queue, up to the drain timeout EACH, and entering it first meant that whole
+    # wait ran with nothing on screen.
+    with spinner(output_handler, "Checking migration plan..." if dry_run else "Preparing benches for migration"), guard:
+        if not dry_run:
+            output_handler.change_head("Starting migration...")
         migration_status = migrations.execute()
 
     if not migration_status:

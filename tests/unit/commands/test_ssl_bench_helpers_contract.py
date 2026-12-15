@@ -476,11 +476,16 @@ def test_add_issues_an_alias_certificate_for_the_alias_not_the_primary_domain(h)
 
 
 @pytest.mark.timeout(15)
-def test_add_wraps_issuance_in_a_spinner_labelled_for_the_domain(h):
+def test_add_keeps_a_spinner_up_through_issuance_and_publishing(h):
+    """Both waits are covered: issuance, and the proxy confirm after it, which used to run with
+    the spinner stopped so the command looked finished while it was still working."""
     _add(h)
 
-    assert h.spinner_texts() == [f"Adding SSL certificate for {DOMAIN}"]
-    assert h.output.stop.call_count == 1
+    assert h.spinner_texts() == [
+        f"Adding SSL certificate for {DOMAIN}",
+        f"Publishing the certificate for {DOMAIN}",
+    ]
+    assert h.output.stop.call_count == 2
 
 
 @pytest.mark.timeout(15)

@@ -173,7 +173,11 @@ def migrate_services(
         if dry_run
         else migration_guard(bench_names, drain=drain, maintenance=maintenance, action="services migrate", output=output)
     )
-    with guard, spinner(output, "Checking migration plan..." if dry_run else "Starting migration..."):
+    # Spinner before guard: the guard drains EVERY bench on the host, up to the drain timeout
+    # each, and entering it first ran that whole wait with nothing on screen.
+    with spinner(output, "Checking migration plan..." if dry_run else "Preparing benches for migration"), guard:
+        if not dry_run:
+            output.change_head("Starting migration...")
         migration_status = migrations.execute()
 
     if not migration_status:

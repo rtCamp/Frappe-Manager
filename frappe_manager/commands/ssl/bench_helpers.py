@@ -213,6 +213,7 @@ def _refuse_broken_delegation(output, domain: str, cname: str, wait_for_dns: boo
 
     validator = DNSValidator(output_handler=output)
     if wait_for_dns:
+        output.change_head(f"Waiting for the CNAME for {domain} to propagate", limit="300s")
         propagation = validator.wait_for_cname_propagation(
             domain=domain, challenge_alias=cname, timeout=300, check_interval=30
         )
@@ -349,9 +350,12 @@ def _add_bench_certificate(
                 f"  Set it: fmx shell {bench.name} -c 'bench --site {served} set-config host_name {host_name}'"
             )
         output.effect(f"SSL certificate added for {domain}", emoji_code=":white_check_mark:")
-        bench.orchestrator.confirm_proxy_serving_certificate(domain)
+        # The proxy confirm and the compose regen are both waits of their own, and they ran after
+        # the issuing spinner closed: the command looked finished while it was still working.
+        with spinner(output, f"Publishing the certificate for {domain}"):
+            bench.orchestrator.confirm_proxy_serving_certificate(domain)
 
-        _apply_bench_compose_regen(bench, output, benchname)
+            _apply_bench_compose_regen(bench, output, benchname)
 
 
 def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, yes: bool):

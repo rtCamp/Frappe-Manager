@@ -11,7 +11,7 @@ from frappe_manager.commands.arguments import (
     _apply_fields,
 )
 from frappe_manager.docker import DockerException
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
 from frappe_manager.site_manager.site import Bench
@@ -547,17 +547,21 @@ def switch(
     # typer.Exit(1), which swallowed the `suggestions` main.py's handler exists to render -- so a
     # halted deploy named its symptom and not the command that recovers from it. DeployError's
     # exit_code is already 1, so the global handler produces the same status.
-    orch().deploy(
-        target,
-        nginx_image=target_nginx_image,
-        rolling=rolling,
-        migrate_override=migrate,
-        maintenance_override=maintenance,
-        restore_db_dumps=dumps,
-        prune_keep=keep,
-        restore_confirmed=yes,
-        drain=drain,
-    )
+    # Every head DeployOrchestrator sets needs a live spinner to render into: without one the
+    # whole deploy -- image pulls, per-site migrations, the rolling swap, each of them minutes --
+    # drew nothing on a terminal, because change_head refreshes the Live but never starts it.
+    with spinner(output, f"Deploying {benchname}"):
+        orch().deploy(
+            target,
+            nginx_image=target_nginx_image,
+            rolling=rolling,
+            migrate_override=migrate,
+            maintenance_override=maintenance,
+            restore_db_dumps=dumps,
+            prune_keep=keep,
+            restore_confirmed=yes,
+            drain=drain,
+        )
     if output.wants_structured_data:
         output.print_data(_switch_result(bench))
 
