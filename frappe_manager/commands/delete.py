@@ -9,7 +9,7 @@ from typer_examples import example
 from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.exceptions import MissingArgumentError
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
 from frappe_manager.site_manager.site import Bench, SiteSchema
@@ -578,7 +578,11 @@ def delete(
     # `plan_bench` is already this same bench whenever `images` is non-empty (that list is only
     # ever built from it), so there is nothing left to reload here.
     docker = plan_bench.docker_client if images else None
-    bench_service.delete_bench(address, yes=yes or confirmed, delete_fm_managed_db=delete_fm_managed_db)
+    # `delete_bench` names each stage (stopping containers, dropping the schema, removing the
+    # workspace) but no spinner was open for those heads, so a delete that spends minutes on a
+    # large workspace drew nothing on a terminal.
+    with spinner(output, f"Deleting {address}"):
+        bench_service.delete_bench(address, yes=yes or confirmed, delete_fm_managed_db=delete_fm_managed_db)
 
     removed_images: list[str] = []
     refused_images: list[str] = []

@@ -26,6 +26,7 @@ import configparser
 
 import typer
 
+from frappe_manager.output_manager import spinner
 from frappe_manager.site_manager.bench_config import NewRelicConfig, TelemetryConfig
 from frappe_manager.site_manager.modules.telemetry_state import telemetry_state
 from frappe_manager.site_manager.site import Bench
@@ -95,13 +96,14 @@ def apply_newrelic(
     bench.generate_compose(bench.bench_config.export_to_compose_inputs())
     bench.supervisor.setup_newrelic(bench.path, force=force_config)
 
-    output.change_head("Recreating the frappe container")
-    # Force-recreate ONLY frappe: `docker restart` keeps the OLD environment a container was
-    # created with, so NEWRELIC_ENABLED would never actually change (see the module docstring).
-    # Nothing else is touched here -- not the rest of the main stack, not the workers project --
-    # because nothing else reads this env var (module docstring); any OTHER drift is reported
-    # and fixed by the leftovers check and `fmx restart --recreate`, not by this command.
-    bench.docker_client.compose.up(services=["frappe"], detach=True, force_recreate=True)
+    # Recreating a container is the wait here, and this head had no spinner to render into.
+    with spinner(output, "Recreating the frappe container"):
+        # Force-recreate ONLY frappe: `docker restart` keeps the OLD environment a container was
+        # created with, so NEWRELIC_ENABLED would never actually change (see the module docstring).
+        # Nothing else is touched here -- not the rest of the main stack, not the workers project --
+        # because nothing else reads this env var (module docstring); any OTHER drift is reported
+        # and fixed by the leftovers check and `fmx restart --recreate`, not by this command.
+        bench.docker_client.compose.up(services=["frappe"], detach=True, force_recreate=True)
 
 
 def require_license_key(bench: Bench, license_key: str | None) -> None:

@@ -8,7 +8,7 @@ from frappe_manager.commands.arguments import (
     JsonResultOption,
     _apply_fields,
 )
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.services_manager.proxy_dropins import ProxyDropins
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
@@ -119,17 +119,20 @@ def remove_domain(
             )
             raise typer.Exit(1)
 
-    output.change_head("Updating alias domains")
-    bench.update_alias_domains(remove_domains=[domain], site=owner_site)
+    # Recreates the bench nginx, waits on the shared proxy and reloads it: three waits whose
+    # heads had no spinner to render into.
+    with spinner(output, "Updating alias domains"):
+        bench.update_alias_domains(remove_domains=[domain], site=owner_site)
 
-    # The same orphan rule as the certificate above, for the proxy config: the drop-ins keyed by
-    # this domain outlive it, and a domain later added to a DIFFERENT bench would inherit this
-    # one's upload limit and HSTS without anything saying so.
-    dropins = ProxyDropins.for_services_path(bench.services.path)
-    concerns = list(dropins.active(domain))
-    removed = [dropins.remove(domain, concern) for concern in concerns]
-    if any(removed):
-        bench.services.nginx_controller.reload()
+        # The same orphan rule as the certificate above, for the proxy config: the drop-ins keyed by
+        # this domain outlive it, and a domain later added to a DIFFERENT bench would inherit this
+        # one's upload limit and HSTS without anything saying so.
+        dropins = ProxyDropins.for_services_path(bench.services.path)
+        concerns = list(dropins.active(domain))
+        removed = [dropins.remove(domain, concern) for concern in concerns]
+        if any(removed):
+            output.change_head("Reloading the shared proxy")
+            bench.services.nginx_controller.reload()
     if concerns:
         # `active()` names them and the result was reduced to a reload bool: re-adding this
         # domain elsewhere starts clean, and only this line says what was dropped.

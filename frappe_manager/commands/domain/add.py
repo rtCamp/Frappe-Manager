@@ -6,7 +6,7 @@ from typer_examples import example
 from frappe_manager import CLI_BENCHES_DIRECTORY
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchSiteArgument, JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.domain_conflict import DomainConflictError, validate_domains_unique
 from frappe_manager.site_manager.exceptions import BenchNotRunning
 from frappe_manager.site_manager.site import Bench
@@ -135,10 +135,12 @@ def add_domain(
             "alternate between them, so which site a visitor reaches is not predictable."
         )
 
-    output.change_head("Updating alias domains")
-    # `update_alias_domains` (site_manager/modules/bench_orchestrator.py:1376) saves the config,
-    # reloads nginx and prints the "fm ssl add" follow-up hint for each newly added domain itself.
-    bench.update_alias_domains(add_domains=domains, site=site)
+    # `update_alias_domains` recreates the bench nginx and waits on the shared proxy, and its
+    # heads had no spinner to render into.
+    with spinner(output, "Updating alias domains"):
+        # `update_alias_domains` (site_manager/modules/bench_orchestrator.py:1376) saves the config,
+        # reloads nginx and prints the "fm ssl add" follow-up hint for each newly added domain itself.
+        bench.update_alias_domains(add_domains=domains, site=site)
     output.effect("Alias domains updated")
 
     if output.wants_structured_data:

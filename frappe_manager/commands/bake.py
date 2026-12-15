@@ -12,7 +12,7 @@ from frappe_manager import (
     STABLE_APP_BRANCH_MAPPING_LIST,
 )
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import AppConfig, BenchConfig, BenchRuntime, BuildConfig
 from frappe_manager.site_manager.deploy_config_overlay import (
     ConfigOverlayError,
@@ -453,7 +453,10 @@ def bake(
 
         try:
             bake_manager = BakeManager(bench_config, output_handler=output)
-            built_tag = bake_manager.bake(tag=explicit_tag, push=push, nginx_tag=nginx_image)
+            # BakeManager names each stage as it goes, but no spinner was ever opened for those
+            # heads to render into, so a build that runs for minutes drew nothing on a terminal.
+            with spinner(output, f"Baking {benchname}" if benchname else "Baking image"):
+                built_tag = bake_manager.bake(tag=explicit_tag, push=push, nginx_tag=nginx_image)
         except BakeError as e:
             output.display_error(str(e))
             raise typer.Exit(1) from e

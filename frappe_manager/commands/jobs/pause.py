@@ -6,7 +6,7 @@ from typer_examples import example
 
 from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchNameArgument, JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import JobsConfig
 from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
@@ -104,25 +104,28 @@ def pause(
             output.print_data({"paused_at": jobs_cfg.paused_at, "already_paused": True})
         return
 
-    if drain:
-        redis_cfg = bench.bench_config.redis
-        queue_url = get_bench_connection_config(
-            get_container_name_prefix(bench.name),
-            redis_cfg.cache if redis_cfg else None,
-            redis_cfg.queue if redis_cfg else None,
-        )["redis_queue"]
-        depth = redis_queue_depth(queue_url, orchestrator.container_command_runner())
-        running = depth[1] if depth else 0
-        if running:
-            output.change_head(f"Waiting for {running} running job(s) to finish")
-        if not drain_gate(orchestrator, output, action="pause"):
-            output.display_error(
-                f"Could not pause background jobs on {benchname}: the queue could not be drained (see above)."
-            )
-            raise typer.Exit(1)
-    else:
-        output.warning("Pausing WITHOUT waiting: already-running job(s) keep going; no new jobs start.")
-        orchestrator.suspend_workers_now()
+    # The drain is the wait in this command, up to the bench's drain timeout, and its heads had
+    # no spinner to render into.
+    with spinner(output, f"Pausing background jobs on {benchname}"):
+        if drain:
+            redis_cfg = bench.bench_config.redis
+            queue_url = get_bench_connection_config(
+                get_container_name_prefix(bench.name),
+                redis_cfg.cache if redis_cfg else None,
+                redis_cfg.queue if redis_cfg else None,
+            )["redis_queue"]
+            depth = redis_queue_depth(queue_url, orchestrator.container_command_runner())
+            running = depth[1] if depth else 0
+            if running:
+                output.change_head(f"Waiting for {running} running job(s) to finish")
+            if not drain_gate(orchestrator, output, action="pause"):
+                output.display_error(
+                    f"Could not pause background jobs on {benchname}: the queue could not be drained (see above)."
+                )
+                raise typer.Exit(1)
+        else:
+            output.warning("Pausing WITHOUT waiting: already-running job(s) keep going; no new jobs start.")
+            orchestrator.suspend_workers_now()
 
     bench.bench_config.jobs = jobs_cfg or JobsConfig()
     bench.bench_config.jobs.paused_at = datetime.now(UTC).isoformat()
