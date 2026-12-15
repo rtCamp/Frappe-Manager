@@ -230,7 +230,7 @@ def uninstall(
     fields: JsonFieldsOption = None,
 ):
     """
-    Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA.
+    Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA
 
     This destroys every bench and every database in fmx's own mariadb and postgres, with no undo and no backup taken. A schema on a database server fmx does not own is never touched, and neither is any data outside the four tiers below.
 

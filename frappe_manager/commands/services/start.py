@@ -21,7 +21,7 @@ def start_services(
     ctx: typer.Context,
     service_name: Annotated[ServicesEnum, typer.Argument()],
 ):
-    """Start the global services shared by every bench."""
+    """Start the global services shared by every bench"""
     services_manager: ServicesManager = ctx.obj["services"]
     output = get_global_output_handler()
 

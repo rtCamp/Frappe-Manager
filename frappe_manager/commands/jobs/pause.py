@@ -71,7 +71,7 @@ def pause(
     fields: JsonFieldsOption = None,
 ):
     """
-    Suspend a bench's background job processing until 'fmx jobs resume' runs.
+    Suspend a bench's background job processing until 'fmx jobs resume' runs
 
     Nothing already running is interrupted -- suspending only blocks new jobs from starting. Frappe's scheduler, emails and backups all go through this same queue, so all of them stop too. The pause is recorded on the bench and survives 'fmx stop'/'fmx start'; 'fmx info' shows it until 'fmx jobs resume' lifts it.
     """

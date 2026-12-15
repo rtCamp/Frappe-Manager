@@ -74,7 +74,7 @@ def enable(
     fields: JsonFieldsOption = None,
 ):
     """
-    Turn on APM reporting for a bench.
+    Turn on APM reporting for a bench
 
     The license key is recorded in bench_config.toml and passed to the agent through the container environment, so a key rotation is just this command again with the new key.
 

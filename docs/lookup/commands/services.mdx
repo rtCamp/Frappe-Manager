@@ -13,14 +13,14 @@ $ fmx services COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx services info`](#fmx-services-info) | Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them. |
-| [`fmx services migrate`](#fmx-services-migrate) | Bring fmx's global services & configuration up to the current version. |
-| [`fmx services start`](#fmx-services-start) | Start the global services shared by every bench. |
-| [`fmx services stop`](#fmx-services-stop) | Stop the global services shared by every bench. |
-| [`fmx services restart`](#fmx-services-restart) | Restart the global services shared by every bench. |
-| [`fmx services shell`](#fmx-services-shell) | Open a bash shell in one of the global service containers. |
-| [`fmx services ports`](#fmx-services-ports) | Publish the global proxy on different host ports, so fmx can share a machine with another web server. |
-| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers. |
+| [`fmx services info`](#fmx-services-info) | Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them |
+| [`fmx services migrate`](#fmx-services-migrate) | Bring fmx's global services & configuration up to the current version |
+| [`fmx services start`](#fmx-services-start) | Start the global services shared by every bench |
+| [`fmx services stop`](#fmx-services-stop) | Stop the global services shared by every bench |
+| [`fmx services restart`](#fmx-services-restart) | Restart the global services shared by every bench |
+| [`fmx services shell`](#fmx-services-shell) | Open a bash shell in one of the global service containers |
+| [`fmx services ports`](#fmx-services-ports) | Publish the global proxy on different host ports, so fmx can share a machine with another web server |
+| [`fmx services prune`](#fmx-services-prune) | Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers |
 | [`fmx services trusted-proxies`](#fmx-services-trusted-proxies) | Which proxies in front of fmx may speak for the client. |
 
 ## `fmx services info` [#fmx-services-info]
@@ -31,7 +31,7 @@ $ fmx services COMMAND [ARGS]...
 $ fmx services info [OPTIONS]
 ```
 
-Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them.
+Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them
 
 The card shows live container state, the root database credentials, the ports the proxy publishes on, and which proxies in front of it are trusted. The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
 
@@ -68,7 +68,7 @@ fmx services info --json --fields benches
 $ fmx services migrate [OPTIONS]
 ```
 
-Bring fmx's global services & configuration up to the current version.
+Bring fmx's global services & configuration up to the current version
 
 This is the host-wide half of a migration: the shared services every bench depends on (mariadb, nginx-proxy) and fmx's own configuration. Benches are never migrated here; fmx migrate refuses to run while this half is behind, so after a CLI update this command comes first.
 
@@ -130,7 +130,7 @@ fmx services migrate --on-failure halt
 $ fmx services start SERVICE_NAME
 ```
 
-Start the global services shared by every bench.
+Start the global services shared by every bench
 
 ### Examples [#examples_2]
 
@@ -162,7 +162,7 @@ fmx services start mariadb
 $ fmx services stop SERVICE_NAME
 ```
 
-Stop the global services shared by every bench.
+Stop the global services shared by every bench
 
 Every bench is reached through nginx-proxy and keeps its data in mariadb, so stopping these leaves the bench containers running but unreachable and without a database.
 
@@ -198,7 +198,7 @@ fmx services stop all
 $ fmx services restart SERVICE_NAME [OPTIONS]
 ```
 
-Restart the global services shared by every bench.
+Restart the global services shared by every bench
 
 Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. In place by default: the container is restarted, never recreated, so a newly pulled image or an edited compose file is not picked up -- pass --recreate for that.
 
@@ -248,7 +248,7 @@ fmx services restart nginx-proxy --recreate
 $ fmx services shell SERVICE_NAME [OPTIONS]
 ```
 
-Open a bash shell in one of the global service containers.
+Open a bash shell in one of the global service containers
 
 ### Examples [#examples_5]
 
@@ -288,7 +288,7 @@ fmx services shell nginx-proxy
 $ fmx services ports [OPTIONS]
 ```
 
-Publish the global proxy on different host ports, so fmx can share a machine with another web server.
+Publish the global proxy on different host ports, so fmx can share a machine with another web server
 
 Only the HOST side moves: the proxy keeps listening on 80 and 443 inside its container, because every bench resolves its own domains to that address and a site's server-side calls to itself would otherwise stop working. Redirects fmx writes pick the new port up from one generated file.
 
@@ -339,7 +339,7 @@ fmx services ports --http 80 --https 443
 $ fmx services prune [OPTIONS]
 ```
 
-Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers.
+Reclaim the host tier's disk: fmx's own backup sessions, engine-upgrade rollback volumes, the shared services' logs, and leaked run containers
 
 Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_&lt;date> wholesale backups), engine-upgrade rollback-ladder volumes, the shared services' log files, and `docker compose run` containers a killed CLI left running under the services directory. Retention comes from the \[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. A live engine-upgrade rollback marker protects its own session and volumes from this sweep. The bench tier has its own command, fmx prune BENCH.
 
@@ -390,9 +390,9 @@ $ fmx services trusted-proxies COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx services trusted-proxies status`](#fmx-services-trusted-proxies-status) | Show which proxies this host trusts and what is read from them. |
-| [`fmx services trusted-proxies set`](#fmx-services-trusted-proxies-set) | Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop. |
-| [`fmx services trusted-proxies clear`](#fmx-services-trusted-proxies-clear) | Trust nothing in front of fmx. |
+| [`fmx services trusted-proxies status`](#fmx-services-trusted-proxies-status) | Show which proxies this host trusts and what is read from them |
+| [`fmx services trusted-proxies set`](#fmx-services-trusted-proxies-set) | Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop |
+| [`fmx services trusted-proxies clear`](#fmx-services-trusted-proxies-clear) | Trust nothing in front of fmx |
 
 ### `fmx services trusted-proxies status` [#fmx-services-trusted-proxies-status]
 
@@ -402,7 +402,7 @@ $ fmx services trusted-proxies COMMAND [ARGS]...
 $ fmx services trusted-proxies status [OPTIONS]
 ```
 
-Show which proxies this host trusts and what is read from them.
+Show which proxies this host trusts and what is read from them
 
 #### Examples [#examples_8]
 
@@ -437,7 +437,7 @@ fmx services trusted-proxies status --json
 $ fmx services trusted-proxies set [OPTIONS]
 ```
 
-Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop.
+Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop
 
 Trust only the ranges you actually sit behind: whatever you trust fully controls the client IP and the scheme that fmx, your logs and frappe go on to see. Anything arriving from any other address is judged on the connection itself, so a forged header changes nothing.
 
@@ -496,7 +496,7 @@ fmx services trusted-proxies set --local --json
 $ fmx services trusted-proxies clear [OPTIONS]
 ```
 
-Trust nothing in front of fmx.
+Trust nothing in front of fmx
 
 Use this whenever a front is removed: leaving its range trusted lets anyone reaching fmx directly claim to be any client, over any scheme.
 

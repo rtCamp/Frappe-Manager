@@ -181,7 +181,7 @@ def add_certificate(
     fields: JsonFieldsOption = None,
 ):
     """
-    Issue or import an SSL certificate for a domain and point nginx at it.
+    Issue or import an SSL certificate for a domain and point nginx at it
 
     Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from, but only with an interactive terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves. --standalone issues for an external Docker project instead.
 

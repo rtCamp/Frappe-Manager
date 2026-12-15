@@ -26,7 +26,7 @@ def status(
     fields: JsonFieldsOption = None,
 ):
     """
-    Report whether admin tools are configured, whether they are enabled, and which sites route to them.
+    Report whether admin tools are configured, whether they are enabled, and which sites route to them
     """
 
     services_manager = ctx.obj["services"]

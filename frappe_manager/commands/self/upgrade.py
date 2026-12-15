@@ -21,7 +21,7 @@ def upgrade(
     ctx: typer.Context,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Upgrade without asking for confirmation.")] = False,
 ):
-    """Upgrade fmx to the latest release published on PyPI.
+    """Upgrade fmx to the latest release published on PyPI
 
     An install already ahead of PyPI, such as a dev or pre-release build, is reported as up to date and left alone: fmx is never downgraded under benches whose on-disk state a newer fmx wrote.
     """

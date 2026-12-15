@@ -23,7 +23,7 @@ def stop_services(
     service_name: Annotated[ServicesEnum, typer.Argument()],
 ):
     """
-    Stop the global services shared by every bench.
+    Stop the global services shared by every bench
 
     Every bench is reached through nginx-proxy and keeps its data in mariadb, so stopping these leaves the bench containers running but unreachable and without a database.
     """

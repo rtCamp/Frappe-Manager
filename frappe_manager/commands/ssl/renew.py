@@ -125,7 +125,7 @@ def renew(
     fields: JsonFieldsOption = None,
 ):
     """
-    Renew SSL certificates before they expire.
+    Renew SSL certificates before they expire
 
     Renews every certificate of one bench by default, or a single one when the address names a domain. 'all' covers every bench, and --standalone switches to the external Docker project domains.
 

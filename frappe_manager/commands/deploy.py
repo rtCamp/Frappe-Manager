@@ -422,7 +422,7 @@ def switch(
     fields: JsonFieldsOption = None,
 ):
     """
-    Switch a bench to an already-built image, or roll back.
+    Switch a bench to an already-built image, or roll back
 
     A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \\[switch] config key and can be turned off there.
 

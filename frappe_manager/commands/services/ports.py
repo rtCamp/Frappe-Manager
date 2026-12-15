@@ -65,7 +65,7 @@ def ports(
     fields: JsonFieldsOption = None,
 ):
     """
-    Publish the global proxy on different host ports, so fmx can share a machine with another web server.
+    Publish the global proxy on different host ports, so fmx can share a machine with another web server
 
     Only the HOST side moves: the proxy keeps listening on 80 and 443 inside its container, because every bench resolves its own domains to that address and a site's server-side calls to itself would otherwise stop working. Redirects fmx writes pick the new port up from one generated file.
 

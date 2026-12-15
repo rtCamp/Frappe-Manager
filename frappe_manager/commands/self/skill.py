@@ -18,7 +18,7 @@ def _skill_markdown() -> str:
     detail="Any coding agent reads the file for how to address a bench, read --json output and avoid the traps that act on the wrong site. Works the same for any other skill-reading harness: change the destination path.",
 )
 def skill() -> None:
-    """Print fmx's agent skill as a single markdown file, frontmatter included.
+    """Print fmx's agent skill as a single markdown file, frontmatter included
 
     Pipe it straight into a skill directory your coding agent reads, such as .claude/skills/fmx/SKILL.md: the YAML frontmatter at the top is part of the contract, not a preamble to strip, and a harness that never sees it will not load the file.
     """

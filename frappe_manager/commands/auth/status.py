@@ -38,7 +38,7 @@ def status(
     fields: JsonFieldsOption = None,
 ):
     """
-    Report which surfaces are protected, with the credentials and allow lists while a surface is protected.
+    Report which surfaces are protected, with the credentials and allow lists while a surface is protected
 
     Writes nothing. A site with no auth of its own follows the bench, and is reported as inherited.
     """

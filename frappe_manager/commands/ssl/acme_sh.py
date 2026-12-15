@@ -29,7 +29,7 @@ def acmesh_passthrough(
     ctx: typer.Context,
 ):
     """
-    Run the bundled acme.sh directly, against fmx's certificate home.
+    Run the bundled acme.sh directly, against fmx's certificate home
 
     An escape hatch for inspection and recovery. fmx does not see what you change this way, so use fmx ssl add, renew and remove for normal work.
 

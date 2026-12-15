@@ -69,7 +69,7 @@ def code(
     ] = True,
 ):
     """
-    Write fmx's VSCode devcontainer config into the bench's container, then launch VSCode and attach to it.
+    Write fmx's VSCode devcontainer config into the bench's container, then launch VSCode and attach to it
 
     Writing is the durable half and always happens: the metadata covers extensions, the user VSCode runs as, and editor settings, and VSCode applies it however you connect. Needs the bench up; --force-start starts it.
 

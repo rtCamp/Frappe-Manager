@@ -36,7 +36,7 @@ def ca_remove(
     fields: JsonFieldsOption = None,
 ):
     """
-    Remove fmx's dev CA from every trust store on this host that has it.
+    Remove fmx's dev CA from every trust store on this host that has it
 
     Certificates signed by this CA stop being trusted the moment it is removed, so every dev bench served over https will warn until the CA is installed again. Nothing else is affected: the certificates themselves, the benches and their data are untouched.
 

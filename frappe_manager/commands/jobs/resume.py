@@ -28,7 +28,7 @@ def resume(
     fields: JsonFieldsOption = None,
 ):
     """
-    Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again.
+    Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again
     """
     output = get_global_output_handler()
     if json_result:

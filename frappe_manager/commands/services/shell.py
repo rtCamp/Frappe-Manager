@@ -25,7 +25,7 @@ def shell_services(
         str | None, typer.Option(help="Run the shell as this user instead of the container's default.")
     ] = None,
 ):
-    """Open a bash shell in one of the global service containers."""
+    """Open a bash shell in one of the global service containers"""
     # `all` is a valid ServicesEnum value but there is no shell for it: passing it through ran
     # `docker compose exec all /bin/bash`, whose "no such service: all" was swallowed and
     # reported as "Shell exited with error code: 1", as if the shell had run.

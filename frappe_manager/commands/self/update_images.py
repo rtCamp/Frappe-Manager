@@ -21,7 +21,7 @@ def update_images(
     ctx: typer.Context,
     check: Annotated[bool, typer.Option("--check", help="Report which images have moved in the registry and pull nothing.")] = False,
 ):
-    """Pull the docker images fmx's stack runs on.
+    """Pull the docker images fmx's stack runs on
 
     Replaces your local fmx images with the published ones, including any you built or loaded yourself.
 

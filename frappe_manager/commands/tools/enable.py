@@ -62,7 +62,7 @@ def enable(
     fields: JsonFieldsOption = None,
 ):
     """
-    Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them.
+    Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them
 
     BENCH starts the one container pair the bench has, seeding its compose file on first use; this only routes, so protecting what it starts is a separate 'fmx auth enable BENCH --tools' call. BENCH/SITE only adds the routes for that site's hostnames, leaving the containers as they were; BENCH/all restores the routes for every site the bench serves.
     """

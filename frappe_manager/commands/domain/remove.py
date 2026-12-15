@@ -35,7 +35,7 @@ def remove_domain(
     fields: JsonFieldsOption = None,
 ):
     """
-    Remove an alias domain from whichever site of the bench serves it.
+    Remove an alias domain from whichever site of the bench serves it
 
     Takes the DOMAIN you are removing, not the site it belongs to: fmx looks up which site serves it. That is the mirror of fmx domain add, which takes the SITE you are adding to, because the domain does not exist yet to be named. Same rule as fmx ssl remove BENCH/DOMAIN.
     """

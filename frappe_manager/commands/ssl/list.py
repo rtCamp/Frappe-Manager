@@ -41,7 +41,7 @@ def list_certificates(
     fields: JsonFieldsOption = None,
 ):
     """
-    List SSL certificates with their expiry and renewal status.
+    List SSL certificates with their expiry and renewal status
 
     Lists one bench by default, including its domains that have no certificate yet. The bench argument is required: name one, or pass 'all' to list every bench and the external domains together. --standalone lists only the external Docker project domains.
 

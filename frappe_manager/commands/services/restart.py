@@ -35,7 +35,7 @@ def restart_services(
     ] = False,
 ):
     """
-    Restart the global services shared by every bench.
+    Restart the global services shared by every bench
 
     Every bench is reached through nginx-proxy and keeps its data in mariadb, so restarting these is a brief outage for every bench on this host. In place by default: the container is restarted, never recreated, so a newly pulled image or an edited compose file is not picked up -- pass --recreate for that.
     """

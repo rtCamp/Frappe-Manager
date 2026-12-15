@@ -37,7 +37,7 @@ def logs(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep streaming new lines until Ctrl+C.")] = False,
 ):
     """
-    Show a bench's web server log, or a container's log with --service.
+    Show a bench's web server log, or a container's log with --service
 
     Without --service this reads the bench's log files on the host, so it works whether or not the bench is up. With --service the logs come from docker and that container has to be running.
 

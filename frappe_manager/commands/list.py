@@ -39,7 +39,7 @@ def list(
     ] = False,
 ):
     """
-    List all benches with status, runtime, installed apps and deploy state.
+    List all benches with status, runtime, installed apps and deploy state
 
     A bench whose config will not load is reported as a warning and left out of the listing; every other bench still lists. --json includes it instead, as a row carrying the error.
     """

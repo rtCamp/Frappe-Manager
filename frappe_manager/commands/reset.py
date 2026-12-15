@@ -48,7 +48,7 @@ def reset(
     ] = None,
 ):
     """
-    Destroy one site: drop its database and reinstall every app, losing all site data.
+    Destroy one site: drop its database and reinstall every app, losing all site data
 
     The address picks the site. fmx reset BENCH resets the bench's own site; fmx reset BENCH/SITE resets exactly SITE and leaves the bench's other sites alone.
 

@@ -418,7 +418,7 @@ def delete(
     fields: JsonFieldsOption = None,
 ):
     """
-    Delete a whole bench, or one site out of one.
+    Delete a whole bench, or one site out of one
 
     BENCH deletes the bench: every site in it, its containers and volumes, its whole directory, and its TLS certificates. A bench serving more than one site also needs --all-sites and asks for its name typed back, because one word would otherwise destroy several separately named sites.
 

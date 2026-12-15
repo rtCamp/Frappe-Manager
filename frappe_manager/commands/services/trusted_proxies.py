@@ -122,7 +122,7 @@ def _apply_downstream_trust(services, output, *, extra_restore=None) -> None:
 )
 def status(ctx: typer.Context, json_results: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Show which proxies this host trusts and what is read from them.
+    Show which proxies this host trusts and what is read from them
     """
     from frappe_manager.commands.services.info import _trusted_proxies_data
     from frappe_manager.output_manager import railcard
@@ -217,7 +217,7 @@ def set_trusted(
     fields: JsonFieldsOption = None,
 ):
     """
-    Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop.
+    Trust the proxies in front of fmx, so the visitor's address and scheme survive the hop
 
     Trust only the ranges you actually sit behind: whatever you trust fully controls the client IP and the scheme that fmx, your logs and frappe go on to see. Anything arriving from any other address is judged on the connection itself, so a forged header changes nothing.
 
@@ -333,7 +333,7 @@ def set_trusted(
 )
 def clear(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Trust nothing in front of fmx.
+    Trust nothing in front of fmx
 
     Use this whenever a front is removed: leaving its range trusted lets anyone reaching fmx directly claim to be any client, over any scheme.
     """

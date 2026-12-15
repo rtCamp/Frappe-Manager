@@ -90,7 +90,7 @@ def add_domain(
     fields: JsonFieldsOption = None,
 ):
     """
-    Add alias domains to a bench's site.
+    Add alias domains to a bench's site
 
     A bare BENCH attaches the aliases to its primary site; name a site with BENCH/SITE when the bench serves more than one. 'all' is refused here -- an alias belongs to one site.
 

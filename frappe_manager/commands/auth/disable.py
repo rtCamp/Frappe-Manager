@@ -53,7 +53,7 @@ def disable(
     ] = False,
 ):
     """
-    Stop a surface asking for a password, keeping the credentials for later.
+    Stop a surface asking for a password, keeping the credentials for later
 
     --web and --tools select which surfaces this acts on, and naming one says nothing about the other: 'fmx auth disable BENCH --web' leaves the admin tools prompting. Naming neither acts on both.
 

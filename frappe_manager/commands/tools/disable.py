@@ -38,7 +38,7 @@ def disable(
     fields: JsonFieldsOption = None,
 ):
     """
-    Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them.
+    Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them
 
     BENCH stops the one container pair the bench has. BENCH/SITE only drops the routes for that site's hostnames, leaving the tools running for the bench's other sites; BENCH/all drops every site's route without stopping the containers.
     """

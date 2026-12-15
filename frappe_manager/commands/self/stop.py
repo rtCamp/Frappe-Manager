@@ -35,7 +35,7 @@ def stop(
     ] = False,
 ):
     """
-    Stop every bench on this host, then the global services (nginx-proxy, mariadb).
+    Stop every bench on this host, then the global services (nginx-proxy, mariadb)
 
     Nothing fmx manages is left running unless you narrow the blast radius with --benches-only or --global-only.
 

@@ -26,7 +26,7 @@ def list_domains(
     fields: JsonFieldsOption = None,
 ):
     """
-    List every site's primary domain and its alias domains, one per line.
+    List every site's primary domain and its alias domains, one per line
 
     Output is plain lines rather than a table, so a hostname can be copied out of it intact.
     """

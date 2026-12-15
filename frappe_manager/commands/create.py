@@ -1333,7 +1333,7 @@ def create(
     ] = None,
 ):
     """
-    Create a new bench, or add a site to one that already exists.
+    Create a new bench, or add a site to one that already exists
 
     fmx create shop makes the bench shop serving the site shop.localhost. fmx create shop/b.example.com adds b.example.com to the bench shop, leaving the sites already there untouched, and --bench-only makes an empty bench with no site at all. A bench name is just a name: it does not have to be a domain, and the site it serves is a separate thing from it.
 

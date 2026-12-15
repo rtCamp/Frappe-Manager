@@ -95,7 +95,7 @@ def compose(
     ] = None,
 ):
     """
-    Run docker compose against a bench with all of its compose files already wired up.
+    Run docker compose against a bench with all of its compose files already wired up
 
     Everything after the bench name is handed to docker compose untouched, so any subcommand and flag it accepts works here.
 

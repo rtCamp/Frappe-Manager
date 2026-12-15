@@ -141,7 +141,7 @@ def build_services_info_data(
 )
 def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them.
+    Show this host: fmx's version and paths, the services every bench shares, and how many benches sit on them
 
     The card shows live container state, the root database credentials, the ports the proxy publishes on, and which proxies in front of it are trusted. The root database password is printed in cleartext. It belongs to the mariadb container every bench shares, which is why it is on this card and not on any bench's fmx info.
     """

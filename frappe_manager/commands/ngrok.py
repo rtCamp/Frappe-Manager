@@ -53,7 +53,7 @@ def ngrok(
     ] = None,
 ):
     """
-    Expose a running bench on a public ngrok URL.
+    Expose a running bench on a public ngrok URL
 
     The tunnel rewrites the Host header on every request, so it reaches exactly one of the bench's hostnames: fmx ngrok BENCH/DOMAIN reaches that one, and a bare fmx ngrok BENCH reaches the bench's primary site. A bench serving several sites needs the domain named, because one tunnel cannot answer for all of them.
 

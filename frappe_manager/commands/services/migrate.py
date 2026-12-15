@@ -105,7 +105,7 @@ def migrate_services(
     fields: JsonFieldsOption = None,
 ):
     """
-    Bring fmx's global services & configuration up to the current version.
+    Bring fmx's global services & configuration up to the current version
 
     This is the host-wide half of a migration: the shared services every bench depends on (mariadb, nginx-proxy) and fmx's own configuration. Benches are never migrated here; fmx migrate refuses to run while this half is behind, so after a CLI update this command comes first.
 

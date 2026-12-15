@@ -29,7 +29,7 @@ def status(
     fields: JsonFieldsOption = None,
 ):
     """
-    Report which APM providers are configured on a bench and whether they are reporting.
+    Report which APM providers are configured on a bench and whether they are reporting
 
     A provider needs both a stored license key and the enabled flag to report; either alone is shown as not reporting, because the web process falls back to plain Gunicorn.
     """

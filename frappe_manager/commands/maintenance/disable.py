@@ -42,7 +42,7 @@ def disable(
     fields: JsonFieldsOption = None,
 ):
     """
-    Take the addressed domains out of maintenance and serve them again.
+    Take the addressed domains out of maintenance and serve them again
 
     A bare bench name covers every domain it serves; BENCH/SITE covers that one site's own name and its aliases, leaving the bench's other sites as they are.
     """

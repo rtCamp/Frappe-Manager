@@ -23,7 +23,7 @@ from frappe_manager.ssl_manager.trust_store_manager import TrustStoreManager
 )
 def ca_status(json_results: JsonResultOption = False, fields: JsonFieldsOption = None):
     """
-    Show fmx's dev CA and every trust store on this host that currently trusts it.
+    Show fmx's dev CA and every trust store on this host that currently trusts it
 
     Each store is asked directly (the keychain, the system CA directories, each browser's NSS database), never the .installed marker fmx writes next to the CA: that marker records only that one install once succeeded, not where, and not whether it is still there. A CA fmx believes it installed but no store actually holds is the case this command exists to surface, and `fmx ssl ca install` is the fix.
     """

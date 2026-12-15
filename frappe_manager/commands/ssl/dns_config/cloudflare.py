@@ -83,7 +83,7 @@ def dns_config_cloudflare(
     ] = False,
 ):
     """
-    Store Cloudflare API credentials for DNS-01 certificate issuance.
+    Store Cloudflare API credentials for DNS-01 certificate issuance
 
     Credentials are global; pass a bench name to override them for that bench alone. An API token needs Zone > DNS > Edit, created at https://dash.cloudflare.com/profile/api-tokens
 

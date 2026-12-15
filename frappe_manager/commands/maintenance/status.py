@@ -54,7 +54,7 @@ def status(
     fields: JsonFieldsOption = None,
 ):
     """
-    Report maintenance state per domain, with the bypass URL.
+    Report maintenance state per domain, with the bypass URL
 
     Writes nothing. Without a bench, lists every domain currently in maintenance across every bench.
     """
