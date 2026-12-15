@@ -178,7 +178,11 @@ def _print_deletion_plan(
 
     output.warning(f"This will permanently delete bench '{benchname}':")
     bench_dir = CLI_BENCHES_DIRECTORY / benchname
-    dir_bytes = dir_size(bench_dir) if bench_dir.exists() else 0
+    # `dir_size` walks every file in the bench, which is tens of seconds on a real workspace and
+    # happens between the warning above and the card below: the one place this command had
+    # nothing on screen.
+    with spinner(output, f"Measuring what would be removed from {bench_dir}"):
+        dir_bytes = dir_size(bench_dir) if bench_dir.exists() else 0
 
     if not output.wants_structured_data:
         plan = Plan(benchname)
