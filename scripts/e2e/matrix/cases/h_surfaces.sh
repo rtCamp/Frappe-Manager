@@ -444,8 +444,9 @@ case_I3() {
     # it on its own reported "aren't installed on this host" and matched nothing, which looks
     # exactly like the regression this case is here to catch.
     if [[ ! -d "$HOME/frappe/services" ]]; then
-        fmx services start
-        expect_rc 0 "services start, to give I3 something to prune"
+        # `all` is required: a bare `services start` is a usage error, exit 2.
+        fmx services start all
+        expect_rc 0 "services start all, to give I3 something to prune"
     fi
     before_backups="$(find "$backups_dir" -maxdepth 4 -exec ls -ld {} + 2>/dev/null | sort)"
     before_maria="$(ls -la "$maria_logs" 2>/dev/null)"
