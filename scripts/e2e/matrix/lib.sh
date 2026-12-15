@@ -316,6 +316,11 @@ expect_not_out() {
 # (output_manager/sinks.py: warning -> "warning", error/display_error -> "error"), so one grep
 # over the stream settles it.
 #
+# Reads one key: every event carries its message under `text` (sinks.py `_write`, pinned by
+# tests/unit/output_manager/test_event_stream.py). This helper first shipped with a fallback to
+# `error`, because the error event used to put its message only there -- that fallback was the
+# evidence the stream was non-uniform, and it is gone now that it is not.
+#
 # Only sees runs driven with `--events json`, and the flag goes BEFORE the command
 # (`fmx --events json migrate`, never `fmx migrate --events json`). A case asserting on plain
 # text keeps the blind spot, so this belongs in the cases that are converted, not assumed.
@@ -326,10 +331,7 @@ expect_event() {
         [[ -n "$line" ]] || continue
         kind="$(json_get 'event' <<<"$line")"
         [[ "$kind" == "$event" ]] || continue
-        # `text` for most kinds, `error` for the error event: sinks.py writes the message under
-        # a different key there, and a helper that only read `text` would silently never match.
         text="$(json_get 'text' <<<"$line")"
-        [[ "$text" != "<missing>" ]] || text="$(json_get 'error' <<<"$line")"
         [[ "$text" == *"$needle"* ]] && return 0
     done <<<"$FM_STDOUT"
     fail "no '$event' event carrying \"$needle\" on the event stream"
