@@ -46,11 +46,7 @@ def _run_app(app) -> None:
     streams_events = _argv_streams_events()
     machine_readable = wants_json_result or streams_events
 
-    # Both help paths below render through typer's Panel, and ONLY a help page is flattened:
-    # `rich_format_error` draws refusals through that same Panel, where the frame is what makes a
-    # failure look different from output as it scrolls past.
-    if _argv_asks_for_help():
-        _flatten_help_panels()
+    _flatten_help_panels()
 
     if not machine_readable:
         # Standalone mode would otherwise render and exit on a usage error before any `except`
@@ -338,21 +334,34 @@ class _FlatPanel:
 
 
 def _flatten_help_panels() -> None:
-    """Draw help without panel frames, leaving `rich_format_error`'s own panel alone.
+    """Draw help pages without panel frames, and nothing else without them.
 
-    Two modules draw help panels and each imported `Panel` separately: typer's own renderer, and
-    `typer_examples`, which owns the Examples block on every command page. Patching one left the
-    other framed.
+    Scoped by WRAPPING typer's help renderer rather than by deciding from argv which runs are
+    help: `no_args_is_help` prints the same page for a bare `fmx` or a bare group, with no
+    `--help` to detect, and an argv rule missed exactly that. Everything typer draws inside
+    `rich_format_help` is a help page by definition; refusals go through `rich_format_error`,
+    which this never enters, so an error keeps the frame that makes it look like one.
+
+    Both modules that draw help panels are swapped: typer's own renderer, and `typer_examples`,
+    which owns the Examples block and imported `Panel` separately.
     """
     from typer import rich_utils
     from typer_examples import _renderer
 
-    if getattr(rich_utils.Panel, "_fm_flat", False):
+    render = rich_utils.rich_format_help
+    if getattr(render, "_fm_flat", False):
         return
 
-    _FlatPanel._fm_flat = True
-    rich_utils.Panel = _FlatPanel
-    _renderer.Panel = _FlatPanel
+    def _flat_format_help(*args, **kwargs):
+        typer_panel, examples_panel = rich_utils.Panel, _renderer.Panel
+        rich_utils.Panel = _renderer.Panel = _FlatPanel
+        try:
+            return render(*args, **kwargs)
+        finally:
+            rich_utils.Panel, _renderer.Panel = typer_panel, examples_panel
+
+    _flat_format_help._fm_flat = True  # noqa: SLF001 -- marks the swap so a second run is a no-op
+    rich_utils.rich_format_help = _flat_format_help
 
 
 def _emit_event_failure(
