@@ -1,13 +1,12 @@
-"""`fm services <sub>` with no arguments teaches instead of scolding.
+"""`fm services <sub>` with no arguments names what is missing, and the values it accepts.
 
-Every services subcommand takes a required SERVICE_NAME whose allowed values a
-user cannot guess. The sub-app therefore wires each subcommand with
-``no_args_is_help=True``, so a bare ``fm services start`` renders that command's
-own help -- the argument, its allowed service names and the worked examples --
-rather than click's bare "Missing argument 'SERVICE_NAME'" usage error.
+Every services subcommand takes a required SERVICE_NAME whose allowed values a user cannot
+guess, which is why these were originally wired to render the whole help page instead of an
+error. That traded one problem for another: `no_args_is_help` prints the page and exits 2 with
+no error line anywhere in it, so nothing on screen says what was wrong.
 
-This file defends that wiring decision: the discoverable-help behaviour is the
-contract, and dropping the flag would silently swap it for an error message.
+`FMCommand` ends the trade: its missing-argument error enumerates the choices itself, so the
+unguessable values are still on screen and the refusal says it is one.
 """
 
 import pytest
@@ -22,19 +21,14 @@ SUBCOMMANDS = ["start", "stop", "restart", "shell"]
 
 @pytest.mark.timeout(15)
 @pytest.mark.parametrize("subcommand", SUBCOMMANDS)
-def test_bare_subcommand_renders_help_instead_of_missing_argument_error(subcommand):
+def test_bare_subcommand_names_the_missing_argument_and_its_choices(subcommand):
     # Wide terminal: rich folds the choice list to the width, and at the runner's default 80 the
     # assertion below would fail on "nginx-p roxy" rather than on a missing help screen.
     result = runner.invoke(services_app, [subcommand], env={"COLUMNS": "200"})
     output = " ".join(result.output.split())
 
-    # click's parse error for the omitted required argument must NOT be what
-    # the user gets; the help screen is shown in its place.
-    assert "Missing argument" not in output
-    # ...and the help screen really is rendered: the enumerated service names
-    # and the worked-examples panel only appear in the help panels.
-    assert "Examples" in output
-    assert "nginx-proxy" in output
+    assert "Missing argument" in output, "a refusal has to say it refused"
+    assert "nginx-proxy" in output, "and list the values nobody can guess"
 
 
 @pytest.mark.timeout(15)

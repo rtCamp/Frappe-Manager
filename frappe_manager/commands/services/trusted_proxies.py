@@ -19,6 +19,7 @@ from frappe_manager.site_manager.modules.realip import (
     PROXY_CONF_FILENAME,
     build_proxy_realip_conf,
     is_fm_realip_conf,
+    trusted_ranges,
     validate_cidrs,
 )
 from frappe_manager.utils.network import get_frontend_gateway
@@ -214,6 +215,10 @@ def set_trusted(
             show_default=False,
         ),
     ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print what would be trusted and exit without writing; never prompts."),
+    ] = False,
     json_result: JsonResultOption = False,
     fields: JsonFieldsOption = None,
 ):
@@ -286,6 +291,21 @@ def set_trusted(
     if resolved_header is None:  # unreachable: cdn or trust is guaranteed above
         resolved_header = "X-Forwarded-For"
 
+    if dry_run:
+        # After the range resolution, not before: the plan's whole value is showing WHICH ranges
+        # a --cdn or --local would expand to, which is the part nobody can predict by reading it.
+        if json_result:
+            output.print_data(
+                {"kind": "plan", "trusted_ranges": ranges, "client_ip_header": resolved_header, "recursive": True}
+            )
+        else:
+            for cidr in ranges:
+                blocks.row(output, "trust", cidr)
+            blocks.total(output, "Ranges", str(len(ranges)))
+            blocks.fact(output, "Header", resolved_header)
+            blocks.fact(output, "Writes", str(conf_path))
+        return
+
     conf_path.parent.mkdir(parents=True, exist_ok=True)
     previous = conf_path.read_text() if conf_path.exists() else None
     conf_path.write_text(build_proxy_realip_conf(ranges, resolved_header, recursive=True))
@@ -330,7 +350,15 @@ def set_trusted(
     "",
     detail="Run it the moment a CDN or load balancer is retired: its range stays trusted until this does, and until then anyone reaching fmx directly can forge the client IP and scheme that range was allowed to set, for every bench on the host. After it, every request is judged on the connection fmx itself received.",
 )
-def clear(ctx: typer.Context, json_result: JsonResultOption = False, fields: JsonFieldsOption = None):
+def clear(
+    ctx: typer.Context,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print what would stop being trusted and exit without writing."),
+    ] = False,
+    json_result: JsonResultOption = False,
+    fields: JsonFieldsOption = None,
+):
     """
     Trust nothing in front of fmx
 
@@ -349,6 +377,17 @@ def clear(ctx: typer.Context, json_result: JsonResultOption = False, fields: Jso
         # command that printed nothing, which is the state this is asking about.
         if output.wants_structured_data:
             output.print_data({"trusted_ranges": [], "cleared": False})
+        return
+
+    if dry_run:
+        trusted = trusted_ranges(conf_path.parent)
+        if json_result:
+            output.print_data({"kind": "plan", "trusted_ranges": trusted, "cleared": False})
+        else:
+            for cidr in trusted:
+                blocks.row(output, "untrust", cidr)
+            blocks.total(output, "Ranges", str(len(trusted)))
+            blocks.fact(output, "Removes", str(conf_path))
         return
 
     # Renamed, not deleted: `trusted_ranges()` already reads the file as gone (so the trust

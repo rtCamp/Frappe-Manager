@@ -294,12 +294,14 @@
 "--user" = { class = "unit", owner = "missing" }
 
 ["services trusted-proxies clear"]
+"--dry-run" = { class = "unit", test = "tests/unit/commands/test_self_and_services_commands_contract.py" }
 "--fields" = { class = "unit", owner = "missing" }
 "--json" = { class = "unit", owner = "missing" }
 
 ["services trusted-proxies set"]
 "--cdn" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V10" }
 "--client-ip-header" = { class = "unit", test = "tests/unit/commands/test_self_and_services_commands_contract.py" }
+"--dry-run" = { class = "unit", test = "tests/unit/commands/test_self_and_services_commands_contract.py" }
 "--fields" = { class = "unit", owner = "missing" }
 "--json" = { class = "unit", owner = "missing" }
 "--local" = { class = "both", test = "tests/unit/commands/test_self_and_services_commands_contract.py", case = "scripts/e2e/matrix/cases/v_services.sh:V10, scripts/e2e/matrix/cases/v_services.sh:V6" }

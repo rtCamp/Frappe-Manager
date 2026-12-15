@@ -721,6 +721,27 @@ def test_clearing_when_nothing_was_trusted_touches_no_container(tmp_path, out):
     h.services.docker_client.compose.up.assert_not_called()
 
 
+def test_a_planned_set_names_the_ranges_and_writes_no_conf(tmp_path, out):
+    """`--cdn cloudflare` expands to a list nobody can predict by reading the command, and what
+    it writes lands in the LIVE global proxy's conf.d. The plan is where you check it first."""
+    h = TrustedProxiesHarness(tmp_path)
+
+    h.run(trust=["10.0.0.0/8"], dry_run=True)
+
+    assert not h.conf.exists()
+    assert "10.0.0.0/8" in joined(out.print)
+
+
+def test_a_planned_clear_names_what_would_stop_being_trusted_and_keeps_the_conf(tmp_path, out):
+    h = TrustedProxiesHarness(tmp_path)
+    h.conf.write_text(build_proxy_realip_conf(["203.0.113.0/24"], "X-Forwarded-For", recursive=True))
+
+    clear(h.ctx, dry_run=True)
+
+    assert h.conf.exists()
+    assert "203.0.113.0/24" in joined(out.print)
+
+
 def test_status_json_reports_trusted_true_once_a_real_conf_is_in_force(tmp_path, out):
     h = TrustedProxiesHarness(tmp_path)
     h.conf.write_text(build_proxy_realip_conf(["203.0.113.0/24"], "X-Forwarded-For", recursive=True))

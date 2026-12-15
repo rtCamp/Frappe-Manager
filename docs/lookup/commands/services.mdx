@@ -484,6 +484,7 @@ fmx services trusted-proxies set --local --json
 <Option flag="--trust" placeholder="IP[/CIDR]">Proxy in front of fmx (repeatable).</Option>
 <Option flag="--local" default="false">Trust a reverse proxy running on this machine.</Option>
 <Option flag="--client-ip-header" placeholder="HEADER">Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.</Option>
+<Option flag="--dry-run" default="false">Print what would be trusted and exit without writing; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
 <Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
@@ -513,6 +514,7 @@ fmx services trusted-proxies clear
 #### Options [#options_8]
 
 <OptionList>
+<Option flag="--dry-run" default="false">Print what would stop being trusted and exit without writing.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
 <Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
