@@ -26,7 +26,7 @@ import builtins
 # to pull click into the dev venv. `Group` has no vendored equivalent: typer builds TyperGroup,
 # which is what these annotations should have named all along.
 from typer._click.core import Context
-from typer._click.exceptions import MissingParameter
+from typer._click.exceptions import MissingParameter, UsageError
 from typer.core import TyperCommand, TyperGroup
 
 # ctx.meta is shared across the whole context tree, so the root group can record here and any
@@ -111,6 +111,12 @@ class FMCommand(TyperCommand):
                 # typer 0.27's runner only handles its OWN exception hierarchy; a click.MissingParameter
                 # escapes as an unexpected error instead of the usage message.
                 raise MissingParameter(ctx=ctx, param=missing)
+            # No required argument to name, but the command may still have a precondition that a
+            # help page states nowhere: `fmx bake` needs a bench OR --apps/--config, and answered
+            # a bare run with 200 lines that never say so.
+            hint = getattr(self.callback, "_fm_missing_input", None)
+            if hint:
+                raise UsageError(hint, ctx=ctx)
         return super().parse_args(ctx, args)
 
 

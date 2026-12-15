@@ -42,11 +42,21 @@ def ports(
     ctx: typer.Context,
     http: Annotated[
         int,
-        typer.Option("--http", metavar="PORT", help="Host port published to the proxy's :80.", show_default=False),
+        typer.Option(
+            "--http",
+            metavar="PORT",
+            help="Host port published to the proxy's :80. Given together with --https: the proxy publishes both or neither.",
+            show_default=False,
+        ),
     ],
     https: Annotated[
         int,
-        typer.Option("--https", metavar="PORT", help="Host port published to the proxy's :443.", show_default=False),
+        typer.Option(
+            "--https",
+            metavar="PORT",
+            help="Host port published to the proxy's :443. Given together with --http: the proxy publishes both or neither.",
+            show_default=False,
+        ),
     ],
     bind: Annotated[
         str | None,

@@ -466,3 +466,11 @@ def bake(
 
         if output.wants_structured_data:
             output.print_data(_bake_result(built_tag, bake_manager, standalone=standalone))
+
+
+# A bare `fmx bake` has no required argument to name, so FMCommand reads this instead of
+# printing a help page with no error line in it; see commands/gating.py.
+bake._fm_missing_input = (
+    "fmx bake needs a bench to build, or --apps/--config for a standalone build. "
+    "Try 'fmx bake mybench' or 'fmx bake --apps erpnext:version-15'."
+)

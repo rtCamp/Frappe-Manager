@@ -39,12 +39,22 @@ def test_force_with_explicit_drain_conflicts(cli):
     result = runner.invoke(cli, ["x.localhost", "--force", "--drain"])
     assert result.exit_code == 2
     assert "cannot be combined" in result.output
+    # Naming the pair is half an answer: a refusal has to leave a way forward.
+    assert "Drop --force" in result.output
+
+
+def test_rolling_with_recreate_conflicts(cli):
+    result = runner.invoke(cli, ["x.localhost", "--rolling", "--recreate"])
+    assert result.exit_code == 2
+    # Flattened: the renderer wraps to the terminal width, mid-sentence.
+    assert "Drop whichever you did not mean" in " ".join(result.output.split())
 
 
 def test_force_with_rolling_conflicts(cli):
     result = runner.invoke(cli, ["x.localhost", "--force", "--rolling"])
     assert result.exit_code == 2
     assert "cannot be combined" in result.output
+    assert "Drop --force" in result.output
 
 
 def test_service_with_explicit_drain_conflicts(cli):

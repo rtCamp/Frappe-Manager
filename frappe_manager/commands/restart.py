@@ -196,22 +196,29 @@ def restart(
         output.set_json_results()
         _apply_fields(fields)
 
-    # Pure flag-conflict guards run before any bench lookup.
+    # First in the body, but NOT before the bench is resolved: the address argument's own
+    # callback runs ahead of any of this, so `fmx restart nosuchbench --rolling --recreate`
+    # reports the missing bench and never mentions the flag conflict.
     drain_explicit = ctx.get_parameter_source("drain") == ParameterSource.COMMANDLINE
 
     if rolling and recreate:
-        output.display_error("--rolling cannot be combined with --recreate")
+        output.display_error(
+            "--rolling cannot be combined with --recreate: --rolling swaps web containers one at a time, "
+            "--recreate replaces them all at once. Drop whichever you did not mean."
+        )
         raise typer.Exit(code=2)
 
     if force and rolling:
         output.display_error(
-            "--force cannot be combined with --rolling (the rolling swap replaces web containers gracefully)"
+            "--force cannot be combined with --rolling (the rolling swap replaces web containers gracefully). "
+            "Drop --force for a graceful swap, or --rolling to restart hard."
         )
         raise typer.Exit(code=2)
 
     if force and drain_explicit and drain:
         output.display_error(
-            "--force cannot be combined with --drain (drain waits for in-flight jobs; force kills them)"
+            "--force cannot be combined with --drain (drain waits for in-flight jobs; force kills them). "
+            "Drop --force to let jobs finish, or --drain to stop waiting."
         )
         raise typer.Exit(code=2)
 
