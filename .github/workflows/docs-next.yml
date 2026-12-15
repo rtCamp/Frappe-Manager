@@ -26,6 +26,8 @@ on:
       - 'docs/**'
       - 'website/**'
       - 'scripts/generate_llms_txt.py'
+      # The root copy of the installer comes from here, so a fix to it must publish.
+      - 'scripts/install.sh'
       # Without this, a change to the publish steps themselves never reaches
       # the site: the push that fixes a deploy does not trigger the deploy.
       - '.github/workflows/docs-next.yml'
@@ -250,7 +252,9 @@ jobs:
           # publish, which is safe because the script pins no version -- it asks PyPI for
           # the current one -- and it is what gives a fork, which only ever publishes
           # `dev`, a working root URL too.
-          cp website/public/install.sh /tmp/root-publish/install.sh
+          # scripts/install.sh is the source; website/public/install.sh is a synced copy
+          # that only exists once a build has run, so the root takes the source directly.
+          cp scripts/install.sh /tmp/root-publish/install.sh
 
       - name: Publish versions.json, root redirect and installer to gh-pages
         uses: peaceiris/actions-gh-pages@v4.1.0

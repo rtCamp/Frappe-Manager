@@ -30,8 +30,18 @@ setup_logfile() {
 
 LOGFILE=$(setup_logfile "$@")
 
-exec {BASH_XTRACEFD}>>"$LOGFILE"
-set -ex
+# `exec {var}>` and BASH_XTRACEFD are both bash 4.1+, and macOS ships bash 3.2, where the
+# documented `curl | bash` pipe runs: the brace form is not redirection there at all, it is a
+# command named `{BASH_XTRACEFD}`, so every install on a Mac died on this line. Fixed fd 8,
+# never 9: is_tty() borrows 9 for its /dev/tty probe and closes it, which would take the trace
+# log with it. On a bash too old to steer xtrace off stderr, the trace stays OFF rather than
+# printing the whole install over the operator's terminal.
+exec 8>>"$LOGFILE"
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
+	BASH_XTRACEFD=8
+	set -x
+fi
+set -e
 
 print_in_color() {
 	local color="$1"
