@@ -52,7 +52,7 @@ def ca_remove(
     entries = manager.find()
 
     if not entries:
-        output.print("No trust store on this host has fmx's dev CA.", emoji_code="")
+        output.print("No trust store on this host has fmx's dev CA", emoji_code="")
     else:
         output.warning(f"This will remove fmx's dev CA from {len(entries)} trust store(s):")
         for entry in entries:
@@ -84,7 +84,7 @@ def ca_remove(
                     "paths": [str(path) for path in delete_ca_paths],
                 }
             )
-        output.print("Nothing was changed.", emoji_code="")
+        output.print("Nothing was changed", emoji_code="")
         return
 
     if not entries and not delete_ca:
@@ -98,7 +98,7 @@ def ca_remove(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched.", emoji_code="")
+            output.print("Aborted; nothing touched", emoji_code="")
             raise typer.Exit(1)
 
     removed, failures = manager.uninstall()

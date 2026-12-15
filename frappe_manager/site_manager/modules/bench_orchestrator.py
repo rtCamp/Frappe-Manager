@@ -343,7 +343,7 @@ class BenchOrchestrator:
 
             if ".localhost" not in bench.primary_domain:
                 self.output.print(
-                    "Please note that You will have to add a host entry to your system's hosts file to access the bench locally.",
+                    "Please note that you will have to add a host entry to your system's hosts file to access the bench locally",
                 )
         else:
             remove_status = bench.remove_bench()

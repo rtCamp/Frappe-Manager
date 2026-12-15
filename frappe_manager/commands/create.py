@@ -1572,7 +1572,7 @@ def create(
         output.print(
             f"Bench [fm.info]{address}[/fm.info] will serve the site [fm.info]{sitename}[/fm.info]: the name "
             "contains a dot, so fmx took it as a domain and appended no .localhost. It resolves only where you "
-            "point it, with a DNS record or a hosts entry.",
+            "point it, with a DNS record or a hosts entry",
             emoji_code=":globe_with_meridians:",
         )
 

@@ -179,7 +179,7 @@ class BenchDevTools:
         self.output.effect(f"Prepared '{self.bench_name}' for VS Code; {reason}", emoji_code=":information:")
         self.output.print(
             "To connect from another machine: open VS Code there, Remote-SSH to this host, then run "
-            f"'Dev Containers: Attach to Running Container' and pick {self._frappe_container_display_name()}.",
+            f"'Dev Containers: Attach to Running Container' and pick {self._frappe_container_display_name()}",
             emoji_code="",
         )
 

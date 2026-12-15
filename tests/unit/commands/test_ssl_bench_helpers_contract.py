@@ -546,7 +546,7 @@ def test_host_name_carries_no_published_port(h, monkeypatch):
     assert h.effect_emojis() == [":white_check_mark:"]
     assert h.prints() == [
         f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
-        "running jobs are undisturbed until then).",
+        "running jobs are undisturbed until then)",
     ]
     assert h.print_emojis() == [":information:"]
 
@@ -714,7 +714,7 @@ class TestApplyBenchComposeRegen:
 
         assert h.prints() == [
             f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
-            "running jobs are undisturbed until then).",
+            "running jobs are undisturbed until then)",
         ]
         assert h.print_emojis() == [":information:"]
 
@@ -727,7 +727,7 @@ class TestApplyBenchComposeRegen:
 
         _add(h, test_ca=False)
 
-        assert h.prints() == [f"Run 'fmx start {BENCH}' once it is started, to pick up the compose change."]
+        assert h.prints() == [f"Run 'fmx start {BENCH}' once it is started, to pick up the compose change"]
         assert h.print_emojis() == [":information:"]
 
     @pytest.mark.timeout(15)
@@ -736,7 +736,7 @@ class TestApplyBenchComposeRegen:
 
         assert h.prints() == [
             f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
-            "running jobs are undisturbed until then).",
+            "running jobs are undisturbed until then)",
         ]
 
     @pytest.mark.timeout(15)
@@ -817,7 +817,7 @@ def test_remove_aborts_non_zero_on_anything_but_a_literal_yes(h, answer):
         _remove(h, yes=False)
 
     assert exc.value.exit_code == 1
-    assert h.prints() == ["Cancelled."]
+    assert h.prints() == ["Cancelled"]
     assert h.print_emojis() == [":x:"]
     h.cert_manager.remove_certificate_by_domain.assert_not_called()
     h.bench.set_bench_site_config.assert_not_called()
@@ -839,7 +839,7 @@ def test_remove_reverts_host_name_to_http_and_confirms(h):
     assert h.effects() == [f"SSL certificate removed for {DOMAIN}"]
     assert h.prints() == [
         f"Run 'fmx restart {BENCH} --recreate' to apply it (drains the workers first; "
-        "running jobs are undisturbed until then).",
+        "running jobs are undisturbed until then)",
     ]
     assert h.spinner_texts() == [f"Removing SSL certificate for {DOMAIN}"]
 

@@ -110,7 +110,7 @@ def ports(
         # busy port, creating the stack to change the port would fail for the port being busy.
         _record_ports()
         output.effect(f"Recorded: proxy publishes on {target}")
-        output.print("No global services yet; the next command creates them on these ports.")
+        output.print("No global services yet; the next command creates them on these ports")
         if output.wants_structured_data:
             output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
         return
@@ -121,7 +121,7 @@ def ports(
 
     if not services.apply_proxy_ports(http=http, https=https, bind=bind):
         _record_ports()
-        output.print(f"Already published on {target}; nothing to apply.")
+        output.print(f"Already published on {target}; nothing to apply")
         if output.wants_structured_data:
             output.print_data(_ports_result(applied=False, http=http, https=https, bind=bind))
         return
@@ -172,6 +172,6 @@ def ports(
 
     if http != 80:
         output.print(
-            "Port 80 is no longer fmx's, so Let's Encrypt HTTP-01 cannot reach it: use --challenge dns01, --dev or --custom.",
+            "Port 80 is no longer fmx's, so Let's Encrypt HTTP-01 cannot reach it: use --challenge dns01, --dev or --custom",
             emoji_code="",
         )

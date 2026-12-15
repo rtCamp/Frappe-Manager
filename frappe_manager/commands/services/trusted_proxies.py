@@ -418,7 +418,7 @@ def _refresh_bench_web_servers(ctx, output) -> None:
     if changed:
         output.print(
             f"Run 'fmx restart {' '.join(changed)}' to apply this to the web server; "
-            "the proxy change above does not reach an already-running gunicorn.",
+            "the proxy change above does not reach an already-running gunicorn",
             emoji_code="",
         )
 

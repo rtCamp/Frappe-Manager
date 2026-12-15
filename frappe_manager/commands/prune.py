@@ -391,7 +391,7 @@ def prune(
             required_flag="--yes",
         )
         if choice != "yes":
-            output.print("Aborted; nothing touched.", emoji_code="")
+            output.print("Aborted; nothing touched", emoji_code="")
             raise typer.Exit(1)
 
     reclaimed = 0

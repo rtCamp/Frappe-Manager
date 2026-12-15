@@ -466,7 +466,7 @@ def update(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Aborted; the bench is untouched.", emoji_code="")
+            output.print("Aborted; the bench is untouched", emoji_code="")
             raise typer.Exit(1)
 
     with spinner(output, "Updating bench configuration"):

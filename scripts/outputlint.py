@@ -43,7 +43,7 @@ PACKAGE = Path(__file__).resolve().parent.parent / "frappe_manager"
 BASELINE = {
     "gerund": 17,
     "successfully": 1,
-    "trailing_period": 56,
+    "trailing_period": 13,
     "value_first": 13,
 }
 

@@ -218,11 +218,11 @@ def _add_external_certificate(
                     if not propagation.propagated:
                         output.display_error("DNS propagation timeout")
                         output.print("", emoji_code="")
-                        output.print("CNAME record did not propagate within 5 minutes.", emoji_code="")
+                        output.print("CNAME record did not propagate within 5 minutes", emoji_code="")
                         output.print("Expected CNAME:", emoji_code="")
                         output.print(f"  _acme-challenge.{domain}  →  _acme-challenge.{cname}", emoji_code="")
                         output.print("", emoji_code="")
-                        output.print("Please verify your DNS configuration and try again.", emoji_code="")
+                        output.print("Please verify your DNS configuration and try again", emoji_code="")
                         raise typer.Exit(1)
 
                     output.print(f"{propagation.message}", emoji_code=":white_check_mark:")
@@ -241,14 +241,14 @@ def _add_external_certificate(
                             output.print("Current CNAME:", emoji_code="")
                             output.print(f"  _acme-challenge.{domain}  →  {validation.actual_value}", emoji_code="")
                             output.print("", emoji_code="")
-                            output.print("The CNAME record exists but points to the wrong target.", emoji_code="")
+                            output.print("The CNAME record exists but points to the wrong target", emoji_code="")
                         else:
                             output.print("", emoji_code="")
-                            output.print("CNAME record not found.", emoji_code="")
+                            output.print("CNAME record not found", emoji_code="")
 
                         output.print("", emoji_code="")
-                        output.print("Please update your DNS to match the expected value above.", emoji_code="")
-                        output.print("DNS changes may take up to 5 minutes to propagate.", emoji_code="")
+                        output.print("Please update your DNS to match the expected value above", emoji_code="")
+                        output.print("DNS changes may take up to 5 minutes to propagate", emoji_code="")
                         output.print("", emoji_code="")
                         output.print("To skip this check, use: --skip-dns-check", emoji_code="")
                         output.print("To wait for propagation, use: --wait-for-dns", emoji_code="")
@@ -266,8 +266,8 @@ def _add_external_certificate(
                 output.info(f"Domain resolves to {validation.actual_value}", emoji_code=":white_check_mark:")
             else:
                 output.warning(f"Domain {domain} doesn't have an A record")
-                output.print("HTTP-01 challenge may fail if DNS is not configured correctly.", emoji_code="")
-                output.print(f"Make sure {domain} points to this server's IP address.", emoji_code="")
+                output.print("HTTP-01 challenge may fail if DNS is not configured correctly", emoji_code="")
+                output.print(f"Make sure {domain} points to this server's IP address", emoji_code="")
 
         storage_config, link_manager = _build_certificate_storage(services_manager)
         nginx_controller = services_manager.nginx_controller
@@ -436,7 +436,7 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
                     required_flag="--yes or -y",
                 )
                 if choice != "yes":
-                    output.print("Cancelled.", emoji_code=":x:")
+                    output.print("Cancelled", emoji_code=":x:")
                     raise typer.Exit(1)
             ProxyDropins.for_services_path(services_manager.path).remove(domain, "acme-challenge")
             orphan.remove_config(domain)
@@ -458,7 +458,7 @@ def _remove_external_certificate(ctx: typer.Context, domain: str, yes: bool):
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Cancelled.", emoji_code=":x:")
+            output.print("Cancelled", emoji_code=":x:")
             raise typer.Exit(1)
 
     output.change_head(f"Removing SSL certificate for {domain}")

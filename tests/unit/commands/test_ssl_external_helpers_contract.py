@@ -314,8 +314,8 @@ def test_add_cname_validation_failure_with_wrong_target_reports_current_value(h)
     assert f"  _acme-challenge.{DOMAIN}  →  _acme-challenge.deleg.fm.com" in prints
     assert "Current CNAME:" in prints
     assert f"  _acme-challenge.{DOMAIN}  →  _acme-challenge.other.com" in prints
-    assert "The CNAME record exists but points to the wrong target." in prints
-    assert "CNAME record not found." not in prints
+    assert "The CNAME record exists but points to the wrong target" in prints
+    assert "CNAME record not found" not in prints
     assert "To skip this check, use: --skip-dns-check" in prints
     assert "To wait for propagation, use: --wait-for-dns" in prints
     h.SSLStorageConfig.assert_not_called()
@@ -329,9 +329,9 @@ def test_add_cname_validation_failure_without_value_reports_missing_record(h):
             _add(h, cname="deleg.fm.com", challenge=LETSENCRYPT_PREFERRED_CHALLENGE.dns01, skip_dns_check=False)
 
     prints = h.prints()
-    assert "CNAME record not found." in prints
+    assert "CNAME record not found" in prints
     assert "Current CNAME:" not in prints
-    assert "The CNAME record exists but points to the wrong target." not in prints
+    assert "The CNAME record exists but points to the wrong target" not in prints
 
 
 def test_add_wait_for_dns_polls_propagation_with_five_minute_budget(h):
@@ -375,7 +375,7 @@ def test_add_wait_for_dns_timeout_aborts_before_touching_nginx(h):
     assert [c.args[0] for c in h.output.display_error.call_args_list] == [
         "DNS propagation timeout",
     ]
-    assert "CNAME record did not propagate within 5 minutes." in h.prints()
+    assert "CNAME record did not propagate within 5 minutes" in h.prints()
     h.StandaloneNginxConfigManager.assert_not_called()
 
 
@@ -388,7 +388,7 @@ def test_add_http01_checks_a_record_and_only_warns_when_missing(h):
         validator.validate_a_record.assert_called_once_with(DOMAIN)
 
     h.output.warning.assert_called_once_with(f"Domain {DOMAIN} doesn't have an A record")
-    assert f"Make sure {DOMAIN} points to this server's IP address." in h.prints()
+    assert f"Make sure {DOMAIN} points to this server's IP address" in h.prints()
     # A missing A record is NOT fatal: issuance still proceeds.
     h.cert_manager.add_certificate.assert_called_once()
 
@@ -723,7 +723,7 @@ def test_remove_prompts_when_not_confirmed_and_cancels_non_zero(h):
         default="no",
         required_flag="--yes or -y",
     )
-    assert "Cancelled." in h.prints()
+    assert "Cancelled" in h.prints()
     h.cert_manager.remove_certificate_by_domain.assert_not_called()
 
 

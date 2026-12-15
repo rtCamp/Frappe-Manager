@@ -243,7 +243,7 @@ class DNSValidator:
 
         if self.output:
             self.output.print(
-                f"Waiting for DNS propagation (checking every {check_interval}s, max {timeout}s)...",
+                f"Waiting for DNS propagation (checking every {check_interval}s, max {timeout}s)",
                 emoji_code=":hourglass:",
             )
 
@@ -254,7 +254,7 @@ class DNSValidator:
             elapsed = int(time.time() - start_time)
 
             if self.output:
-                self.output.print(f"Check {checks_done}/{max_checks} (elapsed: {elapsed}s)...", emoji_code="")
+                self.output.print(f"Check {checks_done}/{max_checks} (elapsed: {elapsed}s)", emoji_code="")
 
             validation = self.validate_cname_for_acme(domain, challenge_alias)
 

@@ -3698,7 +3698,7 @@ class DeployOrchestrator:
         state = self.config.deployments
         if state and state.previous:
             self.output.print(
-                f"Previous image is now {state.previous.app_image} -- running `fmx rollback` again would re-deploy it.",
+                f"Previous image is now {state.previous.app_image} -- running `fmx rollback` again would re-deploy it",
                 emoji_code=":information:",
             )
         self.output.effect(f"Rolled back to {previous_image}", emoji_code=":rewind:")

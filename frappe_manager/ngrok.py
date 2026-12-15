@@ -66,7 +66,7 @@ def create_tunnel(site_name: str, auth_token: str, port: int = 80) -> None:
     # the command not finishing, and at 0 a script cannot tell a tunnel that served traffic from
     # one killed a second in.
     def signal_handler(sig, frame):
-        output.print("Shutting down ngrok tunnel...")
+        output.print("Shutting down ngrok tunnel")
         listener.close()
         # 130 is the shell's own convention for "killed by SIGINT" (128 + signal number); a
         # script driving `fmx ngrok` must see an interrupted tunnel as something other than a

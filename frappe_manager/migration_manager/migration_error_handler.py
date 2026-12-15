@@ -118,7 +118,7 @@ class MigrationErrorHandler:
                 "Backups taken before the failure: " + ", ".join(sorted(backup_dirs)), emoji_code=""
             )
         self.executor.output.print(
-            "After inspecting, either fix and re-run the migration, or restore the backups by hand.",
+            "After inspecting, either fix and re-run the migration, or restore the backups by hand",
             emoji_code="",
         )
 

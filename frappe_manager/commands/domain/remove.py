@@ -115,7 +115,7 @@ def remove_domain(
                 f"since it stores the bytes and never the files you imported."
             )
             output.print(
-                f"Remove it first: 'fmx ssl remove {bench.name}/{domain}', then run this again.", emoji_code=""
+                f"Remove it first: 'fmx ssl remove {bench.name}/{domain}', then run this again", emoji_code=""
             )
             raise typer.Exit(1)
 

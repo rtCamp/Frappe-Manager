@@ -472,7 +472,7 @@ def delete(
         _print_site_deletion_plan(output, address, site, database_row, backup_paths, delete_backups)
 
         if dry_run:
-            output.print("Dry run: nothing deleted.", emoji_code="")
+            output.print("Dry run: nothing deleted", emoji_code="")
             if output.wants_structured_data:
                 data: dict = {"kind": "plan", "bench": address, "site": site}
                 if database_row is not None:
@@ -493,7 +493,7 @@ def delete(
                 required_flag="--yes or -y",
             )
             if choice != "yes":
-                output.print("Cancelled.", emoji_code=":x:")
+                output.print("Cancelled", emoji_code=":x:")
                 raise typer.Exit(1)
 
         bench.remove_site(
@@ -525,7 +525,7 @@ def delete(
         for image in images:
             output.print(f"image       {image}", emoji_code="", prefix="    ")
     if dry_run:
-        output.print("Dry run: nothing deleted.", emoji_code="")
+        output.print("Dry run: nothing deleted", emoji_code="")
         if output.wants_structured_data:
             bench_dir = CLI_BENCHES_DIRECTORY / address
             data: dict = {

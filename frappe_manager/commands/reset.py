@@ -94,7 +94,7 @@ def reset(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Cancelled.", emoji_code=":x:")
+            output.print("Cancelled", emoji_code=":x:")
             raise typer.Exit(1)
 
     with spinner(output, f"Resetting {site}"):

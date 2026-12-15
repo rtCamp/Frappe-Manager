@@ -267,7 +267,7 @@ def uninstall(
     if plan.is_empty():
         if output.wants_structured_data:
             output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
-        output.print("Nothing of fmx's is on this host.", emoji_code="")
+        output.print("Nothing of fmx's is on this host", emoji_code="")
         return
 
     output.warning("This removes the following, permanently:")
@@ -276,7 +276,7 @@ def uninstall(
     if dry_run:
         if output.wants_structured_data:
             output.print_data(_plan_data(plan, keep_backups=keep_backups, keep_images=keep_images))
-        output.print("Nothing was changed.", emoji_code="")
+        output.print("Nothing was changed", emoji_code="")
         return
 
     if not yes:
@@ -287,7 +287,7 @@ def uninstall(
             required_flag="--yes or -y",
         )
         if typed.strip() != "uninstall":
-            output.print("Aborted; nothing was removed.", emoji_code=":x:")
+            output.print("Aborted; nothing was removed", emoji_code=":x:")
             raise typer.Exit(1)
 
     failures: list[str] = []

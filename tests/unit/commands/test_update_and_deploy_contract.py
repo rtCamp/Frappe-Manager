@@ -1730,7 +1730,7 @@ class TestPrune:
         assert kwargs["required_flag"] == "--yes"
         # Only the planning call happened; nothing was executed.
         ship.orchestrator.prune_releases.assert_called_once_with(keep=3, dry_run=True)
-        assert ship.prints[-1] == "Aborted; nothing touched."
+        assert ship.prints[-1] == "Aborted; nothing touched"
 
     def test_a_prune_failure_is_reported_as_exit_1(self, ship):
         ship.orchestrator.prune_releases.side_effect = DeployError("history unreadable")

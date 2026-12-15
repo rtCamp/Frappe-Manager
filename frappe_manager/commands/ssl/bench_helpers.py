@@ -72,7 +72,7 @@ def _print_cdn_hint(output: OutputHandler, domain: str) -> None:
     elif result.status == CDNProxyStatus.not_proxied and trusted:
         output.print(
             f"{domain} does not currently resolve into a known CDN range; the host's trusted-proxies "
-            "set may not be necessary here.",
+            "set may not be necessary here",
             emoji_code=":information:",
         )
 
@@ -130,12 +130,12 @@ def _apply_bench_compose_regen(bench: Bench, output, benchname: str) -> None:
     if bench.running:
         output.print(
             f"Run 'fmx restart {benchname} --recreate' to apply it (drains the workers first; "
-            "running jobs are undisturbed until then).",
+            "running jobs are undisturbed until then)",
             emoji_code=":information:",
         )
     else:
         output.print(
-            f"Run 'fmx start {benchname}' once it is started, to pick up the compose change.",
+            f"Run 'fmx start {benchname}' once it is started, to pick up the compose change",
             emoji_code=":information:",
         )
 
@@ -190,7 +190,7 @@ def _replace_existing_custom_certificate(
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Aborted; the existing certificate is untouched.", emoji_code=":information:")
+            output.print("Aborted; the existing certificate is untouched", emoji_code=":information:")
             raise typer.Exit(1)
 
     try:
@@ -394,7 +394,7 @@ def _remove_bench_certificate(ctx: typer.Context, benchname: str, domain: str, y
             required_flag="--yes or -y",
         )
         if choice != "yes":
-            output.print("Cancelled.", emoji_code=":x:")
+            output.print("Cancelled", emoji_code=":x:")
             raise typer.Exit(1)
 
     output.change_head(f"Removing SSL certificate for {domain}")

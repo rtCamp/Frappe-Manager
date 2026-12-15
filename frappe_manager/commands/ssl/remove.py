@@ -99,7 +99,7 @@ def remove_certificate(
         targets = _resolve_certificates_to_remove(ctx, address, domain)
         if not targets:
             get_output_handler(ctx).print(
-                f"'{address}' holds no SSL certificates; nothing to remove.", emoji_code=":information:"
+                f"'{address}' holds no SSL certificates; nothing to remove", emoji_code=":information:"
             )
             return
 

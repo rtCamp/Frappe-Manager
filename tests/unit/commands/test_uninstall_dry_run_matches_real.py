@@ -61,7 +61,7 @@ class TestDryRunChangesNothing:
     def test_dry_run_reports_nothing_was_changed(self, tmp_path):
         printed = _run(_full_plan(tmp_path), tmp_path, dry_run=True)
 
-        assert "Nothing was changed." in printed
+        assert "Nothing was changed" in printed
 
     def test_dry_run_never_prints_the_package_removal_hint(self, tmp_path):
         """The hint ("pip uninstall frappe-manager") only makes sense once fm is actually gone --
