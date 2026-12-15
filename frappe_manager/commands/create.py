@@ -159,13 +159,23 @@ def _apply_app_image(bc: BenchConfig, app_image: str, nginx_image: str | None) -
 
 
 def _ensure_frappe_first(apps: list[AppConfig]) -> list[AppConfig]:
-    """Frappe present and first (create's app-ordering rule)."""
+    """Frappe present and first (create's app-ordering rule), every known app on frappe's branch.
+
+    An app given without a ref clones whatever HEAD the repo points at, which for frappe's own
+    repos is `develop`. Measured: `fmx create x --apps erpnext` put erpnext 17.0.0.dev0 against
+    frappe 16.66.0 and died 13 minutes in, inside ERPNext, on a method signature that only exists
+    on develop. Nothing in that failure said the branches disagreed. The apps fmx names in
+    STABLE_APP_BRANCH_MAPPING_LIST get the same branch frappe itself is pinned to; anything else
+    is somebody's own repo, whose default branch is their business.
+    """
     frappe_app = None
     others: list[AppConfig] = []
     for app in apps:
         if app.name == "frappe" or app.name.endswith("/frappe"):
             frappe_app = app
         else:
+            if app.ref is None and app.name in STABLE_APP_BRANCH_MAPPING_LIST:
+                app = app.model_copy(update={"ref": STABLE_APP_BRANCH_MAPPING_LIST[app.name]})
             others.append(app)
     if frappe_app is None:
         frappe_app = AppConfig.from_string(f"frappe:{STABLE_APP_BRANCH_MAPPING_LIST['frappe']}")
@@ -1335,7 +1345,7 @@ def create(
     """
     Create a new bench, or add a site to one that already exists
 
-    fmx create shop makes the bench shop serving the site shop.localhost. fmx create shop/b.example.com adds b.example.com to the bench shop, leaving the sites already there untouched, and --bench-only makes an empty bench with no site at all. A bench name is just a name: it does not have to be a domain, and the site it serves is a separate thing from it.
+    fmx create shop makes the bench shop serving the site shop.localhost. fmx create shop/b.example.com adds b.example.com to the bench shop, leaving the sites already there untouched, and --bench-only makes an empty bench with no site at all. A bench name is just a name: it does not have to be a domain, and the site it serves is a separate thing from it. A site added to an existing bench starts with frappe alone, even where the bench's other apps are already cloned: install them on it with fmx apps add.
 
     Which half of the address a flag acts on is written on its help panel: Bench Options apply either way, Site Options describe the site being created and are refused when there is no site to apply them to.
 

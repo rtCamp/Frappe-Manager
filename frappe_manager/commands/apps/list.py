@@ -58,20 +58,25 @@ def list_apps(
         )
         return
 
-    if not apps:
-        # `apps_list` is in NOT_WRITTEN_TO_DISK, so `[[apps]]` exists only in a file a user wrote
-        # for `fm bake --config`. Empty is the designed steady state, not drift, and "(none)" read
-        # as a missing record on every normally created bench.
-        output.data_raw(f"{bench.name} has no [[apps]] recorded in bench_config.toml (only a bake config writes one)")
-    else:
-        output.data_raw(f"{bench.name} recorded apps:")
-        width = max(len(app.name) for app in apps)
-        for app in apps:
-            output.data_raw(f"  {app.name:<{width}}  {app.repo}:{app.ref or 'default'}")
-
     if installed is not None:
+        # Installed first: this is what the question meant. The `[[apps]]` note below reads as a
+        # problem report when it leads, and a first-time reader stopped there thinking the bench
+        # was broken.
         output.data_raw(f"{bench.name} installed on disk:")
         for name in installed:
             output.data_raw(f"  {name}")
     else:
         output.data_raw(f"{bench.name} has no sites/apps.txt on disk -- installed apps unknown")
+
+    if apps:
+        output.data_raw(f"{bench.name} recorded apps:")
+        width = max(len(app.name) for app in apps)
+        for app in apps:
+            output.data_raw(f"  {app.name:<{width}}  {app.repo}:{app.ref or 'default'}")
+    else:
+        # `apps_list` is in NOT_WRITTEN_TO_DISK, so `[[apps]]` exists only in a file a user wrote
+        # for `fm bake --config`. Empty is the designed steady state, not drift, and "(none)" read
+        # as a missing record on every normally created bench.
+        output.data_raw(
+            f"{bench.name} records no [[apps]] pins in bench_config.toml, which is normal: only a bake config writes them"
+        )

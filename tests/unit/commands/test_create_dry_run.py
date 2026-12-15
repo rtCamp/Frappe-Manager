@@ -189,14 +189,18 @@ def test_json_dry_run_reflects_the_flag_that_overrode_the_file(cli, benches):
 
 
 @pytest.mark.timeout(20)
-def test_an_app_given_without_a_ref_shows_its_resolved_repo_and_default_branch(cli, benches):
+def test_an_app_fmx_knows_is_pinned_to_the_branch_frappe_is_on(cli, benches):
+    """Unpinned, git hands back the repo's default branch -- `develop` for frappe's own repos --
+    against a frappe on version-16. Measured: that combination cloned, built and installed for
+    thirteen minutes before dying inside ERPNext on a method signature only develop has, and the
+    failure said nothing about branches."""
     result = _invoke_with_apps(cli, ["new.localhost", "--apps", "erpnext"])
 
     assert result.exit_code == 0, result.output
     assert "[[apps]]" in result.output
     assert 'name = "erpnext"' in result.output
     assert 'repo = "frappe/erpnext"' in result.output
-    assert 'ref = "develop"' in result.output
+    assert 'ref = "version-16"' in result.output
     assert 'repo_url = "https://github.com/frappe/erpnext.git"' in result.output
 
 
@@ -269,7 +273,7 @@ def test_json_dry_run_carries_the_same_apps_the_toml_preview_shows(cli, benches)
     assert result.exit_code == 0, result.output
     payload = _json_result(result.output)
     apps = {app["name"]: app for app in payload["config"]["apps"]}
-    assert apps["erpnext"]["ref"] == "develop"
+    assert apps["erpnext"]["ref"] == STABLE_APP_BRANCH_MAPPING_LIST["erpnext"]
     assert apps["frappe"]["ref"] == STABLE_APP_BRANCH_MAPPING_LIST["frappe"]
 
 

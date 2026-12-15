@@ -419,7 +419,7 @@ class TestListApps:
         out = "\n".join(call.args[0] for call in world.output.data_raw.call_args_list)
         # Not "(none)": fm never writes `[[apps]]`, so an empty record is the designed steady
         # state and the line has to say that rather than read as drift on every normal bench.
-        assert "no [[apps]] recorded in bench_config.toml" in out
+        assert "records no [[apps]] pins in bench_config.toml, which is normal" in out
         assert "installed apps unknown" in out
 
 
