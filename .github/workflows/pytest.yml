@@ -153,3 +153,14 @@ jobs:
           assert (d / 'nginx' / 'Dockerfile').exists(), d
           import frappe_manager.docker.docker_client
           "
+
+      # Nothing else ever RUNS the installer: it shipped in 0.19.0 and 0.20.0 with
+      # `exec {BASH_XTRACEFD}>>`, which needs bash 4.1, so on macOS's bash 3.2 it parsed as a
+      # command name and every Mac install died on line 33 for a year. `bash -n` cannot catch
+      # that -- the line is syntactically valid, it fails at exec time -- so the script has to
+      # be executed, and `/bin/bash` here specifically, because the runner also has a bash 5
+      # on PATH that would hide the whole class of bug.
+      - name: The installer runs on the Mac's own bash
+        run: |
+          /bin/bash --version | head -1
+          cd /tmp && /bin/bash "$GITHUB_WORKSPACE/scripts/install.sh" --dry-run
