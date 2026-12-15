@@ -46,6 +46,14 @@ echo "Setting supervisord sock directory to $SOCK_SERVICE_PATH"
 mkdir -p $SOCK_DIR
 chown "$USERID:$USERGROUP" $SOCK_DIR /opt/user /opt/user/conf.d
 
+# A docker volume starts empty and ROOT-owned, and the flow daemon runs as the bench user: it
+# cannot even write its own pid file there. The mount is over a subdirectory of the workspace,
+# so nothing else gives it the host user's ownership the way the bind mount does.
+FLOW_DIR='/workspace/frappe-bench/flow-server'
+if [[ -d "$FLOW_DIR" ]]; then
+	chown "$USERID:$USERGROUP" "$FLOW_DIR"
+fi
+
 rm -rf "$SOCK_SERVICE_PATH"
 
 sed -i "s|/opt/user/supervisor\.sock|${SOCK_SERVICE_PATH}|g" /opt/user/supervisord.conf
