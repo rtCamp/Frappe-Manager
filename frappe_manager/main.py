@@ -338,14 +338,21 @@ class _FlatPanel:
 
 
 def _flatten_help_panels() -> None:
-    """Draw help without panel frames, leaving `rich_format_error`'s own panel alone."""
+    """Draw help without panel frames, leaving `rich_format_error`'s own panel alone.
+
+    Two modules draw help panels and each imported `Panel` separately: typer's own renderer, and
+    `typer_examples`, which owns the Examples block on every command page. Patching one left the
+    other framed.
+    """
     from typer import rich_utils
+    from typer_examples import _renderer
 
     if getattr(rich_utils.Panel, "_fm_flat", False):
         return
 
     _FlatPanel._fm_flat = True
     rich_utils.Panel = _FlatPanel
+    _renderer.Panel = _FlatPanel
 
 
 def _emit_event_failure(
