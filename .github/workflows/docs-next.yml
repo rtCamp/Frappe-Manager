@@ -92,7 +92,16 @@ jobs:
           else
             root="/${repo}"
           fi
+          # The origin this build is actually served from. Without it the readers in
+          # website/lib/llms-txt.ts fall back to the upstream host, so a fork published
+          # its own version path on somebody else's domain.
+          if [ -n "${{ vars.PAGES_CNAME }}" ]; then
+            site="https://${{ vars.PAGES_CNAME }}"
+          else
+            site="https://${owner}.github.io"
+          fi
           echo "root=${root}" >> "$GITHUB_OUTPUT"
+          echo "site=${site}" >> "$GITHUB_OUTPUT"
           echo "owner=${owner}" >> "$GITHUB_OUTPUT"
           echo "repo=${repo}" >> "$GITHUB_OUTPUT"
 
@@ -125,6 +134,7 @@ jobs:
         working-directory: website
         env:
           NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/${{ steps.ver.outputs.slug }}
+          NEXT_PUBLIC_SITE_URL: ${{ steps.repo.outputs.site }}
           NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
           NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
           NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
@@ -160,6 +170,7 @@ jobs:
         working-directory: website
         env:
           NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/latest
+          NEXT_PUBLIC_SITE_URL: ${{ steps.repo.outputs.site }}
           NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
           NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
           NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
@@ -266,3 +277,62 @@ jobs:
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
           commit_message: 'Update versions.json (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # Everything above publishes; nothing above ever reads back. Two defects this cycle were
+      # correct in the tree and broken on the site (the root install.sh that no build exported,
+      # and llms.txt links baked to the upstream origin), and both were found by a person using
+      # the thing rather than by CI. This step fetches what was just published and fails the
+      # deploy if the site disagrees with the commit. Pages serves from a CDN that lags the
+      # branch push, so each URL is retried rather than read once.
+      - name: Verify what was published
+        env:
+          BASE: ${{ steps.repo.outputs.site }}${{ steps.repo.outputs.root }}
+          SLUG: ${{ steps.ver.outputs.slug }}
+        run: |
+          fetch() {
+            for _ in $(seq 1 20); do
+              body=$(curl -fsSL --max-time 20 "$1?cb=$RANDOM$RANDOM" 2>/dev/null) && { printf '%s' "$body"; return 0; }
+              sleep 15
+            done
+            echo "::error::$1 did not answer after 5 minutes" >&2
+            return 1
+          }
+
+          echo "Base: $BASE"
+
+          # The advertised one-liner. Compare against the source in this commit, so a stale
+          # root copy fails rather than merely existing.
+          fetch "$BASE/install.sh" > /tmp/published-install.sh
+          if ! diff -q scripts/install.sh /tmp/published-install.sh >/dev/null; then
+            echo "::error::$BASE/install.sh is not scripts/install.sh from this commit" >&2
+            exit 1
+          fi
+          # It is piped straight into bash by every reader of the README: a truncated or
+          # half-published file must not be something bash will start executing.
+          bash -n /tmp/published-install.sh
+
+          # The root is a redirect into latest/, and the version switcher reads versions.json.
+          fetch "$BASE/" | grep -q 'latest/' || { echo "::error::root does not redirect to latest/" >&2; exit 1; }
+          fetch "$BASE/versions.json" > /tmp/versions.json
+          uv run python -c "
+          import json, os, sys
+          versions = json.load(open('/tmp/versions.json'))
+          slug = os.environ['SLUG']
+          if not any(v['version'] == slug for v in versions):
+              sys.exit(f'versions.json does not list {slug}: {[v[\"version\"] for v in versions]}')
+          "
+
+          # llms.txt is generated with the upstream site baked into every link, and the readers
+          # rebase it onto this build. A link still naming the upstream origin means the rebase
+          # stopped working and every agent reading it is sent to another site's pages.
+          for f in llms.txt llms-full.txt; do
+            fetch "$BASE/$SLUG/$f" > "/tmp/$f"
+            if [ "$BASE" != "https://opensource.rtcamp.com/Frappe-Manager" ] &&
+               grep -q 'opensource\.rtcamp\.com' "/tmp/$f"; then
+              echo "::error::$SLUG/$f still links to the upstream site" >&2
+              exit 1
+            fi
+            grep -q "$BASE/$SLUG/" "/tmp/$f" || { echo "::error::$SLUG/$f carries no link to its own build" >&2; exit 1; }
+          done
+
+          echo "Published site matches this commit."
