@@ -210,6 +210,14 @@ jobs:
           let versions = mode === 'release'
             ? current.map((v) => ({ ...v, aliases: v.aliases.filter((a) => a !== 'latest') }))
             : current;
+          // An entry is identified by its SLUG, but mike published a dev build under its full
+          // VERSION and pointed a `dev` alias at it, so rtCamp's list carried
+          // {version: "0.20.0.dev0", aliases: ["dev"]}. Writing our own {version: "dev"} entry
+          // beside it left two records answering to `dev`, and the switcher -- which matches a
+          // version OR an alias -- read the stale one and showed 0.20.0.dev0 on a site that had
+          // just published 1.0.0.dev0. Whatever this publish is called, nothing else may keep
+          // claiming that name.
+          versions = versions.filter((v) => v.version === slug || !v.aliases.includes(slug));
           const entry = { version: slug, title, aliases: mode === 'release' ? ['latest'] : [] };
           const idx = versions.findIndex((v) => v.version === slug);
           if (idx >= 0) versions[idx] = entry; else versions.push(entry);
