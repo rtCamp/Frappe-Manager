@@ -387,7 +387,7 @@ requires-dist = [
     { name = "ruamel-yaml", specifier = ">=0.19.0,<0.20.0" },
     { name = "tomlkit", specifier = ">=0.15.0,<0.16.0" },
     { name = "typer", specifier = ">=0.29.0,<0.30.0" },
-    { name = "typer-examples", specifier = ">=1.1.2,<2.0.0" },
+    { name = "typer-examples", specifier = ">=1.2.0,<2.0.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -909,14 +909,14 @@ wheels = [
 
 [[package]]
 name = "typer-examples"
-version = "1.1.2"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/c8/c9f23882c81ac924d9d998b2e3287bcb6a3c9b8a1a27e1b317f712176ae9/typer_examples-1.1.2.tar.gz", hash = "sha256:bcd4fa505ccc38ad9b56509323886b405944f969999aa61f89f3de0903b1e255", size = 36239, upload-time = "2026-10-08T12:06:28.253Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/47/3fd43e90caa2d6886997da30a162295b91a098b18777911eab59fa8d56c7/typer_examples-1.2.0.tar.gz", hash = "sha256:3e6c940a38d26fbc228e0b6b79062d8b735948e8a7c22b541da31174919b4ac1", size = 54454, upload-time = "2026-12-15T18:34:50.133Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/40/d7/6b207bf600e9b4a0a9beca11e872c71bfaa5bf349723ecb89dc93a09c7d6/typer_examples-1.1.2-py3-none-any.whl", hash = "sha256:deac5f48be8a56d4c608bbb309b8d999b4c88801ef298b1a83851caf97cc363f", size = 10053, upload-time = "2026-10-08T12:06:26.847Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/1c/fbbf935cc8801af6df386f1d84bc515a84fcbe8c69137589f47ac24c4f70/typer_examples-1.2.0-py3-none-any.whl", hash = "sha256:96a95bdb1d74c86aec0d921e3b65ad8d695585e3a97761095150ff8e1f098e2b", size = 10576, upload-time = "2026-12-15T18:34:49.078Z" },
 ]
 
 [[package]]

@@ -344,7 +344,9 @@ def _flatten_help_panels() -> None:
     which this never enters, so an error keeps the frame that makes it look like one.
 
     Both modules that draw help panels are swapped: typer's own renderer, and `typer_examples`,
-    which owns the Examples block and imported `Panel` separately.
+    which owns the Examples block and imported `Panel` separately. The `$ ` prompt those
+    examples used to carry is NOT stripped here: typer-examples 1.2.0 added `command_prompt`
+    for it, and `commands/__init__.py` sets it through that supported API.
     """
     from typer import rich_utils
     from typer_examples import _renderer
