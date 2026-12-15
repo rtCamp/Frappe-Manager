@@ -11,7 +11,7 @@ from typer_examples import example, install
 
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.logger import get_logger
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.services_manager.proxy_recreate import recreate_proxy_or_restore
 from frappe_manager.site_manager.modules.realip import (
     CLOUDFLARE_FALLBACK_RANGES,
@@ -254,7 +254,8 @@ def set_trusted(
                 f"Unsupported CDN {cdn!r}; supported: cloudflare (use --trust for custom ranges)"
             )
             raise typer.Exit(code=2)
-        ranges += _fetch_cloudflare_ranges(output)
+        with spinner(output, "Fetching Cloudflare's published ranges"):
+            ranges += _fetch_cloudflare_ranges(output)
         if resolved_header is None:
             resolved_header = "CF-Connecting-IP"
     if local:
@@ -320,8 +321,10 @@ def set_trusted(
                 "run 'fmx services restart nginx-proxy' to apply it"
             )
 
-    _report_self_call_risk(ctx, output)
-    _refresh_bench_web_servers(ctx, output)
+    # Both loop every bench on the host, reading its config and rewriting its web wrapper.
+    with spinner(output, "Checking what this changes for each bench"):
+        _report_self_call_risk(ctx, output)
+        _refresh_bench_web_servers(ctx, output)
     if output.wants_structured_data:
         output.print_data({"trusted_ranges": ranges, "client_ip_header": resolved_header, "recursive": True})
 

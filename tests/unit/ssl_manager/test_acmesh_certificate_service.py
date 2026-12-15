@@ -169,7 +169,7 @@ class TestAcmeShCertificateServiceEnsureInstalled:
             assert "--noprofile" in call_args[0][0]
             assert call_args[1]["shell"] is True
 
-            mock_output_handler.change_head.assert_called_with("Installing acme.sh")
+            mock_output_handler.change_head.assert_called_with("Installing acme.sh", limit="300s")
             mock_output_handler.effect.assert_any_call("acme.sh installed")
 
     def test_ensure_installed_raises_on_failure(self, mock_logger, tmp_path, mock_output_handler):

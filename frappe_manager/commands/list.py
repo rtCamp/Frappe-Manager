@@ -8,7 +8,7 @@ from frappe_manager import (
     CLI_BENCHES_DIRECTORY,
 )
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_service import BenchService
 
 
@@ -64,7 +64,10 @@ def list(
         # Under global --json the JSONL stream owns stdout and the inventory rides it as an event;
         # with the --json flag alone on a human terminal it's a pretty dump. Both go through the
         # data channel, which decides the rendering per handler.
-        data = bench_service.list_benches_data()
+        # Reading every bench costs ~3 docker round trips EACH, so this scales with the host and
+        # is invisible on a one-bench laptop. The inner change_head had no spinner to render into.
+        with spinner(output, "Reading the benches on this host"):
+            data = bench_service.list_benches_data()
         # One channel for both modes: the handler decides the rendering, which is what puts a
         # result in the same envelope its failure uses.
         output.print_data(data)
@@ -73,12 +76,14 @@ def list(
     if paths:
         # Copy targets get PLAIN lines, not table cells: rich cells truncate or
         # fold (both corrupt a copied path); plain lines soft-wrap and pipe.
-        data = bench_service.list_benches_data()
+        with spinner(output, "Reading the benches on this host"):
+            data = bench_service.list_benches_data()
         width = max((len(b["name"]) for b in data), default=0)
         for b in data:
             output.data_raw(f"{b['name']:<{width}}  {b['path']}")
         return
 
-    view = bench_service.list_benches_view()
+    with spinner(output, "Reading the benches on this host"):
+        view = bench_service.list_benches_view()
     if view is not None:
         output.print_data(view)

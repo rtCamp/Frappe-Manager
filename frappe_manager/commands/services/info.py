@@ -7,7 +7,7 @@ from frappe_manager import CLI_BENCHES_DIRECTORY, CLI_DIR, CLI_LOG_DIRECTORY
 from frappe_manager.commands.arguments import JsonFieldsOption, JsonResultOption, _apply_fields
 from frappe_manager.docker import DockerException
 from frappe_manager.metadata_manager import FMConfigManager
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.services_manager.services import ServicesManager
 from frappe_manager.site_manager.bench_service import BenchService
 from frappe_manager.site_manager.modules.realip import (
@@ -153,24 +153,25 @@ def info(ctx: typer.Context, json_result: JsonResultOption = False, fields: Json
         output.set_json_results()
         _apply_fields(fields)
 
-    output.change_head("Getting services info")
+    # `change_head` with no spinner open renders nothing, and this is four docker round trips
+    # plus a host-route read.
+    with spinner(output, "Reading the shared services"):
+        db = services_manager.database_manager.database_server_info
+        bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, output_handler=output)
+        bench_counts = bench_service.count_benches()
+        network_overlaps = shared_network_host_route_overlaps(docker=services_manager.docker_client)
+        proxy_gid_mismatch = services_manager.proxy_docker_gid_mismatch()
 
-    db = services_manager.database_manager.database_server_info
-    bench_service = BenchService(CLI_BENCHES_DIRECTORY, services_manager, output_handler=output)
-    bench_counts = bench_service.count_benches()
-    network_overlaps = shared_network_host_route_overlaps(docker=services_manager.docker_client)
-    proxy_gid_mismatch = services_manager.proxy_docker_gid_mismatch()
-
-    # Same read entrypoint_checks makes: the union of declared services, each marked with the
-    # live container's state, and "stopped" for a service whose container does not exist at all
-    # (get_all_services_status only reports containers that exist).
-    service_names = services_manager.compose_file_manager.get_services_list(exclude_disabled=True)
-    try:
-        containers = services_manager.compose_file_manager.get_container_names().values()
-        all_statuses = services_manager.docker_client.compose.get_all_services_status()
-        live = {status["Service"]: status["State"] for status in all_statuses if status.get("Name") in containers}
-    except DockerException:
-        live = {}
+        # Same read entrypoint_checks makes: the union of declared services, each marked with the
+        # live container's state, and "stopped" for a service whose container does not exist at all
+        # (get_all_services_status only reports containers that exist).
+        service_names = services_manager.compose_file_manager.get_services_list(exclude_disabled=True)
+        try:
+            containers = services_manager.compose_file_manager.get_container_names().values()
+            all_statuses = services_manager.docker_client.compose.get_all_services_status()
+            live = {status["Service"]: status["State"] for status in all_statuses if status.get("Name") in containers}
+        except DockerException:
+            live = {}
     statuses = {name: live.get(name, "stopped") for name in service_names}
     active = bool(statuses) and all(state == "running" for state in statuses.values())
 

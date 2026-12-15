@@ -90,7 +90,7 @@ class AcmeShCertificateService:
             AcmeShCertificateService._acmesh_installed = True
             return
 
-        self.output.change_head("Installing acme.sh")
+        self.output.change_head("Installing acme.sh", limit=f"{ACMESH_INSTALL_TIMEOUT_SECONDS}s")
         try:
             # noreply@acme.sh: Let's Encrypt discontinued renewal-notification emails (June 2025),
             # so there is no real address to lose.

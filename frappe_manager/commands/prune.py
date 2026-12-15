@@ -319,9 +319,13 @@ def prune(
     session_plans = []
     backups_bytes = 0
     if PruneCategory.backups in categories:
-        session_plans = [
-            plan_session_prune(bench.path / "backups" / group, keep_sessions) for group in ("migrations", "workers")
-        ]
+        # Walks every backup session on disk, which is the same directory-walk cost that made
+        # `fmx delete` look stuck, and it happens before the operator is asked anything.
+        with spinner(output, "Measuring backup sessions"):
+            session_plans = [
+                plan_session_prune(bench.path / "backups" / group, keep_sessions)
+                for group in ("migrations", "workers")
+            ]
         backups_bytes = report_session_plans(output, session_plans, dry_run=True)
         total += backups_bytes
 
@@ -332,7 +336,8 @@ def prune(
             bench.path / "workspace" / "frappe-bench" / "logs",
             bench.path / "configs" / "nginx" / "logs",
         ]
-        log_plan = plan_log_prune(log_dirs, over_bytes, keep_archives)
+        with spinner(output, "Measuring logs"):
+            log_plan = plan_log_prune(log_dirs, over_bytes, keep_archives)
         logs_bytes = report_log_plan(output, log_plan, dry_run=True)
         total += logs_bytes
 
@@ -402,8 +407,11 @@ def prune(
         except DeployError as e:
             output.display_error(str(e))
             raise typer.Exit(1) from e
+    # Deleting whole backup sessions and gzipping live logs are both minutes on a real bench,
+    # and both ran with nothing on screen between the prompt and the final total.
     for plan in session_plans:
-        freed, failed = execute_session_prune(plan)
+        with spinner(output, f"Removing backup sessions under {plan.root.name}"):
+            freed, failed = execute_session_prune(plan)
         reclaimed += freed
         failed_paths += failed
     if leaked_containers:
@@ -415,7 +423,8 @@ def prune(
                 except Exception as e:
                     failed_paths.append(f"container {name}: {e}")
     if log_plan is not None:
-        freed, failed = execute_log_prune(log_plan)
+        with spinner(output, "Rotating and compressing logs"):
+            freed, failed = execute_log_prune(log_plan)
         # The live files being rotated shrink rather than vanish, so their size is always
         # reclaimed; only the dropped archives need the post-delete check above.
         reclaimed += freed + log_plan.rotate_size

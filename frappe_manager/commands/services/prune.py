@@ -152,11 +152,13 @@ def prune_services(
     legacy: list = []
     rollback = None
     if only in (None, "backups"):
-        plan = plan_session_prune(
-            backups_root / "migrations", keep_sessions, protect=marker.parked_to if marker else None
-        )
-        legacy = _legacy_services_dirs(backups_root, keep_sessions)
-        legacy_size = sum(dir_size(p) for p in legacy)
+        # Each wholesale services_<date> backup is walked in full to size it.
+        with spinner(output, "Measuring services backups"):
+            plan = plan_session_prune(
+                backups_root / "migrations", keep_sessions, protect=marker.parked_to if marker else None
+            )
+            legacy = _legacy_services_dirs(backups_root, keep_sessions)
+            legacy_size = sum(dir_size(p) for p in legacy)
         parts = []
         if plan.count:
             parts.append(f"migrations: {plan.count} session(s) beyond keep {plan.kept} ({format_size(plan.size)})")
@@ -266,7 +268,8 @@ def prune_services(
     reclaimed = 0
     failed_paths: list[Path] = []
     if plan is not None:
-        freed, failed = execute_session_prune(plan)
+        with spinner(output, "Removing backup sessions"):
+            freed, failed = execute_session_prune(plan)
         reclaimed += freed
         failed_paths += failed
     if rollback is not None and rollback.stale:
@@ -284,15 +287,19 @@ def prune_services(
     if legacy:
         import shutil
 
-        for stale in legacy:
-            size = dir_size(stale)
-            shutil.rmtree(stale, ignore_errors=True)
-            if stale.exists():
-                failed_paths.append(stale)
-            else:
-                reclaimed += size
+        # Each of these is the whole services tree from one migration, so the delete is minutes.
+        with spinner(output, "Removing old services backups"):
+            for stale in legacy:
+                output.change_head(f"Removing {stale.name}")
+                size = dir_size(stale)
+                shutil.rmtree(stale, ignore_errors=True)
+                if stale.exists():
+                    failed_paths.append(stale)
+                else:
+                    reclaimed += size
     if log_plan is not None:
-        freed, failed = execute_log_prune(log_plan)
+        with spinner(output, "Rotating and compressing logs"):
+            freed, failed = execute_log_prune(log_plan)
         reclaimed += freed + log_plan.rotate_size
         failed_paths += failed
 

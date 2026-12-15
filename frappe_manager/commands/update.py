@@ -364,6 +364,9 @@ def update(
     # `bench.site_name` is the primary, itself derived from `default_site`, so comparing against
     # it would always read as a no-op; the address is what --default-site actually targets.
     default_site_target = (site_arg or bench.site_name) if default_site else None
+    # Building the plan asks the bench what it is running today, which starts a throwaway
+    # container and probes redis: seconds of work before the operator is even asked to confirm.
+    output.start("Reading the bench's current settings")
     plan = plan_update(
         bench,
         output,
@@ -397,6 +400,7 @@ def update(
         # maintenance window is needed before anything is committed to.
         queue_depth=lambda: redis_queue_depth(_current_queue_url(bench), orchestrator.container_command_runner()),
     )
+    output.stop()
 
     # Before `report_plan`, not after: printing "database CA reinstall from /nope.pem" and THEN
     # refusing shows the operator a plan containing an action fm has already decided is

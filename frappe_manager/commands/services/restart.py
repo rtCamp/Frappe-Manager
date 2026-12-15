@@ -3,7 +3,7 @@ from typing import Annotated
 import typer
 from typer_examples import example
 
-from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.output_manager import get_global_output_handler, spinner
 from frappe_manager.services_manager import ServicesEnum
 from frappe_manager.services_manager.services import ServicesManager
 
@@ -49,16 +49,20 @@ def restart_services(
         output.warning(reason)
         return True
 
-    if service_name.value == ServicesEnum.all:
-        for service in ServicesEnum:
-            if service == ServicesEnum.all:
-                continue
+    # A restart pulls any missing image and then waits for the database to answer again; both
+    # ran with nothing on screen.
+    with spinner(output, f"Restarting {service_name.value}"):
+        if service_name.value == ServicesEnum.all:
+            for service in ServicesEnum:
+                if service == ServicesEnum.all:
+                    continue
 
-            if refuse_if_switched_off(service.value):
-                continue
+                if refuse_if_switched_off(service.value):
+                    continue
 
-            services_manager.restart_service(services=[service.value], force_recreate=recreate)
-            output.effect(f"Restarted service {service.value}")
-    elif not refuse_if_switched_off(service_name.value):
-        services_manager.restart_service(services=[service_name.value], force_recreate=recreate)
-        output.effect(f"Restarted service {service_name.value}")
+                output.change_head(f"Restarting {service.value}")
+                services_manager.restart_service(services=[service.value], force_recreate=recreate)
+                output.effect(f"Restarted service {service.value}")
+        elif not refuse_if_switched_off(service_name.value):
+            services_manager.restart_service(services=[service_name.value], force_recreate=recreate)
+            output.effect(f"Restarted service {service_name.value}")
