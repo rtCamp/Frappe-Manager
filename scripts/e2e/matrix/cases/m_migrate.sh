@@ -1167,6 +1167,7 @@ case_M1() {
     expect_rc 0 "fmx start after migrating"
     expect_http_until "$bench" 200
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 }
 
 describe M20 "MS seeds the dev bench fixture cache M2 needs, since no MS case otherwise touches a dev bench"
@@ -1242,10 +1243,15 @@ case_M2() {
 
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
+    # Bench-tier migrate drains, remigrates and restarts the bench itself (migrate.py's own
+    # docstring: "the page comes down once the bench answers again"), so this is the state the
+    # migration itself actually left -- before the `fmx start` below can paper over it.
+    _assert_host_healthy "$bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating a dev bench"
     expect_http_until "$bench" 200
+    _assert_host_healthy "$bench"
 }
 
 describe M3 "a migration that fails at the END of the chain rewinds the ledger, leaves the site serving, and succeeds on retry"
@@ -1289,6 +1295,7 @@ case_M3() {
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 }
 
 describe M4 "a migrated bench declares every named volume a bench created today declares"
@@ -1299,6 +1306,9 @@ case_M4() {
     bench="$M_SOURCE_BENCH"
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
+    # Bench-tier migrate leaves the bench running (it drains and restarts itself), so the
+    # migration's own claim to serve is checked here, not only through the later `fmx create`.
+    _assert_host_healthy "$bench"
 
     fresh="${LANE_PREFIX:-}migfresh.localhost"
     cleanup_bench "$fresh"
@@ -1328,6 +1338,7 @@ case_M5() {
     expect_rc 0 "fmx start after migrating the oldest supported install"
     expect_http_until "$bench" 200
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 
     # A key the migration leaves behind that the model does not know is not inert: once the
     # bench reads as current, every later command prints an unrecognised-key warning for it.
@@ -1365,10 +1376,14 @@ case_M6() {
 
     fmx migrate "$bench" --yes --rerun
     expect_rc 0 "fmx migrate $bench --rerun on an up-to-date bench"
+    # Same claim as M2: bench-tier migrate drains and restarts the bench itself, so this is
+    # the state the (re)migration actually left before `fmx start` can mask it.
+    _assert_host_healthy "$bench"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after the second migration"
     expect_http_until "$bench" 200
+    _assert_host_healthy "$bench"
 }
 
 
@@ -1404,6 +1419,7 @@ case_M7() {
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 }
 
 describe M21 "a parked mariadb datadir refuses services start/restart --recreate/migrate, but a sibling service and a restored host still work"
@@ -1473,4 +1489,5 @@ PYEOF
     fmx services start mariadb
     expect_rc 0 "services start mariadb after restoring the parked datadir"
     expect_http_until "$bench" 200
+    _assert_host_healthy "$bench"
 }

@@ -134,6 +134,7 @@ case_M13() {
     expect_rc 0 "fmx start the surviving bench after its sibling was archived"
     expect_http_until "$good" 200
     _m_expect_no_drift "$good"
+    _assert_host_healthy "$good"
 
     # --- half 2: plain rollback reverts BOTH benches to their pre-migration state ---
     _m_restore "$snap" || return 1
@@ -313,6 +314,7 @@ case_M14() {
     fmx start "$MS_VOLDB_BENCH"
     expect_rc 0 "fmx start after migrating a named-volume database"
     expect_http_until "$MS_VOLDB_BENCH" 200
+    _assert_host_healthy "$MS_VOLDB_BENCH"
 
     # --- half 2: a rollback drill restores the engine from that backup, site still serving ---
     _m_restore "$snap" || return 1
@@ -342,6 +344,7 @@ case_M14() {
     fmx start "$MS_VOLDB_BENCH"
     expect_rc 0 "fmx start after migrating both tiers post-rollback"
     expect_http_until "$MS_VOLDB_BENCH" 200 / 240
+    _assert_host_healthy "$MS_VOLDB_BENCH"
 
     rm -rf "$snap"
 }
@@ -389,6 +392,7 @@ case_M15() {
     expect_served_by "$bench" "$bench" "$bench"
     expect_served_by "$site2" "$bench" "$site2"
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 
     local dumps
     dumps="$(find "$HOME/frappe/benches/$bench/backups" -type f -name 'db-*.sql.gz' 2>/dev/null)"
@@ -430,6 +434,7 @@ case_M16() {
 
     fmx migrate "$img" --yes --rerun
     expect_rc 0 "fmx migrate $img --rerun with an image-runtime bench"
+    _assert_host_healthy "$img"
 
     after="$(_m_py -c "from ruamel.yaml import YAML; print(YAML().load(open('$compose'))['services']['frappe']['image'])")"
     [[ "$after" == "$tag" ]] ||
@@ -440,6 +445,7 @@ case_M16() {
     expect_rc 0 "fmx start the image bench after the rerun"
     expect_http_until "$img" 200
     _m_expect_no_drift "$img"
+    _assert_host_healthy "$img"
 }
 
 describe M17 "a bench with a dev-CA certificate survives a second migration pass: certificate intact, still serving https"
@@ -463,6 +469,7 @@ case_M17() {
 
     fmx migrate "$sslb" --yes --rerun
     expect_rc 0 "fmx migrate $sslb --rerun with a certificated bench"
+    _assert_host_healthy "$sslb"
 
     expect_file "$HOME/frappe/services/nginx-proxy/ssl/dev/$sslb/fullchain.pem"
     expect_file "$HOME/frappe/services/nginx-proxy/ssl/dev/$sslb/key.pem"
@@ -475,6 +482,7 @@ case_M17() {
     expect_rc 0 "fmx start after the rerun"
     _https_probe "$sslb" "200" "after rerun" --cacert "$ca"
     _m_expect_no_drift "$sslb"
+    _assert_host_healthy "$sslb"
 }
 
 describe M18 "fm's own postgres, switched on after migrating, survives a second migration pass"
@@ -500,10 +508,12 @@ case_M18() {
 
     fmx migrate all --yes --rerun
     expect_rc 0 "fmx migrate all --rerun with fm's own postgres switched on"
+    _assert_host_healthy "$pg"
 
     fmx start "$pg"
     expect_rc 0 "fmx start the postgres bench after the rerun"
     expect_http_until "$pg" 200
     _m_expect_no_drift "$pg"
     expect_container_running fm_postgres
+    _assert_host_healthy "$pg"
 }

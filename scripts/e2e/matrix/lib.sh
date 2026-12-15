@@ -471,6 +471,66 @@ expect_container_running() {
         fail "container $name is not running"
 }
 
+# _assert_host_healthy <bench...> -- the next unknown bug fails loudly without anyone writing
+# a case for it: an HTTP 200 alone cannot distinguish a host that actually recovered from one
+# serving stale config nginx would now refuse to reload. Read-only -- no fmx start/restart/
+# recreate -- so a bench a case deliberately left stopped is simply never passed in here.
+#
+# 1. the shared proxy's config LOADS (`nginx -t`), named `nginx-proxy` post-1.0.0 and
+#    `global-nginx-proxy` before it; a host with neither running is skipped, not failed --
+#    this is a health check on an existing proxy, not a claim one must exist.
+# 2. every vhost file the proxy serves carries AT MOST one `# fm:include BEGIN` marker --
+#    two makes nginx refuse the WHOLE config, not just that one domain.
+# 3. for each bench argument: its own nginx container's rendered config carries a `listen`
+#    directive (it is actually configured to serve, not merely a running container), and
+#    `fmx maintenance status --json` reports every domain off.
+_assert_host_healthy() {
+    local proxy name
+    for name in nginx-proxy global-nginx-proxy; do
+        if [[ "$(docker inspect -f '{{.State.Running}}' "fm_$name" 2>/dev/null)" == "true" ]]; then
+            proxy="fm_$name"
+            break
+        fi
+    done
+    if [[ -z "${proxy:-}" ]]; then
+        log "  $(c_dim "_assert_host_healthy: no proxy container running -- skipping")"
+        return 0
+    fi
+
+    local nginx_t
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+    if ! nginx_t="$(docker exec "$proxy" nginx -t 2>&1)"; then
+        fail "$proxy's own config does not load (nginx -t): $nginx_t"
+    fi
+
+    local vhostd="$HOME/frappe/services/nginx-proxy/vhostd" f count
+    if [[ -d "$vhostd" ]]; then
+        for f in "$vhostd"/*; do
+            [[ -f "$f" ]] || continue
+            CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+            count="$(grep -c '# fm:include BEGIN' "$f" 2>/dev/null)"
+            [[ "${count:-0}" -le 1 ]] ||
+                fail "$f carries $count '# fm:include BEGIN' markers -- nginx refuses the WHOLE proxy config with two"
+        done
+    fi
+
+    local bench nginx_container
+    for bench in "$@"; do
+        nginx_container="fm__${bench//./_}__nginx"
+        CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+        docker exec "$nginx_container" nginx -T 2>/dev/null | grep -q 'listen' ||
+            fail "$bench's own nginx ($nginx_container) renders no listen directive -- it is not actually serving"
+
+        fmx maintenance status "$bench" --json
+        expect_rc 0 "fmx maintenance status $bench --json"
+        CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+        # `result` is one row per domain; any row still on is a page nobody lowered.
+        if grep -q '"maintenance": *true' <<<"$(json_res '')"; then
+            fail "$bench is in maintenance (fmx maintenance status --json) despite a migration that claims it serves"
+        fi
+    done
+}
+
 # Benches registered here are deleted when the case ends, pass or fail, so one broken case
 # does not poison every later one.
 # The ledger survives a killed run, which CASE_CLEANUP does not: `lane.sh release` reads it,

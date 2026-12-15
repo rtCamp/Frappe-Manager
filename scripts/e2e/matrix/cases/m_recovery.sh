@@ -209,6 +209,7 @@ print(" ".join(sorted(want - have)))
         expect_rc 0 "fmx start once the recovered host is re-migrated through both tiers"
         expect_http_until "$bench" 200 / 240
         _m_expect_no_drift "$bench"
+        _assert_host_healthy "$bench"
     fi
 }
 
@@ -370,6 +371,7 @@ case_M12() {
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 }
 
 describe M19 "SIGINT after the new engine has booted exits 130 and the rollback actually restores the pre-upgrade datadir"
@@ -455,4 +457,5 @@ case_M19() {
     expect_rc 0 "fmx start after the retried migration"
     expect_http_until "$bench" 200 / 240
     _m_expect_no_drift "$bench"
+    _assert_host_healthy "$bench"
 }

@@ -109,6 +109,7 @@ from it costs: an operator cannot learn either before committing to the run"
     fmx start "$bench"
     expect_rc 0 "fmx start after an archive-tier services migration"
     expect_http_until "$bench" 200
+    _assert_host_healthy "$bench"
 
     # Rollback drill: a fresh pristine install (the loopback is wiped and re-extracted to the
     # same size by _m_source), the same always-failing migration M3/M7 inject, forcing THIS
