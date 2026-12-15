@@ -1507,7 +1507,7 @@ describe M22 "an upgrade whose datadir has HISTORY: the pre-upgrade backup check
 # directory, before the services tier runs its upgrade.
 case_M22() {
     _m_allowed || return 0
-    local bench volume before after mount read_mount
+    local bench volume before after mount aged
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
 
@@ -1519,10 +1519,8 @@ case_M22() {
     volume="services_fm-global-db-data"
     if docker volume inspect "$volume" >/dev/null 2>&1; then
         mount="$volume:/d"
-        read_mount="$volume:/d:ro"
     elif [[ -d "$HOME/frappe/services/mariadb/data" ]]; then
         mount="$HOME/frappe/services/mariadb/data:/d"
-        read_mount="$HOME/frappe/services/mariadb/data:/d:ro"
     else
         skip_case "the fixture has neither $volume nor services/mariadb/data to age"
         return 0
@@ -1531,28 +1529,40 @@ case_M22() {
     (cd "$HOME/frappe/services" && docker compose stop global-db) >>"$CURRENT_LOG" 2>&1
     # In the engine's own directory, never a new one: a stray top-level directory reads as a
     # database to mariadb-dump, and this case must not change what the dump contains.
-    docker run --rm -v "$mount" alpine:3 sh -c '
+    #
+    # Prints the schema directory's OWN size either side of the churn, because the rest of this
+    # case is only worth running if that number moved. On ext4 a directory grows as entries are
+    # added and never shrinks when they go, which is the whole divergence B256 refused on; on a
+    # filesystem that reclaims the space there is no divergence to migrate across, and a case
+    # that quietly tested a pristine datadir would pass exactly as this one does.
+    aged="$(docker run --rm -v "$mount" alpine:3 sh -c '
         d=$(find /d -mindepth 1 -maxdepth 1 -type d ! -name mysql ! -name performance_schema ! -name sys | head -1)
         [ -n "$d" ] || exit 7
+        before=$(stat -c %s "$d")
         i=0; while [ $i -lt 3000 ]; do : > "$d/e2e_m22_$i"; i=$((i+1)); done
         i=0; while [ $i -lt 3000 ]; do rm -f "$d/e2e_m22_$i"; i=$((i+1)); done
-    ' >>"$CURRENT_LOG" 2>&1
+        echo "$before $(stat -c %s "$d")"
+    ' 2>>"$CURRENT_LOG")"
     case $? in
         0) ;;
         7) skip_case "the fixture datadir holds no site schema directory to age"; return 0 ;;
         *) setup_error "could not age the datadir"; return 1 ;;
     esac
-
-    before="$(docker run --rm -v "$read_mount" alpine:3 du -sb /d | cut -f1)"
+    before="${aged% *}"
+    after="${aged#* }"
+    log "  $(c_dim "the aged schema directory's own size: ${before}B -> ${after}B")"
+    [[ -n "$before" && -n "$after" ]] || { setup_error "could not size the aged datadir"; return 1; }
+    if [[ "$after" -le "$before" ]]; then
+        skip_case "this filesystem reclaims directory space (${before}B -> ${after}B), so there is no divergence for the backup check to survive"
+        (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
+        return 0
+    fi
     (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
 
     _m_migrate_tiers
     # The refusal this case exists to catch names the backup, not the engine, so a plain rc 0 on
     # a run that rolled back cleanly would read as a pass.
     expect_not_out "Refusing to upgrade on an unverified backup"
-
-    after="$(docker run --rm -v "fm-mariadb-data:/d:ro" alpine:3 du -sb /d 2>/dev/null | cut -f1)"
-    log "  $(c_dim "datadir du before=$before after=${after:-unreadable}")"
 
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating an aged datadir"
