@@ -3647,6 +3647,13 @@ class MigrationV100(MigrationBase):
         anything else is `diff`'s own output naming what didn't. `-printf`/`stat` formats vary
         across busybox builds, so the listing is built from `find`, `sort` and `wc -c` alone --
         the one subset every alpine image is guaranteed to carry.
+
+        `diff` exits 1 on a difference, and the runner raises on ANY nonzero exit -- its
+        `expected_failure` only governs how the attempt is logged. So the mismatch, the one
+        answer this function exists to return, arrives as a DockerException: unhandled, a
+        genuinely short copy reported a raw `docker run ... failed` instead of naming the file
+        (measured on a host against two real volumes). It was unreachable while an aggregate
+        total refused first; it is the whole check now.
         """
         script = (
             "cd /from && find . -type f | sort | while read -r f; do "
@@ -3655,23 +3662,24 @@ class MigrationV100(MigrationBase):
             "printf '%s %s\\n' \"$(wc -c < \"$f\")\" \"$f\"; done > /tmp/to.txt && "
             "diff /tmp/from.txt /tmp/to.txt"
         )
-        output = run_command_with_exit_code(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-v",
-                f"{src_volume}:/from:ro",
-                "-v",
-                f"{dest_volume}:/to:ro",
-                "alpine:3",
-                "sh",
-                "-c",
-                script,
-            ],
-            stream=False,
-            expected_failure=True,
-        )
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{src_volume}:/from:ro",
+            "-v",
+            f"{dest_volume}:/to:ro",
+            "alpine:3",
+            "sh",
+            "-c",
+            script,
+        ]
+        try:
+            output = run_command_with_exit_code(command, stream=False, expected_failure=True)
+        except DockerException as e:
+            lines = list(getattr(e.output, "stdout", None) or []) or list(getattr(e.output, "combined", None) or [])
+            return "\n".join(lines) or "the two volumes could not be compared"
         return "" if output.exit_code == 0 else "\n".join(output.stdout)  # type: ignore[union-attr]
 
     @staticmethod

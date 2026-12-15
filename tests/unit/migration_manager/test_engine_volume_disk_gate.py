@@ -202,3 +202,21 @@ def test_a_real_wedged_probe_subprocess_is_killed_within_its_bound():
     elapsed = monotonic() - start
 
     assert elapsed < 10
+
+
+def test_a_mismatch_is_returned_as_the_diff_not_raised_as_a_docker_error(monkeypatch):
+    """`diff` exits 1 on a difference and the runner raises on ANY nonzero exit, so the one
+    answer this function exists to return arrives as an exception. Unhandled, a genuinely short
+    copy reported a raw docker failure instead of naming the file -- measured on a host against
+    two real volumes, and unreachable before, while an aggregate total refused first."""
+    from frappe_manager.docker import DockerException
+    from frappe_manager.docker.subprocess_output import SubprocessOutput
+
+    listing = ["< 200 ibdata1", "> 50 ibdata1"]
+
+    def _raise(*_a, **_k):
+        raise DockerException(["docker", "run"], SubprocessOutput(listing, [], listing, 1))
+
+    monkeypatch.setattr(migrate_mod, "run_command_with_exit_code", _raise)
+
+    assert MigrationV100._volume_file_diff("src", "dst") == "< 200 ibdata1\n> 50 ibdata1"
