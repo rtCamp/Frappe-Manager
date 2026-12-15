@@ -3380,7 +3380,6 @@ class MigrationV100(MigrationBase):
                 cmd.append("--reflink=auto")
             cmd += [f"{datadir}/.", str(dest)]
             self._run_with_disk_watch(cmd, session_dir)
-            verify_total_bytes = dir_size(datadir)
         else:
             dest = session_dir / "mariadb-datadir.tar.gz"
             self._run_with_disk_watch(
@@ -3388,7 +3387,7 @@ class MigrationV100(MigrationBase):
             )
 
         if decision["tier"] == "copy":
-            self._verify_datadir_copy(datadir, dest, verify_total_bytes)
+            self._verify_datadir_copy(datadir, dest)
             return {"tier": "copy", "path": dest, "total_bytes": decision["total_bytes"]}
         return {
             "tier": "archive",
@@ -3397,51 +3396,56 @@ class MigrationV100(MigrationBase):
             "estimated_archive_bytes": decision["estimated_archive_bytes"],
         }
 
-    @staticmethod
-    def _verify_datadir_copy(src: Path, dest: Path, total_bytes: int) -> None:
-        """Three checks, cheapest and weakest first. The engine is confirmed stopped before
-        this ever runs, so the copy is already consistent across files by construction --
-        nothing was writing to ANY of them. What these catch instead is the copy MECHANISM
-        going wrong (disk exhaustion, a killed `cp`, a crash mid-write): file count and an
-        aggregate byte total alone can still hide that, since a file short by exactly as much
-        as another is long still totals right. Per-file size catches that on its own; the
-        1024-byte floor below it is cheap defense in depth, not a second independent signal --
-        it cannot fire before the exact-size check above already would, but it costs nothing to
-        keep and it accepts every legal `.ibd` shape rather than assuming one. A whole-page
-        (16384-byte) version of this rule once raised on a complete, correctly-copied
-        ROW_FORMAT=COMPRESSED tablespace (KEY_BLOCK_SIZE sizes its zip pages down to 1 KB), and
-        fmx does not control the engine's page size either -- the conf tree is an editable
-        bind mount, and a restored foreign datadir keeps whatever page size it was initialised
-        with (4K-64K). 1024 bytes is the smallest unit any legal shape still divides evenly.
+    def _verify_datadir_copy(self, src: Path, dest: Path) -> None:
+        """Per-file sizes, from ONE walk of each side.
+
+        The engine is confirmed stopped before this ever runs, so the copy is already consistent
+        across files by construction -- nothing was writing to ANY of them. What this catches
+        instead is the copy MECHANISM going wrong (disk exhaustion, a killed `cp`, a crash
+        mid-write). A file count and an aggregate byte total cannot see that on their own, since
+        a file short by exactly as much as another is long still totals right; per-file size can,
+        and it subsumes both, so neither is computed any more. That matters for more than
+        tidiness: this ran four unbounded walks of a GB-scale InnoDB tree back to back -- the
+        tier decision's, a re-measure after the copy, a file count on each side, then a per-file
+        stat pass -- under ONE checklist row, so an operator watched a single step sit silent for
+        minutes on exactly the hosts where migrations are slowest.
+
+        The 1024-byte floor is cheap defense in depth, not a second independent signal -- it
+        cannot fire before the exact-size check already would, but it costs nothing and it
+        accepts every legal `.ibd` shape rather than assuming one. A whole-page (16384-byte)
+        version of this rule once raised on a complete, correctly-copied ROW_FORMAT=COMPRESSED
+        tablespace (KEY_BLOCK_SIZE sizes its zip pages down to 1 KB), and fmx does not control
+        the engine's page size either -- the conf tree is an editable bind mount, and a restored
+        foreign datadir keeps whatever page size it was initialised with (4K-64K). 1024 bytes is
+        the smallest unit any legal shape still divides evenly.
         """
-        src_files = sum(1 for p in src.rglob("*") if p.is_file())
-        dest_files = sum(1 for p in dest.rglob("*") if p.is_file())
-        dest_bytes = dir_size(dest)
-        if src_files != dest_files or dest_bytes != total_bytes:
+        self.output.change_head("Reading the datadir to verify its backup")
+        src_sizes = {p.relative_to(src): p.stat().st_size for p in src.rglob("*") if p.is_file()}
+        self.output.change_head("Comparing the backup against the datadir, file by file")
+        dest_sizes = {p.relative_to(dest): p.stat().st_size for p in dest.rglob("*") if p.is_file()}
+
+        for rel, src_size in src_sizes.items():
+            if rel not in dest_sizes:
+                raise FrappeManagerException(
+                    f"The pre-upgrade datadir copy at {dest} does not match its source: {rel} is "
+                    f"missing, present in the source at {format_size(src_size)}. Refusing to "
+                    "upgrade on an unverified backup."
+                )
+        extra = next((rel for rel in dest_sizes if rel not in src_sizes), None)
+        if extra is not None:
             raise FrappeManagerException(
-                f"The pre-upgrade datadir copy at {dest} does not match its source: "
-                f"{dest_files}/{src_files} files, {format_size(dest_bytes)}/{format_size(total_bytes)} bytes. "
-                "Refusing to upgrade on an unverified backup."
+                f"The pre-upgrade datadir copy at {dest} does not match its source: {extra} is in "
+                "the copy and not in the datadir. Refusing to upgrade on an unverified backup."
             )
-        src_stamp = next((name for name in UPGRADE_INFO_FILENAMES if (src / name).is_file()), None)
-        if src_stamp is not None and not (dest / src_stamp).is_file():
+        src_stamp = next((name for name in UPGRADE_INFO_FILENAMES if Path(name) in src_sizes), None)
+        if src_stamp is not None and Path(src_stamp) not in dest_sizes:
             raise FrappeManagerException(
                 f"The pre-upgrade datadir copy at {dest} is missing {src_stamp}, present in "
                 "the source. Refusing to upgrade on an unverified backup."
             )
 
-        for path in src.rglob("*"):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(src)
-            twin = dest / rel
-            src_size = path.stat().st_size
-            if not twin.is_file():
-                raise FrappeManagerException(
-                    f"The pre-upgrade datadir copy at {dest} is missing {rel}, present in the "
-                    f"source at {format_size(src_size)}. Refusing to upgrade on an unverified backup."
-                )
-            dest_size = twin.stat().st_size
+        for rel, src_size in src_sizes.items():
+            dest_size = dest_sizes[rel]
             if dest_size != src_size:
                 raise FrappeManagerException(
                     f"The pre-upgrade datadir copy at {dest} has {rel} at {format_size(dest_size)}, "

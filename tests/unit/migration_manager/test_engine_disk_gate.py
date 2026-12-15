@@ -120,7 +120,7 @@ def test_copy_tier_verification_catches_a_short_copy(step, tmp_path):
     (dest / "a").write_bytes(b"x" * 100)  # "b" never made it across
 
     with pytest.raises(FrappeManagerException, match="does not match its source"):
-        step._verify_datadir_copy(src, dest, total_bytes=200)
+        step._verify_datadir_copy(src, dest)
 
 
 def test_copy_tier_verification_catches_a_missing_version_stamp(step, tmp_path):
@@ -134,7 +134,7 @@ def test_copy_tier_verification_catches_a_missing_version_stamp(step, tmp_path):
     (dest / "other-file").write_text(stamp_text)
 
     with pytest.raises(FrappeManagerException, match="mysql_upgrade_info"):
-        step._verify_datadir_copy(src, dest, total_bytes=len(stamp_text))
+        step._verify_datadir_copy(src, dest)
 
 
 def test_per_file_size_mismatch_is_caught_even_when_the_aggregate_total_still_matches(step, tmp_path):
@@ -150,7 +150,7 @@ def test_per_file_size_mismatch_is_caught_even_when_the_aggregate_total_still_ma
     (dest / "b").write_bytes(b"y" * 110)  # 10 bytes long -- same aggregate total (200)
 
     with pytest.raises(FrappeManagerException, match="the source has it at"):
-        step._verify_datadir_copy(src, dest, total_bytes=200)
+        step._verify_datadir_copy(src, dest)
 
 
 def test_a_complete_compressed_tablespace_copy_is_accepted(step, tmp_path):
@@ -167,7 +167,7 @@ def test_a_complete_compressed_tablespace_copy_is_accepted(step, tmp_path):
     dest.mkdir()
     (dest / "app.ibd").write_bytes(b"x" * 73728)  # same size both sides: a complete copy
 
-    step._verify_datadir_copy(src, dest, total_bytes=73728)  # must not raise
+    step._verify_datadir_copy(src, dest)  # must not raise
 
 
 def test_an_ibd_file_short_of_even_the_smallest_legal_block_is_still_caught(step, tmp_path):
@@ -185,7 +185,7 @@ def test_an_ibd_file_short_of_even_the_smallest_legal_block_is_still_caught(step
     (dest / "app.ibd").write_bytes(b"x" * (INNODB_MIN_BLOCK_SIZE_BYTES + 1))  # same size both sides
 
     with pytest.raises(FrappeManagerException, match="1024-byte blocks"):
-        step._verify_datadir_copy(src, dest, total_bytes=INNODB_MIN_BLOCK_SIZE_BYTES + 1)
+        step._verify_datadir_copy(src, dest)
 
 
 def test_a_datadir_that_grows_before_the_copy_still_verifies(step, tmp_path, monkeypatch):
@@ -282,3 +282,25 @@ def test_a_copy_attempted_while_the_engine_is_running_is_refused(step, tmp_path,
 
     with pytest.raises(FrappeManagerException, match="still running"):
         step._confirm_global_db_stopped(compose_file_manager)
+
+
+def test_the_datadir_backup_is_verified_in_one_walk_of_each_side(step, tmp_path, monkeypatch):
+    """A GB-scale InnoDB tree is minutes of walking, under a single checklist row: this ran four
+    unbounded traversals back to back (tier decision, post-copy re-measure, file count on each
+    side, per-file stats). Per-file sizes subsume the count and the total, so one pass per side
+    is all the evidence there ever was -- a future check that adds its own walk belongs in these
+    dictionaries instead."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a").write_bytes(b"x" * 100)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"x" * 100)
+
+    walks: list[Path] = []
+    real_rglob = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, pat: (walks.append(self), real_rglob(self, pat))[1])
+
+    step._verify_datadir_copy(src, dest)
+
+    assert walks == [src, dest]
