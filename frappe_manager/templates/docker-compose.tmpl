@@ -13,6 +13,7 @@ services:
       SERVICE_NAME: frappe
     volumes:
       - fm-sockets:/fm-sockets
+      - fm-flow:/workspace/frappe-bench/flow-server
       - ./workspace:/workspace
     expose:
       - 80
@@ -96,6 +97,7 @@ services:
     command: launch_supervisor_service.sh
     volumes:
       - fm-sockets:/fm-sockets
+      - fm-flow:/workspace/frappe-bench/flow-server
       - ./workspace:/workspace
     networks:
       site-network:
@@ -135,6 +137,8 @@ services:
 volumes:
   fm-sockets:
     name: fm__SITE_NAME_PREFIX__fm-sockets
+  fm-flow:
+    name: fm__SITE_NAME_PREFIX__fm-flow
   redis-queue-data:
     name: fm__SITE_NAME_PREFIX__redis-queue-data
   redis-cache-data:

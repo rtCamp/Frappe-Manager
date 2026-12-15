@@ -305,7 +305,17 @@ class BenchWorkers:
                 if spec:
                     if spec.image:
                         worker_config["image"] = spec.image
-                    worker_config["volumes"] = ["fm-sockets:/fm-sockets", *bind_strings(spec)]
+                    # `fm-flow` is a volume mounted INSIDE the bind-mounted workspace, at the
+                    # path frappe hard-codes for the flow daemon's unix socket. It has to be a
+                    # real filesystem: on macOS the workspace is a virtiofs bind mount, where
+                    # the daemon's chmod of its own socket fails and it crash-loops. Shared
+                    # rather than per-container because flow is reached from doctype code, which
+                    # also runs here, in a background job.
+                    worker_config["volumes"] = [
+                        "fm-sockets:/fm-sockets",
+                        "fm-flow:/workspace/frappe-bench/flow-server",
+                        *bind_strings(spec),
+                    ]
                     # MYSQL_HOME when the bench has an external database: a desk
                     # "Download Backup" is a background job here and reaches Frappe's
                     # TLS-blind get_command, which only finds the CA via <dir>/my.cnf.

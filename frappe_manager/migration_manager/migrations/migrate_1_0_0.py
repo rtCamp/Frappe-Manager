@@ -1632,12 +1632,19 @@ class MigrationV100(MigrationBase):
     @step(
         area="benches",
         order=17,
-        does="add the shared /fm-sockets volume to benches that predate it",
+        does="add the shared socket volumes to benches that predate them",
     )
     def _add_fm_sockets_volume(self, bench: MigrationBench):
         """A bench created before 0.19.0.dev0 never gained the shared `/fm-sockets` volume, so
         the workers compose's `external: true` reference to it (docker-compose.workers.tmpl)
         fails with "could not be found" and no container shares its socket directory with another.
+
+        `fm-flow` is the same shape for a different socket: frappe hard-codes the flow daemon's
+        runtime directory to `<bench>/flow-server`, inside the bind-mounted workspace, and on
+        macOS that mount is virtiofs -- where the daemon's chmod of its own socket fails and it
+        crash-loops. A volume over that one subpath is a real filesystem while everything around
+        it stays bind-mounted and editable. Shared rather than per-container because flow is
+        reached from doctype code, which also runs in a worker.
 
         The workers file is left alone: `BenchWorkers.generate_compose` re-renders it whole, with
         the same prefix, on every worker sync.
@@ -1653,40 +1660,50 @@ class MigrationV100(MigrationBase):
         if not services:
             return
 
-        volume_name = f"{get_container_name_prefix(bench.name)}{CLI_DEFAULT_DELIMETER}fm-sockets"
+        prefix = f"{get_container_name_prefix(bench.name)}{CLI_DEFAULT_DELIMETER}"
         volumes = compose_data.get("volumes")
         if volumes is None:
             volumes = {}
             compose_data["volumes"] = volumes
-        existing = volumes.get("fm-sockets")
-        has_volume = isinstance(existing, dict) and existing.get("name") == volume_name
 
-        missing_mounts = [
-            name
-            for name in ("frappe", "socketio", "schedule")
-            if name in services and "fm-sockets:/fm-sockets" not in (services[name].get("volumes") or [])
-        ]
+        # socketio is node and never reaches the flow daemon, so it keeps only the supervisor
+        # socket; everything running frappe's own python gets both.
+        wanted = (
+            ("fm-sockets", "fm-sockets:/fm-sockets", ("frappe", "socketio", "schedule")),
+            ("fm-flow", "fm-flow:/workspace/frappe-bench/flow-server", ("frappe", "schedule")),
+        )
 
-        if has_volume and not missing_mounts:
+        pending = []
+        for key, mount, targets in wanted:
+            existing = volumes.get(key)
+            volume_name = f"{prefix}{key}"
+            has_volume = isinstance(existing, dict) and existing.get("name") == volume_name
+            missing_mounts = [
+                name for name in targets if name in services and mount not in (services[name].get("volumes") or [])
+            ]
+            if not has_volume or missing_mounts:
+                pending.append((key, mount, volume_name, existing, missing_mounts))
+
+        if not pending:
             return
 
         self.backup_manager.backup(compose_path, bench_name=bench.name)
 
-        if existing is None:
-            entry = {"name": volume_name}
-            if hasattr(volumes, "insert"):
-                volumes.insert(0, "fm-sockets", entry)
+        for key, mount, volume_name, existing, missing_mounts in pending:
+            if existing is None:
+                entry = {"name": volume_name}
+                if hasattr(volumes, "insert"):
+                    volumes.insert(0, key, entry)
+                else:
+                    volumes[key] = entry
             else:
-                volumes["fm-sockets"] = entry
-        else:
-            existing["name"] = volume_name
-
-        for name in missing_mounts:
-            services[name].setdefault("volumes", []).insert(0, "fm-sockets:/fm-sockets")
+                existing["name"] = volume_name
+            for name in missing_mounts:
+                services[name].setdefault("volumes", []).insert(0, mount)
 
         with compose_path.open("w") as f:
             yaml.dump(compose_data, f)
-        self.output.info(f"Added the shared socket volume to {bench.name}'s compose")
+        self.output.info(f"Added the shared socket volumes to {bench.name}'s compose")
 
     def _heal_adminer_mount(self, bench: MigrationBench, compose_path: Path) -> None:
         """Place the login plugin, and recreate the container if that just recreated its directory.

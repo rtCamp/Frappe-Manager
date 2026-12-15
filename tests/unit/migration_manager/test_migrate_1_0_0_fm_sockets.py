@@ -100,3 +100,21 @@ def test_a_bench_with_no_compose_file_is_skipped(step, tmp_path):
 
     step.backup_manager.backup.assert_not_called()
     assert not (tmp_path / "docker-compose.yml").exists()
+
+
+def test_the_flow_socket_gets_a_volume_on_the_containers_that_dial_it(step, tmp_path):
+    """Measured in frappe's own source: `frappe.flow.triggers.fire` is enqueued from the
+    doc_events hook and from the scheduler, its docstring says "Worker:", and it reaches
+    `agent.run` -> `new_session` -> `flow_server()` -> `DaemonClient.for_site()` -- the socket.
+    So a worker really does dial it, and the volume has to be shared, not per-container.
+    socketio is node and never reaches it."""
+    bench, path = _bench(tmp_path)
+
+    step._add_fm_sockets_volume(bench)
+
+    doc = _load(path)
+    mount = "fm-flow:/workspace/frappe-bench/flow-server"
+    assert doc["volumes"]["fm-flow"]["name"] == "fm__shop_localhost__fm-flow"
+    assert mount in doc["services"]["frappe"]["volumes"]
+    assert mount in doc["services"]["schedule"]["volumes"]
+    assert mount not in doc["services"]["socketio"].get("volumes", [])
