@@ -514,12 +514,23 @@ _assert_host_healthy() {
         done
     fi
 
-    local bench nginx_container
+    local bench nginx_container nginx_t
     for bench in "$@"; do
         nginx_container="fm__${bench//./_}__nginx"
+        # Only about a bench that is UP. A stopped bench is a normal state here -- M13 rolls one
+        # back, M2/M4/M6 restore a fixture without starting it -- and demanding a listen
+        # directive from a container nobody started failed five cases on two hosts for a fault
+        # that was not there. What this catches is the shape that actually hurts: a bench whose
+        # containers are running and whose nginx still serves nothing.
+        if [[ "$(docker inspect -f '{{.State.Running}}' "$nginx_container" 2>/dev/null)" != "true" ]]; then
+            continue
+        fi
         CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
-        docker exec "$nginx_container" nginx -T 2>/dev/null | grep -q 'listen' ||
-            fail "$bench's own nginx ($nginx_container) renders no listen directive -- it is not actually serving"
+        # Nginx's own words, both streams: "renders no listen" was a guess at a config fault,
+        # and the message has to carry whatever it really said to be worth acting on.
+        nginx_t="$(docker exec "$nginx_container" nginx -T 2>&1)"
+        grep -q 'listen' <<<"$nginx_t" ||
+            fail "$bench's own nginx ($nginx_container) is running but renders no listen directive: $nginx_t"
 
         fmx maintenance status "$bench" --json
         expect_rc 0 "fmx maintenance status $bench --json"

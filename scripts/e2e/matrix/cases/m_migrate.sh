@@ -589,7 +589,12 @@ _m_source() {
     # A failed restore is handled exactly like an unsound one (_m_snapshot_sound below): no
     # verdict of its own, just a cleared cache and a fall-through to rebuilding from the old
     # fmx. Only that rebuild path raises setup_error if nothing works.
-    if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" ]]; then
+    #
+    # bench_name as well as home.tgz: a snapshot saved before that sidecar existed restores
+    # perfectly well, so home.tgz alone kept re-selecting it forever -- measured on the second
+    # test host, where a 2.5 GB snapshot from five weeks earlier failed M20's seed check on
+    # every run and left every MB case without a fixture. Missing sidecar is a cache miss.
+    if [[ -z "${M_FRESH:-}" && -f "$snap/home.tgz" && -s "$snap/bench_name" ]]; then
         if _m_restore "$snap" && [[ -d "$HOME/frappe/sites/$bench" ]] && _m_snapshot_sound; then
             _m_seed_bench_cache "$env_name" "$bench"
             M_SOURCE_BENCH="$bench"
@@ -1502,19 +1507,31 @@ describe M22 "an upgrade whose datadir has HISTORY: the pre-upgrade backup check
 # directory, before the services tier runs its upgrade.
 case_M22() {
     _m_allowed || return 0
-    local bench volume before after
+    local bench volume before after mount read_mount
     _m_source prod || return 1
     bench="$M_SOURCE_BENCH"
 
-    # The pre-rename datadir is a NAMED volume, which is the tier whose verifier this exercises;
-    # a bind-mounted datadir takes the other one (_verify_datadir_copy).
+    # Whichever tier the fixture happens to be on. A 0.20 install keeps its datadir as a named
+    # volume on some hosts and as a bind mount under services/mariadb/data on others -- and the
+    # bind one takes _verify_datadir_copy, the verifier B256 actually refused on. Demanding the
+    # volume made this case skip itself on every GitHub runner (measured, run 49589693513), so
+    # the one shape whose bug this is went untested.
     volume="services_fm-global-db-data"
-    docker volume inspect "$volume" >/dev/null 2>&1 || { skip_case "no $volume on this host; the fixture's datadir is not the named-volume tier"; return 0; }
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+        mount="$volume:/d"
+        read_mount="$volume:/d:ro"
+    elif [[ -d "$HOME/frappe/services/mariadb/data" ]]; then
+        mount="$HOME/frappe/services/mariadb/data:/d"
+        read_mount="$HOME/frappe/services/mariadb/data:/d:ro"
+    else
+        skip_case "the fixture has neither $volume nor services/mariadb/data to age"
+        return 0
+    fi
 
     (cd "$HOME/frappe/services" && docker compose stop global-db) >>"$CURRENT_LOG" 2>&1
     # In the engine's own directory, never a new one: a stray top-level directory reads as a
     # database to mariadb-dump, and this case must not change what the dump contains.
-    docker run --rm -v "$volume:/d" alpine:3 sh -c '
+    docker run --rm -v "$mount" alpine:3 sh -c '
         d=$(find /d -mindepth 1 -maxdepth 1 -type d ! -name mysql ! -name performance_schema ! -name sys | head -1)
         [ -n "$d" ] || exit 7
         i=0; while [ $i -lt 3000 ]; do : > "$d/e2e_m22_$i"; i=$((i+1)); done
@@ -1526,7 +1543,7 @@ case_M22() {
         *) setup_error "could not age the datadir"; return 1 ;;
     esac
 
-    before="$(docker run --rm -v "$volume:/d:ro" alpine:3 du -sb /d | cut -f1)"
+    before="$(docker run --rm -v "$read_mount" alpine:3 du -sb /d | cut -f1)"
     (cd "$HOME/frappe/services" && docker compose up -d global-db) >>"$CURRENT_LOG" 2>&1
 
     _m_migrate_tiers
