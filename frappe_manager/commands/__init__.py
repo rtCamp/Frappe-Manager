@@ -269,21 +269,21 @@ _AGENT_EPILOG = (
 
 app = typer.Typer(no_args_is_help=True, rich_markup_mode="rich", cls=FMGroup, epilog=_AGENT_EPILOG)
 # `command_prompt=""`: the default `$ ` is a prompt nobody types, and a copy takes it along.
-# The example is a line to paste, so it is printed as one -- and `command_style` is what marks
-# it as a command instead, since bash highlighting colours quoted strings and numbers only and
-# leaves a plain `fmx create mybench` with no colour at all.
-# Both: `install` registers the config for THIS app, and `configure` sets the fallback the
-# renderer uses for a callback it cannot trace back to a registered app -- which is every fmx
-# command, since they are added after this line.
-# The help console renders without colour (measured: no colour codes anywhere on the page), so
-# the command is marked by WEIGHT, not hue -- and the caption gives up its bold to make room.
-# Without this both lines were bold and the command, the one thing meant to be copied, did not
-# stand out from its own description. `syntax_highlight=False` because bash highlighting styles
+# An example has three parts and they have to be told apart at a glance: `▸` marks where one
+# starts, the command is indented under its own caption, and weight does the rest -- caption
+# plain, command bold, detail dim. `syntax_highlight=False` because bash highlighting styles
 # per token and overrides `command_style`.
+#
+# The prefix and the indent are Rich padding, never characters in the command string, so
+# selecting the command line still yields exactly the command (typer-examples guards that with
+# a test). `configure` alone is enough since 1.3.0: a bare `install(sub_app)` in each sub-app
+# module no longer registers a competing default, and the global is read at render time.
 _examples = ExamplesConfig(
     command_prompt="",
     command_style="bold",
     heading_style="",
+    heading_prefix="▸ ",
+    command_indent=3,
     syntax_highlight=False,
 )
 configure(_examples)
@@ -312,24 +312,6 @@ from frappe_manager.commands.jobs import jobs_app
 from frappe_manager.commands.maintenance import maintenance_app
 from frappe_manager.commands.telemetry import telemetry_app
 from frappe_manager.commands.tools import tools_app
-
-# Each sub-app module calls `install(its_app)` with no config at import time, which registers
-# the DEFAULT for that app and so wins over the fallback set above -- the `$ ` came back on
-# `fmx ssl add --help` and every other sub-app page. Re-registering them here with the same
-# config is what makes one setting hold across the whole CLI.
-for _sub_app in (
-    apps_app,
-    auth_app,
-    domain_app,
-    jobs_app,
-    maintenance_app,
-    self_app,
-    services_app,
-    ssl_app,
-    telemetry_app,
-    tools_app,
-):
-    install(_sub_app, config=_examples)
 
 app.add_typer(
     services_app,
