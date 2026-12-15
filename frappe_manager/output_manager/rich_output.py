@@ -20,6 +20,34 @@ from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 EMOJI_WORKING = "⚙️"
 
 
+_PROGRESS_MOVING_CHARS = "[(0123456789"
+
+
+def _progress_key(text: str) -> str | None:
+    """The part of a streamed line that does NOT move while a progress bar advances.
+
+    Two consecutive lines sharing this key are one line being redrawn, not two events: a child
+    writes `Updating DocTypes: [==   ] 12%` then the same label with a longer bar. Returns None
+    for a line with nothing stable in front of the moving part, which is never collapsed.
+    """
+    cut = next((i for i, ch in enumerate(text) if ch in _PROGRESS_MOVING_CHARS), -1)
+    if cut <= 0:
+        return None
+    return text[:cut]
+
+
+def _fit_to_width(text: str, width: int) -> str:
+    """Keep the END of an over-long streamed line, not the start.
+
+    These rows are rendered `no_wrap`, so anything past the terminal's width is dropped -- and on
+    a progress bar the only part that changes is the tail, so truncating from the right left every
+    frame reading `[=` forever (measured: 723 identical frames across a 45s step).
+    """
+    if width <= 1 or len(text) <= width:
+        return text
+    return "…" + text[-(width - 1) :]
+
+
 class _ElapsedSpinner(Spinner):
     """Spinner whose head grows a live elapsed counter once a step outlives SHOW_AFTER_SECONDS.
 
@@ -404,14 +432,26 @@ class RichOutputHandler(OutputHandler):
             return
 
         displayed_lines: deque = deque(maxlen=lines)
+        last_progress_key: list[str | None] = [None]
 
         def _show_animated(shown_source: str, shown_line: str) -> None:
             if (shown_source == "stdout" and stdout) or (shown_source == "stderr" and stderr):
+                # A child drawing a progress bar redraws ONE line with carriage returns, and the
+                # reader splits on `\r` exactly as on `\n`, so each redraw arrives as a new line:
+                # measured at 723 of them for one 45s step. Collapsing them onto the previous row
+                # is what turns a wall of identical frames back into a bar that moves.
+                key = _progress_key(shown_line)
+                redraw = key is not None and key == last_progress_key[0] and len(displayed_lines) > 0
+                last_progress_key[0] = key
+
                 # Build each line's Text ONCE (not per refresh) -- streaming
                 # thousands of lines must not re-wrap the whole buffer each time.
                 rendered = Text(log_prefix + " ", no_wrap=True)
-                rendered.append_text(Text.from_ansi(shown_line))
-                displayed_lines.append(rendered)
+                rendered.append_text(Text.from_ansi(_fit_to_width(shown_line, self.stderr.width - len(log_prefix) - 1)))
+                if redraw:
+                    displayed_lines[-1] = rendered
+                else:
+                    displayed_lines.append(rendered)
 
         while True:
             try:
