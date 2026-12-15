@@ -339,3 +339,34 @@ def test_a_halted_run_with_an_unreadable_exit_status_leaves_the_page_up():
         # halted: an operator told the wrong one of those goes looking for a failure that did
         # not happen, on a bench that is meanwhile serving 503.
         assert "could not be read" in str(out.warning.call_args)
+
+
+def test_a_folder_rename_inside_the_guard_still_lowers_the_page(tmp_path):
+    """The 1.0.0 services migration renames ~/frappe/sites to ~/frappe/benches INSIDE the guarded
+    block. Probing the entry path afterwards finds no compose file, reads a running bench as
+    down, and strands the maintenance page over a site that served the whole time -- measured on
+    a real upgrade, hours later."""
+    legacy, new = tmp_path / "sites", tmp_path / "benches"
+    legacy.mkdir()
+    out = _out()
+
+    def path_aware(name, path, output=None):
+        return MagicMock(running=path.parent == (new if new.is_dir() else legacy))
+
+    with (
+        patch.object(guard_mod, "CLI_DIR", tmp_path),
+        patch.object(guard_mod, "CLI_LEGACY_BENCHES_DIRECTORY", legacy),
+        patch.object(guard_mod, "CLI_BENCHES_DIRECTORY", legacy),
+        _patched(running={"a": True}) as mocks,
+        patch.object(guard_mod, "MigrationBench", side_effect=path_aware),
+    ):
+        with migration_guard(["a"], drain=False, maintenance=True, action="services migrate", output=out, benches_dir=legacy):
+            legacy.rename(new)
+
+        mocks["clear"].assert_called_once()
+        assert not any("maintenance disable" in str(call) for call in out.warning.call_args_list)
+
+
+def test_a_caller_with_its_own_benches_directory_keeps_it(tmp_path):
+    """Only the two paths a rename can move are re-resolved; anything else is the caller's own."""
+    assert guard_mod._current_benches_dir(tmp_path / "elsewhere") == tmp_path / "elsewhere"

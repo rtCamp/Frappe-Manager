@@ -701,7 +701,11 @@ class BenchOrchestrator:
         Probed from the frappe container because it has curl and shares the bench network, with
         the site's Host header so nginx routes it like real traffic. 404 counts (a bench whose
         site is not created yet) and so does 401 (basic auth in front of it): both prove nginx is
-        up, resolved its upstream and got an answer, which is the whole claim.
+        up, resolved its upstream and got an answer, which is the whole claim. So does a 301: a
+        bench whose home page is the desk redirects a logged-out `/` to `/login`, and rejecting
+        that reported a serving site as one nothing was in front of. A 5xx is NOT accepted --
+        nginx's own 502 (no upstream) and its maintenance 503 both land there, and neither
+        proves the chain this exists to prove.
         """
         bench = self.bench
         self.output.change_head("Verifying the site answers through nginx")
@@ -719,13 +723,14 @@ class BenchOrchestrator:
                     expected_failure=True,
                 )
                 code = "".join(result.stdout).strip()
-                if code in ("200", "404", "401"):
+                if code.isdigit() and 200 <= int(code) < 500:
                     self.output.print("Site is reachable through nginx")
                     self.output.info(f"nginx answered {code} for Host {bench.site_name} on attempt {attempt + 1}")
                     return
             except Exception as e:
                 self.logger.debug(f"nginx reachability attempt {attempt + 1}: {e}")
-            time.sleep(2)
+            if attempt < 14:
+                time.sleep(2)
 
         raise Exception(
             f"the bench nginx did not serve {bench.site_name} after 30 seconds: the app may be "

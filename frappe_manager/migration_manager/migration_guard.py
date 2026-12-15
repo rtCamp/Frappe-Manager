@@ -16,7 +16,7 @@ from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from frappe_manager import CLI_BENCHES_DIRECTORY
+from frappe_manager import BENCHES_DIRNAME, CLI_BENCHES_DIRECTORY, CLI_DIR, CLI_LEGACY_BENCHES_DIRECTORY
 from frappe_manager.migration_manager.migration_helpers import MigrationBench
 from frappe_manager.site_manager.modules.worker_drain import rq_suspended
 
@@ -45,6 +45,16 @@ def _bench_is_running(name: str, benches_dir: Path, output: OutputHandler) -> bo
     except Exception as e:
         output.warning(f"{name}: could not read bench status ({e}); leaving it guarded rather than assuming it's safe.")
         return None
+
+
+def _current_benches_dir(entry_dir: Path) -> Path:
+    """Where benches live RIGHT NOW, by the same rule `frappe_manager/__init__.py` applies at
+    import: the new folder if it exists, else the legacy one. Only a caller that was handed a
+    custom directory keeps it -- the tests do, and a rename cannot have moved it."""
+    if entry_dir not in (CLI_BENCHES_DIRECTORY, CLI_LEGACY_BENCHES_DIRECTORY):
+        return entry_dir
+    new_dir = CLI_DIR / BENCHES_DIRNAME
+    return new_dir if new_dir.is_dir() or not CLI_LEGACY_BENCHES_DIRECTORY.is_dir() else CLI_LEGACY_BENCHES_DIRECTORY
 
 
 @contextmanager
@@ -156,8 +166,15 @@ def migration_guard(
                 for _name, domains in raised:
                     _lower_page(domains, dropins, services, output)
             else:
+                # Re-resolved, never the path captured at entry: `benches_dir` defaults to
+                # CLI_BENCHES_DIRECTORY, fixed at import, and the 1.0.0 services migration
+                # RENAMES that folder (~/frappe/sites -> ~/frappe/benches) inside this very
+                # block. Probing the old path afterwards finds no compose file, reads every
+                # bench as down, and leaves the page up over a bench that ran the whole time --
+                # measured on a real upgrade, hours later.
+                exit_benches_dir = _current_benches_dir(benches_dir)
                 for name, domains in raised:
-                    status = _bench_is_running(name, benches_dir, output)
+                    status = _bench_is_running(name, exit_benches_dir, output)
                     if status is True:
                         _lower_page(domains, dropins, services, output)
                     elif status is None:

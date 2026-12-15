@@ -962,6 +962,35 @@ def test_the_server_check_still_rejects_a_collapsed_or_absent_server(tmp_path, s
         harness.orchestrator().verify_bench_server_responding()
 
 
+@pytest.mark.parametrize("status", ["200", "301", "302", "401", "404"])
+def test_the_nginx_check_accepts_any_answer_the_chain_produced(tmp_path, status):
+    """nginx answering at all proves it is up and resolved its upstream, which is the whole
+    claim. A 301 is the ordinary reply for `/` on a bench whose home page is the desk, and
+    rejecting it reported a serving site as one with nothing in front of it."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
+        stdout=[status], stderr=[], combined=[status], exit_code=0
+    )
+
+    harness.orchestrator().verify_site_reachable_through_nginx()
+
+    assert harness.bench.docker_client.compose.exec.call_count == 1
+
+
+@pytest.mark.timeout(15)
+@pytest.mark.parametrize("status", ["502", "503", "000"])
+def test_the_nginx_check_rejects_a_proxy_with_nothing_behind_it(tmp_path, status):
+    """502 is nginx with no upstream and 503 its own maintenance page: nginx is up either way,
+    but the chain this verifies is not."""
+    harness = _Harness(_config(tmp_path), tmp_path)
+    harness.bench.docker_client.compose.exec.side_effect = lambda **_kw: SubprocessOutput(
+        stdout=[status], stderr=[], combined=[status], exit_code=0
+    )
+
+    with pytest.raises(Exception, match="did not serve"):
+        harness.orchestrator().verify_site_reachable_through_nginx()
+
+
 def test_the_server_check_probe_is_bounded_so_a_wedged_daemon_fails_not_hangs(tmp_path):
     """A wedged docker daemon must fail this exec within `exec_timeout`, not hang the retry
     loop forever on a single attempt."""
