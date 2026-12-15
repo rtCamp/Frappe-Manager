@@ -195,7 +195,7 @@ fmx reads the registry's own answer and names the fix in the error it prints, so
 | could not reach the registry at all | DNS, the network, or an HTTP proxy. A proxy is the docker daemon's setting, not your shell's |
 | is rate-limiting this host's anonymous pulls | `docker login docker.io` with any account, or wait. Most of the images fmx pulls (mariadb, postgres, redis, nginx-proxy, adminer, mailpit) come from Docker Hub |
 | the TLS certificate is not trusted | an intercepting proxy. Add its CA to the docker daemon's trust store |
-| the disk is full | `fmx prune`, `docker system prune` |
+| the disk is full | `fmx services prune` for fmx's own host-tier leftovers, `fmx prune BENCH` for one bench's, `docker system prune` for Docker's. Bare `fmx prune` is a usage error: it takes a bench |
 | refused an anonymous request | that image is private: `docker login <registry>`. fmx uses the daemon's credentials and holds none itself |
 
 Retry with `fmx self update-images`, or by running the same command again if this was a first install. If pulls still fail, check the CLI log for details: [Which log answers which question](#which-log-answers-which-question).

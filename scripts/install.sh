@@ -3,9 +3,11 @@ PS4='+\[\033[0;33m\](\[\033[0;36m\]${BASH_SOURCE##*/}:${LINENO}\[\033[0;33m\])\[
 
 setup_logfile() {
 	# A dry run must leave NOTHING behind, and a log file is something: the trace goes to
-	# /dev/null instead. Read from argv because this runs long before flags are parsed.
+	# /dev/null instead. Read from argv because this runs long before flags are parsed --
+	# which is also why `--help` and a bad flag are listed here: they exit during parsing,
+	# having done nothing, and each was leaving a timestamped xtrace log in the user's cwd.
 	case " $* " in
-	*" --dry-run "*)
+	*" --dry-run "* | *" --help "* | *" -h "*)
 		echo "/dev/null"
 		return
 		;;
@@ -20,7 +22,8 @@ setup_logfile() {
 		log_dir="$PWD"
 	fi
 
-	local logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
+	local logname
+	logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
 	touch "$logname"
 	# 600: the log records every command this script runs, which is nobody else's business.
 	chmod 600 "$logname"
@@ -104,6 +107,12 @@ have_privilege() {
 
 cleanup() {
 	local exit_code=$?
+	# A run that died while reading its own flags did nothing, so its log records nothing but
+	# the parse: `--bogus-flag` was leaving a timestamped xtrace file in the user's cwd.
+	if [ "$LOGFILE" != /dev/null ] && [ "${ARGS_PARSED:-false}" != true ]; then
+		rm -f "$LOGFILE"
+		exit $exit_code
+	fi
 	if [ "$LOGFILE" != /dev/null ]; then
 		info_green "Log: $LOGFILE"
 	fi
@@ -725,6 +734,7 @@ check_fm_version() {
 # previous write (which stores a literal $HOME) and appended a second line on every run --
 # and it could not see uv's installer, which sources ~/.local/bin/env for the very directory
 # fmx installs into.
+# shellcheck disable=SC2016
 check_path_entry() {
 	local entry="$1" shellrc="$2" line
 	[ -f "$shellrc" ] || return 1
@@ -732,8 +742,10 @@ check_path_entry() {
 		case "$line" in
 		\#*) continue ;;
 		esac
+		# `$HOME` below is matched LITERALLY: that is how rc files store it. The disable sits
+		# on the function, not inside the `case`, where shellcheck reads it as a pattern and
+		# gives up parsing the remaining 400 lines of this file entirely.
 		case "$line" in
-		# shellcheck disable=SC2016  # $HOME is matched LITERALLY: that is how rc files store it
 		*"$entry"* | *'$HOME/.local/bin'* | *'${HOME}/.local/bin'*) return 0 ;;
 		esac
 	done <"$shellrc"
@@ -764,7 +776,13 @@ check_shell_completion() {
 # /dev/tty reaches it -- which is how rustup prompts under `curl ... | sh`. So "piped" is not
 # "unattended": only a context with no terminal at all (CI, cron, a Docker build) is.
 has_tty() {
-	[ -r /dev/tty ] && [ -w /dev/tty ] && exec 9<>/dev/tty 2>/dev/null && exec 9>&- && return 0
+	# The whole probe runs in a subshell with stderr closed: bash reports a failed open on
+	# /dev/tty BEFORE the trailing `2>/dev/null` of that one command takes effect, so a CI or
+	# Docker-build run printed "/dev/tty: Device not configured" above the script's own first
+	# word -- an OS error where the script had a sentence prepared.
+	if ( [ -r /dev/tty ] && [ -w /dev/tty ] && exec 9<>/dev/tty && exec 9>&- ) 2>/dev/null; then
+		return 0
+	fi
 	if [[ "$(/usr/bin/tty || true)" == "not a tty" ]]; then
 		return 1
 	fi
@@ -1046,6 +1064,9 @@ while [[ $# -gt 0 ]]; do
 		;;
 	esac
 done
+
+# Past this line the run is doing real work, so its log is worth keeping; see cleanup().
+ARGS_PARSED=true
 
 if [ "$USERNAME_GIVEN" = true ] && { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]; }; then
 	info_red "Error: --username is only valid when running as the root user."
