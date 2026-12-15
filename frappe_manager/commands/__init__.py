@@ -6,7 +6,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, List, Optional, cast
+from typing import Annotated, Any, List, Literal, Optional, cast
 
 import typer
 from typer_examples import ExamplesConfig, configure, install
@@ -387,8 +387,13 @@ def app_callback(
         ),
     ] = 0,
     log_level: Annotated[
-        str | None,
-        typer.Option("--log-level", metavar="LEVEL", help="Set log level explicitly: debug, info, warning or error."),
+        Literal["debug", "info", "warning", "error"] | None,
+        typer.Option(
+            "--log-level",
+            metavar="LEVEL",
+            help="Set log level explicitly: debug, info, warning or error.",
+            case_sensitive=False,
+        ),
     ] = None,
     no_color: Annotated[
         bool,
@@ -436,16 +441,6 @@ def app_callback(
 
     if log_level:
         level_name = log_level.upper()
-
-        valid_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
-        if level_name not in valid_levels:
-            # BadParameter, not display_error + Exit(1): a bad VALUE for a flag is a wrong command
-            # line, so it exits 2 like an unknown flag does. Hand-rolling the message here made
-            # `--log-level nosuchlevel` exit 1 while `--nosuchflag` exited 2, for the same mistake.
-            raise typer.BadParameter(
-                f"{log_level!r} is not one of {', '.join(valid_levels).lower()}.",
-                param_hint="--log-level",
-            )
     elif verbose >= 2:
         level_name = "DEBUG"
     elif verbose == 1:

@@ -368,7 +368,7 @@ fmx services prune --only containers
 ### Options [#options_5]
 
 <OptionList>
-<Option flag="--only" placeholder="TEXT">Run only this category: backups, logs, or containers. Default: all three.</Option>
+<Option flag="--only" placeholder="[backups|logs|containers]">Run only this category: backups, logs, or containers. Default: all three.</Option>
 <Option flag="--keep-backups" placeholder="N">Backup sessions to keep per location instead of \[prune].keep_backup_sessions.</Option>
 <Option flag="--keep-logs" placeholder="N">Rotated archives to keep per log file instead of \[prune].keep_log_archives.</Option>
 <Option flag="--rotate-over" placeholder="SIZE">Rotate log files larger than this instead of \[prune].rotate_logs_over.</Option>
@@ -480,7 +480,7 @@ fmx services trusted-proxies set --local --json
 #### Options [#options_7]
 
 <OptionList>
-<Option flag="--cdn" placeholder="TEXT">Trust a CDN's published ranges. Supported: cloudflare.</Option>
+<Option flag="--cdn" placeholder="[cloudflare]">Trust a CDN's published ranges. Supported: cloudflare.</Option>
 <Option flag="--trust" placeholder="IP[/CIDR]">Proxy in front of fmx (repeatable).</Option>
 <Option flag="--local" default="false">Trust a reverse proxy running on this machine.</Option>
 <Option flag="--client-ip-header" placeholder="HEADER">Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.</Option>

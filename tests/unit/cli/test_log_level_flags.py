@@ -187,20 +187,28 @@ class TestInvalidLogLevel:
         """A bad VALUE for a flag is a wrong command line: exit 2, like an unknown flag.
 
         It used to print an error and exit 1, so `--log-level nosuchlevel` and `--nosuchflag`
-        answered the same mistake with two different codes.
+        answered the same mistake with two different codes. Asserted through the CLI rather than
+        the callback because the closed set is declared on the parameter now: the rejection
+        happens at parse, before the command body runs at all.
         """
-        ctx = MagicMock(spec=typer.Context)
-        ctx.obj = {}
-        ctx.invoked_subcommand = "list"
+        from typer.testing import CliRunner
 
-        with patch("frappe_manager.commands.will_print_help", return_value=True):
-            with pytest.raises(typer.BadParameter) as excinfo:
-                app_callback(ctx, verbose=False, log_level="invalid", version=None)
+        from frappe_manager.commands import app
 
-        message = str(excinfo.value)
-        assert "invalid" in message
-        assert "debug" in message and "error" in message
-        assert excinfo.value.exit_code == 2
+        result = CliRunner().invoke(app, ["--log-level", "invalid", "list"])
+
+        assert result.exit_code == 2
+        assert "invalid" in result.output
+        assert "debug" in result.output and "error" in result.output
+
+    def test_the_level_is_accepted_whatever_the_case(self):
+        """Operators type DEBUG as readily as debug, and both named a level before this was a
+        declared choice."""
+        from typer.testing import CliRunner
+
+        from frappe_manager.commands import app
+
+        assert CliRunner().invoke(app, ["--log-level", "DEBUG", "list"]).exit_code == 0
 
 
 class TestVerboseFlag:

@@ -4,7 +4,7 @@ import copy
 import ipaddress
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from typer_examples import example, install
@@ -184,11 +184,12 @@ def status(ctx: typer.Context, json_results: JsonResultOption = False, fields: J
 def set_trusted(
     ctx: typer.Context,
     cdn: Annotated[
-        str | None,
+        Literal["cloudflare"] | None,
         typer.Option(
             "--cdn",
             help="Trust a CDN's published ranges. Supported: cloudflare.",
             show_default=False,
+            case_sensitive=False,
         ),
     ] = None,
     trust: Annotated[
@@ -249,11 +250,6 @@ def set_trusted(
     ranges: list[str] = []
     resolved_header = client_ip_header
     if cdn:
-        if cdn.lower() != "cloudflare":
-            output.display_error(
-                f"Unsupported CDN {cdn!r}; supported: cloudflare (use --trust for custom ranges)"
-            )
-            raise typer.Exit(code=2)
         with spinner(output, "Fetching Cloudflare's published ranges"):
             ranges += _fetch_cloudflare_ranges(output)
         if resolved_header is None:

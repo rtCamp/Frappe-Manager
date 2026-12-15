@@ -1533,11 +1533,21 @@ def test_services_prune_protects_a_backup_session_a_live_rollback_marker_points_
     prints = " ".join(str(c.args[0]) for c in r.output.print.call_args_list)
     assert "Kept        " in prints and "s0" in prints
 
-def test_services_prune_rejects_an_unknown_category(tmp_path, out):
-    import pytest as _pytest
 
-    with _pytest.raises(typer.BadParameter, match="releases"):
-        _run_services_prune(tmp_path, out, only="releases")
+def test_services_prune_rejects_a_category_that_belongs_to_the_bench_tier():
+    """`releases` is a bench-tier category: the host tier has no releases to sweep.
+
+    Declared as a closed set on the parameter, so the refusal lands at parse rather than after
+    the host checks have run, and names what IS allowed.
+    """
+    from typer.testing import CliRunner
+
+    from frappe_manager.commands import app
+
+    result = CliRunner().invoke(app, ["services", "prune", "--only", "releases"])
+
+    assert result.exit_code == 2
+    assert "backups" in result.output and "containers" in result.output
 
 
 def test_services_info_disk_row_reads_within_retention_when_clean(tmp_path, out, monkeypatch):

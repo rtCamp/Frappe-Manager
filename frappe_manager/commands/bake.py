@@ -1,6 +1,6 @@
 import tempfile
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import tomlkit
 import typer
@@ -307,7 +307,7 @@ def bake(
         ),
     ] = None,
     source: Annotated[
-        str | None,
+        Literal["provision", "workspace"] | None,
         typer.Option(
             "--source",
             help="Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).",
@@ -430,9 +430,6 @@ def bake(
             bench_config.build.base_image = base_image
 
         if source is not None:
-            if source not in ("provision", "workspace"):
-                output.display_error("--source must be 'provision' or 'workspace'.")
-                raise typer.Exit(2)
             if bench_config.build is None:
                 bench_config.build = BuildConfig()
             bench_config.build.source = source

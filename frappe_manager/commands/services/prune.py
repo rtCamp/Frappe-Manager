@@ -27,7 +27,7 @@ past retention -- deleting either would strand a rollback mid-recovery.
 """
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from typer_examples import example
@@ -73,7 +73,7 @@ def _legacy_services_dirs(backups_root: Path, keep: int) -> list[Path]:
 def prune_services(
     ctx: typer.Context,
     only: Annotated[
-        str | None,
+        Literal["backups", "logs", "containers"] | None,
         typer.Option(
             "--only",
             help="Run only this category: backups, logs, or containers. Default: all three.",
@@ -123,9 +123,6 @@ def prune_services(
 
     Plan-first: the full plan (every path that would be touched) is printed, then one confirmation covers it; a bare Enter aborts, --yes skips the question, --dry-run stops after the plan. Covers ~/frappe/backups (migration sessions and services_<date> wholesale backups), engine-upgrade rollback-ladder volumes, the shared services' log files, and `docker compose run` containers a killed CLI left running under the services directory. Retention comes from the \\[prune] table in fm_config.toml; flags override for one run. fm.log is not touched: it rotates itself. A live engine-upgrade rollback marker protects its own session and volumes from this sweep. The bench tier has its own command, fmx prune BENCH.
     """
-    if only is not None and only not in ("backups", "logs", "containers"):
-        raise typer.BadParameter(f"Unknown category '{only}': expected backups, logs, or containers.")
-
     output = get_global_output_handler()
     if json_result:
         output.set_json_results()

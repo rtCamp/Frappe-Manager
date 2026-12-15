@@ -95,7 +95,7 @@ fmx bake --config ci/build.toml
 <Option flag="--python" placeholder="PYVER">Standalone bake only: Python version to bake.</Option>
 <Option flag="--node" placeholder="NODEVER">Standalone bake only: Node version to bake.</Option>
 <Option flag="-t, --github-token" placeholder="TEXT">Standalone bake only: GitHub token for private app repos (or use GITHUB_TOKEN env var).</Option>
-<Option flag="--source" placeholder="TEXT">Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).</Option>
+<Option flag="--source" placeholder="[provision|workspace]">Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).</Option>
 <Option flag="--include" placeholder="SRC[:DEST]">Host path to copy into the image; dest defaults to the src basename. Overwrites whatever the app source put there. Repeatable.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
 <Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>

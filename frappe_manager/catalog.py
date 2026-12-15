@@ -6,7 +6,7 @@ first and one command second rather than taking a single dump.
 """
 
 from enum import Enum
-from typing import Any, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 # Annotated as Any, not click: typer vendors its own click, and the objects walked here are
 # typer's classes, which are not instances of the installed click's.
@@ -136,15 +136,32 @@ def _annotation(param: Parameter) -> Any:
     return annotation if annotation is not None else param.bare_type()
 
 
+def _choices(annotation: Any) -> list[str] | None:
+    """The closed set of words a parameter accepts, however it was declared.
+
+    An `Enum` subclass and a `Literal[...]` are the same promise to a caller and have to read
+    the same in the catalogue: a wrapper generated from free-text `string` would accept a value
+    the CLI rejects, which is the failure the machine-readable surface exists to prevent.
+    """
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return [str(member.value) for member in annotation]
+    if get_origin(annotation) is Literal:
+        return [str(arg) for arg in get_args(annotation)]
+    return None
+
+
 def _schema_type(param: Parameter) -> dict[str, Any]:
     # typer 0.29 dropped `Parameter.type`: it validates through pydantic and carries the
     # annotation instead.
     bare = _annotation(param)
     origin = get_origin(bare)
-    if isinstance(bare, type) and issubclass(bare, Enum):
-        return {"enum": [str(member.value) for member in bare]}
+    choices = _choices(bare)
+    if choices is not None:
+        return {"enum": choices}
     if origin in (list, tuple, set) or getattr(param, "multiple", False) or isinstance(param.default, list):
-        return {"type": "array", "items": {"type": "string"}}
+        member_choices = next((_choices(arg) for arg in get_args(bare) if _choices(arg)), None)
+        items = {"enum": member_choices} if member_choices else {"type": "string"}
+        return {"type": "array", "items": items}
     # bool before int: `issubclass(bool, int)` is True, so the int branch would swallow every flag.
     if bare is bool or getattr(param, "is_flag", False):
         return {"type": "boolean"}
