@@ -187,7 +187,7 @@ class _Harness:
 
         # `create_bench` funnels every exception here, which swallows it and cleans up. Re-raise so
         # a broken fake surfaces as a failure instead of a silently truncated pipeline.
-        def _reraise(exception: Exception):
+        def _reraise(exception: Exception, *, remove_on_failure: bool = False):
             raise exception
 
         orchestrator._handle_creation_failure = _reraise  # type: ignore[method-assign]
@@ -495,7 +495,7 @@ def test_probe_runner_strips_compose_lifecycle_noise():
     assert _strip_compose_noise(["Container\tCreated\textra"]) == "Container\tCreated\textra"
 
 
-def test_attach_writes_migrate_false_before_the_pipeline_can_fail():
+def test_attach_writes_migrate_false_before_the_pipeline_can_fail(tmp_path, _probe_says_attach):
     """`[switch].migrate = false` must land with the attach DECISION, not after the pipeline.
 
     It is a setting, not a record of completion. A create that dies in a later phase still
@@ -504,13 +504,16 @@ def test_attach_writes_migrate_false_before_the_pipeline_can_fail():
     migrate still on, which `fm switch` would then act on. Measured live: a phase-5 failure
     left the flag unwritten.
     """
-    import inspect
+    config = _config(tmp_path, external=True, runtime="mount")
+    harness = _Harness(config, tmp_path)
+    orchestrator = harness.orchestrator()
 
-    from frappe_manager.site_manager.modules import bench_orchestrator as bo
+    def _die(*_a, **_k):
+        raise RuntimeError("phase 4 failed")
 
-    gate = inspect.getsource(bo.BenchOrchestrator._external_database_gate)
-    assert "_disable_migrate_for_attach" in gate, "the flag must be written by the gate"
+    orchestrator._phase4_create_site = _die  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="phase 4 failed"):
+        orchestrator.create_bench()
 
-    # and phase 6's skip must no longer be the thing that writes it
-    skip = inspect.getsource(bo.BenchOrchestrator._skip_phase6_for_attach)
-    assert "save_bench_config" not in skip, "the flag write must not sit after the pipeline"
+    assert harness.saved_migrate, "the create died before the flag was ever persisted"
+    assert harness.saved_migrate[-1] is False
