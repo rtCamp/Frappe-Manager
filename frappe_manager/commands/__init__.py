@@ -296,46 +296,46 @@ from frappe_manager.commands.tools import tools_app
 app.add_typer(
     services_app,
     name="services",
-    help="Manage the shared database servers and nginx proxy every bench uses.",
+    help="Manage the shared database servers and nginx proxy every bench uses",
     rich_help_panel=_PANEL_GLOBAL,
 )
 app.add_typer(
     self_app,
     name="self",
-    help="Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall.",
+    help="Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall",
     rich_help_panel=_PANEL_GLOBAL,
 )
 app.add_typer(
     ssl_app,
     name="ssl",
-    help="Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA.",
+    help="Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA",
     rich_help_panel=_PANEL_DOMAIN,
 )
-app.add_typer(apps_app, name="apps", help="Manage the apps installed on a bench.", rich_help_panel=_PANEL_SITE)
-app.add_typer(domain_app, name="domain", help="Manage a bench's alias domains.", rich_help_panel=_PANEL_DOMAIN)
-app.add_typer(tools_app, name="tools", help="Manage a bench's admin tools.", rich_help_panel=_PANEL_SITE)
+app.add_typer(apps_app, name="apps", help="Manage the apps installed on a bench", rich_help_panel=_PANEL_SITE)
+app.add_typer(domain_app, name="domain", help="Manage a bench's alias domains", rich_help_panel=_PANEL_DOMAIN)
+app.add_typer(tools_app, name="tools", help="Manage a bench's admin tools", rich_help_panel=_PANEL_SITE)
 app.add_typer(
     auth_app,
     name="auth",
-    help="Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both.",
+    help="Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both",
     rich_help_panel=_PANEL_SITE,
 )
 app.add_typer(
     maintenance_app,
     name="maintenance",
-    help="Put a bench's domains, aliases included, behind a maintenance page.",
+    help="Put a bench's domains, aliases included, behind a maintenance page",
     rich_help_panel=_PANEL_SITE,
 )
 app.add_typer(
     jobs_app,
     name="jobs",
-    help="Pause and resume a bench's background job processing (RQ workers).",
+    help="Pause and resume a bench's background job processing (RQ workers)",
     rich_help_panel=_PANEL_SITE,
 )
 app.add_typer(
     telemetry_app,
     name="telemetry",
-    help="Manage a bench's telemetry (APM) backends.",
+    help="Manage a bench's telemetry (APM) backends",
     rich_help_panel=_PANEL_SITE,
 )
 
