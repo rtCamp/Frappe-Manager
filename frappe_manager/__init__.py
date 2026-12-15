@@ -42,7 +42,11 @@ CLI_SITE_NAME_DELIMETER = "_"
 # fm's OWN published images, as a repository prefix. Only ever compared against, never built from:
 # what an operator runs is decided by the compose file and by `--app-image`, and this is how code
 # tells one of fm's own images from anything else on the host.
-FM_IMAGE_PREFIX = "ghcr.io/rtcamp/frappe-manager"
+#
+# `FMX_IMAGE_PREFIX` exists for the same reason `FMX_DOCKER_IMAGE_TAG` does: a fork's CI publishes
+# to its own owner (`ghcr.io/<fork>/frappe-manager-*`), so without it there is no way to run fmx
+# against images built from the code under test -- the tag alone cannot reach another owner.
+FM_IMAGE_PREFIX = os.environ.get("FMX_IMAGE_PREFIX") or "ghcr.io/rtcamp/frappe-manager"
 
 # Stamped on every image `fm bake` builds, and the only way to recognise one afterwards: a baked
 # image's repository and tag are whatever the operator chose, so nothing in the reference says it

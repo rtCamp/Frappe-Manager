@@ -20,6 +20,13 @@ on:
 jobs:
   build-and-push:
     name: Build and push image
+    # The nightly rebuilds the latest RELEASE tag, to pick up base-image fixes. A fork inherits
+    # the cron but not the tags: on one whose newest tag predates this layout, that checkout is a
+    # years-old tree whose Dockerfile has no `frappe` stage, and every scheduled run fails with
+    # "target stage could not be found" -- measured on Xieyt/Frappe-Manager, which built v0.18
+    # nightly. `workflow_dispatch` is unaffected: it builds the ref it was asked for, which is
+    # how a fork gets an image of its own working tree.
+    if: github.event_name != 'schedule' || github.repository == 'rtCamp/Frappe-Manager'
     strategy:
       # One leg failing must not cancel the others: the four are independent images, and
       # fail-fast hides whether the rest would have succeeded, which is exactly what you need to
