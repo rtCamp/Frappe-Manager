@@ -1593,9 +1593,14 @@ case_M23() {
     [[ -f "$compose" ]] || { skip_case "no services compose to take away at $compose"; return 0; }
 
     mv "$compose" "$compose.m23"
+    # `services migrate`, not `migrate all`: with the services tier still at the old version,
+    # `migrate all` refuses on that gate alone ("global services & configuration are behind")
+    # and never reaches _ensure_global_services_running, so the case asserted on a path it had
+    # not run -- measured on a runner (49609923139).
+    #
     # The migration is expected to struggle here; its outcome is not this case's subject, and
     # the compose file goes back before anything asserts so a failure cannot strand the host.
-    fmx --events json migrate all --yes
+    fmx --events json services migrate --yes
     mv "$compose.m23" "$compose"
 
     expect_event warning "fmx services start"
