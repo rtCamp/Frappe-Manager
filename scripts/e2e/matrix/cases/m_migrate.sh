@@ -1581,32 +1581,35 @@ describe M23 "a tolerated services failure leaves on the WARNING channel, not a 
 # to anything that treats warnings as warnings, and all 22 text assertions in this group passed
 # it. On `--events json` the channel IS the event name, so one assertion settles it.
 #
-# ComposeFileException is the cheapest honest trigger -- the orchestrator's own tolerated list
-# names it "services compose is empty or has no services: section" -- and it needs no broken
-# daemon, no port clash and no timing.
+# A port clash is the honest trigger, and the only one that lands. Two config faults were
+# measured and neither reaches this code: removing the compose file is no failure at all (fmx
+# writes it back and the migration finishes ok, 49613330634), and emptying it is caught earlier
+# still, by fmx's own setup check refusing "has no usable services" before the orchestrator runs
+# (49621912101). The tolerated list is about DOCKER failing, which is why its first entry names
+# "daemon down, image missing, port clash".
 case_M23() {
     _m_allowed || return 0
-    local compose
     _m_source prod || return 1
 
-    compose="$HOME/frappe/services/docker-compose.yml"
-    [[ -f "$compose" ]] || { skip_case "no services compose to break at $compose"; return 0; }
+    # The stack comes down so something else can hold port 80; the migration then cannot bring it
+    # back, which is the DockerException the orchestrator tolerates. Unlike M22, a stack that
+    # fails to start IS this case's subject.
+    (cd "$HOME/frappe/services" && docker compose stop) >>"$CURRENT_LOG" 2>&1
+    docker rm -f m23-port-squatter >/dev/null 2>&1
+    docker run -d --name m23-port-squatter -p 80:80 alpine:3 sleep 900 >>"$CURRENT_LOG" 2>&1 ||
+        { setup_error "could not take port 80 to provoke a services failure"; return 1; }
 
-    # EMPTIED, not removed. Taking the file away is no trigger at all: fmx writes it back and
-    # the migration finishes ok (measured, 49613330634). An empty one survives that and raises
-    # ComposeFileException, which the orchestrator's own tolerated list names "services compose
-    # is empty or has no services: section".
-    cp "$compose" "$compose.m23"
-    : >"$compose"
     # `services migrate`, not `migrate all`: with the services tier still at the old version,
     # `migrate all` refuses on that gate alone ("global services & configuration are behind")
     # and never reaches _ensure_global_services_running, so the case asserted on a path it had
     # not run -- measured on a runner (49609923139).
     #
-    # The migration is expected to struggle here; its outcome is not this case's subject, and
-    # the compose file goes back before anything asserts so a failure cannot strand the host.
+    # The migration is expected to struggle here; its outcome is not this case's subject. Port
+    # 80 is given back and the stack restarted BEFORE anything asserts, so a failed assertion
+    # cannot strand the host for the cases that follow.
     fmx --events json services migrate --yes
-    mv "$compose.m23" "$compose"
+    docker rm -f m23-port-squatter >>"$CURRENT_LOG" 2>&1
+    (cd "$HOME/frappe/services" && docker compose up -d) >>"$CURRENT_LOG" 2>&1
 
     expect_event warning "fmx services start"
 }
