@@ -181,7 +181,20 @@ _require_remote:
 # venv is an EDITABLE install, so synced edits take effect there immediately; the
 # uv-tool fm on its PATH stays frozen until `uv tool install --force .` is re-run
 sync: _require_remote
+    #!/usr/bin/env bash
+    set -euo pipefail
     {{_rsync}} ./ {{_remote}}:{{_remote_dir}}
+    # The lock travels with the tree, and nothing on the far side installs it. A remote venv
+    # therefore keeps whatever versions it was built with, silently, and every fmx call there
+    # runs them: measured on a test host still holding typer-examples 1.1.2 against a tree
+    # needing 1.3.0, where the whole migration group failed on a TypeError at import and read
+    # as seven product failures. Only on an explicit `just sync` -- sync-watch pushes on every
+    # save and must stay instant.
+    # PATH is the trap here: a non-interactive ssh gets no login shell, so `uv` installed under
+    # ~/.local/bin is simply not found and the whole point is lost quietly.
+    ssh -o ControlMaster=auto -o ControlPath=/tmp/fm-sync-%r@%h -o ControlPersist=120 \
+        {{_remote}} "cd {{_remote_dir}} && test -d .venv && PATH=\$HOME/.local/bin:\$PATH uv sync --frozen --quiet" ||
+        echo "note: no venv synced on {{_remote}} (or uv sync failed); run it there if fmx misbehaves"
 
 # Continuous sync. Event-driven via fswatch when installed (sub-second push on
 # save, idle costs nothing); otherwise a 2s rsync delta poll over a persistent
