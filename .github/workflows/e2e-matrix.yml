@@ -227,6 +227,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # This job is the one that actually PULLS, and it had no daemon config at all: the MTU
+      # and mirror settings every consumer job sets were absent exactly where the bytes come
+      # from. Measured: prewarm died on "auth.docker.io/token: 429 Too Many Requests" while
+      # the mirror sat configured in five jobs that only ever load a tar.
+      - name: Configure Docker daemon MTU
+        run: |
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+
       - name: Cache Docker images
         id: cache-docker-images
         uses: actions/cache@v6
