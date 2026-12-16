@@ -43,7 +43,7 @@ def update_images(
             rows = describe_docker_images()
         took = monotonic() - started
 
-        behind = [row for row in rows if row[1] in ("moved", "pinned")]
+        behind = [row for row in rows if row[1] in ("moved", "pinned", "absent")]
         unreachable = [row for row in rows if row[1] == "unreachable"]
         pinned = sum(1 for row in rows if row[3].startswith("pinned"))
 
@@ -56,7 +56,7 @@ def update_images(
             # a stale local copy the operator already knows about. The reference drops its own
             # `@sha256:...`, which is that same digest again and wraps the card twice over.
             short = digest[7:14] if digest.startswith("sha256:") else digest[:7]
-            label = {"ok": "ok", "moved": "behind", "pinned": "missing", "unreachable": "no answer"}[kind]
+            label = {"ok": "ok", "moved": "behind", "pinned": "missing", "absent": "missing", "unreachable": "no answer"}[kind]
             name = reference.split("@")[0]
             card.fact(label, f"{name}  {short}" if short else name)
             output.info(f"{reference}: {detail}")

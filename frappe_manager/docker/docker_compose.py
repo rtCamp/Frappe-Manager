@@ -224,7 +224,10 @@ class DockerComposeWrapper:
         force_recreate: bool = False,
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
-        pull: Literal["missing", "never", "always"] = "missing",
+        # Default to "never": a call site that forgets `pull=` must stay offline rather than
+        # silently contact the registry. Explicit "missing"/"always" still works for a caller
+        # that genuinely needs a pull.
+        pull: Literal["missing", "never", "always"] = "never",
         wait: bool = False,
         *,
         stream: Literal[True],
@@ -241,7 +244,7 @@ class DockerComposeWrapper:
         force_recreate: bool = False,
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
-        pull: Literal["missing", "never", "always"] = "missing",
+        pull: Literal["missing", "never", "always"] = "never",
         wait: bool = False,
         *,
         stream: Literal[False] = False,
@@ -258,7 +261,7 @@ class DockerComposeWrapper:
         force_recreate: bool = False,
         always_recreate_deps: bool = False,
         quiet_pull: bool = False,
-        pull: Literal["missing", "never", "always"] = "missing",
+        pull: Literal["missing", "never", "always"] = "never",
         wait: bool = False,
         stream: bool | None = None,
         exec_timeout: float | None = None,

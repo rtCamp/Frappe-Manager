@@ -568,7 +568,7 @@ def test_a_running_proxys_stale_gid_is_corrected_and_recreated(tmp_path):
     manager.compose_file_manager.set_user.assert_called_once_with("nginx-proxy", "1001", 112)
     manager.compose_file_manager.write_to_file.assert_called_once_with()
     assert manager.docker_client.compose.up.call_args_list == [
-        mock.call(services=["nginx-proxy"], detach=True, force_recreate=True),
+        mock.call(services=["nginx-proxy"], detach=True, force_recreate=True, pull="never"),
     ]
     # The wording is the operator's to change; what must survive a rewrite is that the message
     # names BOTH gids, so the reader can tell which way it moved.

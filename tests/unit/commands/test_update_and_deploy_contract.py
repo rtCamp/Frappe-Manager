@@ -469,7 +469,7 @@ class TestEnvironmentSwitch:
         assert world.config.environment_type == FMBenchEnvType.prod
         rendered = world.bench.generate_compose.call_args.args[0]
         assert rendered["environment"]["frappe"] == {"KEEP": "1", "FRAPPE_ENV": "prod"}
-        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True, "pull": "never"}
         assert len(world.compose_up_calls) == 1
         assert world.saves == 1
 
@@ -512,7 +512,7 @@ class TestRestartPolicy:
         world.bench.generate_compose.assert_called_once()
         world.bench.workers.generate_compose.assert_called_once_with()
         world.bench.admin_tools.generate_compose.assert_called_once_with()
-        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True, "pull": "never"}
         assert world.saves == 1
 
     def test_absent_optional_compose_files_are_skipped(self, world):
@@ -1955,6 +1955,7 @@ class TestPlanningIsSeparateFromApplying:
             "services": ["frappe"],
             "detach": True,
             "force_recreate": True,
+            "pull": "never",
         }
 
     def test_a_full_recreate_absorbs_the_runtime_restarts(self, world):
@@ -1964,7 +1965,7 @@ class TestPlanningIsSeparateFromApplying:
 
         world.bench.restart_web_containers_services.assert_not_called()
         world.bench.restart_workers_containers_services.assert_not_called()
-        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True, "pull": "never"}
 
     def test_workers_conf_regen_lands_before_any_container_recreate(self, world):
         """A restart-policy change force-recreates every container, workers included; combined
@@ -2493,7 +2494,7 @@ class TestExternalRedis:
         world.run(redis_cache=self.CACHE, redis_queue=self.QUEUE)
 
         world.bench.generate_compose.assert_called_once()
-        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"detach": True, "force_recreate": True, "pull": "never"}
 
     def test_it_warns_that_queued_jobs_do_not_move(self, world):
         world.run(redis_cache=self.CACHE, redis_queue=self.QUEUE, dry_run=True)

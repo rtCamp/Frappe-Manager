@@ -1312,6 +1312,7 @@ class MigrationV100(MigrationBase):
                 docker_client.compose.up(
                     services=[service_name],
                     force_recreate=True,
+                    pull="never",
                     stream=False,
                     exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
                 )

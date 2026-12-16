@@ -691,7 +691,7 @@ def test_json_result_reports_applied_once_the_running_proxy_is_recreated(tmp_pat
         ports(ctx, http=8080, https=8443, bind=None, yes=True, json_result=True)
 
     services.docker_client.compose.up.assert_called_once_with(
-        services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+        services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
     )
     print_data.assert_called_once_with({"applied": True, "http": 8080, "https": 8443, "bind": None})
 
@@ -709,7 +709,7 @@ def test_clearing_the_trusted_set_recreates_the_proxy_when_the_env_moves(tmp_pat
 
     assert not h.conf.exists()
     h.services.docker_client.compose.up.assert_called_once_with(
-        services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+        services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
     )
 
 

@@ -103,7 +103,7 @@ def apply_newrelic(
         # Nothing else is touched here -- not the rest of the main stack, not the workers project --
         # because nothing else reads this env var (module docstring); any OTHER drift is reported
         # and fixed by the leftovers check and `fmx restart --recreate`, not by this command.
-        bench.docker_client.compose.up(services=["frappe"], detach=True, force_recreate=True)
+        bench.docker_client.compose.up(services=["frappe"], detach=True, force_recreate=True, pull="never")
 
 
 def require_license_key(bench: Bench, license_key: str | None) -> None:

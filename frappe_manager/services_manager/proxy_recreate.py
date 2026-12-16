@@ -35,12 +35,14 @@ def recreate_proxy_or_restore(
     nginx-proxy --recreate`) when the restore's own recreate also failed.
     """
     try:
-        services.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True, stream=False)
+        services.docker_client.compose.up(
+            services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
+        )
     except Exception as apply_error:
         restore()
         try:
             services.docker_client.compose.up(
-                services=["nginx-proxy"], detach=True, force_recreate=True, stream=False
+                services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
             )
         except Exception as restore_error:
             output.display_error(

@@ -182,7 +182,7 @@ class TestEnable:
         assert world.config.telemetry.newrelic.enabled is True
         assert world.config.telemetry.newrelic.license_key == "ingest-key"
         world.bench.supervisor.setup_newrelic.assert_called_once_with(world.bench_path, force=False)
-        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True, "pull": "never"}
 
     def test_a_drifted_workers_container_is_left_alone(self, world):
         """B4: telemetry must touch nothing but frappe. Recreating/converging the rest of the
@@ -191,7 +191,7 @@ class TestEnable:
         world.enable(license_key="ingest-key")
 
         assert len(world.compose_up_calls) == 1
-        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True, "pull": "never"}
         world.bench.workers.docker_client.compose.up.assert_not_called()
 
     def test_the_stored_key_is_reused_when_re_enabling_after_a_disable(self, world):
@@ -256,7 +256,7 @@ class TestDisable:
 
         assert world.config.telemetry.newrelic.enabled is False
         assert len(world.compose_up_calls) == 1
-        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True}
+        assert world.compose_up_calls[0].kwargs == {"services": ["frappe"], "detach": True, "force_recreate": True, "pull": "never"}
         world.bench.workers.docker_client.compose.up.assert_not_called()
 
     def test_the_stored_key_survives_a_disable(self, world):

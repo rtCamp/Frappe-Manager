@@ -814,7 +814,7 @@ class ServicesManager:
                         # A compose edit alone is invisible to an ALREADY-running container;
                         # only a recreate re-reads `user:` off disk.
                         try:
-                            self.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True)
+                            self.docker_client.compose.up(services=["nginx-proxy"], detach=True, force_recreate=True, pull="never")
                         except Exception:
                             # The corrected gid stays on disk either way, so the NEXT start
                             # retries this same recreate; `proxy_docker_gid_mismatch` (fmx

@@ -757,7 +757,7 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
 
     if plan.recreate_everything:
         output.change_head("Recreating containers")
-        bench.docker_client.compose.up(detach=True, force_recreate=True)
+        bench.docker_client.compose.up(detach=True, force_recreate=True, pull="never")
         running = sorted(
             status.get("Service")
             for status in bench.docker_client.compose.get_all_services_status()
@@ -776,7 +776,7 @@ def _apply_container_work(bench: Bench, plan: UpdatePlan, output) -> None:
         # on their own, so a multi-flag run destroyed and recreated `frappe` up to three times.
         services = sorted(plan.recreate_services)
         output.change_head(f"Recreating {', '.join(services)}")
-        bench.docker_client.compose.up(services=services, detach=True, force_recreate=True)
+        bench.docker_client.compose.up(services=services, detach=True, force_recreate=True, pull="never")
         running = sorted(
             status.get("Service")
             for status in bench.docker_client.compose.get_all_services_status()

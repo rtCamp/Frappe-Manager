@@ -446,7 +446,13 @@ def describe_docker_images() -> list[tuple[str, str, str, str]]:
                 rows.append((reference, "unreachable", "", "registry did not answer"))
                 continue
             local = docker.image_repo_digests(reference)
-            if local and registry not in local:
+            if not local and not docker.image_exists(reference):
+                # An absent image also answers `[]` here, and it used to land in "ok": `--check`
+                # called an image current that was not on the host at all, and the next command
+                # that needed it went to the registry. The digest branch above never had this
+                # hole, so the two halves of this report disagreed with each other.
+                rows.append((reference, "absent", registry, "not on disk"))
+            elif local and registry not in local:
                 rows.append((reference, "moved", registry, "newer build published"))
             else:
                 rows.append((reference, "ok", registry, "matches the registry"))

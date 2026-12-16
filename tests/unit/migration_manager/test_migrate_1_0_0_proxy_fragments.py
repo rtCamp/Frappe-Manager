@@ -278,6 +278,7 @@ def test_recreate_targets_whichever_proxy_service_name_is_actually_running(tmp_p
     migration.services_manager.docker.compose.up.assert_called_once_with(
         services=[service_name],
         force_recreate=True,
+        pull="never",
         stream=False,
         exec_timeout=COMPOSE_RECREATE_EXEC_TIMEOUT_SECONDS,
     )
