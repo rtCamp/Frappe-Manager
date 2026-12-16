@@ -92,7 +92,7 @@ jobs:
         run: |
           cat >/tmp/slices.json <<'JSON'
           [
-            {"slice": "01-bare-host", "cases": "A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 J5"},
+            {"slice": "01-bare-host", "cases": "A1 A2 A11 A3 A4 A5 A6 A7 A8 A9 A10 J5"},
             {"slice": "02-create-output-refusals", "cases": "J1 J2 J3 J4 J6 K7 C1 C2 C3 C4 C5 C6 C7 K1 K2 K3 K4 K5 K6 W3"},
             {"slice": "03-create-basic", "cases": "B1 B2 B13 B15"},
             {"slice": "04-create-external-db", "cases": "B3 B14 B16 B4 B5 B6 B7 B9", "ext_mariadb": true, "ext_postgres": true, "ext_redis": true},

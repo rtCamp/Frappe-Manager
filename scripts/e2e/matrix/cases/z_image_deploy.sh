@@ -242,7 +242,11 @@ case_Z2() {
     fmx info "$bench" --json
     expect_res 'image' "$before_image"
     expect_res 'unfinished_switch' 'None'
-    [[ "$(_s_container_image "fm__${bench}__frappe")" == "$before_image" ]] ||
+    # Compared by image ID, not by reference string: a go-back pins the target to the digest of
+    # the bytes that were running, so the container's own `Config.Image` is `repo@sha256:...`
+    # while `before_image` is the tag. Same bytes, two names, and the ID is what says so.
+    [[ "$(docker inspect -f '{{.Image}}' "fm__${bench}__frappe" 2>/dev/null)" == \
+        "$(docker image inspect -f '{{.Id}}' "$before_image" 2>/dev/null)" ]] ||
         fail "Z2(b): the frappe container is not actually running the old image after recovery"
     local marker_b
     marker_b="$(_x_my_query "$bench" "${bench}.localhost" "SELECT value FROM tabSingles WHERE doctype='Z2B Marker' AND field='value';" | tail -1)"
