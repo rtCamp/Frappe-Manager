@@ -88,49 +88,12 @@ used_now() { df -B1 --output=used "$FM_HOME" | tail -1 | tr -dc '0-9'; }
 SNAP="$(ls -d "$HOME_DIR"/fm-migsnap/snap-*0.20.0*prod 2>/dev/null | head -1)"
 [[ -n "$SNAP" && -f "$SNAP/home.tgz" ]] || { echo "no 0.20 fixture snapshot under $HOME_DIR/fm-migsnap" >&2; exit 2; }
 
-# The filler goes into a SNAPSHOT OF ITS OWN, not into the prepared host: the case's first act
-# is `_m_source`, which restores the pristine 0.20 snapshot over `~/frappe` and would erase
-# anything this script had put there. Measured -- a 3 GB filler vanished and the case took the
-# copy tier it was built to avoid. Writing it once into a derived snapshot makes every restore
-# inside the case carry it.
-FILLER_PATH="services/mariadb/data/fm-e2e-filler.dat"
-
-prepare_snapshot() {
-    [[ "$DATADIR_FILLER_BYTES" -eq 0 ]] && return 0
-    # The case restores from `$M_STATE/snap-<key>`, so the filler has to live under a state
-    # directory IT reads, and only for this run -- writing into the shared one would hand every
-    # other M case a 3 GB datadir it never asked for. The old-fmx installs are linked rather
-    # than copied so `_m_old_bin` does not rebuild them from scratch.
-    M_STATE_DIR="$HOME_DIR/fm-migsnap-filler"
-    local derived="$M_STATE_DIR/$(basename "$SNAP")"
-    if [[ ! -f "$derived/home.tgz" ]]; then
-        local staging="$HOME_DIR/.fm-filler-staging"
-        rm -rf "$staging" "$derived"
-        mkdir -p "$staging" "$derived" "$M_STATE_DIR"
-        tar -xzf "$SNAP/home.tgz" -C "$staging"
-        # Repetitive rather than random: a real InnoDB datadir compressed 39:1 when measured, and
-        # incompressible filler would collapse the archive tier's economics -- the estimated
-        # archive would approach the datadir and no host could land in that band.
-        # `yes` catches SIGPIPE when `head -c` stops reading at the byte limit, and under
-        # pipefail that is the pipeline's exit status even though `head` itself succeeded --
-        # set -e then kills the whole script here, silently, before the tar below ever runs.
-        # Measured: exit 141, no stderr, mid-prepare_snapshot. Scoped to a subshell so disabling
-        # pipefail for this one pipe does not also hide a real failure anywhere else.
-        (set +o pipefail; yes 'fm disk tier filler row 0123456789abcdef' | head -c "$DATADIR_FILLER_BYTES" > "$staging/$FILLER_PATH")
-        tar -czf "$derived/home.tgz" -C "$staging" .
-        cp "$SNAP"/vol-*.tgz "$derived/" 2>/dev/null || true
-        rm -rf "$staging"
-    fi
-    local old
-    for old in "$HOME_DIR"/fm-migsnap/old-*; do
-        [[ -d "$old" ]] || continue
-        ln -sfn "$old" "$M_STATE_DIR/$(basename "$old")"
-    done
-    chown -R "$RUN_USER:$RUN_USER" "$M_STATE_DIR"
-    [[ -f "$derived/home.tgz" ]] ||
-        { echo "the filler snapshot at $derived has no home.tgz" >&2; exit 2; }
-    SNAP="$derived"
-}
+# The filler is NOT baked into a snapshot here: a derived snapshot under a private $M_STATE is
+# discarded the moment _m_old_bin decides the old fmx there will not run -- a venv is not
+# relocatable, so a symlinked one never is -- and the rebuild that follows writes a pristine
+# fixture over it. Measured: a 3 GB filler vanished and the case took the copy tier it was
+# built to avoid, on a host this script had sized for the archive band. The case writes it
+# instead, after its own restore, and this script only says how big (passed in the run below).
 
 restore_fixture() {
     sudo -u "$RUN_USER" tar -xzf "$SNAP/home.tgz" -C "$FM_HOME"
@@ -140,15 +103,16 @@ restore_fixture() {
         { echo "the fixture restored no services/mariadb/data under $FM_HOME" >&2; exit 2; }
 }
 
-prepare_snapshot
+# TARGET_FREE is what the CASE must find free, and the case writes DATADIR_FILLER_BYTES into the
+# datadir itself before the gate reads the disk, so the filesystem has to carry both.
 build $((12000000000 + DATADIR_FILLER_BYTES))
 restore_fixture
 fixture_bytes="$(used_now)"
 
-size=$((fixture_bytes + TARGET_FREE + 40000000))
+size=$((fixture_bytes + DATADIR_FILLER_BYTES + TARGET_FREE + 40000000))
 build "$size"
 restore_fixture
-overhead=$((TARGET_FREE - $(free_now)))
+overhead=$((TARGET_FREE + DATADIR_FILLER_BYTES - $(free_now)))
 build $((size + overhead))
 restore_fixture
 
@@ -163,7 +127,8 @@ printf 'fmx home is a %s filesystem carrying the fixture, %s bytes free, running
 # and the default 25 GB floor exists to stop an ordinary run reporting junk on a full host -- left
 # at its default it aborts every disk-tier case before it starts, which is measured: "DISK 4G
 # free, floor is 25G. Stopping before M8". The floor here tracks the tier being built.
-sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 E2E_CI=1 E2E_MIN_FREE_GB=1 ${M_STATE_DIR:+M_STATE="$M_STATE_DIR"} \
+sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 E2E_CI=1 E2E_MIN_FREE_GB=1 \
+    E2E_DATADIR_FILLER_BYTES="$DATADIR_FILLER_BYTES" \
     ${FM_GIT_REV:+FM_GIT_REV="$FM_GIT_REV"} \
     "$REPO/scripts/e2e/lane.sh" exclusive "disk tier $CASE on a $(numfmt --to=iec "$TARGET_FREE")-free host" -- \
     "$REPO/scripts/e2e/matrix/run.sh" "$CASE"
