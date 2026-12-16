@@ -183,6 +183,27 @@ Rollback failed: nothing could be restored (X)
 
 `X` names what is still broken, not a generic failure: the global database engine, or a bench that never came back up. Nothing fmx already backed up is deleted when this happens; if the rollback ladder is fully exhausted, the error printed right after this line names the exact path to recover by hand.
 
+## When fmx contacts the registry [#when-fmx-contacts-the-registry]
+
+**Symptom:** a routine command reaches out to a registry, on a host where you believed every image was already present.
+
+fmx fetches an image at six moments, and nowhere else:
+
+| When | What it fetches |
+|---|---|
+| the first command on a host with no images yet | the stock set, only the ones absent |
+| `fmx self update-images` | all of them, unconditionally: that is the whole command |
+| creating the shared services | only what is absent |
+| `fmx create` with a custom `--base-image` | that image |
+| `fmx switch` to an image built elsewhere | that app image, and its nginx companion |
+| the 1.0.0 migration's database rollback | the previous engine, so a rollback cannot strand a host without a database |
+
+**Starting a container never fetches.** Every container fmx starts is started with the registry closed off, so a command that needs an image which is not there fails saying so rather than quietly downloading it. That is deliberate: on a rate-limited, metered or air-gapped host, a surprise fetch is worse than a refusal you can read.
+
+**If something does reach out when the table above says it should not**, that is a bug worth reporting, with the command and `fmx logs` around it.
+
+One command does make a network call that is not a pull: `fmx info` asks the registry which digest a tag points at now, so it can tell you a newer build was published. It reads a manifest, downloads no image, and gives up after a few seconds.
+
 ## Docker images fail to pull [#docker-images-fail-to-pull]
 
 fmx reads the registry's own answer and names the fix in the error it prints, so start there. The causes it tells apart:
