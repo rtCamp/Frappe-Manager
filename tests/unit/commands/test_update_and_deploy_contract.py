@@ -55,7 +55,11 @@ from frappe_manager.site_manager.bench_config import (
     WorkersConfig,
 )
 from frappe_manager.site_manager.exceptions import BenchNotRunning
-from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DrainUnavailable
+from frappe_manager.site_manager.modules.deploy_orchestrator import (
+    DeployError,
+    DrainUnavailable,
+    StaleRollbackDigestError,
+)
 
 pytestmark = pytest.mark.timeout(15)
 
@@ -1479,6 +1483,60 @@ class TestParkedBench:
         assert ship.orchestrator.deploy.call_args.kwargs["restore_db_dumps"] == {
             BENCH: Path("/b/deploy-x/db-mybench.sql")
         }
+
+    def test_a_parked_go_back_targets_the_digest_of_the_image_the_switch_started_from(self, ship):
+        """The parked branch resolved `from_image` as a bare tag, so a republished tag could send
+        the most critical way back, from a bench parked mid-switch, onto the wrong bytes. The
+        record of the deploy it started FROM is `current`: the parked switch never wrote its own."""
+        state = _deploy_state(
+            current="local/mybench:t2",
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", from_image="local/mybench:t2", restore_db_dir="/b/deploy-x"
+            ),
+        )
+        state.current.app_digest = "local/mybench@sha256:" + "cd" * 32
+        ship.config.deployments = state
+        ship.bench.docker_client.image_exists.return_value = True
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/b/deploy-x/db-mybench.sql")}
+
+        ship.switch(previous=True, restore_db=True)
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench@sha256:" + "cd" * 32,)
+
+    def test_a_parked_go_back_refuses_when_those_bytes_are_gone(self, ship):
+        state = _deploy_state(
+            current="local/mybench:t2",
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", from_image="local/mybench:t2", restore_db_dir="/b/deploy-x"
+            ),
+        )
+        state.current.app_digest = "local/mybench@sha256:" + "cd" * 32
+        ship.config.deployments = state
+        ship.bench.docker_client.image_exists.return_value = False
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/b/deploy-x/db-mybench.sql")}
+
+        with pytest.raises(StaleRollbackDigestError) as refusal:
+            ship.switch(previous=True, restore_db=True)
+
+        assert refusal.value.exit_code == 2
+        ship.orchestrator.deploy.assert_not_called()
+
+    def test_a_parked_go_back_with_no_recorded_digest_uses_the_tag_silently(self, ship):
+        """Every record on an existing host predates the digest; those must behave as before."""
+        ship.config.deployments = _deploy_state(
+            current="local/mybench:t2",
+            in_progress=_in_progress(
+                app_image="local/mybench:t9", from_image="local/mybench:t2", restore_db_dir="/b/deploy-x"
+            ),
+        )
+        ship.orchestrator.sites = [BENCH]
+        ship.orchestrator.backups_from.return_value = {BENCH: Path("/b/deploy-x/db-mybench.sql")}
+
+        ship.switch(previous=True, restore_db=True)
+
+        assert ship.orchestrator.deploy.call_args.args == ("local/mybench:t2",)
 
     def test_previous_with_restore_db_on_an_ordinary_migrate_park_uses_backup_dir(self, ship):
         """S7's exact shape: a plain migrating switch (no `--restore-db` anywhere in its life)

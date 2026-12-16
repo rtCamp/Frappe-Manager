@@ -61,6 +61,34 @@ def _switch_target_shape_error(image: str) -> str | None:
     return None
 
 
+def _exact_rollback_target(record, tag_image: str, docker, benchname: str | None) -> str:
+    """``repo@sha256:...`` for ``tag_image`` when that is the exact thing ``record`` deployed.
+
+    Shared by both ways back: ``--previous``, and the parked branch that returns to what an
+    unfinished switch started from. Both used to name a reference alone, so once a moving tag was
+    republished over its local copy either could hand back the NEW bytes and report a rollback.
+
+    A record with no digest (written before fmx recorded one, or an image never pushed) returns
+    the tag unchanged and silently: that is every record on an existing host. A digest that no
+    longer resolves refuses rather than falling back, because the fallback is the exact thing a
+    rollback is trying to escape.
+    """
+    digest = getattr(record, "app_digest", None) if record is not None else None
+    if not digest:
+        return tag_image
+    if docker is not None and docker.image_exists(digest):
+        return digest
+    raise StaleRollbackDigestError(
+        f"The image {benchname} was running is no longer on this host. {tag_image} was republished "
+        f"after that deploy and {digest.partition('@')[2]} is gone, so rolling back to the tag would "
+        "not be the bytes you are rolling back to.",
+        suggestions=[
+            f"The exact bytes, if the registry still has them: fmx switch {benchname} {digest} --pull",
+            f"Whatever the tag means now, only if you know it is fixed: fmx switch {benchname} {tag_image} --pull",
+        ],
+    )
+
+
 def _resolve_switch_image(
     state, image: str | None, previous: bool, nginx_image: str | None, docker=None, benchname: str | None = None
 ) -> tuple[str | None, str | None, str | None]:
@@ -85,24 +113,8 @@ def _resolve_switch_image(
         prev = state.previous if state and state.previous else None
         if not prev or not prev.app_image:
             return None, None, "No previous image recorded; nothing to roll back to (pass an explicit image)."
-        # getattr, not .app_digest: a test double built before this field existed (or any other
-        # caller constructing its own stand-in record) must read as "no digest recorded", the
-        # same as a genuine pre-upgrade record, never as an AttributeError.
-        digest = getattr(prev, "app_digest", None)
-        if digest:
-            if docker is not None and docker.image_exists(digest):
-                return digest, nginx_image or prev.nginx_image, None
-            raise StaleRollbackDigestError(
-                f"The image {benchname} was running is no longer on this host. {prev.app_image} was "
-                f"republished after that deploy and {digest.partition('@')[2]} is gone, so rolling back "
-                "to the tag would not be the bytes you are rolling back to.",
-                suggestions=[
-                    f"The exact bytes, if the registry still has them: fmx switch {benchname} {digest} --pull",
-                    f"Whatever the tag means now, only if you know it is fixed: "
-                    f"fmx switch {benchname} {prev.app_image} --pull",
-                ],
-            )
-        return prev.app_image, nginx_image or prev.nginx_image, None
+        target = _exact_rollback_target(prev, prev.app_image, docker, benchname)
+        return target, nginx_image or prev.nginx_image, None
     if not image:
         return None, None, "Missing target: pass an image reference or --previous."
     error = _switch_target_shape_error(image)
@@ -523,6 +535,14 @@ def switch(
         if target is None:
             output.display_error(f"{benchname}'s unfinished switch recorded no previous image to go back to.")
             raise typer.Exit(1)
+        # `current` is the record of the deploy this switch started FROM, since the parked switch
+        # never wrote its own, so its digest pins exactly the bytes `from_image` named. Without
+        # this the most critical way back, from a bench parked mid-switch, is the one path still
+        # resolving a bare tag. Guarded on the reference matching: a record naming a different
+        # image carries a digest for different bytes, and pinning to it would be worse than a tag.
+        current = state.current if state else None
+        if current is not None and getattr(current, "app_image", None) == target:
+            target = _exact_rollback_target(current, target, bench.docker_client, benchname)
     else:
         target, target_nginx_image, error = _resolve_switch_image(
             state, image, previous, nginx_image, docker=bench.docker_client, benchname=benchname
