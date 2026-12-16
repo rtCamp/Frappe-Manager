@@ -32,6 +32,8 @@ fmx info mybench
 - `fmx info` lists the images this bench has run. An older image only works if it's still on the daemon: `fmx prune` protects the current and previous images, the seed and base images, and whatever the kept history rows reference, but removes the rest (see [Pruning old releases](/tasks/prune-old-releases)).
 - `--previous` is exclusive with an explicit `IMAGE`: pass one or the other.
 - On a **parked** bench, `--previous` targets the image the switch started from, not the last completed deploy, and is refused unless combined with `--restore-db`; see [Recovering a parked switch](#recovering-a-parked-switch) below.
+- A rollback goes back to the **bytes** that were running, not to whatever a tag means now. Each deploy records the digest of the image it deployed, and a rollback targets `repo@sha256:...` when the daemon still has it. This matters when a release tag moves: CI rebuilding `:prod` over itself leaves the name pointing at something else, and a rollback on the name alone could hand back the very image you are rolling away from.
+- When the recorded digest is **gone from this host**, the rollback refuses rather than falling back to the tag, and names two ways forward: the digest, if the registry still has it, or the tag, if you know what it now points at. Both are a single `fmx switch ... --pull`. A bench whose deploys predate this carries no digest and rolls back on the tag exactly as it always did.
 
 ## What the flags do [#what-the-flags-do]
 
