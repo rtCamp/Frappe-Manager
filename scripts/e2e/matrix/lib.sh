@@ -84,12 +84,16 @@ fail() {
     # the slice, and nothing recorded who held the port.
     if [[ "$CASE_FAILURES" -eq 1 && -n "${E2E_RUN_DIR:-}" ]]; then
         mkdir -p "$E2E_RUN_DIR/debug-bundle/at-failure"
+        # Written to the case log as well as the bundle: the log is what gets echoed into the
+        # job output on failure, so the listener that blocked a bind is read without
+        # downloading anything.
         {
-            echo "=== case $(basename "${CURRENT_LOG:-case}" .log) ==="
+            echo "=== listeners and containers at first failure ==="
             (sudo ss -lntp 2>/dev/null || ss -lnt) 2>&1
             echo "=== docker ps -a ==="
             docker ps -a 2>&1
-        } >"$E2E_RUN_DIR/debug-bundle/at-failure/$(basename "${CURRENT_LOG:-case}" .log).txt" 2>&1
+        } | tee -a "${CURRENT_LOG:-/dev/null}" \
+            >"$E2E_RUN_DIR/debug-bundle/at-failure/$(basename "${CURRENT_LOG:-case}" .log).txt" 2>&1
     fi
     return 1
 }
@@ -1141,6 +1145,16 @@ run_case() {
         status=FAIL
         E2E_FAILED=$((E2E_FAILED + 1))
         E2E_FAILED_LIST+=("$id"$'\t'"${CASE_DESC[$id]}")
+        # The log itself, into the job output, the moment the case fails. GitHub serves a job's
+        # log only once the WHOLE run finishes, so one slow slice hid twenty settled ones and
+        # reading why a case failed meant waiting for the run or downloading its artifact. Last
+        # 200 lines: enough to carry the refusal and what led to it, outside the collapsed group
+        # so it is visible without expanding anything.
+        if [[ -n "${E2E_CI:-}" && -s "$CURRENT_LOG" ]]; then
+            printf '::group::%s log (last 200 lines)\n' "$id"
+            tail -n 200 "$CURRENT_LOG"
+            printf '::endgroup::\n'
+        fi
         printf '%s %s (%ss, %s failed assertions) -- %s\n' \
             "$(c_red '  FAIL')" "$id" "$secs" "$CASE_FAILURES" "$CURRENT_LOG" >&2
         if [[ -n "${E2E_CI:-}" ]]; then
