@@ -67,11 +67,22 @@ describe M8 "a host with room for an archive but not a full copy takes the compr
 # root-run orchestration script's job -- so the guard below skips rather than judges. Measured
 # the hard way: a pass on a 241 GB disk reported both cases red for disk behaviour that could
 # not occur.
+# 5 GB was a round number standing in for "too small to copy", and a runner with 4.1 GB free
+# slipped under it while still having ample room for the copy tier: the gate chose copy, no
+# archive was written, and the archive assertion fired on an empty path. The guard asks the
+# question `_choose_disk_tier` actually asks -- is there room for the datadir PLUS the 512 MB
+# safety floor -- so it skips exactly when the tier under test cannot be reached.
 _m_small_fs() {
-    local free
+    local free datadir used need
     free="$(df -B1 --output=avail "$HOME/frappe" 2>/dev/null | tail -1 | tr -dc '0-9')"
-    if [[ -z "$free" || "$free" -gt 5000000000 ]]; then
-        skip_case "fmx's home is not the small filesystem these cases need; run them through the root orchestration script that mounts the loopback"
+    datadir="$HOME/frappe/services/mariadb/data"
+    used="$(du -sb "$datadir" 2>/dev/null | cut -f1)"
+    # No datadir yet (the fixture has not created the old stack): fall back to the round number,
+    # which is all that can be said before the thing being sized exists.
+    need=$(( ${used:-0} + 512 * 1024 * 1024 ))
+    [[ -n "$used" ]] || need=5000000000
+    if [[ -z "$free" || "$free" -gt "$need" ]]; then
+        skip_case "fmx's home has room for the copy tier ($free B free, $need B needed); these cases need a filesystem too small for it -- run them through the root orchestration script that mounts the loopback"
         return 1
     fi
 }
