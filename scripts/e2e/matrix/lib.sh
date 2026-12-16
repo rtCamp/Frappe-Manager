@@ -35,6 +35,16 @@ source "$HERE/../lane.sh"
 # snapshot_bench for its kind, but gets a plain `fmx create`, every time, like its own bench.
 E2E_FRESH="${E2E_FRESH:-}"
 
+# Everything below needs associative arrays, which arrived in bash 4. macOS ships 3.2 as
+# /bin/bash, and under it this file printed three "declare: -A: invalid option" lines, died on
+# an unbound variable, and the CI step still reported SUCCESS -- a harness that cannot run must
+# never read as a harness that found nothing wrong.
+if [[ -z "${BASH_VERSINFO[0]:-}" || "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+    echo "e2e harness needs bash 4 or newer for associative arrays; this is ${BASH_VERSION:-unknown}." >&2
+    echo "On macOS run it under Homebrew's bash (brew install bash), not /bin/bash." >&2
+    exit 2
+fi
+
 declare -a CASE_IDS=()
 declare -A CASE_DESC=()
 declare -a CASE_CLEANUP=()

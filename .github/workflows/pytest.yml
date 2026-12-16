@@ -172,5 +172,17 @@ jobs:
       # on the Mac's bash 3.2, plus the help walk. The rest stay on Linux by necessity.
       - name: Docker-free e2e cases on macOS
         run: |
+          # The runner's own /bin/bash is 3.2 and has no associative arrays, which the harness
+          # is built on: under it lib.sh printed "declare: -A: invalid option" three times, then
+          # died on an unbound variable, and the step still reported success. Homebrew's bash 5
+          # is what runs it. The INSTALLER is the opposite case and must keep running on 3.2
+          # (see the step above): that is the bash a Mac user actually has.
+          set -euo pipefail
+          # Not a hardcoded path: the image ships bash 3.2 as /bin/bash and a Homebrew bash is
+          # not guaranteed, so it is installed when missing and located by brew itself.
+          command -v brew >/dev/null || { echo "no brew on this image" >&2; exit 1; }
+          BREW_BASH="$(brew --prefix)/bin/bash"
+          [[ -x "$BREW_BASH" ]] || brew install bash
+          "$BREW_BASH" --version | head -1
           export PATH="/tmp/fmvenv/bin:$PATH"
-          E2E_CI=1 scripts/e2e/matrix/run.sh A6 A7 A8 A9
+          E2E_CI=1 "$BREW_BASH" scripts/e2e/matrix/run.sh A6 A7 A8 A9
