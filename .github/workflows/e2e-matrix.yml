@@ -408,7 +408,12 @@ jobs:
       # cloud-hosted Docker runners use for exactly this gap.
       - name: Configure Docker daemon MTU
         run: |
-          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
+          # and a shared CI IP hits that cap constantly -- measured, "POST https://auth.docker.io/token:
+          # 429 Too Many Requests", which killed prewarm and every job downstream of it. The
+          # mirror serves the same Hub images with no such cap and needs no credentials; image
+          # names are unchanged, so a miss there still falls through to Hub itself.
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
 
       - name: Restore cached Docker images
@@ -724,7 +729,12 @@ jobs:
 
       - name: Configure Docker daemon MTU
         run: |
-          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
+          # and a shared CI IP hits that cap constantly -- measured, "POST https://auth.docker.io/token:
+          # 429 Too Many Requests", which killed prewarm and every job downstream of it. The
+          # mirror serves the same Hub images with no such cap and needs no credentials; image
+          # names are unchanged, so a miss there still falls through to Hub itself.
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
 
       - name: Restore cached Docker images
@@ -1076,7 +1086,12 @@ jobs:
 
       - name: Configure Docker daemon MTU
         run: |
-          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
+          # and a shared CI IP hits that cap constantly -- measured, "POST https://auth.docker.io/token:
+          # 429 Too Many Requests", which killed prewarm and every job downstream of it. The
+          # mirror serves the same Hub images with no such cap and needs no credentials; image
+          # names are unchanged, so a miss there still falls through to Hub itself.
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
 
       - name: Restore cached Docker images
@@ -1364,7 +1379,12 @@ jobs:
 
       - name: Configure Docker daemon MTU
         run: |
-          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
+          # and a shared CI IP hits that cap constantly -- measured, "POST https://auth.docker.io/token:
+          # 429 Too Many Requests", which killed prewarm and every job downstream of it. The
+          # mirror serves the same Hub images with no such cap and needs no credentials; image
+          # names are unchanged, so a miss there still falls through to Hub itself.
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
 
       - name: Restore cached Docker images
@@ -1648,7 +1668,12 @@ jobs:
 
       - name: Configure Docker daemon MTU
         run: |
-          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
+          # and a shared CI IP hits that cap constantly -- measured, "POST https://auth.docker.io/token:
+          # 429 Too Many Requests", which killed prewarm and every job downstream of it. The
+          # mirror serves the same Hub images with no such cap and needs no credentials; image
+          # names are unchanged, so a miss there still falls through to Hub itself.
+          echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
 
       - name: Restore cached Docker images
