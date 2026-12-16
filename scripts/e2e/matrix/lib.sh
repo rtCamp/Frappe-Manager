@@ -72,6 +72,24 @@ describe() {
 
 log() { printf '%(%H:%M:%S)T %s\n' -1 "$*" | tee -a "$CURRENT_LOG" >&2; }
 
+# Listeners and containers while the case's own containers are still up. The job-level bundle
+# runs after every case has torn itself down, so its `docker ps` came back empty on exactly the
+# failure worth diagnosing, and no listener was recorded at all. Written to the case log too,
+# which is what gets echoed into the job output, so the answer needs no artifact download.
+_snapshot_at_failure() {
+    [[ -n "${E2E_RUN_DIR:-}" ]] || return 0
+    local name
+    name="$(basename "${CURRENT_LOG:-case}" .log)"
+    mkdir -p "$E2E_RUN_DIR/debug-bundle/at-failure"
+    {
+        echo "=== listeners and containers at first failure ==="
+        (sudo ss -lntp 2>/dev/null || ss -lnt) 2>&1
+        echo "=== docker ps -a ==="
+        docker ps -a 2>&1
+    } | tee -a "${CURRENT_LOG:-/dev/null}" \
+        >"$E2E_RUN_DIR/debug-bundle/at-failure/$name.txt" 2>&1
+}
+
 _CASE_FIRST_FAIL=""
 fail() {
     CASE_FAILURES=$((CASE_FAILURES + 1))
@@ -82,19 +100,7 @@ fail() {
     # runs after every case has torn itself down, so its `docker ps` came back empty on exactly
     # the failure worth diagnosing. A create that cannot bind 80/443 fails every later case in
     # the slice, and nothing recorded who held the port.
-    if [[ "$CASE_FAILURES" -eq 1 && -n "${E2E_RUN_DIR:-}" ]]; then
-        mkdir -p "$E2E_RUN_DIR/debug-bundle/at-failure"
-        # Written to the case log as well as the bundle: the log is what gets echoed into the
-        # job output on failure, so the listener that blocked a bind is read without
-        # downloading anything.
-        {
-            echo "=== listeners and containers at first failure ==="
-            (sudo ss -lntp 2>/dev/null || ss -lnt) 2>&1
-            echo "=== docker ps -a ==="
-            docker ps -a 2>&1
-        } | tee -a "${CURRENT_LOG:-/dev/null}" \
-            >"$E2E_RUN_DIR/debug-bundle/at-failure/$(basename "${CURRENT_LOG:-case}" .log).txt" 2>&1
-    fi
+    [[ "$CASE_FAILURES" -eq 1 ]] && _snapshot_at_failure
     return 1
 }
 
@@ -962,6 +968,11 @@ partial_skip() {
 setup_error() {
     CASE_SETUP_ERROR="$1"
     log "  $(c_red ERROR) $1"
+    # A fixture that cannot stand up is the OTHER way a case dies, and the one that keeps
+    # happening: an old fmx refusing to create because docker would not bind a port. It never
+    # calls `fail`, so without this the snapshot that names the listener is never taken on
+    # exactly the failures that need it.
+    _snapshot_at_failure
 }
 
 # report.tsv is a VIEW over history, not a second write. Rebuilding it from the slice this run
@@ -1174,6 +1185,13 @@ run_case() {
         printf '%s %s -- %s\n' "$(c_red '  ERROR')" "$id" "$CASE_SETUP_ERROR" >&2
         if [[ -n "${E2E_CI:-}" ]]; then
             printf 'ERROR %s %ss\n' "$id" "$secs"
+            # Same reason the FAIL branch echoes its log: a fixture that could not stand up is
+            # read from the job output, not from an artifact an hour later.
+            if [[ -s "$CURRENT_LOG" ]]; then
+                printf '::group::%s log (last 200 lines)\n' "$id"
+                tail -n 200 "$CURRENT_LOG"
+                printf '::endgroup::\n'
+            fi
             # Same %25/%0D/%0A escaping as the FAIL annotation above: a setup_error message
             # is normally one line, but nothing stops a future one from embedding a real
             # newline and silently truncating the annotation at the first one instead.
