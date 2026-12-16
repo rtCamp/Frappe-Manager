@@ -40,6 +40,7 @@ BASELINE = "9fd4edad"
 # same diff that adds the sha. Prefer moving BASELINE only for a whole prehistory, never for a
 # commit someone could still have written an entry for.
 COVERED = {
+    "85352738",  # switch: record the tag a digest-pinned rollback came from, a defect in the digest entry's own change, never released
     "c852252b",  # help: the Examples frame, same entry as the frames change it completes; already pushed
     "a953cf3e",  # help: scoping that flattening to typer's renderer, same entry; already pushed
     "c7aab7e4",  # migrate: render the plan outside the spinner
