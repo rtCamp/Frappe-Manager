@@ -260,6 +260,16 @@ jobs:
         if: steps.cache-docker-images.outputs.cache-hit != 'true'
         run: |
           uv sync --frozen
+          # The mirror carries Docker Hub's LIBRARY images, not every namespace: measured,
+          # jwilder/nginx-proxy's digest returns an unexpected status from mirror.gcr.io and
+          # the daemon does not fall back on its own. So pull through the mirror first (which
+          # is what keeps the 429-prone library pulls off auth.docker.io), then, if anything
+          # is still missing, drop the mirror and let the stragglers come from Hub -- a
+          # handful of token requests instead of the full set.
+          ./.venv/bin/fmx --non-interactive self update-images && exit 0
+          echo "mirror could not serve every image; retrying the rest against Docker Hub" >&2
+          echo '{"mtu": 1400}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
           ./.venv/bin/fmx --non-interactive self update-images
 
       # The published ghcr.io/rtcamp/frappe-manager-frappe:v1.0.0.dev0 (and the nginx twin)
