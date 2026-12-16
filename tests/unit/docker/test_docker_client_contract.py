@@ -230,10 +230,11 @@ class TestRm:
 
 class TestRun:
     def test_pull_policy_is_always_emitted_even_when_defaulted(self, client, runner):
-        """`--pull missing` is a non-empty string default, so it ships on every single run."""
+        """The default is "never": these runs use an image fmx already put on the host, and a
+        fetch here would be the loaded-not-pulled trap rather than a real need."""
         client.run(image="alpine")
 
-        assert argv(runner) == [DOCKER, "run", "--pull", "missing", "alpine"]
+        assert argv(runner) == [DOCKER, "run", "--pull", "never", "alpine"]
 
     def test_full_option_set_keeps_declaration_order_with_env_and_image_last(self, client, runner):
         client.run(
@@ -294,14 +295,14 @@ class TestRun:
             "--volume",
             "/c:/c",
             "--pull",
-            "missing",
+            "never",
             "alpine",
         ]
 
     def test_an_empty_volume_list_adds_nothing(self, client, runner):
         client.run(image="alpine", volume=[])
 
-        assert argv(runner) == [DOCKER, "run", "--pull", "missing", "alpine"]
+        assert argv(runner) == [DOCKER, "run", "--pull", "never", "alpine"]
 
     def test_command_is_shlex_split_so_quoted_arguments_stay_one_token(self, client, runner):
         client.run(image="alpine", command="sh -c 'echo a b'")
@@ -311,12 +312,12 @@ class TestRun:
     def test_use_shlex_split_false_passes_the_command_as_a_single_argument(self, client, runner):
         client.run(image="alpine", command="sh -c 'echo a b'", use_shlex_split=False)
 
-        assert argv(runner) == [DOCKER, "run", "--pull", "missing", "alpine", "sh -c 'echo a b'"]
+        assert argv(runner) == [DOCKER, "run", "--pull", "never", "alpine", "sh -c 'echo a b'"]
 
     def test_an_empty_command_string_appends_nothing(self, client, runner):
         client.run(image="alpine", command="")
 
-        assert argv(runner) == [DOCKER, "run", "--pull", "missing", "alpine"]
+        assert argv(runner) == [DOCKER, "run", "--pull", "never", "alpine"]
 
     def test_env_is_never_turned_into_an_option_by_the_generic_converter(self, client, runner):
         """`env` is excluded and hand-expanded; a `--env {'A': '1'}` dict would be a hard failure."""
@@ -645,7 +646,7 @@ class TestTempContainerLifecycle:
                 "--entrypoint",
                 "bash",
                 "--pull",
-                "missing",
+                "never",
                 "alpine",
                 "tail",
                 "-f",
@@ -679,7 +680,7 @@ class TestTempContainerLifecycle:
             "--entrypoint",
             "bash",
             "--pull",
-            "missing",
+            "never",
             "alpine",
             "tail",
             "-f",

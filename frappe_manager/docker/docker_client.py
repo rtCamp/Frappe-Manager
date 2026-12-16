@@ -309,7 +309,10 @@ class DockerClient:
         entrypoint: str | None = None,
         workdir: str | None = None,
         platform: str | None = None,
-        pull: Literal["missing", "never", "always"] = "missing",
+        # "never", like `compose up` and `compose run`: every caller here runs an image fmx has
+        # already put on the host (the frappe image, a provision image, an image `switch` just
+        # pulled), so a fetch at this point is the loaded-not-pulled trap, not a real need.
+        pull: Literal["missing", "never", "always"] = "never",
         use_shlex_split: bool = True,
         stream: bool = False,
         rm: bool = False,

@@ -701,6 +701,10 @@ class DockerComposeWrapper:
         # Appended last so no positional caller shifts; `docker compose run` takes --workdir
         # exactly like `exec` does.
         workdir: str | None = None,
+        # Same policy as `up`: a one-shot run must not reach the registry by omission either.
+        # Without this, every `compose run` inherited docker's own "missing", which re-fetches a
+        # digest-pinned image that was loaded rather than pulled.
+        pull: Literal["missing", "never", "always"] = "never",
         extra_args: list[str] | None = None,
         expected_failure: bool = False,
         exec_timeout: float | None = None,
