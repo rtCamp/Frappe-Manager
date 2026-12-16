@@ -1171,6 +1171,10 @@ case_M1() {
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating"
     expect_http_until "$bench" 200
+    # The canonical upgrade, so the one place worth proving the site is not just answering but
+    # still ITS OWN: a bench serving somebody else's site, or a shell that renders and can no
+    # longer dispatch, returns 200 on `/` exactly the same.
+    expect_site_dispatches "$bench"
     _m_expect_no_drift "$bench"
     _assert_host_healthy "$bench"
 }
@@ -1571,6 +1575,7 @@ case_M22() {
     fmx start "$bench"
     expect_rc 0 "fmx start after migrating an aged datadir"
     expect_http_until "$bench" 200
+    expect_site_dispatches "$bench"
     _assert_host_healthy "$bench"
 }
 

@@ -467,6 +467,41 @@ expect_http_until() {
     fail "http://$host$path was $code after ${deadline}s, wanted $want"
 }
 
+# expect_site_dispatches <host> [deadline-seconds]
+# A 200 on `/` proves the front door works: the proxy routed, the bench's nginx answered,
+# gunicorn produced a page. What it cannot prove is WHOSE page -- a bench serving somebody
+# else's site, or one that renders a cached shell it can no longer dispatch from, answers 200
+# exactly the same. That distinction is the one a migration can break.
+#
+# `/api/method/ping` answers it in one request, by its BODY rather than its code: Frappe
+# resolved a site from the Host header and dispatched a whitelisted method inside it, and the
+# reply is "pong" -- a string neither a redirect nor an error page can produce. Measured on a
+# live bench: 200 {"message":"pong"} with gunicorn up, curl's own 000 with it stopped.
+#
+# Use it ALONGSIDE the 200 on `/`, never instead: ping skips static assets and the redirect
+# chain, which is most of what a visitor actually touches. Worth the extra request where a site
+# is claimed to be serving after something rearranged it -- a migration, a switch -- not on
+# every case that only wants a front door.
+#
+# A bench behind `fmx auth enable` prompts on every path unless exempted, so this asserts only
+# that the body is reachable, and a 401 fails it with the hint rather than a bare mismatch.
+expect_site_dispatches() {
+    local host="$1" deadline="${2:-30}" body="" code="" waited=0
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+    while ((waited < deadline)); do
+        body="$(curl -s --max-time 20 -H "Host: $host" "http://127.0.0.1/api/method/ping" 2>/dev/null)"
+        [[ "$body" == *'"pong"'* ]] && return 0
+        sleep 2
+        waited=$((waited + 2))
+    done
+    code="$(_http_code "$host" /api/method/ping)"
+    [[ "$code" == "000" ]] && _diag_000 "$host"
+    if [[ "$code" == "401" ]]; then
+        fail "$host answered 401 on /api/method/ping -- basic auth is on; exempt that path or drop this assertion for this case"
+    fi
+    fail "$host did not dispatch /api/method/ping after ${deadline}s: HTTP $code, body: ${body:0:120}"
+}
+
 # Mirrors fmx's own CLI_BENCHES_DIRECTORY fallback (frappe_manager/__init__.py): a bench
 # genuinely sits at either path depending on which side of `fmx services migrate` the caller
 # runs on, so every helper that builds a bench path goes through this rather than guessing one.
