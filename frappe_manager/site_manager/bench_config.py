@@ -1259,6 +1259,16 @@ class Deployment(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     app_image: str = Field(..., description="App image deployed (full reference, e.g. repo:tag).")
+    app_digest: str | None = Field(
+        None,
+        description="Registry digest fm read from the daemon right after deploying app_image "
+        "(full reference, e.g. repo@sha256:...). Pins the exact bytes a moving tag can no longer "
+        "say it deployed: docker keeps a pulled image resolvable by digest even after its tag is "
+        "retagged elsewhere, so 'fmx switch --previous' prefers this over app_image when the "
+        "daemon can still resolve it. None for an image that was never pushed (nothing to pin), "
+        "and always None on a record written before fm recorded this -- an absent digest is "
+        "normal here, never an error.",
+    )
     nginx_image: str | None = Field(
         None,
         description="Its nginx companion (full reference). Written by 'fmx create --nginx-image', by "

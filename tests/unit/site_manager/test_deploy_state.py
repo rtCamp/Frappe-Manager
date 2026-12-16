@@ -294,6 +294,53 @@ class TestSwitchResolvers:
         assert error is None
         assert target == both
 
+    def _state_with_digest(self, digest):
+        state = self._state()
+        state.previous.app_digest = digest
+        return state
+
+    def test_rollback_targets_the_digest_when_it_still_resolves(self):
+        """The recorded digest still names the exact bytes that ran: a rollback must land on
+        THOSE, not on whatever the tag currently points at, and nothing is said about it."""
+        from frappe_manager.commands.deploy import _resolve_switch_image
+
+        digest = "local/x@sha256:" + "b" * 64
+        state = self._state_with_digest(digest)
+        docker = type("FakeDocker", (), {"image_exists": staticmethod(lambda ref: ref == digest)})()
+        target, _nginx, error = _resolve_switch_image(state, None, True, None, docker=docker)
+        assert error is None
+        assert target == digest
+
+    def test_rollback_refuses_when_the_recorded_digest_no_longer_resolves(self):
+        """A pruned local image, or a daemon that never had it, means the digest cannot be
+        honoured. Falling back to the tag would silently hand back whatever `:prod` means NOW --
+        which can be the exact image the operator is rolling away from -- so fm refuses instead,
+        exit 2, naming both ways out, and deploys nothing."""
+        from frappe_manager.commands.deploy import _resolve_switch_image
+        from frappe_manager.site_manager.modules.deploy_orchestrator import StaleRollbackDigestError
+
+        digest = "local/x@sha256:" + "c" * 64
+        state = self._state_with_digest(digest)
+        docker = type("FakeDocker", (), {"image_exists": staticmethod(lambda ref: False)})()
+        with pytest.raises(StaleRollbackDigestError) as excinfo:
+            _resolve_switch_image(state, None, True, None, docker=docker, benchname="shop")
+        err = excinfo.value
+        assert err.exit_code == 2
+        assert "no longer" in str(err) or "is gone" in str(err)
+        assert any(digest in s and "fmx switch shop" in s for s in err.suggestions)
+        assert any("local/x:t2" in s and "fmx switch shop" in s for s in err.suggestions)
+
+    def test_rollback_with_no_recorded_digest_behaves_exactly_as_before(self):
+        """An older record never recorded a digest at all: rollback must stay silent, not refuse
+        over a digest that was never there to check."""
+        from frappe_manager.commands.deploy import _resolve_switch_image
+
+        docker = type("FakeDocker", (), {"image_exists": staticmethod(lambda ref: True)})()
+        target, _nginx, error = _resolve_switch_image(self._state(), None, True, None, docker=docker)
+        assert error is None
+        assert target == "local/x:t2"
+
+
     def test_backups_found_for_current_deploy(self):
         # Every site's dump, not just the primary's: a rollback that restored one schema
         # would leave the rest migrated against the code being rolled back under them.

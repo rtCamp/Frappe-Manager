@@ -18,6 +18,7 @@ Image deploy state, managed by `fmx switch`; do not edit.
 | Key | Default | Meaning |
 |---|---|---|
 | `app_image` | required | App image deployed (full reference, e.g. `repo:tag`) |
+| `app_digest` | optional | Registry digest fm read from the daemon right after this deploy (full reference, e.g. `repo@sha256:...`). Absent on records from before fm recorded this, or on an image that was never pushed; `fmx switch --previous` prefers it over `app_image` when the daemon can still resolve it, since a moving tag can point at different bytes by the time a rollback runs |
 | `nginx_image` | optional | Its nginx companion image (full reference). Stamped by `fmx bake` as an `fm.nginx.image` label on the app image it builds; `fmx migrate` backfills it on records from before this field existed |
 | `deployed_at` | required | ISO timestamp of the deploy; also this record's identity |
 | `migrate_status` | required | `migrated`, `skipped`, `failed`, or `rollback` |

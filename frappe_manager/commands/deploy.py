@@ -13,7 +13,11 @@ from frappe_manager.commands.arguments import (
 from frappe_manager.docker import DockerException
 from frappe_manager.output_manager import blocks, get_global_output_handler, spinner
 from frappe_manager.site_manager.bench_config import BenchRuntime, SwitchConfig
-from frappe_manager.site_manager.modules.deploy_orchestrator import DeployError, DeployOrchestrator
+from frappe_manager.site_manager.modules.deploy_orchestrator import (
+    DeployError,
+    DeployOrchestrator,
+    StaleRollbackDigestError,
+)
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.helpers import ImageRef
 from frappe_manager.utils.process_lock import bench_lock
@@ -58,7 +62,7 @@ def _switch_target_shape_error(image: str) -> str | None:
 
 
 def _resolve_switch_image(
-    state, image: str | None, previous: bool, nginx_image: str | None
+    state, image: str | None, previous: bool, nginx_image: str | None, docker=None, benchname: str | None = None
 ) -> tuple[str | None, str | None, str | None]:
     """(target_image, target_nginx_image, error) for ``fm switch``: explicit IMAGE xor ``--previous``.
 
@@ -66,6 +70,14 @@ def _resolve_switch_image(
     deployment, so `--previous` must not send the resolver looking for a label. An image baked
     before `fm.nginx.image` existed has none, and refusing to roll back to a release fm itself
     recorded the companion for would be inventing a problem out of the fix for one.
+
+    ``--previous`` prefers the recorded digest (``repo@sha256:...``) over the tag when ``docker``
+    (an optional live daemon handle) can still resolve it: the digest is the exact bytes that
+    were running, a tag may since have moved to point at something else entirely. A record with
+    no digest (older record, or an image that was never pushed) rolls back on the tag exactly as
+    before, silently. A record whose digest no longer resolves raises ``StaleRollbackDigestError``
+    instead of quietly falling back: a rollback runs because production is broken, and "whatever
+    the tag means now" can hand back the exact image being rolled away from, reported as success.
     """
     if image and previous:
         return None, None, "Pass either an explicit image or --previous, not both."
@@ -73,6 +85,23 @@ def _resolve_switch_image(
         prev = state.previous if state and state.previous else None
         if not prev or not prev.app_image:
             return None, None, "No previous image recorded; nothing to roll back to (pass an explicit image)."
+        # getattr, not .app_digest: a test double built before this field existed (or any other
+        # caller constructing its own stand-in record) must read as "no digest recorded", the
+        # same as a genuine pre-upgrade record, never as an AttributeError.
+        digest = getattr(prev, "app_digest", None)
+        if digest:
+            if docker is not None and docker.image_exists(digest):
+                return digest, nginx_image or prev.nginx_image, None
+            raise StaleRollbackDigestError(
+                f"The image {benchname} was running is no longer on this host. {prev.app_image} was "
+                f"republished after that deploy and {digest.partition('@')[2]} is gone, so rolling back "
+                "to the tag would not be the bytes you are rolling back to.",
+                suggestions=[
+                    f"The exact bytes, if the registry still has them: fmx switch {benchname} {digest} --pull",
+                    f"Whatever the tag means now, only if you know it is fixed: "
+                    f"fmx switch {benchname} {prev.app_image} --pull",
+                ],
+            )
         return prev.app_image, nginx_image or prev.nginx_image, None
     if not image:
         return None, None, "Missing target: pass an image reference or --previous."
@@ -495,7 +524,9 @@ def switch(
             output.display_error(f"{benchname}'s unfinished switch recorded no previous image to go back to.")
             raise typer.Exit(1)
     else:
-        target, target_nginx_image, error = _resolve_switch_image(state, image, previous, nginx_image)
+        target, target_nginx_image, error = _resolve_switch_image(
+            state, image, previous, nginx_image, docker=bench.docker_client, benchname=benchname
+        )
         if error:
             output.display_error(error)
             raise typer.Exit(1)

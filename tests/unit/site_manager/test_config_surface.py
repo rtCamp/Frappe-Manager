@@ -57,6 +57,10 @@ DYNAMIC_OR_INDIRECT: dict[str, str] = {
     # config (or a duck-typed test double) from before this field existed must still render,
     # not raise AttributeError.
     "Deployment.hook_failed": "getattr(entry, 'hook_failed', []) -- bench_info.py deploy rows",
+    # Read via getattr with a default, by commands/deploy.py's `_resolve_switch_image`: a record
+    # from before this field existed (or a duck-typed test double) must read as "no digest
+    # recorded", not raise AttributeError.
+    "Deployment.app_digest": "getattr(prev, 'app_digest', None) -- commands/deploy.py _resolve_switch_image",
     # `SchemaState.version`/`last_migration_date` used to be exempted here (raw-TOML read
     # in bench_migration_state.py, never a `.field` access) -- now mutated via plain attribute
     # assignment (`config.schema_state.version = ...`) in bench_migration_state.py and

@@ -66,7 +66,7 @@ from frappe_manager.site_manager.modules.compose_shape import (
 from frappe_manager.site_manager.modules.neighbour_images import neighbour_in_use_images
 from frappe_manager.site_manager.modules.proxy_confirm import container_network_ip, wait_for_proxy_upstream_ip
 from frappe_manager.utils.docker import host_run_cp, run_command_with_exit_code
-from frappe_manager.utils.helpers import pluralise
+from frappe_manager.utils.helpers import ImageRef, pluralise
 from frappe_manager.utils.network import DEFAULT_NETWORK_NAME, DEFAULT_PROXY_NAME
 from frappe_manager.utils.site import host_bench_dir
 
@@ -205,6 +205,21 @@ class RestoreNotConfirmed(DeployError):
     write to a database fm does not own must never strand the bench on an image
     it was rolling away from.
     """
+
+
+class StaleRollbackDigestError(DeployError):
+    """``fmx switch --previous`` found a recorded digest that no longer resolves on this daemon.
+
+    Exit 2, like a wrong command line: a rollback runs because production is broken, and
+    silently falling back to the tag can hand back "whatever :prod means now" -- which can BE
+    the exact bytes being rolled away from, reported as a successful rollback. Refusing and
+    naming both ways out (the digest, if the registry still has it; the tag, only if the
+    operator knows it is pinned elsewhere) matches how `--previous` already refuses when there
+    is no previous image recorded at all: stop and say what to do next, never guess.
+    """
+
+    exit_code = 2
+
 
 
 class DrainUnavailable(DeployError):
@@ -2367,6 +2382,19 @@ class DeployOrchestrator:
             return deployments.current.nginx_image
         return None
 
+    def _image_digest(self, image: str) -> str | None:
+        """``image``'s registry digest as the daemon sees it RIGHT NOW, as a full
+        ``repo@sha256:...`` reference, or None for a never-pushed build.
+
+        Read at record time, never guessed: an image built locally and never pushed
+        carries no RepoDigests, and recording one anyway would pin bytes the registry
+        never attested.
+        """
+        digests = self.docker.image_repo_digests(image)
+        if not digests:
+            return None
+        return f"{ImageRef.parse(image).name}@{digests[0]}"
+
     def _record(
         self,
         new_image: str,
@@ -2379,6 +2407,7 @@ class DeployOrchestrator:
         deployments = self.config.deployments or Deployments()
         entry = Deployment(
             app_image=new_image,
+            app_digest=self._image_digest(new_image),
             nginx_image=nginx_image,
             deployed_at=now,
             migrate_status=migrate_status,
