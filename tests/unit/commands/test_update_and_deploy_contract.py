@@ -1139,6 +1139,7 @@ class TestSwitchTargetImageResolution:
             "restore_confirmed": False,
             "drain": True,
             "pull": False,
+            "record_as": None,
         }
 
     def test_rolling_and_keep_are_forwarded_to_the_orchestrator(self, ship):
@@ -1192,6 +1193,21 @@ class TestSwitchTargetImageResolution:
 
         assert ship.orchestrator.deploy.call_args.kwargs["migrate_override"] is True
         assert ship.prints == []
+
+    def test_a_digest_pinned_rollback_still_records_the_tag_it_came_from(self, ship):
+        """Caught by E5 on real hardware, not by any unit test: pinning the TARGET to a digest
+        also rewrote what the record calls the image, so `fmx info` and `--json` answered
+        `repo@sha256:...` where every reader expects a tag. Deploy the digest, record the name."""
+        state = _deploy_state()
+        digest = "local/mybench@sha256:" + "ab" * 32
+        state.previous.app_digest = digest
+        ship.config.deployments = state
+        ship.bench.docker_client.image_exists.return_value = True
+
+        ship.switch(previous=True)
+
+        assert ship.orchestrator.deploy.call_args.args == (digest,)
+        assert ship.orchestrator.deploy.call_args.kwargs["record_as"] == "local/mybench:t1"
 
     def test_restore_db_passes_every_recorded_dump_when_they_all_exist(self, ship):
         # One dump per SITE: each site has its own schema, so a rollback that carried only the

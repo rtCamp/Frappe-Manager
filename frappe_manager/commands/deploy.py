@@ -571,6 +571,10 @@ def switch(
         if target is None:
             output.display_error(f"{benchname}'s unfinished switch recorded no previous image to go back to.")
             raise typer.Exit(1)
+        # The reference the operator named, kept for the RECORD while the digest below is what
+        # actually runs: pinning rewrote the bench's recorded image to `repo@sha256:...`, so
+        # `fmx info` answered with a digest where every reader expects the tag.
+        record_as = target
         # `current` is the record of the deploy this switch started FROM, since the parked switch
         # never wrote its own, so its digest pins exactly the bytes `from_image` named. Without
         # this the most critical way back, from a bench parked mid-switch, is the one path still
@@ -580,6 +584,7 @@ def switch(
         if current is not None and getattr(current, "app_image", None) == target:
             target = _exact_rollback_target(current, target, bench.docker_client, benchname, parked=True)
     else:
+        record_as = state.previous.app_image if previous and state and state.previous else None
         target, target_nginx_image, error = _resolve_switch_image(
             state, image, previous, nginx_image, docker=bench.docker_client, benchname=benchname
         )
@@ -657,6 +662,7 @@ def switch(
             restore_confirmed=yes,
             drain=drain,
             pull=pull,
+            record_as=record_as,
         )
     if output.wants_structured_data:
         output.print_data(_switch_result(bench))

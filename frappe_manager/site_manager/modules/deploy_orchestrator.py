@@ -476,6 +476,10 @@ class DeployOrchestrator:
         # whether an abort has anything of ITS OWN to clear, as opposed to a park's own earlier
         # `maintenance_recorded`. Reset at the top of every `_deploy_impl` call.
         self._maintenance_touched_this_run = False
+        # The reference to WRITE into the deploy record when it differs from what is deployed:
+        # a digest-pinned rollback runs `repo@sha256:...` and records the tag it came from. Set
+        # per run by `_deploy_impl`, so nothing leaks between two deploys on one object.
+        self._record_as: str | None = None
 
 
     def _require_image_mode(self) -> None:
@@ -2421,8 +2425,12 @@ class DeployOrchestrator:
     ) -> None:
         now = datetime.now(UTC).isoformat()
         deployments = self.config.deployments or Deployments()
+        # `_record_as` when a rollback pinned the target to a digest: the bytes deployed are the
+        # digest's, but what goes in the record is the reference the operator named. Without it a
+        # rollback rewrote the bench's recorded image to `repo@sha256:...`, so `fmx info` and
+        # `--json` answered with a digest where every reader expects a tag.
         entry = Deployment(
-            app_image=new_image,
+            app_image=self._record_as or new_image,
             app_digest=self._image_digest(new_image),
             nginx_image=nginx_image,
             deployed_at=now,
@@ -2851,6 +2859,7 @@ class DeployOrchestrator:
         restore_confirmed: bool = False,
         drain: bool = True,
         pull: bool = False,
+        record_as: str | None = None,
     ) -> None:
         """Run the image deploy to ``new_image``, firing the terminal ``after_switch`` hook.
 
@@ -2897,6 +2906,7 @@ class DeployOrchestrator:
                 restore_confirmed=restore_confirmed,
                 drain=drain,
                 pull=pull,
+                record_as=record_as,
             )
             if self._deploy_outcome is None:
                 self._deploy_outcome = "succeeded"
@@ -2939,6 +2949,7 @@ class DeployOrchestrator:
         restore_confirmed: bool = False,
         drain: bool = True,
         pull: bool = False,
+        record_as: str | None = None,
     ) -> None:
         """Run the switch pipeline; ``deploy`` wraps this to fire the terminal after_switch hook.
 
@@ -2947,6 +2958,7 @@ class DeployOrchestrator:
         ``aborted``. ``old_image`` is the pre-deploy image, captured by ``deploy`` before ``_record``.
         """
         self._maintenance_touched_this_run = False
+        self._record_as = record_as
         self._require_image_mode()
         self._check_sites_before_deploy()
 
