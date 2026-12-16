@@ -838,6 +838,7 @@ class MigrationV100(MigrationBase):
         self._convert_proxy_vhostd_to_fragments()
         self._service_rename_services()
         self._add_postgres_service()
+        self._tighten_secret_permissions()
         # After the rename: the networks it recreates are the ones being recorded.
         self._seed_network_config()
         self._warn_network_host_route_overlap()
@@ -1377,9 +1378,11 @@ class MigrationV100(MigrationBase):
         services["postgres"] = service
 
         secret_path = CLI_SERVICES_DIRECTORY / "secrets" / "postgres_root_password.txt"
+        secret_path.parent.mkdir(parents=True, exist_ok=True)
         if not secret_path.exists():
-            secret_path.parent.mkdir(parents=True, exist_ok=True)
-            secret_path.write_text(random_password_generate(password_length=24, symbols=False))
+            write_text_atomic(
+                secret_path, random_password_generate(password_length=24, symbols=False), mode=0o600
+            )
         doc.setdefault("secrets", {})["postgres_root_password"] = {"file": str(secret_path.absolute())}
 
         if "volumes" in template and platform.system() == "Darwin":
@@ -1387,6 +1390,41 @@ class MigrationV100(MigrationBase):
 
         compose_path.write_text(_dump_yaml(doc))
         self.output.effect("Added the postgres service to the global services (switched off)")
+
+    @step(
+        area="compose",
+        order=9,
+        does="make the stored database passwords readable only by their owner",
+    )
+    def _tighten_secret_permissions(self):
+        """Take group and world off the secrets an older install left at the umask default.
+
+        These files hold the MariaDB and Postgres ROOT passwords. They were written with
+        `write_text`, so they carry whatever the umask gave them -- measured at 0664 on a real
+        install, group-WRITABLE as well as world-readable, inside a 0775 directory. Any other
+        account on a shared host could read them, and a migration is the only moment fmx touches
+        that directory on a host it did not just create.
+
+        Its own step rather than part of the postgres one: that returns early on a host that
+        already has postgres, which is exactly the long-lived install most likely to be carrying
+        loose permissions. Compose reads these as the invoking user, so nothing in a container
+        notices.
+        """
+        secrets_dir = CLI_SERVICES_DIRECTORY / "secrets"
+        if not secrets_dir.is_dir():
+            return
+
+        loosened = [p for p in secrets_dir.glob("*.txt") if p.stat().st_mode & 0o077]
+        if not loosened and not (secrets_dir.stat().st_mode & 0o077):
+            return
+
+        self.output.change_head("Restricting the stored database passwords")
+        secrets_dir.chmod(0o700)
+        for path in loosened:
+            path.chmod(0o600)
+        self.output.effect(
+            f"Restricted {len(loosened)} stored database password(s) to this user only"
+        )
 
     def undo_services_migrate(self):
         # The rename ran last, so its FILE-level rollback must undo first -- but starting

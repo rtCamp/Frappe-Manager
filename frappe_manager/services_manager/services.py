@@ -40,6 +40,7 @@ from frappe_manager.site_manager.modules.realip import (
 from frappe_manager.site_manager.modules.transport import pull_failure_cause
 from frappe_manager.ssl_manager.nginx_controller import NginxController
 from frappe_manager.ssl_manager.proxy_storage import ProxyStoragePaths
+from frappe_manager.utils.atomic_write import write_text_atomic
 from frappe_manager.utils.datadir_park import read_marker
 from frappe_manager.utils.docker import host_run_cp
 from frappe_manager.utils.helpers import (
@@ -1417,14 +1418,26 @@ class ServicesManager:
         db_root_password_path = self.path / "secrets" / "db_root_password.txt"
         postgres_root_password_path = self.path / "secrets" / "postgres_root_password.txt"
 
-        db_password_path.write_text(random_password_generate(password_length=16, symbols=True))
-        db_root_password_path.write_text(random_password_generate(password_length=24, symbols=True))
+        # 0600 and a 0700 directory: these are the database ROOT passwords, and `write_text`
+        # left them at the process umask -- 0644 on every host checked, so any other user on a
+        # shared machine could read them. `write_text_atomic` chmods the temp file BEFORE the
+        # secret is written into it, so there is no window where the value sits readable.
+        # Compose reads them as the invoking user, so tightening costs the containers nothing.
+        secrets_dir = self.path / "secrets"
+        secrets_dir.mkdir(parents=True, exist_ok=True)
+        secrets_dir.chmod(0o700)
+        write_text_atomic(db_password_path, random_password_generate(password_length=16, symbols=True), mode=0o600)
+        write_text_atomic(
+            db_root_password_path, random_password_generate(password_length=24, symbols=True), mode=0o600
+        )
         # Minted even when no site uses postgres yet: compose has to resolve every declared secret
         # to parse the file at all, profile-disabled service or not, and a host that later creates
         # a postgres site must not need its services rebuilt to get one. No symbols: the value
         # reaches psql through PGPASSWORD and a connection URI in other tools, where several
         # punctuation characters need escaping that nothing here would do.
-        postgres_root_password_path.write_text(random_password_generate(password_length=24, symbols=False))
+        write_text_atomic(
+            postgres_root_password_path, random_password_generate(password_length=24, symbols=False), mode=0o600
+        )
 
         mariadb_conf = self.path / "mariadb/conf"
         mariadb_conf = str(mariadb_conf.absolute())
