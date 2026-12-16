@@ -101,9 +101,12 @@ jobs:
   # `frappe_manager/docker` package coexisted there and merged into one directory on macOS,
   # making fm unimportable on every Mac install while CI stayed green.
   macos-install:
-    # Pinned, not `macos-latest`: four consecutive runs on the floating label were cancelled
-    # with no runner ever assigned, at a flat ~15 minutes, while both Linux jobs passed.
-    runs-on: macos-15
+    # macos-14, not macos-15 and not the floating `macos-latest`: on `macos-latest` four
+    # consecutive runs were cancelled with no runner ever assigned, and `macos-15` then did the
+    # same three times in a row, each a flat ~15 minutes ending in "The job was not acquired by
+    # Runner of type hosted", while both Linux jobs passed. Reruns of the SAME commit were
+    # sometimes assigned, so this is queue capacity on that label, not the workflow.
+    runs-on: macos-14
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
