@@ -1441,6 +1441,14 @@ class ServicesManager:
 
         mariadb_conf = self.path / "mariadb/conf"
         mariadb_conf = str(mariadb_conf.absolute())
+        # Fetched here, not left to the container start: this copy runs a throwaway container
+        # BEFORE the pull step below, and container starts no longer fall back to the registry,
+        # so on a host with no images `fmx list` died with "Unable to find image locally" and
+        # took the half-made ~/frappe down with it. A first install is one of the moments fmx
+        # legitimately fetches; it says so rather than doing it through a default.
+        if not self.docker_client.image_exists(MARIADB_IMAGE):
+            self.output.change_head(f"Fetching {MARIADB_IMAGE}")
+            self.docker_client.pull(MARIADB_IMAGE, stream=False)
         host_run_cp(
             image=MARIADB_IMAGE,
             source="/etc/mysql/.",

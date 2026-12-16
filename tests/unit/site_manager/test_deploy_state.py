@@ -452,6 +452,20 @@ class TestReleasePrunePlanner:
         assert images == []  # protected images never rmi'd
         assert backups == []
 
+    def test_a_kept_rows_recorded_digest_is_never_rmid(self):
+        """After a rollback the live row names `repo@sha256:...`. A later row naming that same
+        digest must not be handed to `rmi` once it ages out: those are the bytes being served."""
+        from frappe_manager.site_manager.modules.deploy_orchestrator import plan_artifact_removal
+
+        digest = "repo@sha256:" + "ab" * 32
+        kept = self._hist("repo:v2")
+        kept[0].app_digest = digest
+        pruned = self._hist(digest)
+
+        _backups, images = plan_artifact_removal(kept, pruned, set())
+
+        assert images == []
+
     def test_unreferenced_image_is_removable_protected_is_not(self):
         from frappe_manager.site_manager.modules.deploy_orchestrator import (
             plan_artifact_removal,

@@ -249,8 +249,14 @@ class DockerClient:
         digest = result.stdout.strip()
         return digest if result.returncode == 0 and digest.startswith("sha256:") else None
 
-    def image_repo_digests(self, image: str) -> list[str]:
-        """Registry digests the local copy of ``image`` carries, empty for a never-pushed build."""
+    def image_repo_digests(self, image: str, with_repository: bool = False) -> list[str]:
+        """Registry digests the local copy of ``image`` carries, empty for a never-pushed build.
+
+        Bare digests by default. ``with_repository`` keeps each entry whole (``repo@sha256:...``),
+        which a caller needs to tell one registry's digest from another's: the same image pushed
+        to two registries carries one entry per registry, and their manifests can digest
+        differently.
+        """
         result = subprocess.run(  # noqa: S603
             [*self.docker_cmd, "image", "inspect", image, "--format", "{{join .RepoDigests \" \"}}"],
             capture_output=True,
@@ -259,7 +265,8 @@ class DockerClient:
         )
         if result.returncode != 0:
             return []
-        return [entry.partition("@")[2] for entry in result.stdout.split() if "@" in entry]
+        entries = [entry for entry in result.stdout.split() if "@" in entry]
+        return entries if with_repository else [entry.partition("@")[2] for entry in entries]
 
     def kill(
         self,

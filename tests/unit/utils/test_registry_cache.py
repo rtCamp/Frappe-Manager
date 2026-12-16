@@ -29,6 +29,24 @@ def test_a_corrupt_cache_file_answers_nothing_known_not_a_crash(_cache_path):
     assert registry_cache.read_registry_cache("ghcr.io/acme/shop:prod") is None
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"digest": 1, "checked_at": None},
+        {"digest": None, "checked_at": "2026-01-01T00:00:00+00:00"},
+        {"digest": ["sha256:aa"], "checked_at": "2026-01-01T00:00:00+00:00"},
+    ],
+    ids=["number", "null", "list"],
+)
+def test_a_parseable_entry_of_the_wrong_type_answers_nothing_known(_cache_path, entry):
+    """Valid JSON carrying a non-string digest used to reach the card and raise on `.partition`,
+    taking `fmx info` down over a cosmetic row. Unparseable files were covered; this shape was
+    not, and it is the one a hand edit produces."""
+    _cache_path.write_text(json.dumps({"ghcr.io/acme/shop:prod": entry}))
+
+    assert registry_cache.read_registry_cache("ghcr.io/acme/shop:prod") is None
+
+
 def test_a_cache_file_missing_the_asked_for_reference_answers_nothing_known(_cache_path):
     _cache_path.write_text(json.dumps({"other:ref": {"digest": "sha256:aa", "checked_at": "2026-01-01T00:00:00+00:00"}}))
     assert registry_cache.read_registry_cache("ghcr.io/acme/shop:prod") is None

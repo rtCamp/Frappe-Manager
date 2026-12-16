@@ -61,7 +61,7 @@ def _switch_target_shape_error(image: str) -> str | None:
     return None
 
 
-def _exact_rollback_target(record, tag_image: str, docker, benchname: str | None) -> str:
+def _exact_rollback_target(record, tag_image: str, docker, benchname: str | None, *, parked: bool = False) -> str:
     """``repo@sha256:...`` for ``tag_image`` when that is the exact thing ``record`` deployed.
 
     Shared by both ways back: ``--previous``, and the parked branch that returns to what an
@@ -72,19 +72,47 @@ def _exact_rollback_target(record, tag_image: str, docker, benchname: str | None
     the tag unchanged and silently: that is every record on an existing host. A digest that no
     longer resolves refuses rather than falling back, because the fallback is the exact thing a
     rollback is trying to escape.
+
+    ``parked`` changes only what the refusal SUGGESTS. A parked bench rejects an explicit image
+    outright (see the unfinished-switch guard below), so offering one there names two commands
+    the next guard refuses, leaving the operator with no accepted move at all and an
+    `app_digest` to hand-edit out of `bench_config.toml`.
     """
     digest = getattr(record, "app_digest", None) if record is not None else None
     if not digest:
         return tag_image
     if docker is not None and docker.image_exists(digest):
         return digest
+    # "no longer on this host", never "republished": an image is equally gone when a prune or a
+    # hand-run `docker rmi` removed it, and a digest-pinned reference cannot be republished at all.
+    message = (
+        f"The image {benchname} was running is no longer on this host: {tag_image} resolves to "
+        f"different bytes now, or {digest.partition('@')[2]} was removed. Going back on the name "
+        "alone would not be the bytes you are going back to."
+    )
+    if parked:
+        return _refuse_parked_rollback(message, digest, benchname)
     raise StaleRollbackDigestError(
-        f"The image {benchname} was running is no longer on this host. {tag_image} was republished "
-        f"after that deploy and {digest.partition('@')[2]} is gone, so rolling back to the tag would "
-        "not be the bytes you are rolling back to.",
+        message,
         suggestions=[
             f"The exact bytes, if the registry still has them: fmx switch {benchname} {digest} --pull",
             f"Whatever the tag means now, only if you know it is fixed: fmx switch {benchname} {tag_image} --pull",
+        ],
+    )
+
+
+def _refuse_parked_rollback(message: str, digest: str, benchname: str | None) -> str:
+    """The same refusal, with the only moves a PARKED bench actually accepts.
+
+    A park rejects an explicit image, so every route here goes through the park's own verbs:
+    fetch the exact bytes back first, then the ordinary parked go-back, or accept the new image.
+    """
+    raise StaleRollbackDigestError(
+        message,
+        suggestions=[
+            f"Fetch those bytes back, then go back: docker pull {digest}, then "
+            f"fmx switch {benchname} --previous --restore-db",
+            f"Or accept the image it switched to, leaving it live: fmx switch {benchname} --dismiss",
         ],
     )
 
@@ -204,12 +232,20 @@ def _is_backward_migrate(state, target: str | None, migrate: bool) -> bool:
     type/index changes and deleting doctypes it never knew about. Keyed off the deploy record
     (``previous`` + ``current.migrate_status``), not the ``--previous`` flag itself, so an
     explicit older image and a parked go-back that still migrates are caught the same way."""
+    # Matched against the record's digest as well as its tag: `--previous` resolves to
+    # `repo@sha256:...` when one was recorded, so a tag-only comparison silently stopped firing
+    # on exactly the command this guard was written for -- an older image migrating a newer
+    # schema, which deletes doctypes it does not know.
+    previous_refs = {
+        getattr(state.previous, "app_image", None),
+        getattr(state.previous, "app_digest", None),
+    } if state and state.previous else set()
     return bool(
         migrate
         and state
         and state.previous
         and state.current
-        and target == state.previous.app_image
+        and target in previous_refs - {None}
         and state.current.migrate_status == "migrated"
     )
 
@@ -542,7 +578,7 @@ def switch(
         # image carries a digest for different bytes, and pinning to it would be worse than a tag.
         current = state.current if state else None
         if current is not None and getattr(current, "app_image", None) == target:
-            target = _exact_rollback_target(current, target, bench.docker_client, benchname)
+            target = _exact_rollback_target(current, target, bench.docker_client, benchname, parked=True)
     else:
         target, target_nginx_image, error = _resolve_switch_image(
             state, image, previous, nginx_image, docker=bench.docker_client, benchname=benchname

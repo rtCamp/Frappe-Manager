@@ -1287,6 +1287,24 @@ class TestBackwardMigrateWarning:
         assert any("/b" in p and "Backups taken before that migration" in p for p in ship.prints)
         ship.orchestrator.deploy.assert_not_called()
 
+    def test_a_digest_pinned_rollback_is_still_a_backward_migrate(self, ship):
+        """`--previous` resolves to `repo@sha256:...` once a digest is recorded, and the guard
+        compared the resolved target against the record's TAG, so the confirmation that says
+        older code will delete doctypes it does not know silently stopped firing on exactly the
+        command it was written for."""
+        state = self._state()
+        state.previous.app_digest = "local/mybench@sha256:" + "ab" * 32
+        ship.config.deployments = state
+        ship.config.site_names = [BENCH]
+        ship.bench.docker_client.image_exists.return_value = True
+        ship.output.prompt_ask.return_value = "no"
+
+        with pytest.raises(typer.Exit) as exc:
+            ship.switch(previous=True, migrate=True)
+
+        assert exc.value.exit_code == 1
+        ship.orchestrator.deploy.assert_not_called()
+
     def test_interactive_accept_proceeds_with_the_migrate(self, ship):
         ship.config.deployments = self._state()
         ship.config.site_names = [BENCH]
@@ -1522,6 +1540,12 @@ class TestParkedBench:
 
         assert refusal.value.exit_code == 2
         ship.orchestrator.deploy.assert_not_called()
+        # A park rejects an explicit image, so a refusal naming one leaves no accepted move at
+        # all and an app_digest to hand-edit out of bench_config.toml.
+        said = " ".join(refusal.value.suggestions)
+        assert "--previous --restore-db" in said
+        assert "--dismiss" in said
+        assert "fmx switch mybench local/mybench" not in said
 
     def test_a_parked_go_back_with_no_recorded_digest_uses_the_tag_silently(self, ship):
         """Every record on an existing host predates the digest; those must behave as before."""

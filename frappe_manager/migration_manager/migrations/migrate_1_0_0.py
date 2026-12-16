@@ -5494,10 +5494,15 @@ class MigrationV100(MigrationBase):
         with spinner(self.output, f"Copying database volume {old_volume} -> {NEW_VOLUME_NAME}"):  # type: ignore[arg-type]
             # `cp -a` preserves ownership and permissions, which mariadb checks on boot.
             # The new named volume is created by the mount itself.
+            # `pull="missing"`, matching the five sibling volume helpers that shell out to
+            # `docker run` directly: a container start no longer falls back to the registry, and
+            # nothing has fetched `alpine:3` by the time an early-returning engine upgrade
+            # reaches here, so a closed policy aborts the rename mid-step.
             self.services_manager.docker.run(
                 image="alpine:3",
                 volume=[f"{old_volume}:/from:ro", f"{NEW_VOLUME_NAME}:/to"],
                 rm=True,
+                pull="missing",
                 # shlex-split into ["sh", "-c", "cp -a /from/. /to/"]; a single unsplit
                 # string would be handed to docker as the binary name itself.
                 command="sh -c 'cp -a /from/. /to/'",

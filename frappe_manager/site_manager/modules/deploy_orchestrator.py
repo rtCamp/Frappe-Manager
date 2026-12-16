@@ -404,6 +404,13 @@ def plan_artifact_removal(kept: list, pruned: list, protected_images: set[str]) 
     backups = sorted({path for entry in pruned for path in entry.backups.values()} - kept_backups)
 
     kept_images = {entry.app_image for entry in kept} | {entry.nginx_image for entry in kept if entry.nginx_image}
+    # A kept row's recorded digest counts as kept: after a rollback the live row names
+    # `repo@sha256:...`, and without this a later row naming that same digest would be handed to
+    # `rmi`. The inverse, an older row holding `repo:tag` for bytes the live row now names by
+    # digest, is NOT resolved here: telling those apart needs the daemon, and this is a pure
+    # function. Docker refuses `rmi` while a container holds the image, so a running bench is
+    # safe either way; a stopped one can still lose that tag.
+    kept_images |= {digest for digest in (getattr(entry, "app_digest", None) for entry in kept) if digest}
     kept_images |= protected_images
 
     images: list[str] = []
@@ -2389,11 +2396,20 @@ class DeployOrchestrator:
         Read at record time, never guessed: an image built locally and never pushed
         carries no RepoDigests, and recording one anyway would pin bytes the registry
         never attested.
+
+        Matched to THIS repository rather than taking the first entry. One image pushed to two
+        registries carries one RepoDigest per registry, and the manifests can digest differently,
+        so the first entry may belong to the other one. Stapling that digest onto this
+        repository's name produces a reference that resolves nowhere, and a rollback then refuses
+        mid-incident while the right bytes sit on the host. `container_image_digest` already
+        filters this way.
         """
-        digests = self.docker.image_repo_digests(image)
-        if not digests:
-            return None
-        return f"{ImageRef.parse(image).name}@{digests[0]}"
+        repository = ImageRef.parse(image).name
+        for entry in self.docker.image_repo_digests(image, with_repository=True):
+            name, _, digest = entry.partition("@")
+            if name == repository:
+                return f"{repository}@{digest}"
+        return None
 
     def _record(
         self,

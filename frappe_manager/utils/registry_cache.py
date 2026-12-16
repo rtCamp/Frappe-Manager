@@ -34,9 +34,15 @@ def read_registry_cache(reference: str) -> tuple[str, str] | None:
     try:
         raw = json.loads(REGISTRY_CACHE_PATH.read_text())
         entry = raw[reference]
-        return entry["digest"], entry["checked_at"]
+        digest, checked_at = entry["digest"], entry["checked_at"]
     except Exception:
         return None
+    # Types checked, not just presence: a hand-edited `{"digest": 1}` parses as JSON and then
+    # raises on the first `.partition` in the card, taking `fmx info` down over a cosmetic row,
+    # which is the exact failure the promise above exists to prevent.
+    if not isinstance(digest, str) or not isinstance(checked_at, str):
+        return None
+    return digest, checked_at
 
 
 def write_registry_cache(reference: str, digest: str) -> None:

@@ -1526,6 +1526,30 @@ def test_create_seeds_the_mariadb_config_from_the_same_image_the_compose_file_ru
     )
 
 
+def test_create_fetches_the_mariadb_image_when_the_host_does_not_have_it(tmp_path):
+    """This copy runs a throwaway container BEFORE the pull step that follows creation, and a
+    container start no longer falls back to the registry. On a host with no images that left
+    `fmx list` dying with "Unable to find image locally" and taking the half-made ~/frappe with
+    it, on every retry."""
+    manager = _create_manager(tmp_path)
+    manager.docker_client.image_exists.return_value = False
+
+    with create_harness(tmp_path):
+        manager.create()
+
+    manager.docker_client.pull.assert_called_once_with(MARIADB_IMAGE, stream=False)
+
+
+def test_create_does_not_fetch_an_image_the_host_already_has(tmp_path):
+    manager = _create_manager(tmp_path)
+    manager.docker_client.image_exists.return_value = True
+
+    with create_harness(tmp_path):
+        manager.create()
+
+    manager.docker_client.pull.assert_not_called()
+
+
 def test_create_declares_the_root_password_as_a_secret_file_never_an_inline_env(tmp_path):
     manager = _create_manager(tmp_path)
 
