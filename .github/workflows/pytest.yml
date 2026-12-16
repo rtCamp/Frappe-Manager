@@ -164,3 +164,13 @@ jobs:
         run: |
           /bin/bash --version | head -1
           cd /tmp && /bin/bash "$GITHUB_WORKSPACE/scripts/install.sh" --dry-run
+
+      # The e2e matrix cannot run on a hosted Mac at all: Apple exposes nested virtualisation
+      # only to Linux guests, so a macOS runner has no Docker daemon and Colima cannot start one
+      # (github.com/abiosoft/colima#1427). These four cases need no container, and they cover the
+      # surface where macOS actually differs: the installer's own consent, idempotence and plan,
+      # on the Mac's bash 3.2, plus the help walk. The rest stay on Linux by necessity.
+      - name: Docker-free e2e cases on macOS
+        run: |
+          export PATH="/tmp/fmvenv/bin:$PATH"
+          E2E_CI=1 scripts/e2e/matrix/run.sh A6 A7 A8 A9
