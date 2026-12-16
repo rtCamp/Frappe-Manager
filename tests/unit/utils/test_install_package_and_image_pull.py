@@ -267,6 +267,7 @@ def _check_with(images, *, local, published=None, exists_for: set[str] | None = 
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+        patch("frappe_manager.utils.site.write_registry_cache"),
     ):
         return check_docker_images()
 
@@ -343,6 +344,7 @@ def test_one_registry_call_per_distinct_image_however_many_composes_name_it():
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+        patch("frappe_manager.utils.site.write_registry_cache"),
     ):
         from frappe_manager.utils.site import describe_docker_images
 
@@ -367,6 +369,7 @@ def test_an_image_that_matches_is_reported_too_not_only_the_behind_ones():
     with (
         patch("frappe_manager.docker.DockerClient", return_value=docker),
         patch("frappe_manager.utils.site.get_all_docker_images", return_value=images),
+        patch("frappe_manager.utils.site.write_registry_cache"),
     ):
         from frappe_manager.utils.site import describe_docker_images
 

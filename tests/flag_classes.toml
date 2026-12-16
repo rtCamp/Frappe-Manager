@@ -146,6 +146,7 @@
 "--json" = { class = "unit", owner = "missing" }
 
 ["info"]
+"--check-registry" = { class = "unit", test = "tests/unit/site_manager/test_bench_info_transport_contract.py" }
 "--fields" = { class = "unit", owner = "missing" }
 "--json" = { class = "unit", test = "tests/unit/site_manager/test_bench_info_json_payload.py, tests/unit/cli/test_status_json_contract.py" }
 

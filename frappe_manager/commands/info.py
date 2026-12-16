@@ -1,3 +1,5 @@
+from typing import Annotated
+
 import typer
 from typer_examples import example
 
@@ -23,6 +25,13 @@ def info(
     benchname: BenchNameArgument = None,
     json_result: JsonResultOption = False,
     fields: JsonFieldsOption = None,
+    check_registry: Annotated[
+        bool,
+        typer.Option(
+            "--check-registry",
+            help="Ask the registry whether a newer image was published, instead of reporting what was last seen.",
+        ),
+    ] = False,
 ):
     """
     Show a bench's URL, credentials, apps, deploy history and live service state
@@ -42,4 +51,4 @@ def info(
     bench = Bench.get_object(benchname, services_manager, output_handler=output)
 
     with spinner(output, "Getting bench info"):
-        bench.info()
+        bench.info(check_registry=check_registry)

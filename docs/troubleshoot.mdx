@@ -202,7 +202,7 @@ fmx fetches an image at six moments, and nowhere else:
 
 **If something does reach out when the table above says it should not**, that is a bug worth reporting, with the command and `fmx logs` around it.
 
-One command does make a network call that is not a pull: `fmx info` asks the registry which digest a tag points at now, so it can tell you a newer build was published. It reads a manifest, downloads no image, and gives up after a few seconds.
+**No command reads the registry just to tell you something.** `fmx info` reports a newer published image from what fmx last learned, and says how old that knowledge is, so it works the same offline as on. Two commands refresh it: `fmx info BENCH --check-registry`, which asks about that bench's own image, and `fmx self update-images --check`, which asks about the stock set. Both read a manifest of a few hundred bytes and download no image.
 
 ## Docker images fail to pull [#docker-images-fail-to-pull]
 

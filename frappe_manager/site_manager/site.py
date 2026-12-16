@@ -1191,15 +1191,18 @@ class Bench:
         """
         self.orchestrator.update_alias_domains(add_domains, remove_domains, site=site)
 
-    def info(self):
+    def info(self, check_registry: bool = False):
         """
         Retrieves and displays information about the bench.
 
         This method retrieves various information about the site, such as site URL, site root, database details,
         Frappe username and password, root database user and password, and more. It then formats and displays
         this information using the richprint library.
+
+        ``check_registry`` is ``fmx info --check-registry``: forwarded to ``display_info`` so a
+        bare call never contacts the registry.
         """
-        self.info_display.display_info()
+        self.info_display.display_info(check_registry=check_registry)
 
     def _docker_ops_for_service(self, compose_service: str) -> BenchDockerOps:
         """Docker ops bound to the compose file that actually declares ``compose_service``.

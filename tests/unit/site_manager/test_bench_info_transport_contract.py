@@ -21,6 +21,7 @@ Version/apps parsing lives in test_bench_info_versions.py and is not repeated he
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -618,6 +619,24 @@ def test_display_info_image_runtime_shows_current_and_previous_image(tmp_path, c
 
 
 NEWER = "sha256:" + "ab12cd34" + "00" * 28
+TWO_HOURS_AGO = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+
+
+def _with_cache(monkeypatch, cache: dict):
+    """Stand in for the registry cache module: ``cache`` maps reference -> (digest, checked_at).
+    Returns the list ``write_registry_cache`` calls land on, so a live check can be asserted to
+    have warmed the cache."""
+    from frappe_manager.site_manager.modules import bench_info
+
+    monkeypatch.setattr(bench_info, "read_registry_cache", lambda reference: cache.get(reference))
+    writes: list[tuple[str, str]] = []
+
+    def _write(reference, digest):
+        writes.append((reference, digest))
+        cache[reference] = (digest, "now")
+
+    monkeypatch.setattr(bench_info, "write_registry_cache", _write)
+    return writes
 
 
 def _image_bench_with_newer_build(tmp_path, current):
@@ -626,31 +645,33 @@ def _image_bench_with_newer_build(tmp_path, current):
     info.bench_config.deployments = SimpleNamespace(current=current, previous=None, history=[])
     info.get_running_image = MagicMock(return_value=("ghcr.io/acme/shop:prod", "sha256:" + "11" * 32))
     info.docker_client = MagicMock()
-    info.docker_client.registry_digest.return_value = NEWER
     return info
 
 
-def test_image_bench_drift_pulls_both_images_then_switches(tmp_path, card_spy):
+def test_image_bench_drift_pulls_both_images_then_switches(tmp_path, card_spy, monkeypatch):
     """B94: `fmx self update-images` never pulls a bench's own repository, so the fix is `docker
     pull` of the app image and its nginx partner, then `fmx switch` onto the app image."""
     info = _image_bench_with_newer_build(
         tmp_path,
         SimpleNamespace(app_image="ghcr.io/acme/shop:prod", nginx_image="ghcr.io/acme/shop-nginx:prod", deployed_at="d1"),
     )
+    _with_cache(monkeypatch, {"ghcr.io/acme/shop:prod": (NEWER, TWO_HOURS_AGO)})
 
     info.display_info()
 
     (card,) = card_spy.made
     newer, pull, switch = card.labelled("newer")
     assert "ab12cd34" in newer
-    assert "not deployed" in newer
+    assert "published 2h ago, not deployed" in newer
     assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod ghcr.io/acme/shop-nginx:prod[/fm.muted]"
     assert switch == "[fm.muted]fmx switch bench.localhost ghcr.io/acme/shop:prod[/fm.muted]"
+    info.docker_client.registry_digest.assert_not_called()
 
 
-def test_image_bench_drift_pulls_only_the_app_image_when_no_nginx_is_recorded(tmp_path, card_spy):
+def test_image_bench_drift_pulls_only_the_app_image_when_no_nginx_is_recorded(tmp_path, card_spy, monkeypatch):
     """No nginx partner recorded on the deploy: pulling one that does not exist would fail."""
     info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+    _with_cache(monkeypatch, {"ghcr.io/acme/shop:prod": (NEWER, TWO_HOURS_AGO)})
 
     info.display_info()
 
@@ -659,13 +680,13 @@ def test_image_bench_drift_pulls_only_the_app_image_when_no_nginx_is_recorded(tm
     assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod[/fm.muted]"
 
 
-def test_mount_bench_drift_names_update_images_and_a_recreate_not_switch(tmp_path, card_spy):
+def test_mount_bench_drift_names_update_images_and_a_recreate_not_switch(tmp_path, card_spy, monkeypatch):
     """A mount bench runs fm's stock image, which `fmx self update-images` does pull; `fmx switch`
     refuses a mount bench, and only a recreate puts the pulled image into its containers."""
     info = _displayable(tmp_path)
     info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
     info.docker_client = MagicMock()
-    info.docker_client.registry_digest.return_value = NEWER
+    _with_cache(monkeypatch, {"ghcr.io/acme/frappe:v1": (NEWER, TWO_HOURS_AGO)})
 
     info.display_info()
 
@@ -674,17 +695,96 @@ def test_mount_bench_drift_names_update_images_and_a_recreate_not_switch(tmp_pat
     assert "not running" in newer
     assert pull == "[fm.muted]fmx self update-images[/fm.muted]"
     assert recreate == "[fm.muted]fmx restart bench.localhost --recreate[/fm.muted]"
+    info.docker_client.registry_digest.assert_not_called()
 
 
-def test_no_newer_row_when_the_running_build_is_the_published_one(tmp_path, card_spy):
+def test_no_newer_row_when_the_running_build_is_the_published_one(tmp_path, card_spy, monkeypatch):
     """Up to date: the card says nothing, rather than a reassuring row on every bench."""
     info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
-    info.docker_client.registry_digest.return_value = "sha256:" + "11" * 32
+    _with_cache(monkeypatch, {"ghcr.io/acme/shop:prod": ("sha256:" + "11" * 32, TWO_HOURS_AGO)})
 
     info.display_info()
 
     (card,) = card_spy.made
     assert "newer" not in card.facts
+
+
+def test_a_reference_nothing_has_ever_checked_names_the_check_registry_command(tmp_path, card_spy, monkeypatch):
+    """Never checked (cold cache, no entry for this reference) is its own state, distinct from
+    both drift and up-to-date: the card must say so plainly, not stay silent as if it had
+    checked and found nothing wrong."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+    _with_cache(monkeypatch, {})
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    (newer,) = card.labelled("newer")
+    assert "not checked" in newer
+    assert "fmx info bench.localhost --check-registry" in newer
+    info.docker_client.registry_digest.assert_not_called()
+
+
+def test_bare_display_info_never_contacts_the_registry_even_with_a_newer_build_cached(tmp_path, card_spy, monkeypatch):
+    """The whole point: `fmx info` reads the cache and never blocks on the network, whatever the
+    cache says."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+    _with_cache(monkeypatch, {"ghcr.io/acme/shop:prod": (NEWER, TWO_HOURS_AGO)})
+
+    info.display_info(check_registry=False)
+
+    info.docker_client.registry_digest.assert_not_called()
+
+
+def test_check_registry_asks_the_registry_live_and_writes_the_cache(tmp_path, card_spy, monkeypatch):
+    """`fmx info --check-registry`: goes live, and the freshly learned digest lands in the
+    cache so the NEXT bare `fmx info` reads it instead of reporting stale or never-checked."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+    writes = _with_cache(monkeypatch, {})
+    info.docker_client.registry_digest.return_value = NEWER
+
+    info.display_info(check_registry=True)
+
+    info.docker_client.registry_digest.assert_called_once_with("ghcr.io/acme/shop:prod")
+    assert writes == [("ghcr.io/acme/shop:prod", NEWER)]
+    (card,) = card_spy.made
+    newer, _, _ = card.labelled("newer")
+    assert "just now" in newer
+
+
+def test_a_live_check_the_registry_cannot_answer_says_so_instead_of_never_checked(tmp_path, card_spy, monkeypatch):
+    """Measured on a real bench running `local/shop:v1`: no registry can answer a local-only
+    reference, so the row read "not checked -- fmx info shop --check-registry" forever, advising
+    a flag that had just been run and could never help."""
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="local/shop:v1", deployed_at="d1"))
+    _with_cache(monkeypatch, {})
+    info.docker_client.registry_digest.return_value = None
+
+    info.display_info(check_registry=True)
+
+    (card,) = card_spy.made
+    (newer,) = card.labelled("newer")
+    assert "registry did not answer" in newer
+    assert "--check-registry" not in newer
+
+
+def test_a_corrupt_cache_file_degrades_to_not_checked_and_the_command_still_succeeds(tmp_path, card_spy, monkeypatch):
+    """The real cache reader, pointed at a hand-corrupted file: `fmx info` must still render a
+    card rather than raising."""
+    from frappe_manager.utils import registry_cache
+
+    cache_path = tmp_path / "registry_digests.json"
+    cache_path.write_text("{not json")
+    monkeypatch.setattr(registry_cache, "REGISTRY_CACHE_PATH", cache_path)
+
+    info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
+
+    info.display_info()
+
+    (card,) = card_spy.made
+    (newer,) = card.labelled("newer")
+    assert "not checked" in newer
+    info.output.print_data.assert_called_once()
 
 
 def _deploy_entry(image, status, backups=None):

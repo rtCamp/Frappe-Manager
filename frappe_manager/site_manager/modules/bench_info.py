@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +22,7 @@ from frappe_manager.site_manager.modules.telemetry_state import telemetry_state
 from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.letsencrypt_certificate import LetsencryptSSLCertificate
 from frappe_manager.utils.helpers import format_short_timestamp, format_ssl_certificate_time_remaining
+from frappe_manager.utils.registry_cache import read_registry_cache, write_registry_cache
 from frappe_manager.utils.site import (
     host_bench_dir,
     read_bench_app_refs,
@@ -177,19 +178,86 @@ class BenchInfo:
         except Exception:
             return None, None
 
-    def _newer_build(self, reference: str, running_digest: str | None) -> str | None:
-        """Digest the registry publishes for ``reference`` when it differs from the running one.
+    def _newer_build(self, reference: str, running_digest: str | None, *, live: bool = False) -> dict | None:
+        """What fm knows the registry published for ``reference``, when there is anything to
+        compare it against.
 
-        None when there is nothing to compare: a digest-pinned reference cannot move, and an
-        unreachable registry or a local build answers nothing rather than a guess.
+        None when there is nothing to compare at all: a digest-pinned reference cannot move, and
+        with no running digest (bench not up) or no docker client there is nothing to compare one
+        against.
+
+        Otherwise a dict with:
+          - ``digest``: the last-seen published digest, or None when ``reference`` has never been
+            checked (the "say plainly when nothing has ever checked" state).
+          - ``checked_at``: the UTC ISO timestamp that digest was learned, None to match.
+          - ``newer``: True when ``digest`` differs from ``running_digest`` -- the thing worth a
+            row.
+
+        ``live=True`` (``fmx info --check-registry``) asks the registry right now and writes
+        what it learns into the cache; left False (every other call, including a bare ``fmx
+        info``), this reads the cache instead of touching the network -- the whole point, since
+        the live round trip is seconds on a healthy host and up to several more on one whose
+        network black-holes. A live attempt that gets no answer (offline, rate-limited, private)
+        falls back to the cache rather than reporting "never checked" over a cache that is merely
+        stale.
         """
         if not running_digest or self.docker_client is None or "@" in reference:
             return None
-        published = self.docker_client.registry_digest(reference)
-        return published if published and published != running_digest else None
+        if live:
+            published = self.docker_client.registry_digest(reference)
+            if published:
+                write_registry_cache(reference, published)
+                return {
+                    "digest": published,
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "newer": published != running_digest,
+                    "asked": True,
+                }
+        cached = read_registry_cache(reference)
+        digest, checked_at = cached if cached else (None, None)
+        # `asked` separates "nobody has ever looked" from "we just looked and the registry said
+        # nothing": a local-only reference can never be answered, and telling its reader to run
+        # the flag they just ran is advice that cannot work.
+        return {
+            "digest": digest,
+            "checked_at": checked_at,
+            "newer": bool(digest and digest != running_digest),
+            "asked": live,
+        }
+
+    @staticmethod
+    def _age(iso: str | None) -> str:
+        """Compact age of a UTC ISO timestamp: 'just now', '14m', '2h', '3d'.
+
+        Raw string on parse failure, same convention as ``_short_ts``: a malformed timestamp must
+        not crash the card over a cosmetic row.
+        """
+        try:
+            checked = datetime.fromisoformat(str(iso))
+        except (ValueError, TypeError):
+            return str(iso)
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)
+        seconds = int((datetime.now(timezone.utc) - checked).total_seconds())
+        if seconds < 60:
+            return "just now"
+        minutes = seconds // 60
+        if minutes < 60:
+            return f"{minutes}m"
+        hours = minutes // 60
+        if hours < 48:
+            return f"{hours}h"
+        return f"{hours // 24}d"
 
     def _report_image_drift(
-        self, card, reference: str, running_digest: str | None, nginx_reference: str | None, image_bench: bool
+        self,
+        card,
+        reference: str,
+        running_digest: str | None,
+        nginx_reference: str | None,
+        image_bench: bool,
+        *,
+        live: bool = False,
     ) -> None:
         """fm skips a pull whenever the tag is already on disk, so a republished tag (release
         images are rebuilt with base-image fixes) never reaches an existing host by itself.
@@ -199,16 +267,25 @@ class BenchInfo:
         ``fmx switch`` deploys; a mount bench runs fm's stock image, which ``fmx self
         update-images`` does pull, and which only a recreate puts into the running containers.
         """
-        published = self._newer_build(reference, running_digest)
-        if not published:
+        info = self._newer_build(reference, running_digest, live=live)
+        if info is None:
             return
+        if info["digest"] is None:
+            if info["asked"]:
+                card.fact("newer", "[fm.muted]registry did not answer[/fm.muted]")
+            else:
+                card.fact("newer", f"[fm.muted]not checked -- fmx info {self.bench_name} --check-registry[/fm.muted]")
+            return
+        if not info["newer"]:
+            return
+        age = self._age(info["checked_at"])
         if image_bench:
-            card.fact("newer", f"[fm.warn]{_short_digest(published)}[/fm.warn]  published, not deployed")
+            card.fact("newer", f"[fm.warn]{_short_digest(info['digest'])}[/fm.warn]  published {age} ago, not deployed")
             pulls = f"{reference} {nginx_reference}" if nginx_reference else reference
             card.fact("", f"[fm.muted]docker pull {pulls}[/fm.muted]")
             card.fact("", f"[fm.muted]fmx switch {self.bench_name} {reference}[/fm.muted]")
         else:
-            card.fact("newer", f"[fm.warn]{_short_digest(published)}[/fm.warn]  published, not running")
+            card.fact("newer", f"[fm.warn]{_short_digest(info['digest'])}[/fm.warn]  published {age} ago, not running")
             card.fact("", "[fm.muted]fmx self update-images[/fm.muted]")
             card.fact("", f"[fm.muted]fmx restart {self.bench_name} --recreate[/fm.muted]")
 
@@ -410,12 +487,15 @@ class BenchInfo:
         except Exception:
             return []
 
-    def build_bench_info_data(self) -> dict:
+    def build_bench_info_data(self, check_registry: bool = False) -> dict:
         """Structured facts for ``fm info --json``, gathered independently of ``display_info``'s
         rich card (see ``list_benches_data``/``list_benches_view`` for the shared convention).
 
         Every value is JSON-safe (str/int/float/bool/None/list/dict); no rich markup, no
         pre-formatted sizes or glyphs -- the card is the presentation layer, this is the facts.
+
+        ``check_registry`` threads ``fmx info --check-registry`` through to ``newer``'s live
+        lookup, exactly like the card; left False, ``newer`` reads the cache.
         """
         from frappe_manager.utils.prune import host_prune_settings, parse_size, plan_log_prune, plan_session_prune
 
@@ -676,7 +756,7 @@ class BenchInfo:
             "apps": apps,
             "image": image,
             "running_image": {"reference": running_ref, "digest": running_digest},
-            "newer": self._newer_build(image or running_ref, running_digest) if (image or running_ref) else None,
+            "newer": self._newer_build(image or running_ref, running_digest, live=check_registry) if (image or running_ref) else None,
             "previous_image": previous_image,
             "base_image": config.base_image,
             "apps_from": config.apps_from,
@@ -703,12 +783,16 @@ class BenchInfo:
             },
         }
 
-    def display_info(self) -> None:
+    def display_info(self, check_registry: bool = False) -> None:
         """Render the bench detail card.
 
         Same grammar as ``fm list`` (``output_manager.railcard.Card``): the
         list card EXPANDED with site / runtime / access / services sections.
         Layout comes from the active STYLE, colors from the THEME tokens.
+
+        ``check_registry`` is ``fmx info --check-registry``: it asks the registry live for the
+        running image's drift row instead of reading the cache. Default False, so a bare ``fmx
+        info`` never contacts the registry.
         """
         from frappe_manager.output_manager import railcard
 
@@ -998,7 +1082,7 @@ class BenchInfo:
             card.fact("image", f"{image}{fingerprint}" if image else "[fm.muted]N/A (not yet deployed)[/fm.muted]")
             if image:
                 nginx_reference = getattr(deployments.current, "nginx_image", None) if deployments and deployments.current else None
-                self._report_image_drift(card, image, running_digest, nginx_reference, image_bench=True)
+                self._report_image_drift(card, image, running_digest, nginx_reference, image_bench=True, live=check_registry)
             if deployments and deployments.previous:
                 card.fact("previous", deployments.previous.app_image)
         else:
@@ -1007,7 +1091,7 @@ class BenchInfo:
             if running_ref:
                 short = _short_digest(running_digest) if running_digest else "local build"
                 card.fact("image", f"{running_ref}  [fm.muted]{short}[/fm.muted]")
-                self._report_image_drift(card, running_ref, running_digest, None, image_bench=False)
+                self._report_image_drift(card, running_ref, running_digest, None, image_bench=False, live=check_registry)
             if config.base_image:
                 card.fact("base", config.base_image)
             if config.apps_from:
@@ -1191,6 +1275,6 @@ class BenchInfo:
         # wrapper) asks for facts instead of the card: a memory-address repr otherwise, since
         # a rich Group/Table has no __str__ for json.dumps(default=str) to fall back on.
         if self.output.wants_structured_data:
-            self.output.print_data(self.build_bench_info_data())
+            self.output.print_data(self.build_bench_info_data(check_registry=check_registry))
         else:
             self.output.print_data(card)

@@ -387,21 +387,83 @@ def test_unfinished_ssl_is_absent_by_default_and_carries_pending_records_when_se
     assert info.build_bench_info_data()["unfinished_ssl"] == {"shop.example.com": record.model_dump()}
 
 
-def test_newer_carries_the_published_digest_when_it_differs_from_the_running_one(tmp_path):
-    """`--json` answers the same question as the card's `newer` row, as the bare digest."""
+def test_newer_is_null_when_nothing_is_running_or_the_reference_is_pinned_by_digest(tmp_path):
+    """No running digest (bench not up) or a digest-pinned reference: nothing to compare, so the
+    payload says so with a bare null rather than a dict with nothing in it."""
     info = _info(tmp_path, docker_client=MagicMock())
-    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
-    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
-
-    assert info.build_bench_info_data()["newer"] == "sha256:" + "ab" * 32
-
-
-def test_newer_is_null_when_up_to_date_or_pinned_by_digest(tmp_path):
-    info = _info(tmp_path, docker_client=MagicMock())
-    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
-    info.docker_client.registry_digest.return_value = "sha256:" + "11" * 32
+    info.get_running_image = MagicMock(return_value=(None, None))
     assert info.build_bench_info_data()["newer"] is None
 
     info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe@sha256:" + "11" * 32, "sha256:" + "11" * 32))
-    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
     assert info.build_bench_info_data()["newer"] is None
+
+
+def test_newer_reads_the_cache_by_default_and_never_contacts_the_registry(tmp_path, monkeypatch):
+    """`--json` answers the same question as the card's `newer` row: fm's last-seen published
+    digest, when it was learned, and whether that differs from what is running -- read from the
+    cache, not a live call, unless ``check_registry`` says otherwise."""
+    from frappe_manager.site_manager.modules import bench_info
+
+    checked_at = "2026-12-01T22:10:00+00:00"
+    monkeypatch.setattr(bench_info, "read_registry_cache", lambda ref: ("sha256:" + "ab" * 32, checked_at))
+
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+
+    assert info.build_bench_info_data()["newer"] == {
+        "digest": "sha256:" + "ab" * 32,
+        "checked_at": checked_at,
+        "newer": True,
+        "asked": False,
+    }
+    info.docker_client.registry_digest.assert_not_called()
+
+
+def test_newer_is_not_newer_when_the_cached_digest_matches_the_running_one(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+
+    checked_at = "2026-12-01T22:10:00+00:00"
+    monkeypatch.setattr(bench_info, "read_registry_cache", lambda ref: ("sha256:" + "11" * 32, checked_at))
+
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+
+    assert info.build_bench_info_data()["newer"] == {
+        "digest": "sha256:" + "11" * 32,
+        "checked_at": checked_at,
+        "newer": False,
+        "asked": False,
+    }
+
+
+def test_newer_carries_a_clear_never_checked_state_with_no_digest_and_no_timestamp(tmp_path, monkeypatch):
+    """Nothing has ever checked this reference: the payload must say so plainly rather than
+    omitting the key or answering a bare null indistinguishable from "up to date"."""
+    from frappe_manager.site_manager.modules import bench_info
+
+    monkeypatch.setattr(bench_info, "read_registry_cache", lambda ref: None)
+
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+
+    assert info.build_bench_info_data()["newer"] == {"digest": None, "checked_at": None, "newer": False, "asked": False}
+
+
+def test_check_registry_true_asks_the_registry_live_and_writes_the_cache(tmp_path, monkeypatch):
+    from frappe_manager.site_manager.modules import bench_info
+
+    writes = []
+    monkeypatch.setattr(bench_info, "read_registry_cache", lambda ref: None)
+    monkeypatch.setattr(bench_info, "write_registry_cache", lambda ref, digest: writes.append((ref, digest)))
+
+    info = _info(tmp_path, docker_client=MagicMock())
+    info.get_running_image = MagicMock(return_value=("ghcr.io/acme/frappe:v1", "sha256:" + "11" * 32))
+    info.docker_client.registry_digest.return_value = "sha256:" + "ab" * 32
+
+    data = info.build_bench_info_data(check_registry=True)
+
+    info.docker_client.registry_digest.assert_called_once_with("ghcr.io/acme/frappe:v1")
+    assert writes == [("ghcr.io/acme/frappe:v1", "sha256:" + "ab" * 32)]
+    assert data["newer"]["digest"] == "sha256:" + "ab" * 32
+    assert data["newer"]["newer"] is True
+    assert data["newer"]["checked_at"]  # a real timestamp, not blank

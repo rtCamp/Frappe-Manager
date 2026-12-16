@@ -8,6 +8,7 @@ from frappe_manager import CLI_BENCHES_DIRECTORY, COMMON_SITE_CONFIG_FILE
 from frappe_manager.docker import DOCKER_LINE_NOISE, DockerVolumeMount, DockerVolumeType
 from frappe_manager.exceptions import InvalidBenchNameError
 from frappe_manager.output_manager import get_global_output_handler
+from frappe_manager.utils.registry_cache import write_registry_cache
 
 
 def host_bench_dir(bench_path: Path) -> Path:
@@ -411,6 +412,11 @@ def describe_docker_images() -> list[tuple[str, str, str, str]]:
     admin-tools composes each name fm's own frappe image, so a per-entry loop asked the registry
     about it three times, at seconds per call -- measured at 33s on a host that was entirely up
     to date.
+
+    Every answered reference is written into the registry cache (`frappe_manager.utils.
+    registry_cache`) as it is learned, so `fmx self update-images --check` keeps `fmx info`'s
+    cache warm for free -- the one place `fmx info` otherwise has no way to learn a stock image
+    moved without a live lookup of its own.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -445,6 +451,7 @@ def describe_docker_images() -> list[tuple[str, str, str, str]]:
             if not registry:
                 rows.append((reference, "unreachable", "", "registry did not answer"))
                 continue
+            write_registry_cache(reference, registry)
             local = docker.image_repo_digests(reference)
             if not local and not docker.image_exists(reference):
                 # An absent image also answers `[]` here, and it used to land in "ok": `--check`

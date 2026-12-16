@@ -2612,7 +2612,7 @@ class TestThinDelegations:
         bench.database = MagicMock()
 
         bench.info()
-        bench.info_display.display_info.assert_called_once_with()
+        bench.info_display.display_info.assert_called_once_with(check_registry=False)
 
         bench.get_bench_apps()
         bench.info_display.get_bench_apps.assert_called_once_with()
