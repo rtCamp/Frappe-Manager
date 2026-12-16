@@ -129,6 +129,35 @@ case_A2() {
     expect_absent "$HOME/frappe"
 }
 
+describe A11 "the first command on a bare host with NO stock images fetches what it needs"
+case_A11() {
+    if ! _bare_host; then
+        skip_case "host already has an fmx install; A11 needs a bare host"
+        return 0
+    fi
+
+    # A2 runs on a runner whose cache preloaded mariadb:11.8, so it cannot see this: installing
+    # the shared services copies /etc/mysql out of a THROWAWAY mariadb container, and that runs
+    # before the pull step that follows creation. When container starts stopped falling back to
+    # the registry, this died with "Unable to find image locally", reported a failed service
+    # setup, and rmtree'd the half-made ~/frappe, on every retry. `fmx create` still worked,
+    # which is how it hid from every other case here.
+    docker rmi -f mariadb:11.8 >/dev/null 2>&1 || true
+    docker image inspect mariadb:11.8 >/dev/null 2>&1 &&
+        fail "mariadb:11.8 is still present; this case proves nothing with it here"
+
+    fmx list
+    expect_rc 0 "fmx list on a bare host with no mariadb image"
+    expect_file "$HOME/frappe/fm_config.toml"
+    expect_container_running fm_nginx-proxy
+    docker image inspect mariadb:11.8 >/dev/null 2>&1 ||
+        fail "the image the config copy needs was never fetched"
+
+    fmx self uninstall --yes
+    expect_rc 0 "restoring bare state"
+    expect_absent "$HOME/frappe"
+}
+
 describe A3 "the first command refuses when port 80 is already taken, names services ports, and leaves nothing behind"
 case_A3() {
     if ! _bare_host; then
