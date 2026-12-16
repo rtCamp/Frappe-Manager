@@ -639,6 +639,11 @@ jobs:
           # (4) host state
           ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
           ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          # Who holds 80/443, with the owning process. A create that cannot bind the proxy
+          # fails every case after it, and the bundle could not say whether the listener was
+          # foreign to fmx or a docker-proxy an earlier case left behind: `docker ps` here runs
+          # after cleanup, so it comes back empty on exactly the failure worth diagnosing.
+          (sudo ss -lntp || ss -lnt) >"$BUNDLE/host/listeners.txt" 2>&1
           df -h >"$BUNDLE/host/df.txt" 2>&1
           free -m >"$BUNDLE/host/free.txt" 2>&1
           id >"$BUNDLE/host/id.txt" 2>&1
@@ -983,6 +988,11 @@ jobs:
 
           ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
           ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          # Who holds 80/443, with the owning process. A create that cannot bind the proxy
+          # fails every case after it, and the bundle could not say whether the listener was
+          # foreign to fmx or a docker-proxy an earlier case left behind: `docker ps` here runs
+          # after cleanup, so it comes back empty on exactly the failure worth diagnosing.
+          (sudo ss -lntp || ss -lnt) >"$BUNDLE/host/listeners.txt" 2>&1
           df -h >"$BUNDLE/host/df.txt" 2>&1
           free -m >"$BUNDLE/host/free.txt" 2>&1
           id >"$BUNDLE/host/id.txt" 2>&1
@@ -1284,6 +1294,11 @@ jobs:
           # (4) host state
           ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
           ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          # Who holds 80/443, with the owning process. A create that cannot bind the proxy
+          # fails every case after it, and the bundle could not say whether the listener was
+          # foreign to fmx or a docker-proxy an earlier case left behind: `docker ps` here runs
+          # after cleanup, so it comes back empty on exactly the failure worth diagnosing.
+          (sudo ss -lntp || ss -lnt) >"$BUNDLE/host/listeners.txt" 2>&1
           df -h >"$BUNDLE/host/df.txt" 2>&1
           free -m >"$BUNDLE/host/free.txt" 2>&1
           id >"$BUNDLE/host/id.txt" 2>&1
@@ -1555,6 +1570,11 @@ jobs:
           # (4) host state
           ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
           ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          # Who holds 80/443, with the owning process. A create that cannot bind the proxy
+          # fails every case after it, and the bundle could not say whether the listener was
+          # foreign to fmx or a docker-proxy an earlier case left behind: `docker ps` here runs
+          # after cleanup, so it comes back empty on exactly the failure worth diagnosing.
+          (sudo ss -lntp || ss -lnt) >"$BUNDLE/host/listeners.txt" 2>&1
           df -h >"$BUNDLE/host/df.txt" 2>&1
           free -m >"$BUNDLE/host/free.txt" 2>&1
           id >"$BUNDLE/host/id.txt" 2>&1
@@ -1847,6 +1867,11 @@ jobs:
           # (4) host state
           ip addr >"$BUNDLE/host/ip-addr.txt" 2>&1
           ip route >"$BUNDLE/host/ip-route.txt" 2>&1
+          # Who holds 80/443, with the owning process. A create that cannot bind the proxy
+          # fails every case after it, and the bundle could not say whether the listener was
+          # foreign to fmx or a docker-proxy an earlier case left behind: `docker ps` here runs
+          # after cleanup, so it comes back empty on exactly the failure worth diagnosing.
+          (sudo ss -lntp || ss -lnt) >"$BUNDLE/host/listeners.txt" 2>&1
           df -h >"$BUNDLE/host/df.txt" 2>&1
           free -m >"$BUNDLE/host/free.txt" 2>&1
           id >"$BUNDLE/host/id.txt" 2>&1

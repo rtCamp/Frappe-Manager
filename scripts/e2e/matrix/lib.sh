@@ -78,6 +78,19 @@ fail() {
     CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
     [[ -n "$_CASE_FIRST_FAIL" ]] || _CASE_FIRST_FAIL="$*"
     log "  $(c_red FAIL) $*"
+    # On the FIRST failure of a case, while its containers are still up: the job-level bundle
+    # runs after every case has torn itself down, so its `docker ps` came back empty on exactly
+    # the failure worth diagnosing. A create that cannot bind 80/443 fails every later case in
+    # the slice, and nothing recorded who held the port.
+    if [[ "$CASE_FAILURES" -eq 1 && -n "${E2E_RUN_DIR:-}" ]]; then
+        mkdir -p "$E2E_RUN_DIR/debug-bundle/at-failure"
+        {
+            echo "=== case $(basename "${CURRENT_LOG:-case}" .log) ==="
+            (sudo ss -lntp 2>/dev/null || ss -lnt) 2>&1
+            echo "=== docker ps -a ==="
+            docker ps -a 2>&1
+        } >"$E2E_RUN_DIR/debug-bundle/at-failure/$(basename "${CURRENT_LOG:-case}" .log).txt" 2>&1
+    fi
     return 1
 }
 
