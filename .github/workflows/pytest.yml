@@ -184,5 +184,7 @@ jobs:
           BREW_BASH="$(brew --prefix)/bin/bash"
           [[ -x "$BREW_BASH" ]] || brew install bash
           "$BREW_BASH" --version | head -1
-          export PATH="/tmp/fmvenv/bin:$PATH"
+          # FM_BIN, not PATH: the harness defaults to the repo's own .venv, which this job never
+          # creates -- it tests the built WHEEL, installed into /tmp/fmvenv above.
+          export FM_BIN=/tmp/fmvenv/bin/fmx
           E2E_CI=1 "$BREW_BASH" scripts/e2e/matrix/run.sh A6 A7 A8 A9
