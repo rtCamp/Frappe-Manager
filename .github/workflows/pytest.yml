@@ -188,7 +188,12 @@ jobs:
           BREW_BASH="$(brew --prefix)/bin/bash"
           [[ -x "$BREW_BASH" ]] || brew install bash
           "$BREW_BASH" --version | head -1
+          # GNU `timeout` ships in coreutils on a Mac, not in the base image.
+          command -v timeout >/dev/null || brew install coreutils
+          export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:/tmp/fmvenv/bin:$PATH"
           # FM_BIN, not PATH: the harness defaults to the repo's own .venv, which this job never
           # creates -- it tests the built WHEEL, installed into /tmp/fmvenv above.
           export FM_BIN=/tmp/fmvenv/bin/fmx
-          E2E_CI=1 "$BREW_BASH" scripts/e2e/matrix/run.sh A6 A7 A8 A9
+          # These four cases never start a container, and a hosted Mac has no Docker daemon to
+          # start one with; without this the preflight refuses the whole slice.
+          E2E_CI=1 E2E_NO_DOCKER=1 "$BREW_BASH" scripts/e2e/matrix/run.sh A6 A7 A8 A9

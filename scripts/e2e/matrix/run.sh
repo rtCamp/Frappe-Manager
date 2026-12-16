@@ -161,8 +161,16 @@ fi
 
 # A missing tool must stop the run here. Discovered the hard way: with no JSON reader the
 # first case reported 41 failed assertions, all of them the harness rather than fmx.
+#
+# `docker` is required only when the selection needs a container. A hosted Mac has no Docker
+# daemon at all (Apple exposes nested virtualisation to Linux guests only), and the handful of
+# cases that run there -- the installer's own plan, consent and PATH idempotence, and the help
+# walk -- never start one. Demanding it anyway refused the whole slice on the one platform
+# whose bash and filesystem differences are why that slice exists.
+required=(python3 curl timeout)
+[[ -n "${E2E_NO_DOCKER:-}" ]] || required+=(docker)
 missing=()
-for tool in python3 curl timeout docker; do
+for tool in "${required[@]}"; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if [[ ${#missing[@]} -gt 0 ]]; then
