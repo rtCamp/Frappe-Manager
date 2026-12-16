@@ -45,6 +45,11 @@ env:
   # cached `path:`), so every restore across all six call sites moves together -- a bumped
   # literal copy-pasted into some call sites and not others desyncs writer and readers and
   # reintroduces 33276e2e's wedge (an entry one site expects that another can never match).
+  # The key also hashes compose.images.yml, which is where the stock pins live: without it a
+  # changed redis/mariadb pin left a HIT on a cache that had never carried the new image, every
+  # job fell back to a live Docker Hub pull, and the day Hub answered "authentication required
+  # - incorrect username or password" to anonymous pulls, M1 died seeding and took M8/M9 with
+  # it. A pin change must miss the cache, not quietly outsource itself to the registry.
   E2E_DOCKER_IMAGES_CACHE_VERSION: "v3"
   # The migrations-fixture cache's SOLE invalidation signal now that the key no longer hashes
   # lib.sh/run.sh/m_migrate.sh (see the restore step's own comment): bump by hand whenever the
@@ -227,7 +232,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # Fatal, no --degrade: this job is the cache's own producer. A hit that fails here is
       # a bad entry already published under THIS key -- finishing green would leave every
@@ -307,7 +312,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       - name: Load cached Docker images
         id: load-docker-images
@@ -411,7 +416,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # --degrade: this job only CONSUMES prewarm's cache. A bad entry here is prewarm's
       # fault, not this slice's -- log it and fall through to the build step below instead
@@ -727,7 +732,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
       # not this job's -- fall through to the build step below instead of failing here.
@@ -1079,7 +1084,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
       # not this job's -- fall through to the build step below instead of failing here.
@@ -1367,7 +1372,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
       # not this job's -- fall through to the build step below instead of failing here.
@@ -1651,7 +1656,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /tmp/docker-images
-          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**') }}
+          key: e2e-fork-docker-images-${{ env.E2E_DOCKER_IMAGES_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'Docker/frappe/**', 'Docker/nginx/**', 'frappe_manager/templates/compose.images.yml') }}
 
       # --degrade: this job only CONSUMES prewarm's cache; a bad entry is prewarm's fault,
       # not this job's -- fall through to the build step below instead of failing here.
