@@ -81,6 +81,14 @@ _m_small_fs() {
     # which is all that can be said before the thing being sized exists.
     need=$(( ${used:-0} + 512 * 1024 * 1024 ))
     [[ -n "$used" ]] || need=5000000000
+    # Under disk_tier_host.sh the host was sized FOR these cases, and the sizing is deliberate
+    # in ways this guard cannot see: M8's datadir grows by E2E_DATADIR_FILLER_BYTES before the
+    # gate reads the disk, and M9 squeezes its own host with a ballast file once its bench is
+    # up. Judging either host as it stands at this moment skips both every time -- measured,
+    # "4495806464 B free, 808340513 B needed" on a loopback built precisely so the post-filler
+    # host lands in the archive band. The guard is for an ad-hoc `./run.sh M8` on a real
+    # workstation, which is what it was written for.
+    if [[ -n "${E2E_DISK_TIER_HOST:-}" ]]; then return 0; fi
     if [[ -z "$free" || "$free" -gt "$need" ]]; then
         skip_case "fmx's home has room for the copy tier ($free B free, $need B needed); these cases need a filesystem too small for it -- run them through the root orchestration script that mounts the loopback"
         return 1

@@ -128,7 +128,7 @@ printf 'fmx home is a %s filesystem carrying the fixture, %s bytes free, running
 # at its default it aborts every disk-tier case before it starts, which is measured: "DISK 4G
 # free, floor is 25G. Stopping before M8". The floor here tracks the tier being built.
 sudo -u "$RUN_USER" env FM_E2E_DESTRUCTIVE=1 E2E_CI=1 E2E_MIN_FREE_GB=1 \
-    E2E_DATADIR_FILLER_BYTES="$DATADIR_FILLER_BYTES" \
+    E2E_DATADIR_FILLER_BYTES="$DATADIR_FILLER_BYTES" E2E_DISK_TIER_HOST=1 \
     ${FM_GIT_REV:+FM_GIT_REV="$FM_GIT_REV"} \
     "$REPO/scripts/e2e/lane.sh" exclusive "disk tier $CASE on a $(numfmt --to=iec "$TARGET_FREE")-free host" -- \
     "$REPO/scripts/e2e/matrix/run.sh" "$CASE"
