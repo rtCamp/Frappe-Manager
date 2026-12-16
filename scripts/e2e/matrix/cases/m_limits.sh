@@ -102,6 +102,17 @@ case_M8() {
     fmx services migrate --dry-run
     expect_rc 0 "fmx services migrate --dry-run"
     expect_out 'database'
+    # fmx's own plan is the only reliable statement of which tier THIS host takes: the guard
+    # above cannot measure the datadir before the old stack has built one, so on a host with
+    # 4.1 GB free it fell back to a round number and let the case run against a gate that had
+    # chosen copy. Asked here, after the plan exists, a copy-tier host SKIPS rather than failing
+    # an archive assertion that could never pass on it.
+    # Both copy phrasings: `_choose_disk_tier` says "a fast copy, not an extraction" normally
+    # and "near-instant (reflink copy)" on a filesystem that can reflink.
+    if grep -Eqi 'a fast copy, not an extraction|reflink copy' <<<"$FM_OUT"; then
+        skip_case "this host's disk gate chose the copy tier, so the archive tier under test cannot be reached here; run it through the root orchestration script that mounts a smaller loopback"
+        return 1
+    fi
     if ! grep -Eqi 'archive|extraction|compress' <<<"$FM_OUT"; then
         fail "the plan does not name the archive tier this host will take, nor what a rollback \
 from it costs: an operator cannot learn either before committing to the run"
