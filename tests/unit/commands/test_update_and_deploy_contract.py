@@ -1134,6 +1134,7 @@ class TestSwitchTargetImageResolution:
             # has to be confirmed, not just requested.
             "restore_confirmed": False,
             "drain": True,
+            "pull": False,
         }
 
     def test_rolling_and_keep_are_forwarded_to_the_orchestrator(self, ship):

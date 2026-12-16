@@ -387,6 +387,7 @@
 "--migrate" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }
 "--nginx-image" = { class = "unit", owner = "missing" }
 "--previous" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E5" }
+"--pull" = { class = "unit", test = "tests/unit/site_manager/test_deploy_pull_republished_tag.py" }
 "--restore-db" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py, tests/unit/site_manager/test_deploy_backup_insurance.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }
 "--rolling" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E7" }
 "--yes" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E6" }

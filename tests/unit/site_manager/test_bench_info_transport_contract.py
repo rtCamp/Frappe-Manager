@@ -648,9 +648,11 @@ def _image_bench_with_newer_build(tmp_path, current):
     return info
 
 
-def test_image_bench_drift_pulls_both_images_then_switches(tmp_path, card_spy, monkeypatch):
-    """B94: `fmx self update-images` never pulls a bench's own repository, so the fix is `docker
-    pull` of the app image and its nginx partner, then `fmx switch` onto the app image."""
+def test_image_bench_drift_names_one_command_that_actually_moves_the_bench(tmp_path, card_spy, monkeypatch):
+    """B94: `fmx self update-images` never pulls a bench's own repository, so the remedy is a
+    switch. It must carry `--pull`: the tag resolves locally, so a bare switch would redeploy the
+    bytes already running and report success, which is the trap the two-command remedy existed to
+    work around."""
     info = _image_bench_with_newer_build(
         tmp_path,
         SimpleNamespace(app_image="ghcr.io/acme/shop:prod", nginx_image="ghcr.io/acme/shop-nginx:prod", deployed_at="d1"),
@@ -660,24 +662,24 @@ def test_image_bench_drift_pulls_both_images_then_switches(tmp_path, card_spy, m
     info.display_info()
 
     (card,) = card_spy.made
-    newer, pull, switch = card.labelled("newer")
+    newer, switch = card.labelled("newer")
     assert "ab12cd34" in newer
     assert "published 2h ago, not deployed" in newer
-    assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod ghcr.io/acme/shop-nginx:prod[/fm.muted]"
-    assert switch == "[fm.muted]fmx switch bench.localhost ghcr.io/acme/shop:prod[/fm.muted]"
+    assert switch == "[fm.muted]fmx switch bench.localhost ghcr.io/acme/shop:prod --pull[/fm.muted]"
     info.docker_client.registry_digest.assert_not_called()
 
 
-def test_image_bench_drift_pulls_only_the_app_image_when_no_nginx_is_recorded(tmp_path, card_spy, monkeypatch):
-    """No nginx partner recorded on the deploy: pulling one that does not exist would fail."""
+def test_the_switch_remedy_names_the_app_image_whether_or_not_a_companion_is_recorded(tmp_path, card_spy, monkeypatch):
+    """The companion travels with the deploy record and the switch resolves it, so the remedy
+    names the app image either way."""
     info = _image_bench_with_newer_build(tmp_path, SimpleNamespace(app_image="ghcr.io/acme/shop:prod", deployed_at="d1"))
     _with_cache(monkeypatch, {"ghcr.io/acme/shop:prod": (NEWER, TWO_HOURS_AGO)})
 
     info.display_info()
 
     (card,) = card_spy.made
-    _, pull, _ = card.labelled("newer")
-    assert pull == "[fm.muted]docker pull ghcr.io/acme/shop:prod[/fm.muted]"
+    _, switch = card.labelled("newer")
+    assert switch == "[fm.muted]fmx switch bench.localhost ghcr.io/acme/shop:prod --pull[/fm.muted]"
 
 
 def test_mount_bench_drift_names_update_images_and_a_recreate_not_switch(tmp_path, card_spy, monkeypatch):
@@ -748,7 +750,7 @@ def test_check_registry_asks_the_registry_live_and_writes_the_cache(tmp_path, ca
     info.docker_client.registry_digest.assert_called_once_with("ghcr.io/acme/shop:prod")
     assert writes == [("ghcr.io/acme/shop:prod", NEWER)]
     (card,) = card_spy.made
-    newer, _, _ = card.labelled("newer")
+    newer, _ = card.labelled("newer")
     assert "just now" in newer
 
 

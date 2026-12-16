@@ -281,9 +281,9 @@ class BenchInfo:
         age = self._age(info["checked_at"])
         if image_bench:
             card.fact("newer", f"[fm.warn]{_short_digest(info['digest'])}[/fm.warn]  published {age} ago, not deployed")
-            pulls = f"{reference} {nginx_reference}" if nginx_reference else reference
-            card.fact("", f"[fm.muted]docker pull {pulls}[/fm.muted]")
-            card.fact("", f"[fm.muted]fmx switch {self.bench_name} {reference}[/fm.muted]")
+            # `--pull` and not a bare switch: the tag resolves locally, so without it the switch
+            # redeploys the bytes already running and reports success.
+            card.fact("", f"[fm.muted]fmx switch {self.bench_name} {reference} --pull[/fm.muted]")
         else:
             card.fact("newer", f"[fm.warn]{_short_digest(info['digest'])}[/fm.warn]  published {age} ago, not running")
             card.fact("", "[fm.muted]fmx self update-images[/fm.muted]")

@@ -245,17 +245,23 @@ def image_present(docker: DockerClient, image: str) -> bool:
     return docker.image_exists(image)
 
 
-def fetch_one(docker: DockerClient, image: str, output=None) -> None:
+def fetch_one(docker: DockerClient, image: str, output=None, *, force: bool = False) -> None:
     """Pull ``image`` if the target daemon does not already have it; no-op otherwise.
 
     The shared primitive under both ``fetch_image`` (a known pair) and
     ``resolve_recorded_nginx_image`` (which must have ``image`` locally before it can read a
     label baked INTO it). Splitting it out means resolving a companion never pulls its app
     image twice: whichever call gets there first satisfies ``image_present`` for the other.
+
+    ``force`` pulls even when the name resolves locally, which is the only way to move a bench
+    onto a REPUBLISHED tag: `:prod` rebuilt in CI keeps its name, so the presence check passes
+    against the old bytes and a switch redeploys exactly what is already running, reporting
+    success. Never the default: a deploy, and above all a rollback, must still work on a host
+    with no network.
     """
     from frappe_manager.docker import DockerException
 
-    if image_present(docker, image):
+    if image_present(docker, image) and not force:
         return
     if output is not None:
         output.print(f"Fetching {image} from registry")
@@ -265,7 +271,7 @@ def fetch_one(docker: DockerClient, image: str, output=None) -> None:
         raise TransportError(pull_failure_message(image, e)) from e
 
 
-def fetch_image(docker: DockerClient, image: str, nginx_image: str, output=None) -> None:
+def fetch_image(docker: DockerClient, image: str, nginx_image: str, output=None, *, force: bool = False) -> None:
     """Ensure ``image`` and its companion ``nginx_image`` are present on the target daemon.
 
     The pair is passed in, never worked out from ``image``: which companion belongs to an app
@@ -273,15 +279,16 @@ def fetch_image(docker: DockerClient, image: str, nginx_image: str, output=None)
     guess that could pull a stranger's image into the container that terminates the site's
     traffic.
 
-    Present already (built here, or shipped by hand) means nothing to do. Anything missing is
-    pulled with the daemon's own registry credentials. The companion is not optional: ``fm bake``
-    always builds one (even for an assetless bench), so a missing companion is a real problem --
-    never pushed, wrong registry, no read permission -- and its pull failure is fatal exactly like
-    the app image's, with the same diagnosis. This runs before the deploy pipeline renders compose
-    or touches anything else, so raising here catches it before compose is ever pinned to it.
+    Present already (built here, or shipped by hand) means nothing to do, unless ``force``: see
+    ``fetch_one`` for why a republished tag needs that. Anything missing is pulled with the
+    daemon's own registry credentials. The companion is not optional: ``fm bake`` always builds
+    one (even for an assetless bench), so a missing companion is a real problem -- never pushed,
+    wrong registry, no read permission -- and its pull failure is fatal exactly like the app
+    image's, with the same diagnosis. This runs before the deploy pipeline renders compose or
+    touches anything else, so raising here catches it before compose is ever pinned to it.
     """
-    fetch_one(docker, image, output=output)
-    fetch_one(docker, nginx_image, output=output)
+    fetch_one(docker, image, output=output, force=force)
+    fetch_one(docker, nginx_image, output=output, force=force)
 
 
 def recorded_nginx_image(docker: DockerClient, image: str) -> str | None:

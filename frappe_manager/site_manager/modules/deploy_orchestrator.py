@@ -863,18 +863,21 @@ class DeployOrchestrator:
         """
         self._exec_frappe(f"{BENCH_BIN} --site {self.site} set-config -g pause_scheduler {value}")
 
-    def _fetch_image(self, image: str, nginx_image: str) -> None:
+    def _fetch_image(self, image: str, nginx_image: str, *, force: bool = False) -> None:
         """Ensure ``image`` and its resolved companion ``nginx_image`` are present on the
         target daemon.
 
         Delegates to the shared ``transport.fetch_image``; ``TransportError`` is re-raised as
         ``DeployError`` to preserve deploy's error contract. The companion is resolved by the
         caller (``_resolve_nginx_image``) before this runs -- never derived here.
+
+        ``force`` carries `fmx switch --pull` down to the fetch: without it a republished tag
+        resolves locally and the swap redeploys the bytes already running, reporting success.
         """
         from frappe_manager.site_manager.modules.transport import TransportError, fetch_image
 
         try:
-            fetch_image(self.docker, image, nginx_image, output=self.output)
+            fetch_image(self.docker, image, nginx_image, output=self.output, force=force)
         except TransportError as e:
             raise DeployError(str(e)) from e
 
@@ -2802,6 +2805,7 @@ class DeployOrchestrator:
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
         drain: bool = True,
+        pull: bool = False,
     ) -> None:
         """Run the image deploy to ``new_image``, firing the terminal ``after_switch`` hook.
 
@@ -2847,6 +2851,7 @@ class DeployOrchestrator:
                 prune_keep=prune_keep,
                 restore_confirmed=restore_confirmed,
                 drain=drain,
+                pull=pull,
             )
             if self._deploy_outcome is None:
                 self._deploy_outcome = "succeeded"
@@ -2888,6 +2893,7 @@ class DeployOrchestrator:
         prune_keep: int | None = None,
         restore_confirmed: bool = False,
         drain: bool = True,
+        pull: bool = False,
     ) -> None:
         """Run the switch pipeline; ``deploy`` wraps this to fire the terminal after_switch hook.
 
@@ -2921,7 +2927,7 @@ class DeployOrchestrator:
 
         # Fetch: registry login+pull, or verify a save_load-loaded image is present.
         self.output.change_head(f"Fetching image {new_image}")
-        self._fetch_image(new_image, new_nginx_image)
+        self._fetch_image(new_image, new_nginx_image, force=pull)
         self.output.print(f"Verified {new_image} and {new_nginx_image} present on the daemon")
 
         # Pre-flight boot check; a failing boot aborts before anything below mutates state.

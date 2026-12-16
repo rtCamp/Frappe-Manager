@@ -364,6 +364,14 @@ def switch(
             show_default=True,
         ),
     ] = True,
+    pull: Annotated[
+        bool,
+        typer.Option(
+            "--pull",
+            help="Fetch the image even when a copy of that name is already on this host. A republished tag (CI rebuilding ':prod' over itself) keeps its name, so without this the switch deploys the bytes already here and reports success.",
+            show_default=False,
+        ),
+    ] = False,
     maintenance: Annotated[
         Literal["drain", "migrate", "never"] | None,
         typer.Option(
@@ -561,6 +569,7 @@ def switch(
             prune_keep=keep,
             restore_confirmed=yes,
             drain=drain,
+            pull=pull,
         )
     if output.wants_structured_data:
         output.print_data(_switch_result(bench))
