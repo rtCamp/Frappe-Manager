@@ -107,7 +107,7 @@ PY
 
 **Always the heredoc, never `-c`.** `-c` exists and works, but the code is a shell word, so a single quote inside it (every Frappe filter dict has them) needs `'"'"'` around each one, multi-line code needs literal `\n`, and over SSH the whole thing escapes twice. A quoted heredoc passes the bytes through untouched, so the code you write is the code that runs.
 
-Name the site in the address. `fmx shell BENCH/SITE` exports `FRAPPE_SITE`, so every bare `bench` command inside aims at that site; a bare bench name aims at the primary site, which may not be the one you meant.
+The site comes from the address. `fmx shell BENCH/SITE --bench-console` connects `frappe` to the site you named, and in a plain shell it also exports `FRAPPE_SITE` so every bare `bench` command aims there. Without `/site` you get the bench's default site, which on a multi-site bench is whichever one `bench use` last set.
 
 ### Shell commands
 

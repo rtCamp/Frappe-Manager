@@ -19,7 +19,6 @@ from .helpers import get_output_handler
 @example(
     "List a bench's certificates",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "List every certificate fmx manages",

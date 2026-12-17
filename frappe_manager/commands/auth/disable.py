@@ -11,18 +11,15 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
     "Stop asking for a password anywhere on the bench",
     "{benchname}",
     detail="Both surfaces stop prompting. The credentials stay stored and apply again on the next enable.",
-    benchname="mybench",
 )
 @example(
     "Open the site, keeping the admin tools protected",
     "{benchname} --web",
     detail="Naming a surface acts on that surface only; the other keeps whatever state it had.",
-    benchname="mybench",
 )
 @example(
     "Stop one site prompting",
-    "{benchname}/b.example.com",
-    benchname="mybench",
+    "{benchname}/{sitename}",
 )
 def disable(
     ctx: typer.Context,

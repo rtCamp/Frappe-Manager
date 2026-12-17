@@ -53,24 +53,20 @@ def _refuse_http01_on_a_moved_proxy(ctx, challenge, dev: bool, custom: bool) -> 
     "Issue a certificate for a bench domain",
     "{benchname}/example.com",
     detail="Naming just the bench with no domain offers its configured domains to pick from, but only with a terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves.",
-    benchname="mybench",
 )
 @example(
     "Issue one when the domain has no public A record",
     "{benchname}/example.com --challenge dns01",
     detail="DNS-01 needs provider credentials, see fmx ssl dns-config.",
-    benchname="mybench",
 )
 @example(
     "Rehearse against the staging server first",
     "{benchname}/example.com --test-ca",
-    benchname="mybench",
 )
 @example(
     "Issue for every domain the bench serves",
     "{benchname}/all",
     detail="One certificate per hostname, each site's own name and its aliases. Bare 'all' is refused here: issuing across every bench at once can cross Let's Encrypt's rate limit.",
-    benchname="mybench",
 )
 @example(
     "Issue for an external Docker project",
@@ -80,19 +76,16 @@ def _refuse_http01_on_a_moved_proxy(ctx, challenge, dev: bool, custom: bool) -> 
     "Import an operator-issued certificate",
     "{benchname}/example.com --custom \\\n    --cert ./example.com.crt --key ./example.com.key",
     detail="No issuance: fmx copies the files in, links them into the global proxy, and restarts it. Add --ca to also trust a private CA for outbound self-calls once you run 'fmx start BENCH' to apply the updated compose.",
-    benchname="mybench",
 )
 @example(
     "Validate through a delegated zone",
     "{benchname}/example.com --challenge dns01 --cname acme.example.net",
     detail="acme.sh looks for _acme-challenge.acme.example.net instead of the bench's own zone.",
-    benchname="mybench",
 )
 @example(
     "Authenticate DNS-01 against a second Cloudflare account",
     "{benchname}/example.com --challenge dns01 --dns-provider acct-b",
     detail="acct-b is a label stored by fmx ssl dns-config cloudflare --name acct-b, at either global or bench scope.",
-    benchname="mybench",
 )
 def add_certificate(
     ctx: typer.Context,

@@ -997,53 +997,44 @@ def _resolve_external_options(
 @example(
     "Create a bench with Frappe only",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Add a site to a bench that already exists",
     "{benchname}/b.example.com",
     detail="The bench and its other sites are untouched; only b.example.com is created.",
-    benchname="mybench",
 )
 @example(
     "Add apps, pinned to a branch or not",
     "{benchname} --apps erpnext:version-16 --apps hrms",
-    benchname="mybench",
 )
 @example(
     "Create a production bench",
     "{benchname} -e prod --apps erpnext",
-    benchname="mybench",
 )
 @example(
     "Run a pre-built app image",
     "{benchname} --runtime image --app-image ghcr.io/acme/mybench:v15-20260822",
     detail="--app-image is the image the containers run; fmx switch moves the bench to later images from there. Its companion is read from the image's own fm.nginx.image label, or named with --nginx-image.",
-    benchname="mybench",
 )
 @example(
     "Take apps from a baked image instead of cloning them",
     "{benchname} --apps-from ghcr.io/acme/mybench:v15-20260822",
     detail="Copies that image's apps, env and built assets onto the host once, skipping clone and install. The bench still boots on the default base image unless --app-image says otherwise.",
-    benchname="mybench",
 )
 @example(
     "Create a bench on an external database",
     "{benchname} --db-host db.example.com --db-name app_prod \\\n    --db-password - --db-ca /etc/ssl/rds-bundle.pem",
     detail="Pass --db-admin-user with --db-admin-password instead of --db-password to have fmx create the schema, the user and the grant.",
-    benchname="mybench",
 )
 @example(
     "Clean up automatically in CI",
     "{benchname} --apps erpnext --remove-on-failure",
     detail="Pair with fmx's own global -n: fmx -n create {benchname} --apps erpnext --remove-on-failure removes the bench and its containers on failure instead of leaving them, and still exits non-zero either way.",
-    benchname="mybench",
 )
 @example(
     "Restore a production dump into a new bench",
     "{benchname} --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-key -",
     detail="--db-file is a host path read before the restore starts, not a path inside the container; - on --encryption-key reads the dump's own key from stdin instead of the shell. A failed restore keeps the bench and its empty site, and the error prints the exact fmx update retry command.",
-    benchname="mybench",
 )
 @bench_lock(param="address", operation="create")
 def create(

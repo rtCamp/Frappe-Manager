@@ -18,31 +18,26 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
     "Password-protect the whole bench",
     "{benchname}",
     detail="Both surfaces prompt: frappe and socketio, and /adminer/ and /mailpit/. Prints the credentials.",
-    benchname="mybench",
 )
 @example(
     "Protect the site, leaving the admin tools as they are",
     "{benchname} --web",
     detail="Naming a surface acts on that surface only; the other keeps whatever state it had.",
-    benchname="mybench",
 )
 @example(
     "Protect one site of a bench",
-    "{benchname}/b.example.com --web",
-    detail="That site's hostnames prompt with credentials of its own; the bench's other sites keep serving exactly as before. A site with no auth of its own follows the bench, so 'fmx auth enable mybench --web' still covers every site.",
-    benchname="mybench",
+    "{benchname}/{sitename} --web",
+    detail="That site's hostnames prompt with credentials of its own; the bench's other sites keep serving exactly as before. A site with no auth of its own follows the bench, so 'fmx auth enable {benchname} --web' still covers every site.",
 )
 @example(
     "Set your own credentials",
     "{benchname} --user alice --password -",
     detail="Reads the password from stdin, so it never lands in the shell history.",
-    benchname="mybench",
 )
 @example(
     "Let a webhook through",
     "{benchname} --web --allow-path /api/method/payment_webhook",
     detail="Exempt paths replace the stored list; omitting the flag keeps it.",
-    benchname="mybench",
 )
 def enable(
     ctx: typer.Context,

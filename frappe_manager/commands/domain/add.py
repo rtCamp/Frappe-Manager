@@ -50,22 +50,18 @@ def _validate_domain_arguments(value: list[str]) -> list[str]:
     "Add an alias domain to a bench's primary site",
     "{benchname} www.example.com",
     detail="No certificate is issued yet; run fmx ssl add afterwards.",
-    benchname="mybench",
 )
 @example(
     "Add several aliases in one call",
     "{benchname} www.example.com api.example.com",
-    benchname="mybench",
 )
 @example(
     "Add an alias to one site of a multi-site bench",
     "{benchname}/shop.example.com www.shop.example.com",
-    benchname="mybench",
 )
 @example(
     "Add a domain another bench already serves, deliberately",
     "{benchname} shared.example.com --allow-domain-conflicts",
-    benchname="mybench",
 )
 def add_domain(
     ctx: typer.Context,

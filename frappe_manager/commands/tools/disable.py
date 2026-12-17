@@ -12,24 +12,20 @@ from ._helpers import route_sites
 @example(
     "Stop the admin tools containers for a bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Read back which services the compose file actually defined, as data",
     "{benchname} --json",
     detail="The containers are stopped, not removed -- 'docker compose stop' leaves them; restart with a bare 'fmx tools enable BENCH'.",
-    benchname="mybench",
 )
 @example(
     "Unroute one site, leaving the containers running for the rest",
     "{benchname}/site1.localhost",
-    benchname="mybench",
 )
 @example(
     "Unroute every site the bench serves",
     "{benchname}/all",
     detail="The Adminer and Mailpit containers keep running; stop them with a bare 'fmx tools disable BENCH'.",
-    benchname="mybench",
 )
 def disable(
     ctx: typer.Context,

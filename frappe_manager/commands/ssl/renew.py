@@ -88,17 +88,14 @@ def _external_renew_outcome(after: dict, before: dict | None, *, test_ca: bool) 
 @example(
     "Renew every certificate on a bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Renew one domain",
     "{benchname}/example.com",
-    benchname="mybench",
 )
 @example(
     "Renew every certificate on one bench, named explicitly",
     "{benchname}/all",
-    benchname="mybench",
 )
 @example(
     "Renew every bench",
@@ -113,7 +110,6 @@ def _external_renew_outcome(after: dict, before: dict | None, *, test_ca: bool) 
 @example(
     "Renew one that is not due yet",
     "{benchname}/example.com --force",
-    benchname="mybench",
 )
 def renew(
     ctx: typer.Context,

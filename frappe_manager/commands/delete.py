@@ -343,36 +343,30 @@ def _site_backup_paths(bench_config, site: str) -> list[str]:
 @example(
     "Delete a bench and its database",
     "{benchname} --delete-fm-managed-db",
-    benchname="mybench",
 )
 @example(
     "Delete one site out of a bench",
-    "{benchname}/a.example.com",
+    "{benchname}/{sitename}",
     detail="Only that site is removed. The bench and its other sites keep running, so no --all-sites is needed: the address already names exactly one site.",
-    benchname="mybench",
 )
 @example(
     "Delete a bench that serves several sites",
     "{benchname} --all-sites",
     detail="fmx lists every site it is about to destroy, then asks for the bench name typed back.",
-    benchname="mybench",
 )
 @example(
     "Delete the bench but keep the database",
     "{benchname} --no-delete-fm-managed-db",
     detail="The bench is gone; the schema stays on its server.",
-    benchname="mybench",
 )
 @example(
     "Delete unattended",
     "{benchname} --yes --delete-fm-managed-db",
-    benchname="mybench",
 )
 @example(
     "Delete a multi-site bench unattended",
     "{benchname} --all-sites --yes --delete-fm-managed-db",
     detail="--yes skips the confirmation; --all-sites is still required, so no script deletes more than it named.",
-    benchname="mybench",
 )
 @bench_lock(param="address", operation="delete")
 def delete(

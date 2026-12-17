@@ -18,13 +18,11 @@ from ._helpers import apply_newrelic, describe_newrelic, telemetry_result
     "Stop reporting to NewRelic",
     "{benchname} newrelic",
     detail="The stored license key and your config/newrelic.ini are kept, so enabling again is one command.",
-    benchname="mybench",
 )
 @example(
     "Check whether it actually stopped reporting, as data",
     "{benchname} newrelic --json",
     detail="enabled comes back false; the recorded license_key and app_name are untouched, so re-enabling needs no arguments.",
-    benchname="mybench",
 )
 @example(
     "Does not touch any other bench",

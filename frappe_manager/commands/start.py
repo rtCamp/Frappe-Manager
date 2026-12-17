@@ -12,7 +12,6 @@ from frappe_manager.utils.process_lock import bench_lock
 @example(
     "Start a bench",
     "{benchname}",
-    benchname="mybench",
 )
 @bench_lock(operation="start")
 def start(

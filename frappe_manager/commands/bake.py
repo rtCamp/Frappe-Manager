@@ -173,35 +173,29 @@ def _build_standalone_config(
 @example(
     "Bake an image from an existing bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Bake into a specific image repository",
     "{benchname} --app-image local/mybench",
-    benchname="mybench",
 )
 @example(
     "Bake an exact image reference",
     "{benchname} --app-image ghcr.io/acme/mysite:v42 --push",
-    benchname="mybench",
     detail="A reference that already carries a version is built verbatim; drop it to get a generated :<timestamp>-<sha> instead.",
 )
 @example(
     "Name the companion assets image too",
     "{benchname} --app-image ghcr.io/acme/mysite:v42 \\\n    --nginx-image ghcr.io/acme/mysite-assets:v42",
-    benchname="mybench",
     detail="Omitted, the companion is <app repository>-nginx carrying the app image's tag. Either way the pair is recorded onto the app image.",
 )
 @example(
     "Pin the base image the build starts FROM",
     "{benchname} --base-image ghcr.io/acme/frappe-custom:v15",
-    benchname="mybench",
     detail="--base-image is what the runtime Dockerfile builds FROM, while --app-image is what the bake produces.",
 )
 @example(
     "Bake exactly what is on disk right now",
     "{benchname} --source workspace",
-    benchname="mybench",
 )
 @example(
     "Standalone bake, no bench involved",

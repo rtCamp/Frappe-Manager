@@ -23,25 +23,21 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
     "Fetch an app's code onto the bench",
     "{benchname} erpnext:version-15",
     detail="Records the app on the bench and installs it into nothing; any site created afterwards picks it up. Install it into an existing site with 'fmx apps add {benchname}/SITE ...' or 'fmx apps add {benchname}/all ...'.",
-    benchname="mybench",
 )
 @example(
     "Install into one site",
     "{benchname}/SITE erpnext:version-15",
     detail="Fetches the code, installs it into SITE, then runs bench migrate and restarts.",
-    benchname="mybench",
 )
 @example(
     "Install into every site the bench serves",
     "{benchname}/all hrms:version-15",
     detail="A site that fails to install or migrate is reported and the rest still run; the command exits non-zero if any site failed.",
-    benchname="mybench",
 )
 @example(
     "Install without draining in-flight RQ jobs",
     "{benchname}/all erpnext:version-15 --no-drain",
     detail="Interrupted; if the worker is still busy after [workers].kill_timeout, fmx stops it. RQ marks the job failed (or retries it) the next time a worker cleans up, within about 10 minutes.",
-    benchname="mybench",
 )
 @bench_lock(param="address", operation="apps add")
 def add_apps(

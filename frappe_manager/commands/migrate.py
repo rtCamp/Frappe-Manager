@@ -33,7 +33,6 @@ class MigrationFailureAction(str, Enum):
 @example(
     "Migrate one bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Migrate every bench",

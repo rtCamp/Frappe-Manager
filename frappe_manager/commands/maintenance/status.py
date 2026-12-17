@@ -26,13 +26,11 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback
     "Check one bench",
     "{benchname}",
     detail="Reports fmx's own nginx-level maintenance page only -- what 'fmx maintenance enable' writes -- never Frappe's own maintenance_mode flag, which fmx switch/restart/update set independently during a deploy window. A bench can read 'off' here while a visitor is served Frappe's maintenance page right now, or 'on' here while Frappe's own flag has never been touched; check fmx info's leftovers section for the Frappe-side flag.",
-    benchname="mybench",
 )
 @example(
     "Check one site's hostnames only",
-    "{benchname}/shop.example.com",
-    detail="Narrows to shop.example.com's own domains and aliases, leaving every other site on the bench out of the report -- for a bench with more than one site when only one needs checking.",
-    benchname="mybench",
+    "{benchname}/{sitename}",
+    detail="Narrows to {sitename}'s own domains and aliases, leaving every other site on the bench out of the report -- for a bench with more than one site when only one needs checking.",
 )
 @example(
     "See every domain in maintenance, across every bench",

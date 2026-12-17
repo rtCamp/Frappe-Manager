@@ -26,22 +26,18 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
 @example(
     "Put a bench into maintenance",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Put one site of a multi-site bench into maintenance",
-    "{benchname}/shop.example.com",
-    benchname="mybench",
+    "{benchname}/{sitename}",
 )
 @example(
     "Let the office and a payment webhook through",
     "{benchname} --allow-ip 203.0.113.7 \\\n    --allow-path '/api/method/payment_webhook*'",
-    benchname="mybench",
 )
 @example(
     "Say when you will be back",
     "{benchname} --message 'Back at 17:00 UTC' --retry-after 1800",
-    benchname="mybench",
 )
 def enable(
     ctx: typer.Context,

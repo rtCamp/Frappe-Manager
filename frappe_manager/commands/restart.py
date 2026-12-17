@@ -82,29 +82,24 @@ def _restart_targets(
 @example(
     "Restart web and workers",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Restart workers only",
     "{benchname} --workers --no-web",
-    benchname="mybench",
 )
 @example(
     "Restart without waiting for in-flight jobs",
     "{benchname} --no-drain",
     detail="Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.",
-    benchname="mybench",
 )
 @example(
     "Restart one service",
     "{benchname} --service socketio",
     detail="Repeatable, and it skips the drain.",
-    benchname="mybench",
 )
 @example(
     "Rolling web restart",
     "{benchname} --rolling",
-    benchname="mybench",
 )
 @bench_lock(operation="restart")
 def restart(

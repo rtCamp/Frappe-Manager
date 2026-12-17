@@ -178,23 +178,19 @@ def _release_plan_payload(summary: dict | None, applicable: bool) -> dict:
 @example(
     "See what a prune would remove, without removing it",
     "{benchname} --dry-run",
-    benchname="mybench",
 )
 @example(
     "Everything: old releases, old backup sessions, oversized logs",
     "{benchname}",
     detail="Shows the full plan (every path) first, then asks. A bare Enter aborts; type y to proceed, or pass --yes.",
-    benchname="mybench",
 )
 @example(
     "Only rotate the logs",
     "{benchname} --only logs",
-    benchname="mybench",
 )
 @example(
     "Keep only the last 3 releases",
     "{benchname} --only releases --keep-releases 3",
-    benchname="mybench",
 )
 @bench_lock(operation="prune")
 def prune(

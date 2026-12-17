@@ -352,54 +352,45 @@ def _switch_result(bench: Bench) -> dict:
     "Switch to an image you baked",
     "{benchname} local/mybench:20260721-abc123",
     detail="fmx bake prints the image; fmx info lists the ones this bench has already run.",
-    benchname="mybench",
 )
 @example(
     "Switch to an image from a registry",
     "{benchname} ghcr.io/acme/mybench:v15.2.1",
     detail="Pulled with your ambient docker login when it is not already local.",
-    benchname="mybench",
 )
 @example(
     "Switch without draining",
     "{benchname} local/mybench:20260721-abc123 --no-drain",
     detail="Interrupted; RQ marks the job failed (or retries it) within about 10 minutes.",
-    benchname="mybench",
 )
 @example(
     "Switch with a shorter maintenance window",
     "{benchname} local/mybench:20260721-abc123 --maintenance migrate",
     detail="Drains while the site still serves, then pages only right before the backup.",
-    benchname="mybench",
 )
 @example(
     "Roll back the last deploy",
     "{benchname} --previous",
-    benchname="mybench",
 )
 @example(
     "Roll back code and database together",
     "{benchname} --previous --restore-db",
     detail="For when the migration is the problem: the dump taken before it goes back with the older code.",
-    benchname="mybench",
 )
 @example(
     "Roll back code and database unattended",
     "{benchname} --previous --restore-db --yes",
     detail="Without --yes fmx asks you to type the schema name, and refuses when there is no terminal to ask on.",
-    benchname="mybench",
 )
 @example(
     "Finish a parked switch that must migrate with older code",
     "{benchname} --previous --migrate --allow-backward-migrate",
     detail="fmx warns and asks first either way; this answers that question up front for an unattended run.",
-    benchname="mybench",
 )
 @example(
     "Roll back more than one release",
     "{benchname} local/mybench:20260718-9f21e0 --no-migrate",
     detail="--previous only knows the last image, so name an older one explicitly and keep migrate off.",
-    benchname="mybench",
 )
 @bench_lock(operation="switch")
 def switch(

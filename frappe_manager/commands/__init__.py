@@ -73,6 +73,7 @@ from frappe_manager.utils.callbacks import (
     version_callback,
 )
 from frappe_manager.utils.docker import is_current_user_in_group
+from frappe_manager.utils.example_vars import example_benchname, example_sitename
 from frappe_manager.utils.helpers import get_current_fm_version, redact_argv
 from frappe_manager.utils.site import missing_stock_images, pull_docker_images, validate_sitename
 
@@ -296,6 +297,11 @@ _examples = ExamplesConfig(
     heading_prefix="▸ ",
     command_indent=3,
     syntax_highlight=False,
+    # Filled from the address already on the command line, so `fmx shell lc1/shop.localhost
+    # --help` prints examples that run as shown instead of examples naming `mybench`. Lazily
+    # evaluated per render (`_providers.resolve_vars`), and beaten by a per-example `benchname=`
+    # kwarg, which is why the commands no longer pass one.
+    vars={"benchname": example_benchname, "sitename": example_sitename},
 )
 configure(_examples)
 install(app, config=_examples)

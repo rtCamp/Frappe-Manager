@@ -18,29 +18,24 @@ from ._helpers import apply_newrelic, describe_newrelic, require_license_key, te
     "Start reporting to NewRelic",
     "{benchname} newrelic --license-key YOUR_INGEST_KEY",
     detail="Recreates the frappe container so the web process starts under the agent.",
-    benchname="mybench",
 )
 @example(
     "Check whether it actually reports anything, as data",
     "{benchname} newrelic --json",
     detail="enabled, app_name (when fm can read newrelic.ini) and whether a license_key is recorded -- never its value.",
-    benchname="mybench",
 )
 @example(
     "Re-enable after a disable, reusing the stored key",
     "{benchname} newrelic",
     detail="Your edits to config/newrelic.ini are kept.",
-    benchname="mybench",
 )
 @example(
     "Rotate the ingest key",
     "{benchname} newrelic --license-key NEW_KEY",
-    benchname="mybench",
 )
 @example(
     "Throw away local agent tuning and restore fmx's generated newrelic.ini",
     "{benchname} newrelic --force-config",
-    benchname="mybench",
 )
 @bench_lock(param="benchname", operation="telemetry enable")
 def enable(

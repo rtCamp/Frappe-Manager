@@ -12,13 +12,11 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
 @example(
     "Show which surfaces of a bench ask for a password",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Show one site's own auth",
-    "{benchname}/b.example.com",
+    "{benchname}/{sitename}",
     detail="A site with no auth of its own reports the bench's, and says so.",
-    benchname="mybench",
 )
 def status(
     ctx: typer.Context,

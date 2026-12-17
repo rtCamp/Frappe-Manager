@@ -12,12 +12,10 @@ from frappe_manager.site_manager.site import Bench
 @example(
     "Show everything about a bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Read one fact out of it",
     "{benchname} --json",
-    benchname="mybench",
     detail="fmx info mybench --json | jq -r '.result.url'",
 )
 def info(

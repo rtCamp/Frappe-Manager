@@ -56,7 +56,7 @@ fmx auth enable mybench --web
 That site's hostnames prompt with credentials of its own; the bench's other sites keep serving exactly as before. A site with no auth of its own follows the bench, so 'fmx auth enable mybench --web' still covers every site.
 
 ```bash
-fmx auth enable mybench/b.example.com --web
+fmx auth enable mybench/shop.example.com --web
 ```
 
 #### Set your own credentials [#set-your-own-credentials]
@@ -130,7 +130,7 @@ fmx auth disable mybench --web
 #### Stop one site prompting [#stop-one-site-prompting]
 
 ```bash
-fmx auth disable mybench/b.example.com
+fmx auth disable mybench/shop.example.com
 ```
 
 ### Arguments [#arguments_1]
@@ -171,7 +171,7 @@ fmx auth status mybench
 A site with no auth of its own reports the bench's, and says so.
 
 ```bash
-fmx auth status mybench/b.example.com
+fmx auth status mybench/shop.example.com
 ```
 
 ### Arguments [#arguments_2]

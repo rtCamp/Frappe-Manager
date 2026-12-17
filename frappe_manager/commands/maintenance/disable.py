@@ -20,12 +20,10 @@ from frappe_manager.utils.callbacks import bench_site_autocompletion_callback, b
 @example(
     "Bring the bench back",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Bring one site back, leaving the bench's others in maintenance",
-    "{benchname}/shop.example.com",
-    benchname="mybench",
+    "{benchname}/{sitename}",
 )
 def disable(
     ctx: typer.Context,

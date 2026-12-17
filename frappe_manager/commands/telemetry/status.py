@@ -14,7 +14,6 @@ from ._helpers import describe_newrelic
     "Show APM state for a bench",
     "{benchname}",
     detail="Whether this bench reports to NewRelic, and whether a licence key is recorded -- never the key itself.",
-    benchname="mybench",
 )
 @example(
     "Check one bench, not the whole host",

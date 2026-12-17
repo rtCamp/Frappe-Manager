@@ -16,18 +16,15 @@ from .helpers import get_output_handler
     "Delete a bench certificate",
     "{benchname}/example.com",
     detail="Naming just the bench with no domain offers its domains to pick from interactively.",
-    benchname="mybench",
 )
 @example(
     "Delete without the confirmation prompt",
     "{benchname}/example.com --yes",
-    benchname="mybench",
 )
 @example(
     "Delete every certificate the bench holds",
     "{benchname}/all",
     detail="Back to plain HTTP on every domain of that bench. Bare 'all' is refused here.",
-    benchname="mybench",
 )
 @example(
     "Delete an external domain's certificate",

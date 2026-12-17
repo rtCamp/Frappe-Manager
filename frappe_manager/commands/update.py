@@ -105,51 +105,42 @@ def _apply_db_file_restore(
 @example(
     "Switch to the production environment",
     "{benchname} -e prod",
-    benchname="mybench",
 )
 @example(
     "Turn on developer mode",
     "{benchname} --developer-mode enable",
-    benchname="mybench",
 )
 @example(
     "Bump the Python version",
     "{benchname} --python 3.11",
-    benchname="mybench",
 )
 @example(
     "Raise the upload size limit",
     "{benchname} --upload-limit 500M",
     detail="Sets the bench-wide default. A site that has set its own limit keeps it; the command names any it left alone.",
-    benchname="mybench",
 )
 @example(
     "Raise the upload size limit for one site",
-    "{benchname}/shop.example.com --upload-limit 500M",
+    "{benchname}/{sitename} --upload-limit 500M",
     detail="Only that site's limit changes; the bench default and its other sites are untouched.",
-    benchname="mybench",
 )
 @example(
     "Rebuild a broken venv at the recorded versions",
     "{benchname} --recreate-python-env",
     detail="No version change: recreates the venv on the bench's recorded Python/Node and reinstalls all apps. The repair verb for a corrupted or half-installed env/.",
-    benchname="mybench",
 )
 @example(
     "Pick up worker config changes",
     "{benchname} --reconfigure-workers",
-    benchname="mybench",
 )
 @example(
     "Sync dev packages after an environment change",
     "{benchname} --sync-dev-packages",
-    benchname="mybench",
 )
 @example(
     "Retry a failed restore",
     "{benchname}/shop.example.com --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-key -",
     detail="The exact command a failed fmx create --db-file names; --db-file is a host path and --yes skips the typed-schema-name confirmation that otherwise asks before an existing site's data is overwritten.",
-    benchname="mybench",
 )
 @bench_lock(param="address", operation="update")
 def update(

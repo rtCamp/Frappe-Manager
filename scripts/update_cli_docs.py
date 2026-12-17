@@ -326,11 +326,12 @@ def get_examples_for_command(examples_data: dict, command_path: list[str]) -> li
     return None
 
 
-def format_examples(examples: list[dict], command_path: list[str], level: int, benchname: str = "mybench") -> str:
+def format_examples(examples: list[dict], command_path: list[str], level: int, benchname: str | None = None) -> str:
     if not examples:
         return ""
 
     from frappe_manager import STABLE_APP_BRANCH_MAPPING_LIST
+    from frappe_manager.utils.example_vars import DEFAULT_BENCHNAME, DEFAULT_SITENAME
 
     md = "\n" + "#" * level + " Examples\n\n"
 
@@ -338,10 +339,14 @@ def format_examples(examples: list[dict], command_path: list[str], level: int, b
         desc = example.get("desc", "")
         code = example.get("code", "")
         detail = example.get("detail", "")
-        custom_benchname = example.get("benchname", benchname)
+        # A generated page has no command line to read an address from, so it renders the same
+        # placeholders a bare `fmx <cmd> --help` does. `frappe_manager.utils.example_vars` owns
+        # both, and resolves them from the typed address when there is one.
+        custom_benchname = example.get("benchname", benchname or DEFAULT_BENCHNAME)
 
         template_vars = {
             "benchname": custom_benchname,
+            "sitename": DEFAULT_SITENAME,
             "domain": "example.com",
             "default_version": STABLE_APP_BRANCH_MAPPING_LIST["frappe"],
         }
@@ -586,7 +591,7 @@ def resolve_see_also_href(target: str) -> str:
 
 
 def _build_examples_mdx_data(
-    examples: list[dict], command_path: list[str], level: int, heading_ids: set[str], benchname: str = "mybench"
+    examples: list[dict], command_path: list[str], level: int, heading_ids: set[str], benchname: str | None = None
 ) -> dict | None:
     """Plain data for templates/_macros.j2's command_body macro. Example variable
     substitution (desc/code/detail .format(**template_vars)) stays here: those are CLI
@@ -595,6 +600,7 @@ def _build_examples_mdx_data(
         return None
 
     from frappe_manager import STABLE_APP_BRANCH_MAPPING_LIST
+    from frappe_manager.utils.example_vars import DEFAULT_BENCHNAME, DEFAULT_SITENAME
 
     anchor = _unique_heading_id("examples", heading_ids)
     items = []
@@ -602,8 +608,12 @@ def _build_examples_mdx_data(
         desc = example.get("desc", "")
         code = example.get("code", "")
         detail = example.get("detail", "")
+        # No command line to read an address from on a generated page, so these are the same
+        # placeholders a bare `fmx <cmd> --help` prints; `frappe_manager.utils.example_vars`
+        # owns both and fills them from the typed address when there is one.
         template_vars = {
-            "benchname": example.get("benchname", benchname),
+            "benchname": example.get("benchname", benchname or DEFAULT_BENCHNAME),
+            "sitename": DEFAULT_SITENAME,
             "domain": "example.com",
             "default_version": STABLE_APP_BRANCH_MAPPING_LIST["frappe"],
         }

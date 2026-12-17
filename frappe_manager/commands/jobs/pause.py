@@ -40,19 +40,16 @@ _PANEL_CARE = "Care (what happens to in-flight work)"
     "Pause background jobs",
     "{benchname}",
     detail="Waits for in-flight RQ jobs first; nothing new starts until 'fmx jobs resume'.",
-    benchname="mybench",
 )
 @example(
     "Check whether the pause actually waited for in-flight jobs, as data",
     "{benchname} --no-drain --json",
     detail="drained comes back false and in_flight is left out entirely -- --no-drain never confirms the queue is idle, so the next command cannot assume zero.",
-    benchname="mybench",
 )
 @example(
     "Pause without waiting for in-flight jobs",
     "{benchname} --no-drain",
     detail="Already-running job(s) keep going on their own; only new ones are blocked.",
-    benchname="mybench",
 )
 @bench_lock(operation="jobs pause")
 def pause(

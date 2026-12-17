@@ -22,12 +22,10 @@ from ..dns_helpers import _configure_dns_credentials, _remove_dns_credentials, _
 @example(
     "Override the token for one bench",
     "{benchname} --api-token cf_ZyXwVu0987654321",
-    benchname="mybench",
 )
 @example(
     "Store a labelled set for one bench only",
     "{benchname} --api-token cf_QqRrSs1122334455 --name acct-b",
-    benchname="mybench",
 )
 @example(
     "Use a legacy Global API Key instead",

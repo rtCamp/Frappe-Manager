@@ -60,7 +60,6 @@ def _benchname_callback(ctx: typer.Context, benchname: str | None) -> str | None
 @example(
     "Show the bench's containers",
     "{benchname} ps",
-    benchname="mybench",
 )
 @example(
     "Pick the bench interactively",
@@ -70,17 +69,14 @@ def _benchname_callback(ctx: typer.Context, benchname: str | None) -> str | None
 @example(
     "Follow the frappe logs",
     "{benchname} logs -f frappe",
-    benchname="mybench",
 )
 @example(
     "Open a shell in a container",
     "{benchname} exec frappe bash",
-    benchname="mybench",
 )
 @example(
     "Restart one service",
     "{benchname} restart frappe",
-    benchname="mybench",
 )
 def compose(
     ctx: typer.Context,

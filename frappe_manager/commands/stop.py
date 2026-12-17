@@ -16,12 +16,10 @@ from frappe_manager.utils.process_lock import bench_lock
     "Stop a bench",
     "{benchname}",
     detail="Waits for in-flight RQ jobs first.",
-    benchname="mybench",
 )
 @example(
     "Stop now, interrupting running jobs",
     "{benchname} --no-drain",
-    benchname="mybench",
 )
 @bench_lock(operation="stop")
 def stop(

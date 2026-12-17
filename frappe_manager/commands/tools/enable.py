@@ -16,36 +16,30 @@ from ._helpers import admin_tools_urls, route_sites
     "Start the admin tools containers for a bench",
     "{benchname}",
     detail="Seeds the compose file on first use; routing only, it does not protect the tools.",
-    benchname="mybench",
 )
 @example(
     "Read back the URL instead of curling it blind",
     "{benchname} --json",
     detail="Reports the services the compose file actually defines and the adminer/mailpit URLs on the bench's resolved domain, so there is no need to curl it to find out they are up.",
-    benchname="mybench",
 )
 @example(
     "Also make Mailpit the bench's default outgoing mail server",
     "{benchname} --mailpit-as-default-mail-server",
-    benchname="mybench",
 )
 @example(
     "Route one site's hostnames to the already-running tools",
     "{benchname}/site1.localhost",
     detail="The bench's other sites and their existing routes are untouched.",
-    benchname="mybench",
 )
 @example(
     "Route one site's mail to Mailpit, leaving the rest on their real mail server",
     "{benchname}/site1.localhost --mailpit-as-default-mail-server",
     detail="Writes the mail keys into that site's own site_config.json, which wins over the bench-wide config.",
-    benchname="mybench",
 )
 @example(
     "Restore every opted-out site's route at once",
     "{benchname}/all",
     detail="Fans the route out over every site the bench serves; the containers were already running.",
-    benchname="mybench",
 )
 def enable(
     ctx: typer.Context,

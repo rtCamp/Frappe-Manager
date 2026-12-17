@@ -97,43 +97,36 @@ frappe.connect()
 @example(
     "Open a shell in the bench",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Run one command",
     "{benchname} -- bench migrate",
     detail="Everything after -- is joined into one command line and run through the container's shell.",
-    benchname="mybench",
 )
 @example(
     "Run a command against one site of a multi-site bench",
-    "{benchname}/shop.example.com -- bench migrate",
-    detail="Exports FRAPPE_SITE=shop.example.com, so the bare bench command targets that site instead of whichever one bench use last wrote.",
-    benchname="mybench",
+    "{benchname}/{sitename} -- bench migrate",
+    detail="Exports FRAPPE_SITE={sitename}, so the bare bench command targets that site instead of whichever one bench use last wrote.",
 )
 @example(
     "Pipe a script in",
     "{benchname} <<'EOF'\nbench build --app frappe\nbench clear-cache\nEOF",
     detail="stdin is read as a shell script whenever it is not a terminal.",
-    benchname="mybench",
 )
 @example(
     "Work in the Frappe context",
-    "{benchname} --bench-console",
-    detail="An IPython console with frappe initialised. With -c or piped input it runs Python instead.",
-    benchname="mybench",
+    "{benchname}/{sitename} --bench-console",
+    detail="An IPython console with frappe connected to the site you named. With -c or piped input it runs Python instead. A bare '{benchname} --bench-console' uses the bench's default site.",
 )
 @example(
     "Use a throwaway container",
     "{benchname} --run -- bench migrate",
     detail="--run goes through 'docker compose run --rm' rather than the bench's own container.",
-    benchname="mybench",
 )
 @example(
     "Use your own ssh keys inside the bench",
     "{benchname} --ssh-agent",
     detail="Forwards the agent already running on your machine for the length of this shell, so git over SSH works without a key ever entering the container. Implies --run.",
-    benchname="mybench",
 )
 def shell(
     ctx: typer.Context,
@@ -165,7 +158,7 @@ def shell(
         bool,
         typer.Option(
             "--bench-console",
-            help="Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin.",
+            help="Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin. Connects to the site in BENCH/SITE, else the bench's default site.",
         ),
     ] = False,
 ):

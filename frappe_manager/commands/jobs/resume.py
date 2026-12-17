@@ -12,13 +12,11 @@ from frappe_manager.utils.process_lock import bench_lock
 @example(
     "Resume background jobs",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Check whether the resume lifted a recorded pause or a leftover suspend, as data",
     "{benchname} --json",
     detail="was_paused_by is leftover when nothing recorded the suspend -- a killed 'fmx jobs pause' or a parked switch that already let go of it.",
-    benchname="mybench",
 )
 @bench_lock(operation="jobs resume")
 def resume(

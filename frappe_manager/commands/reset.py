@@ -14,36 +14,30 @@ from frappe_manager.utils.process_lock import bench_lock
 @example(
     "Reset a site to a fresh install",
     "{benchname}",
-    benchname="mybench",
 )
 @example(
     "Reset one named site of a bench that serves several",
-    "{benchname}/shop.example.com",
+    "{benchname}/{sitename}",
     detail="Only that site is reinstalled. The bench and its other sites keep running and keep their data.",
-    benchname="mybench",
 )
 @example(
     "Reset and set a new administrator password",
     "{benchname} --admin-pass 'new-password'",
-    benchname="mybench",
 )
 @example(
     "Reset unattended",
     "{benchname} --yes",
     detail="Skips the confirmation. Nothing else about the reset changes.",
-    benchname="mybench",
 )
 @example(
     "Refill a site from a template site kept beside it",
     "{benchname}/qa.example.com --db-site tmpl.example.com",
     detail="qa gets a copy of tmpl's database and tmpl's encryption key. Addresses stored inside the data still read tmpl.",
-    benchname="mybench",
 )
 @example(
     "Refill a site from a site of another bench on this host",
     "{benchname}/qa.example.com --db-site templates/golden.example.com",
     detail="The dump is taken inside the templates bench's own container; that bench has to be running.",
-    benchname="mybench",
 )
 @bench_lock(param="address", operation="reset")
 def reset(
