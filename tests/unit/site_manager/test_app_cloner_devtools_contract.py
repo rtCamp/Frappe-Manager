@@ -1379,6 +1379,22 @@ def test_the_debugger_flag_writes_zed_debug_configs_for_a_zed_run(devtools, monk
     assert all(config["adapter"] == "Debugpy" for config in written)
 
 
+def test_the_devcontainer_names_no_image_to_build_from(devtools):
+    """Zed BUILDS when the marker labels match nothing: with an image named it pulls fmx's own and
+    runs a second, unmanaged container the operator edits with no bench behind it."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.none
+    )
+
+    written = json.loads(
+        (tools.bench_path / "workspace" / "frappe-bench" / ".devcontainer" / "devcontainer.json").read_text()
+    )
+    assert not {"image", "build", "dockerComposeFile"} & written.keys()
+
+
 def test_a_vscode_run_leaves_no_zed_debug_file(devtools):
     """.zed/debug.json outranks .vscode/launch.json for any Zed user, so writing it unasked
     changes the debug list on a bench nobody opens in Zed."""

@@ -255,10 +255,15 @@ class BenchDevTools:
         `initializeCommand` runs on the HOST before Zed starts a stopped container: without it Zed
         would start the frappe container alone, leaving nginx and redis down on a bench that looks
         attached and serves nothing.
+
+        It names NO image, Dockerfile or compose file on purpose. Zed falls back to BUILDING when
+        the marker labels match nothing, and with an image named it pulls fmx's own and runs a
+        second, unmanaged container the operator then edits with no bench behind it. Nameless, that
+        path refuses instead, which is the truth: this config only ever attaches to a container
+        fmx already runs.
         """
         config = {
             "name": self.bench_name,
-            "image": self._frappe_image(),
             "workspaceFolder": f"/{workdir.strip('/')}",
             "remoteUser": user,
             "forwardPorts": [80],
@@ -274,9 +279,6 @@ class BenchDevTools:
         config_path.parent.mkdir(exist_ok=True, parents=True)
         config_path.write_text(rendered)
         self.output.effect("Wrote .devcontainer/devcontainer.json for Zed")
-
-    def _frappe_image(self) -> str:
-        return self.compose_file_manager.get_all_images()["frappe"]["image"]
 
     def _zed_marker_labels(self, zed_dir: Path | None) -> dict:
         """The two labels `zed --dev-container` filters `docker ps` on. Matching both is what makes
