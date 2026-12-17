@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import threading
@@ -220,6 +221,25 @@ EXPORT_PROGRESS_POLL_SECONDS = 2.0
 # cadence for a legitimately long engine operation with no finer-grained evidence to show; this
 # reuses that same figure rather than inventing a different one.
 IMPORT_PROGRESS_POLL_SECONDS = 15.0
+
+
+def _ensure_writable_dir(path: Path) -> None:
+    """Make `path` a directory a dump can be written into, including when it is a DANGLING SYMLINK.
+
+    `mkdir(exist_ok=True)` raises FileExistsError on one of those: the link exists, so the path is
+    taken, but it is not a directory, so `exist_ok` does not apply. Measured on a real bench whose
+    `workspace/frappe-bench/logs` points through two symlinks at a directory that was not restored
+    -- all four benches failed with "[Errno 17] File exists" where a plainly absent path worked.
+    The link's TARGET is what gets created, because replacing the link would silently detach a path
+    the deployer owns and point fmx's dump somewhere the bench does not read.
+    """
+    if path.is_symlink() and not path.exists():
+        target = Path(os.readlink(path))
+        if not target.is_absolute():
+            target = path.parent / target
+        target.mkdir(parents=True, exist_ok=True)
+        return
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def _host_transit_path(compose_file_manager: ComposeFile, container_path: Path) -> Path | None:
@@ -850,7 +870,7 @@ class MariaDBManager(DatabaseServiceManager):
         # answers one with "Can't create/write to file ... (Errcode: 2)", which surfaced as "DB
         # export failed for db name <site>" and sent an operator hunting grants (measured, 0.19.0).
         if host_path is not None:
-            host_path.parent.mkdir(parents=True, exist_ok=True)
+            _ensure_writable_dir(host_path.parent)
         try:
             with _ProgressHead(self.output, _file_size_head(f"Backing up {db_name}", host_path), EXPORT_PROGRESS_POLL_SECONDS):
                 output = retry_on_connection_refused(

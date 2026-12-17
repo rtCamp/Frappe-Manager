@@ -7,13 +7,14 @@ databases". In both cases the honest sentence existed already and sat in fm.log,
 routing rather than diagnosis.
 """
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from frappe_manager.docker import DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
-from frappe_manager.services_manager.database_service_manager import MariaDBManager
+from frappe_manager.services_manager.database_service_manager import MariaDBManager, _ensure_writable_dir
 from frappe_manager.services_manager.services_exceptions import DatabaseServiceException
 
 
@@ -55,3 +56,51 @@ class TestAStoppedEngineSaysSo:
             MariaDBManager.get_all_databases(manager)
 
         assert "list of all databases" in str(raised.value)
+
+
+class TestTheExportDestinationIsMade:
+    """A dump's destination is fmx's to create, including the shapes a real bench has.
+
+    A deployer-built bench points `workspace/frappe-bench/logs` at a directory through two
+    symlinks. When that target is absent the path is a DANGLING SYMLINK: it exists, so
+    `mkdir(exist_ok=True)` raises FileExistsError rather than succeeding, and all four benches on
+    a real host failed with "[Errno 17] File exists" where a plainly missing path worked.
+    """
+
+    def test_a_missing_directory_is_created(self, tmp_path):
+        destination = tmp_path / "logs" / "nested"
+
+        _ensure_writable_dir(destination)
+
+        assert destination.is_dir()
+
+    def test_a_dangling_symlink_gets_its_target_created_not_replaced(self, tmp_path):
+        target = tmp_path / "deployment-data" / "logs"
+        link = tmp_path / "logs"
+        link.symlink_to(target)
+        assert link.is_symlink() and not link.exists()
+
+        _ensure_writable_dir(link)
+
+        assert target.is_dir()
+        assert link.is_symlink(), "the link the deployer owns must survive, not be replaced by a directory"
+        assert link.exists()
+
+    def test_a_relative_dangling_symlink_resolves_against_its_own_directory(self, tmp_path):
+        """A relative link target is relative to the LINK, not to the process working directory."""
+        (tmp_path / "bench").mkdir()
+        link = tmp_path / "bench" / "logs"
+        link.symlink_to(Path("../deployment-data/logs"))
+
+        _ensure_writable_dir(link)
+
+        assert (tmp_path / "deployment-data" / "logs").is_dir()
+
+    def test_an_existing_directory_is_untouched(self, tmp_path):
+        destination = tmp_path / "already"
+        destination.mkdir()
+        (destination / "keep.txt").write_text("x")
+
+        _ensure_writable_dir(destination)
+
+        assert (destination / "keep.txt").exists()
