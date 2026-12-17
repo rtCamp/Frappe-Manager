@@ -82,11 +82,12 @@ Detecting one flips fmx to `--non-interactive` and plain `--progress` automatica
 | Variable | Effect |
 |---|---|
 | `FMX_THEME` | Output color theme override (`default`, `mono`, `high-contrast`); wins over `[output] theme` |
-| `FMX_STYLE` | Output layout override (`rail`, `box`, `flat`, `ascii`); wins over `[output] style` |
+| `FMX_STYLE` | Output layout override (`none`, `box`, `rail`); wins over `[output] style`. Both the help page and the cards read it, so one setting dresses the whole CLI. On a terminal whose encoding cannot carry `┃`, the glyphs fall back to 7-bit on their own |
 | `NO_COLOR` | Disables colored output entirely |
 | `GITHUB_TOKEN`, `GIT_TOKEN` | GitHub token for private app repos (`fmx create` / `fmx bake`); either name works, and whichever is set is forwarded into the containers that provision apps |
 | `NGROK_AUTHTOKEN` | ngrok auth token for `fmx ngrok` |
 | `FMX_DOCKER_IMAGE_TAG` | Override the fmx stack image tag (testing only) |
+| `FMX_IMAGE_PREFIX` | Override the repository fmx's own frappe/nginx images come from, default `ghcr.io/rtcamp/frappe-manager` (testing only). Set it with `FMX_DOCKER_IMAGE_TAG` to run against images a fork's CI published, which land under that fork's own owner |
 | `DOCKER_DEFAULT_PLATFORM` | Forwarded during `fmx bake`, same as `GIT_TOKEN` above; also set for the duration of a cross-arch bake to steer the provisioning containers, which take no `--platform` of their own, then restored to whatever it was before |
 | `UV_LINK_MODE` | Forwarded into the provisioning containers unchanged, same as `GIT_TOKEN` above |
 | `SSH_AUTH_SOCK` | Host ssh-agent socket; required for `fmx shell --ssh-agent` on Linux (macOS reaches the host agent through the container runtime instead, and never reads this variable) |

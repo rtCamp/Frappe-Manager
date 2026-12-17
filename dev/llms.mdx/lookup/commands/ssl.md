@@ -1,6 +1,6 @@
 # fmx ssl (/lookup/commands/ssl)
 
-Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA.
+Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA
 
 ## Usage [#usage]
 
@@ -10,11 +10,11 @@ $ fmx ssl COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx ssl renew`](#fmx-ssl-renew) | Renew SSL certificates before they expire. |
-| [`fmx ssl list`](#fmx-ssl-list) | List SSL certificates with their expiry and renewal status. |
-| [`fmx ssl add`](#fmx-ssl-add) | Issue or import an SSL certificate for a domain and point nginx at it. |
-| [`fmx ssl remove`](#fmx-ssl-remove) | Delete an SSL certificate and go back to serving the domain over plain HTTP. |
-| [`fmx ssl acme-sh`](#fmx-ssl-acme-sh) | Run the bundled acme.sh directly, against fmx's certificate home. |
+| [`fmx ssl renew`](#fmx-ssl-renew) | Renew SSL certificates before they expire |
+| [`fmx ssl list`](#fmx-ssl-list) | List SSL certificates with their expiry and renewal status |
+| [`fmx ssl add`](#fmx-ssl-add) | Issue or import an SSL certificate for a domain and point nginx at it |
+| [`fmx ssl remove`](#fmx-ssl-remove) | Delete an SSL certificate and go back to serving the domain over plain HTTP |
+| [`fmx ssl acme-sh`](#fmx-ssl-acme-sh) | Run the bundled acme.sh directly, against fmx's certificate home |
 | [`fmx ssl dns-config`](#fmx-ssl-dns-config) | Store DNS provider credentials for DNS-01 challenges. |
 | [`fmx ssl ca`](#fmx-ssl-ca) | Inspect, install or remove fmx's dev CA in this host's trust stores. |
 
@@ -26,7 +26,7 @@ $ fmx ssl COMMAND [ARGS]...
 $ fmx ssl renew BENCH(/DOMAIN)|all [OPTIONS]
 ```
 
-Renew SSL certificates before they expire.
+Renew SSL certificates before they expire
 
 Renews every certificate of one bench by default, or a single one when the address names a domain. 'all' covers every bench, and --standalone switches to the external Docker project domains.
 
@@ -104,7 +104,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -116,7 +116,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx ssl list BENCH|all [OPTIONS]
 ```
 
-List SSL certificates with their expiry and renewal status.
+List SSL certificates with their expiry and renewal status
 
 Lists one bench by default, including its domains that have no certificate yet. The bench argument is required: name one, or pass 'all' to list every bench and the external domains together. --standalone lists only the external Docker project domains.
 
@@ -164,7 +164,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -176,7 +176,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx ssl add BENCH(/DOMAIN) [OPTIONS]
 ```
 
-Issue or import an SSL certificate for a domain and point nginx at it.
+Issue or import an SSL certificate for a domain and point nginx at it
 
 Bench mode takes a bench name and one of its configured domains (add new ones with fmx domain add BENCH DOMAIN). Naming just the bench offers its domains to pick from, but only with an interactive terminal attached; a script or a --json run must name BENCH/DOMAIN, or BENCH/all for every domain the bench serves. --standalone issues for an external Docker project instead.
 
@@ -313,7 +313,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -325,7 +325,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx ssl remove BENCH(/DOMAIN) [OPTIONS]
 ```
 
-Delete an SSL certificate and go back to serving the domain over plain HTTP.
+Delete an SSL certificate and go back to serving the domain over plain HTTP
 
 Naming just the bench offers the domains it serves to pick from. Asks for confirmation unless you pass --yes. --standalone deletes an external Docker project's certificate and nginx config instead of a bench's.
 
@@ -387,7 +387,7 @@ Target an external (non-bench) domain.
 $ fmx ssl acme-sh
 ```
 
-Run the bundled acme.sh directly, against fmx's certificate home.
+Run the bundled acme.sh directly, against fmx's certificate home
 
 An escape hatch for inspection and recovery. fmx does not see what you change this way, so use fmx ssl add, renew and remove for normal work.
 
@@ -433,7 +433,7 @@ $ fmx ssl dns-config COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx ssl dns-config cloudflare`](#fmx-ssl-dns-config-cloudflare) | Store Cloudflare API credentials for DNS-01 certificate issuance. |
+| [`fmx ssl dns-config cloudflare`](#fmx-ssl-dns-config-cloudflare) | Store Cloudflare API credentials for DNS-01 certificate issuance |
 
 ### `fmx ssl dns-config cloudflare` [#fmx-ssl-dns-config-cloudflare]
 
@@ -443,7 +443,7 @@ $ fmx ssl dns-config COMMAND [ARGS]...
 $ fmx ssl dns-config cloudflare BENCH [OPTIONS]
 ```
 
-Store Cloudflare API credentials for DNS-01 certificate issuance.
+Store Cloudflare API credentials for DNS-01 certificate issuance
 
 Credentials are global; pass a bench name to override them for that bench alone. An API token needs Zone > DNS > Edit, created at https://dash.cloudflare.com/profile/api-tokens
 
@@ -547,9 +547,9 @@ $ fmx ssl ca COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx ssl ca status`](#fmx-ssl-ca-status) | Show fmx's dev CA and every trust store on this host that currently trusts it. |
-| [`fmx ssl ca install`](#fmx-ssl-ca-install) | Install fmx's dev CA into this host's OS and browser trust stores. |
-| [`fmx ssl ca remove`](#fmx-ssl-ca-remove) | Remove fmx's dev CA from every trust store on this host that has it. |
+| [`fmx ssl ca status`](#fmx-ssl-ca-status) | Show fmx's dev CA and every trust store on this host that currently trusts it |
+| [`fmx ssl ca install`](#fmx-ssl-ca-install) | Install fmx's dev CA into this host's OS and browser trust stores |
+| [`fmx ssl ca remove`](#fmx-ssl-ca-remove) | Remove fmx's dev CA from every trust store on this host that has it |
 
 ### `fmx ssl ca status` [#fmx-ssl-ca-status]
 
@@ -559,7 +559,7 @@ $ fmx ssl ca COMMAND [ARGS]...
 $ fmx ssl ca status [OPTIONS]
 ```
 
-Show fmx's dev CA and every trust store on this host that currently trusts it.
+Show fmx's dev CA and every trust store on this host that currently trusts it
 
 Each store is asked directly (the keychain, the system CA directories, each browser's NSS database), never the .installed marker fmx writes next to the CA: that marker records only that one install once succeeded, not where, and not whether it is still there. A CA fmx believes it installed but no store actually holds is the case this command exists to surface, and `fmx ssl ca install` is the fix.
 
@@ -589,7 +589,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -601,7 +601,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx ssl ca install
 ```
 
-Install fmx's dev CA into this host's OS and browser trust stores.
+Install fmx's dev CA into this host's OS and browser trust stores
 
 fmx installs the CA by itself the first time it issues a dev certificate, and only once. This command is the way back when that one attempt did not stick or no longer covers everything: a sudo prompt that was declined, a browser profile created afterwards, a restored machine. It is safe to run repeatedly.
 
@@ -625,7 +625,7 @@ fmx ssl ca install
 $ fmx ssl ca remove [OPTIONS]
 ```
 
-Remove fmx's dev CA from every trust store on this host that has it.
+Remove fmx's dev CA from every trust store on this host that has it
 
 Certificates signed by this CA stop being trusted the moment it is removed, so every dev bench served over https will warn until the CA is installed again. Nothing else is affected: the certificates themselves, the benches and their data are untouched.
 
@@ -665,7 +665,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 

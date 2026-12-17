@@ -120,18 +120,22 @@ api_token = "token-for-the-client-account"
 
 ### `output.theme`, `output.style`, `output.colors` [#output]
 
-<PropertyMeta defaultValue="`theme = \"default\"`, `style = \"rail\"`, `colors = {}`" fileKey="`[output]` → `theme` / `style` / `colors`" />
+<PropertyMeta defaultValue="`theme = \"default\"`, `style = \"none\"`, `colors = {}`" fileKey="`[output]` → `theme` / `style` / `colors`" />
 
-Terminal output appearance for the `fmx` CLI.
+Terminal output appearance for the `fmx` CLI. `style` dresses BOTH the help page and the cards `fmx info` and `fmx list` print, so the two cannot drift into looking like different products.
 
 ```toml
 [output]
-theme = "default"          # default | mono (color-blind safe) | high-contrast
-style = "rail"             # rail | box | flat | ascii
+style = "rail"             # none (headings and indentation) | box (a drawn border) | rail (a ┃ down the left)
+theme = "mono"             # default | mono (color-blind safe) | high-contrast
 
 [output.colors]
 "fm.env.prod" = "bold magenta"   # per-token style overrides
 ```
+
+The whole table is optional, and fmx writes only what you chose: a value left at its default is not written back, and an empty `[output.colors]` is not written at all, so a host that has never changed its appearance has no `[output]` section. This is the opposite of the operational tables, where a written `http_port` or `subnet_cidr` pins that value against a future default changing under a host that is already built.
+
+There is no ascii style to choose: on a terminal whose encoding cannot carry `┃`, `box` and `rail` fall back to 7-bit characters on their own, so a bare console shows `|` rather than mojibake.
 
 **Env overrides:** `FMX_THEME` and `FMX_STYLE` win over the config file. `NO_COLOR` is honored automatically.
 

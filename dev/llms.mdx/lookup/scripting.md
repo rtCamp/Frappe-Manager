@@ -160,8 +160,10 @@ $ fmx --events json info 2>&1
 | `command.finished` | that process exits | `cmd`, `exit`, `expected` when fmx asked for a failure |
 | `effect` | fmx changed something | `text`, `changed` |
 | `result` | the command's own answer | `data` or `text` |
-| `warning`, `error` | as they occur | `text`, or `error` and `exception` |
-| `run.finished` | last line of every run | `ok`, `code` |
+| `warning`, `error` | as they occur | `text`, plus `error`, `exception` and `next` on an error |
+| `run.finished` | last line of every run, including one killed with Ctrl-C (`code` 130) or SIGTERM (`code` 143) | `ok`, `code` |
+
+**Every event carries its own message under `text`.** An error also carries it under `error`, and a step under `step`, which is where those two used to carry it alone: a reader that asked `.text` matched nothing on exactly the events worth watching. Read `text` and you never have to know which event you are holding.
 
 | Field | Trap |
 |---|---|
@@ -174,6 +176,8 @@ $ fmx --events json info 2>&1
 | `run`, `cmd` | same correlation id as `fm.log`'s `corr=`/`cmd=`, so a stream and the log file cross-reference |
 | a step | a unit of work opening, not a printed sentence: a polling command (`fmx update` draining) is one `step.started`/`step.finished` regardless of how long it narrates |
 | `command.output` text | raw, one event per line, with no filtering at all: Frappe's own harmless install-time noise (`Error in query:` plus a stack, routine before `bench new-site`/`migrate` creates its schema) reaches this stream even though the terminal's own live display hides that shape by default. A reader scanning `command.output` for a crash must not treat that shape alone as one |
+| the first few lines | a command line rejected during parsing is refused BEFORE the stream exists, so an unknown command, an unknown global flag or a bad value for one prints `⛔` text and exits 2 with no JSON at all. A reader must treat an empty stream as a usage error, not a crash |
+| stderr | the human-readable page a group prints when given no subcommand goes there, not into the stream. Read stdout alone and it stays parseable; `2>&1` will fold that page into your JSONL |
 
 ```bash
 fmx --events json restart mybench.localhost > run.jsonl
@@ -189,8 +193,9 @@ A command line fmx refuses is an `error` event like any other, sealed with exit 
 |---|---|
 | `0` | done |
 | `1` | fmx tried and could not |
-| `2` | the command line was wrong |
+| `2` | the command line was wrong, including an address that named something absent: a bench fmx cannot find was still a wrong thing to ask for |
 | `130` | interrupted (Ctrl-C or Ctrl-D), on every command |
+| `143` | killed with SIGTERM, on every command; the stream is sealed before fmx goes |
 
 | Fact | Detail |
 |---|---|

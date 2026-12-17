@@ -1,6 +1,6 @@
 # fmx apps (/lookup/commands/apps)
 
-Manage the apps installed on a bench.
+Manage the apps installed on a bench
 
 ## Usage [#usage]
 
@@ -10,8 +10,8 @@ $ fmx apps COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx apps add`](#fmx-apps-add) | Fetch app code onto a bench and install it into its site(s). |
-| [`fmx apps list`](#fmx-apps-list) | List the apps a bench has recorded, and what is actually on disk. |
+| [`fmx apps add`](#fmx-apps-add) | Fetch app code onto a bench and install it into its site(s) |
+| [`fmx apps list`](#fmx-apps-list) | List the apps a bench has recorded, and what is actually on disk |
 
 ## `fmx apps add` [#fmx-apps-add]
 
@@ -21,7 +21,7 @@ $ fmx apps COMMAND [ARGS]...
 $ fmx apps add BENCH(/SITE|all) APP:REF... [OPTIONS]
 ```
 
-Fetch app code onto a bench and install it into its site(s).
+Fetch app code onto a bench and install it into its site(s)
 
 Fetching an app's code and installing it into a site's database are different things. A plain fmx apps add BENCH fetches the code and adds the app to the bench's sites/apps.txt, so any site created afterwards gets it, and installs it into nothing. It does not write an \[\[apps]] entry in bench_config.toml -- that is a bake config's job, which is why fmx apps list reports such an app as present on disk but not recorded. fmx apps add BENCH/SITE installs and migrates that one site, and fmx apps add BENCH/all does every site the bench serves, reporting failures per site and exiting non-zero without stopping at the first.
 
@@ -89,7 +89,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -101,7 +101,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx apps list BENCH [OPTIONS]
 ```
 
-List the apps a bench has recorded, and what is actually on disk.
+List the apps a bench has recorded, and what is actually on disk
 
 Recorded apps come from bench_config.toml, with their pinned refs. Installed apps come from sites/apps.txt, which lives inside the bench's own data directory -- mount OR image -- so this reads it the same way on both; "installed" is left out, not guessed, only when that file genuinely isn't there.
 
@@ -139,6 +139,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

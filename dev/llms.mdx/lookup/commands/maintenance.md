@@ -1,6 +1,6 @@
 # fmx maintenance (/lookup/commands/maintenance)
 
-Put a bench's domains, aliases included, behind a maintenance page.
+Put a bench's domains, aliases included, behind a maintenance page
 
 ## Usage [#usage]
 
@@ -11,8 +11,8 @@ $ fmx maintenance COMMAND [ARGS]...
 | Command | Description |
 |---|---|
 | [`fmx maintenance enable`](#fmx-maintenance-enable) | Put a bench's domains, aliases included, behind a maintenance page. Confirms before taking the domains down; a non-interactive run (no terminal attached, e.g. a script) refuses with "Cannot prompt in non-interactive mode" unless --yes is passed. |
-| [`fmx maintenance disable`](#fmx-maintenance-disable) | Take the addressed domains out of maintenance and serve them again. |
-| [`fmx maintenance status`](#fmx-maintenance-status) | Report maintenance state per domain, with the bypass URL. |
+| [`fmx maintenance disable`](#fmx-maintenance-disable) | Take the addressed domains out of maintenance and serve them again |
+| [`fmx maintenance status`](#fmx-maintenance-status) | Report maintenance state per domain, with the bypass URL |
 
 ## `fmx maintenance enable` [#fmx-maintenance-enable]
 
@@ -105,7 +105,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -117,7 +117,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx maintenance disable BENCH(/SITE) [OPTIONS]
 ```
 
-Take the addressed domains out of maintenance and serve them again.
+Take the addressed domains out of maintenance and serve them again
 
 A bare bench name covers every domain it serves; BENCH/SITE covers that one site's own name and its aliases, leaving the bench's other sites as they are.
 
@@ -151,7 +151,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -163,7 +163,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx maintenance status BENCH(/SITE) [OPTIONS]
 ```
 
-Report maintenance state per domain, with the bypass URL.
+Report maintenance state per domain, with the bypass URL
 
 Writes nothing. Without a bench, lists every domain currently in maintenance across every bench.
 
@@ -209,6 +209,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

@@ -19,7 +19,7 @@
 - [Installing an app](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/installing-an-app/): Name the apps when you create the bench, or add one to a bench that already exists.
 - [Changing an app's version](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/changing-an-apps-version/): Move an app already installed on a bench to a different branch, tag, or commit.
 - [Changing a bench's Python or Node version](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/changing-python-or-node-version/): Move a running bench's virtual environment to a specific Python or Node version, or rebuild a broken one.
-- [Debugging a bench in VS Code](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/debugging-a-bench-in-vs-code/): Attach VS Code to a bench's running container and step into Frappe's own framework code.
+- [Debugging a bench](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/debugging-a-bench/): Attach VS Code or Zed to a bench's running container and step into Frappe's own framework code.
 - [Reading a site's outgoing mail](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/reading-a-sites-outgoing-mail/): Catch every email a bench's sites try to send, in Mailpit, without a real mail server.
 - [Browsing a site's database](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/browsing-a-sites-database/): Open Adminer, a full SQL browser for every site database on a bench, path-routed under the bench's own URL.
 - [Issuing a local development certificate](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/issue-a-local-development-certificate/): Get a locally-trusted HTTPS certificate for a bench, with no internet, public DNS, or open port.
@@ -72,34 +72,34 @@
 
 - [Reference](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/): Every fact fmx's behavior depends on: files on disk, locks, logs, migrations, configuration keys, and the containers it runs.
 - [Commands](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/): Every fmx command has a page here: arguments, options and worked examples.
-- [fmx create](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/create/): Create a new bench, or add a site to one that already exists.
-- [fmx start](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/start/): Start what is stopped, from the files as they are, and nothing else.
-- [fmx stop](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/stop/): Stop a bench's containers, admin tools and workers.
-- [fmx restart](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/restart/): Restart bench services: web and workers by default, redis and nginx on request.
-- [fmx delete](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/delete/): Delete a whole bench, or one site out of one.
-- [fmx reset](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/reset/): Destroy one site: drop its database and reinstall every app, losing all site data.
-- [fmx list](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/list/): List all benches with status, runtime, installed apps and deploy state.
-- [fmx info](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/info/): Show a bench's URL, credentials, apps, deploy history and live service state.
-- [fmx shell](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/shell/): Open a shell in one of a bench's containers, or run a command in it.
-- [fmx code](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/code/): Write fmx's VSCode devcontainer config into the bench's container, then launch VSCode and attach to it.
-- [fmx logs](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/logs/): Show a bench's web server log, or a container's log with --service.
-- [fmx compose](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/compose/): Run docker compose against a bench with all of its compose files already wired up.
-- [fmx update](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/update/): Change a bench's runtime, networking and site settings, showing the plan before it applies.
-- [fmx apps](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/apps/): Manage the apps installed on a bench.
-- [fmx domain](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/domain/): Manage a bench's alias domains.
-- [fmx tools](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/tools/): Manage a bench's admin tools.
-- [fmx telemetry](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/telemetry/): Manage a bench's telemetry (APM) backends.
-- [fmx jobs](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/jobs/): Pause and resume a bench's background job processing (RQ workers).
-- [fmx ngrok](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/ngrok/): Expose a running bench on a public ngrok URL.
-- [fmx auth](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/auth/): Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both.
-- [fmx maintenance](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/maintenance/): Put a bench's domains, aliases included, behind a maintenance page.
-- [fmx ssl](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/ssl/): Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA.
-- [fmx bake](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/bake/): Build a bench's apps (or --apps/--config) into an app image for fmx switch or fmx create --runtime image.
-- [fmx switch](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/switch/): Switch a bench to an already-built image, or roll back.
-- [fmx prune](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/prune/): Reclaim this bench's disk: old deploy releases, old backup sessions, oversized logs.
-- [fmx services](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/services/): Manage the shared database servers and nginx proxy every bench uses.
+- [fmx create](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/create/): Create a new bench, or add a site to one that already exists
+- [fmx start](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/start/): Start what is stopped, from the files as they are, and nothing else
+- [fmx stop](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/stop/): Stop a bench's containers, admin tools and workers
+- [fmx restart](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/restart/): Restart bench services: web and workers by default, redis and nginx on request
+- [fmx delete](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/delete/): Delete a whole bench, or one site out of one
+- [fmx reset](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/reset/): Destroy one site: drop its database and reinstall every app, losing all site data
+- [fmx list](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/list/): List all benches with status, runtime, installed apps and deploy state
+- [fmx info](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/info/): Show a bench's URL, credentials, apps, deploy history and live service state
+- [fmx shell](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/shell/): Open a shell in one of a bench's containers, or run a command in it
+- [fmx code](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/code/): Write fmx's devcontainer config for VSCode and Zed into the bench, then launch an editor and attach it
+- [fmx logs](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/logs/): Show a bench's web server log, or a container's log with --service
+- [fmx compose](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/compose/): Run docker compose against a bench with all of its compose files already wired up
+- [fmx update](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/update/): Change a bench's runtime, networking and site settings, showing the plan before it applies
+- [fmx apps](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/apps/): Manage the apps installed on a bench
+- [fmx domain](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/domain/): Manage a bench's alias domains
+- [fmx tools](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/tools/): Manage a bench's admin tools
+- [fmx telemetry](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/telemetry/): Manage a bench's telemetry (APM) backends
+- [fmx jobs](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/jobs/): Pause and resume a bench's background job processing (RQ workers)
+- [fmx ngrok](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/ngrok/): Expose a running bench on a public ngrok URL
+- [fmx auth](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/auth/): Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both
+- [fmx maintenance](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/maintenance/): Put a bench's domains, aliases included, behind a maintenance page
+- [fmx ssl](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/ssl/): Issue, import, renew, list and remove certificates, and manage DNS credentials and the dev CA
+- [fmx bake](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/bake/): Build a bench's apps (or --apps/--config) into an app image for fmx switch or fmx create --runtime image
+- [fmx switch](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/switch/): Switch a bench to an already-built image, or roll back
+- [fmx prune](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/prune/): Reclaim this bench's disk: old deploy releases, old backup sessions, oversized logs
+- [fmx services](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/services/): Manage the shared database servers and nginx proxy every bench uses
 - [fmx migrate](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/migrate/): Bring benches up to the current version.
-- [fmx self](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/self/): Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall.
+- [fmx self](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/commands/self/): Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall
 - [Configuration files](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/configuration/): Frappe Manager stores settings in TOML configuration files at two scopes.
 - [Global configuration](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/configuration/global/): Settings in ~/frappe/fm_config.toml apply to all benches and fmx operations.
 - [Bench identity, sites and lifecycle](https://opensource.rtcamp.com/Frappe-Manager/dev/lookup/configuration/bench-basics/): Settings in ~/frappe/benches/<benchname>/bench_config.toml apply to a single bench.

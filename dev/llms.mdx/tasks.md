@@ -17,8 +17,8 @@ Move an app already installed on a bench to a different branch, tag, or commit.
 Move a running bench's virtual environment to a specific Python or Node version, or rebuild a broken one.
 </Card>
 
-<Card title="Debugging a bench in VS Code" href="/tasks/debugging-a-bench-in-vs-code">
-Attach VS Code to a bench's running container and step into Frappe's own framework code.
+<Card title="Debugging a bench" href="/tasks/debugging-a-bench">
+Attach VS Code or Zed to a bench's running container and step into Frappe's own framework code.
 </Card>
 
 <Card title="Reading a site's outgoing mail" href="/tasks/reading-a-sites-outgoing-mail">

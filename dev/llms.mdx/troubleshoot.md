@@ -58,6 +58,30 @@ mybench : Waiting for service mariadb:3306 timed out. 120
 fmx create shop/erp.localhost --apps erpnext --remove-on-failure
 ```
 
+## A command looks stuck [#a-command-looks-stuck]
+
+**Symptom:** fmx sits on one line and nothing moves.
+
+**What to read first.** A step that outlives two seconds grows a counter, and where the step has a deadline it shows that too:
+
+```
+⚙️  Draining RQ workers · 18s/120s
+```
+
+A counter that is still climbing means fmx is waiting on something, not wedged. The number after the slash is when it gives up by itself, so a drain at `18s/120s` has a hundred seconds to go before it refuses.
+
+**A step with no number after the slash has no deadline**, because the thing it waits on has none to quote: a `docker pull`, a `git clone`, a database dump, `bench build`. Those end when they end, and the elapsed count is the only honest signal fmx can give.
+
+**Some waits show nothing at all, and that is Docker, not fmx.** `docker pull` writes no progress when its output is a pipe rather than a terminal, which is how fmx runs it: measured on a 2.25 GB image, zero output for 22 seconds and then every line at once. The counter beside the step is what to watch there.
+
+**When a child does print progress**, such as `bench migrate` during a deploy or an app install, its last lines appear under the step, redrawing in place. A bar that stops advancing while the counter keeps climbing is the one shape worth investigating: that is the child stalled, not fmx.
+
+**Confirm from outside** if you want certainty about which container is busy:
+
+```bash
+fmx logs mybench --service frappe
+```
+
 ## fmx warns about something, unprompted [#fmx-warns-about-something-unprompted]
 
 **Symptom:** a command you ran for another reason opens by warning about state it did not create.
@@ -153,6 +177,27 @@ Rollback failed: nothing could be restored (X)
 
 `X` names what is still broken, not a generic failure: the global database engine, or a bench that never came back up. Nothing fmx already backed up is deleted when this happens; if the rollback ladder is fully exhausted, the error printed right after this line names the exact path to recover by hand.
 
+## When fmx contacts the registry [#when-fmx-contacts-the-registry]
+
+**Symptom:** a routine command reaches out to a registry, on a host where you believed every image was already present.
+
+fmx fetches an image at six moments, and nowhere else:
+
+| When | What it fetches |
+|---|---|
+| the first command on a host with no images yet | the stock set, only the ones absent |
+| `fmx self update-images` | all of them, unconditionally: that is the whole command |
+| creating the shared services | only what is absent |
+| `fmx create` with a custom `--base-image` | that image |
+| `fmx switch` to an image built elsewhere | that app image, and its nginx companion |
+| the 1.0.0 migration's database rollback | the previous engine, so a rollback cannot strand a host without a database |
+
+**Starting a container never fetches.** Every container fmx starts is started with the registry closed off, so a command that needs an image which is not there fails saying so rather than quietly downloading it. That is deliberate: on a rate-limited, metered or air-gapped host, a surprise fetch is worse than a refusal you can read.
+
+**If something does reach out when the table above says it should not**, that is a bug worth reporting, with the command and `fmx logs` around it.
+
+**No command reads the registry just to tell you something.** `fmx info` reports a newer published image from what fmx last learned, and says how old that knowledge is, so it works the same offline as on. Two commands refresh it: `fmx info BENCH --check-registry`, which asks about that bench's own image, and `fmx self update-images --check`, which asks about the stock set. Both read a manifest of a few hundred bytes and download no image.
+
 ## Docker images fail to pull [#docker-images-fail-to-pull]
 
 fmx reads the registry's own answer and names the fix in the error it prints, so start there. The causes it tells apart:
@@ -165,7 +210,7 @@ fmx reads the registry's own answer and names the fix in the error it prints, so
 | could not reach the registry at all | DNS, the network, or an HTTP proxy. A proxy is the docker daemon's setting, not your shell's |
 | is rate-limiting this host's anonymous pulls | `docker login docker.io` with any account, or wait. Most of the images fmx pulls (mariadb, postgres, redis, nginx-proxy, adminer, mailpit) come from Docker Hub |
 | the TLS certificate is not trusted | an intercepting proxy. Add its CA to the docker daemon's trust store |
-| the disk is full | `fmx prune`, `docker system prune` |
+| the disk is full | `fmx services prune` for fmx's own host-tier leftovers, `fmx prune BENCH` for one bench's, `docker system prune` for Docker's. Bare `fmx prune` is a usage error: it takes a bench |
 | refused an anonymous request | that image is private: `docker login <registry>`. fmx uses the daemon's credentials and holds none itself |
 
 Retry with `fmx self update-images`, or by running the same command again if this was a first install. If pulls still fail, check the CLI log for details: [Which log answers which question](#which-log-answers-which-question).

@@ -1,6 +1,6 @@
 # fmx tools (/lookup/commands/tools)
 
-Manage a bench's admin tools.
+Manage a bench's admin tools
 
 ## Usage [#usage]
 
@@ -10,9 +10,9 @@ $ fmx tools COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx tools enable`](#fmx-tools-enable) | Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them. |
-| [`fmx tools disable`](#fmx-tools-disable) | Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them. |
-| [`fmx tools status`](#fmx-tools-status) | Report whether admin tools are configured, whether they are enabled, and which sites route to them. |
+| [`fmx tools enable`](#fmx-tools-enable) | Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them |
+| [`fmx tools disable`](#fmx-tools-disable) | Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them |
+| [`fmx tools status`](#fmx-tools-status) | Report whether admin tools are configured, whether they are enabled, and which sites route to them |
 
 ## `fmx tools enable` [#fmx-tools-enable]
 
@@ -22,7 +22,7 @@ $ fmx tools COMMAND [ARGS]...
 $ fmx tools enable BENCH(/SITE|all) [OPTIONS]
 ```
 
-Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them.
+Start the admin tools (Adminer at /adminer, Mailpit at /mailpit), or route a site to them
 
 BENCH starts the one container pair the bench has, seeding its compose file on first use; this only routes, so protecting what it starts is a separate 'fmx auth enable BENCH --tools' call. BENCH/SITE only adds the routes for that site's hostnames, leaving the containers as they were; BENCH/all restores the routes for every site the bench serves.
 
@@ -94,7 +94,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -106,7 +106,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx tools disable BENCH(/SITE|all) [OPTIONS]
 ```
 
-Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them.
+Stop the admin tools (Adminer at /adminer, Mailpit at /mailpit), or unroute a site from them
 
 BENCH stops the one container pair the bench has. BENCH/SITE only drops the routes for that site's hostnames, leaving the tools running for the bench's other sites; BENCH/all drops every site's route without stopping the containers.
 
@@ -156,7 +156,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -168,7 +168,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx tools status BENCH [OPTIONS]
 ```
 
-Report whether admin tools are configured, whether they are enabled, and which sites route to them.
+Report whether admin tools are configured, whether they are enabled, and which sites route to them
 
 ### Examples [#examples_2]
 
@@ -204,6 +204,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

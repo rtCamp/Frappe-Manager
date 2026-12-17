@@ -6,13 +6,15 @@
 $ fmx create BENCH(/SITE) [OPTIONS]
 ```
 
-Create a new bench, or add a site to one that already exists.
+Create a new bench, or add a site to one that already exists
 
-fmx create shop makes the bench shop serving the site shop.localhost. fmx create shop/b.example.com adds b.example.com to the bench shop, leaving the sites already there untouched, and --bench-only makes an empty bench with no site at all. A bench name is just a name: it does not have to be a domain, and the site it serves is a separate thing from it.
+fmx create shop makes the bench shop serving the site shop.localhost. fmx create shop/b.example.com adds b.example.com to the bench shop, leaving the sites already there untouched, and --bench-only makes an empty bench with no site at all. A bench name is just a name: it does not have to be a domain, and the site it serves is a separate thing from it. A site added to an existing bench starts with frappe alone, even where the bench's other apps are already cloned: install them on it with fmx apps add.
 
 Which half of the address a flag acts on is written on its help panel: Bench Options apply either way, Site Options describe the site being created and are refused when there is no site to apply them to.
 
 Image runtime (--runtime image) refuses --apps, --python, --node and developer mode, which the image already carries.
+
+--db-file loads a SQL dump over the new site's empty schema instead of leaving it empty; see fmx update --db-file for the same restore against a site that already exists.
 
 ## Examples [#examples]
 
@@ -75,6 +77,14 @@ Pair with fmx's own global -n: fmx -n create mybench --apps erpnext --remove-on-
 fmx create mybench --apps erpnext --remove-on-failure
 ```
 
+### Restore a production dump into a new bench [#restore-a-production-dump-into-a-new-bench]
+
+--db-file is a host path read before the restore starts, not a path inside the container; - on --encryption-key reads the dump's own key from stdin instead of the shell. A failed restore keeps the bench and its empty site, and the error prints the exact fmx update retry command.
+
+```bash
+fmx create mybench --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-key -
+```
+
 ## Arguments [#arguments]
 
 <ArgList>
@@ -119,7 +129,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 
 <Option flag="-t, --github-token" placeholder="TEXT">
@@ -179,7 +189,7 @@ Skip the domain uniqueness check.
 </Option>
 
 <Option flag="--alias-domains" placeholder="DOMAIN...">
-Extra domains THIS SITE answers on. Certificates come from 'fmx ssl add'.
+Extra domains THIS SITE answers on, comma-separated or repeated. They are written before the bench's nginx is first rendered, so the site answers on them from the start; on a bench that already exists, 'fmx domain add' is what adds one. Certificates come from 'fmx ssl add' either way.
 </Option>
 
 <Option flag="--db-type" placeholder="[mariadb|postgres]" default="mariadb">
@@ -230,12 +240,20 @@ The schema already holds a Frappe site: build the bench around it and write noth
 Make this site the bench's default, the one bench commands use when none is named. A bench's FIRST site is its default already; this is for the sites added after it.
 </Option>
 
+<Option flag="--db-site" placeholder="(BENCH/)SITE">
+Load another site's database over the new site once it exists, with that site's encryption key so the copied secrets stay readable. A bare name is a site of this bench; BENCH/SITE may name another bench on this host, which has to be running. Only the database moves: files, site config and hostname are the new site's. It runs as part of the create, so a load that fails fails the create and --remove-on-failure takes the site down with it. Refused with --bench-only, which creates no site to load into.
+</Option>
+
 <Option flag="--encryption-key" placeholder="TEXT">
-The attached site's encryption_key, - to read from stdin. Without it Frappe mints a new one and existing encrypted secrets stop being readable.
+The attached site's encryption_key, or a --db-file dump's own encryption_key, - to read from stdin. Without it Frappe mints a new one and existing encrypted secrets stop being readable.
 </Option>
 
 <Option flag="--drop-provisioned-db/--keep-provisioned-db">
 Answer, without being asked, what happens to a schema and login this run created on an external database (--db-host) when the create then fails. Left unset, fmx asks interactively and refuses non-interactively rather than guessing, because dropping a schema is not something --yes is allowed to decide for you.
+</Option>
+
+<Option flag="--db-file" placeholder="PATH">
+Load a SQL dump (.sql or .sql.gz) from a HOST path, not one inside the container, over the new site's empty schema and run bench migrate. Without --encryption-key the restore mints a new one, see --encryption-key for the consequence. A failed restore keeps the bench and its empty site; the error names the 'fmx update BENCH/SITE --db-file PATH' to retry.
 </Option>
 </OptionList>
 

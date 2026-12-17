@@ -6,7 +6,7 @@
 $ fmx list [OPTIONS]
 ```
 
-List all benches with status, runtime, installed apps and deploy state.
+List all benches with status, runtime, installed apps and deploy state
 
 A bench whose config will not load is reported as a warning and left out of the listing; every other bench still lists. --json includes it instead, as a row carrying the error.
 
@@ -40,7 +40,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 
 <Option flag="-p, --paths" default="false">

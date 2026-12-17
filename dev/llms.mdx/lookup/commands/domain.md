@@ -1,6 +1,6 @@
 # fmx domain (/lookup/commands/domain)
 
-Manage a bench's alias domains.
+Manage a bench's alias domains
 
 ## Usage [#usage]
 
@@ -10,9 +10,9 @@ $ fmx domain COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx domain add`](#fmx-domain-add) | Add alias domains to a bench's site. |
-| [`fmx domain remove`](#fmx-domain-remove) | Remove an alias domain from whichever site of the bench serves it. |
-| [`fmx domain list`](#fmx-domain-list) | List every site's primary domain and its alias domains, one per line. |
+| [`fmx domain add`](#fmx-domain-add) | Add alias domains to a bench's site |
+| [`fmx domain remove`](#fmx-domain-remove) | Remove an alias domain from whichever site of the bench serves it |
+| [`fmx domain list`](#fmx-domain-list) | List every site's primary domain and its alias domains, one per line |
 
 ## `fmx domain add` [#fmx-domain-add]
 
@@ -22,7 +22,7 @@ $ fmx domain COMMAND [ARGS]...
 $ fmx domain add BENCH(/SITE) DOMAIN... [OPTIONS]
 ```
 
-Add alias domains to a bench's site.
+Add alias domains to a bench's site
 
 A bare BENCH attaches the aliases to its primary site; name a site with BENCH/SITE when the bench serves more than one. 'all' is refused here -- an alias belongs to one site.
 
@@ -82,7 +82,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -94,7 +94,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx domain remove BENCH(/DOMAIN) [OPTIONS]
 ```
 
-Remove an alias domain from whichever site of the bench serves it.
+Remove an alias domain from whichever site of the bench serves it
 
 Takes the DOMAIN you are removing, not the site it belongs to: fmx looks up which site serves it. That is the mirror of fmx domain add, which takes the SITE you are adding to, because the domain does not exist yet to be named. Same rule as fmx ssl remove BENCH/DOMAIN.
 
@@ -132,7 +132,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -144,7 +144,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx domain list BENCH [OPTIONS]
 ```
 
-List every site's primary domain and its alias domains, one per line.
+List every site's primary domain and its alias domains, one per line
 
 Output is plain lines rather than a table, so a hostname can be copied out of it intact.
 
@@ -182,6 +182,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

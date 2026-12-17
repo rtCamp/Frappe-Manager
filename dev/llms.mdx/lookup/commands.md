@@ -16,6 +16,14 @@ Most commands take an address, not a bare name. A bench holds one or more sites,
 
 `all` is always an address, never a flag: it goes where a bench name would, as in `fmx migrate all`, and no command accepts it as an option. Which forms a given command accepts is on its own page, and in `fmx <command> --help`. [Bench, site, domain](/understand#bench-site-domain) explains why a bench and a site are different things.
 
+### Leaving the address out [#leaving-the-address-out]
+
+Omit it entirely and fmx asks, offering exactly the forms that command accepts. A command taking `BENCH` asks only which bench; one taking `BENCH(/SITE)` then asks which address, listing the bench itself alongside each of its sites, because the bare form has its own meaning — `fmx update mybench --upload-limit 50M` sets the bench default, `fmx update mybench/shop.localhost --upload-limit 50M` sets that one site's. `mybench/all` appears where the command accepts it.
+
+Three cases are not asked about: a bench serving one site, a bench you named on the command line, and a bench implied by the directory you are standing in. A bench another command is working on is listed as `mybench  (busy: create)`; it stays selectable, since that command can finish while you are reading, and the refusal — if it comes — names what holds it.
+
+With `--non-interactive`, or any time fmx is not attached to a terminal, nothing is asked: the command refuses and names the argument to pass.
+
 ## Reading an option's shape [#reading-an-options-shape]
 
 An option that takes a value shows its shape in place of `--flag TEXT`, the same way `BENCH(/SITE)` already does for an address above.
@@ -65,7 +73,7 @@ What `--yes`, `--force`, `--dry-run` and a command's own `--json` each mean, how
 | Command | What it does |
 |---|---|
 | [`fmx shell`](/lookup/commands/shell) | A shell, a single command, or the Frappe console inside the bench |
-| [`fmx code`](/lookup/commands/code) | Open the bench in VS Code attached to its container |
+| [`fmx code`](/lookup/commands/code) | Open the bench in VS Code or Zed, attached to its container |
 | [`fmx logs`](/lookup/commands/logs) | Show or follow a bench service's log |
 | [`fmx compose`](/lookup/commands/compose) | Raw `docker compose` against a bench, with its compose files already wired up |
 

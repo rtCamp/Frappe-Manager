@@ -1,6 +1,6 @@
 # fmx auth (/lookup/commands/auth)
 
-Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both.
+Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both
 
 ## Usage [#usage]
 
@@ -11,8 +11,8 @@ $ fmx auth COMMAND [ARGS]...
 | Command | Description |
 |---|---|
 | [`fmx auth enable`](#fmx-auth-enable) | Put an HTTP basic auth prompt in front of a bench: the site, the admin tools, or both. Basic auth sends credentials base64-encoded over plain HTTP, not encrypted, so a surface with no TLS certificate is refused unless --insecure is passed -- every bench a plain 'fmx create' makes serves a '.localhost' hostname with no certificate, so a default dev bench hits this refusal. |
-| [`fmx auth disable`](#fmx-auth-disable) | Stop a surface asking for a password, keeping the credentials for later. |
-| [`fmx auth status`](#fmx-auth-status) | Report which surfaces are protected, with the credentials and allow lists while a surface is protected. |
+| [`fmx auth disable`](#fmx-auth-disable) | Stop a surface asking for a password, keeping the credentials for later |
+| [`fmx auth status`](#fmx-auth-status) | Report which surfaces are protected, with the credentials and allow lists while a surface is protected |
 
 ## `fmx auth enable` [#fmx-auth-enable]
 
@@ -53,7 +53,7 @@ fmx auth enable mybench --web
 That site's hostnames prompt with credentials of its own; the bench's other sites keep serving exactly as before. A site with no auth of its own follows the bench, so 'fmx auth enable mybench --web' still covers every site.
 
 ```bash
-fmx auth enable mybench/b.example.com --web
+fmx auth enable mybench/shop.example.com --web
 ```
 
 #### Set your own credentials [#set-your-own-credentials]
@@ -128,7 +128,7 @@ Protect the web surface on a bench without TLS anyway, and silence the same warn
 $ fmx auth disable BENCH(/SITE) [OPTIONS]
 ```
 
-Stop a surface asking for a password, keeping the credentials for later.
+Stop a surface asking for a password, keeping the credentials for later
 
 --web and --tools select which surfaces this acts on, and naming one says nothing about the other: 'fmx auth disable BENCH --web' leaves the admin tools prompting. Naming neither acts on both.
 
@@ -155,7 +155,7 @@ fmx auth disable mybench --web
 #### Stop one site prompting [#stop-one-site-prompting]
 
 ```bash
-fmx auth disable mybench/b.example.com
+fmx auth disable mybench/shop.example.com
 ```
 
 ### Arguments [#arguments_1]
@@ -186,7 +186,7 @@ Act on the admin tools surface: /adminer/ and /mailpit/. Bench-wide, so it takes
 $ fmx auth status BENCH(/SITE) [OPTIONS]
 ```
 
-Report which surfaces are protected, with the credentials and allow lists while a surface is protected.
+Report which surfaces are protected, with the credentials and allow lists while a surface is protected
 
 Writes nothing. A site with no auth of its own follows the bench, and is reported as inherited.
 
@@ -203,7 +203,7 @@ fmx auth status mybench
 A site with no auth of its own reports the bench's, and says so.
 
 ```bash
-fmx auth status mybench/b.example.com
+fmx auth status mybench/shop.example.com
 ```
 
 ### Arguments [#arguments_2]
@@ -222,6 +222,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

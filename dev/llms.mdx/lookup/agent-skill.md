@@ -56,7 +56,7 @@ Every `--json` command returns the same envelope, success or failure:
 
 Trim large results with `--fields name,status`. For a long or failing run you want to narrate, use `--events json` instead: one JSON line per event, sealed by `run.finished` carrying `ok` and `code`. Ignore event types you do not recognise rather than treating the line as malformed.
 
-Commands with `"json": false` either stream or hand over a session (`shell`, `code`, `compose`, `logs`, `ngrok`, `services shell`) or have not grown one yet (`start`, `stop`, `reset`, `self upgrade`, `auth enable`/`disable`, `ssl remove`, the `services start`/`stop`/`restart` trio). That set moves, so ask the index rather than trusting this paragraph:
+Some commands have no `--json`: they stream, they hand over a session, or they have not grown one yet. The set moves, so read it rather than memorising it:
 
 ```bash
 fmx --help --json | jq -r '[.result.commands[] | select(.json | not) | .name] | join(" ")'
@@ -89,8 +89,9 @@ Exit codes:
 |---|---|
 | `0` | done, including "nothing to do" |
 | `1` | fmx tried and could not |
-| `2` | the command line was wrong |
-| `130` | interrupted |
+| `2` | the command line was wrong, including an address naming a bench that is not there |
+| `130` | interrupted (Ctrl-C) |
+| `143` | killed with SIGTERM; the `--events json` stream is sealed before fmx goes |
 
 Declining a confirmation exits non-zero: the command was asked to act and did not. A non-interactive run missing `--yes` gives the same answer, so neither reads as success.
 
@@ -111,7 +112,7 @@ PY
 
 **Always the heredoc, never `-c`.** `-c` exists and works, but the code is a shell word, so a single quote inside it (every Frappe filter dict has them) needs `'"'"'` around each one, multi-line code needs literal `\n`, and over SSH the whole thing escapes twice. A quoted heredoc passes the bytes through untouched, so the code you write is the code that runs.
 
-Name the site in the address. `fmx shell BENCH/SITE` exports `FRAPPE_SITE`, so every bare `bench` command inside aims at that site; a bare bench name aims at the primary site, which may not be the one you meant.
+The site comes from the address. `fmx shell BENCH/SITE --bench-console` connects `frappe` to the site you named, and in a plain shell it also exports `FRAPPE_SITE` so every bare `bench` command aims there. Without `/site` you get the bench's default site, which on a multi-site bench is whichever one `bench use` last set.
 
 ### Shell commands [#shell-commands]
 
@@ -129,7 +130,7 @@ SHELL
 - **A migration gate can refuse before your command runs.** "Run `fmx services migrate` first" means the shared services are behind the CLI; the bench tier never migrates them as a side effect.
 - **`fmx logs` shows the bench's containers, not fmx's own log.** fmx logs to `~/frappe/logs/fm.log`, filterable by the `corr=<id>` printed in an error.
 - **Redis config is per-bench, the database endpoint is per-site.** `common_site_config.json` holds redis, `sites/<site>/site_config.json` holds the db. Do not swap them.
-- **Restoring or attaching a database needs the site's original `encryption_key`.** Without it Frappe silently mints a new one and every existing encrypted secret becomes undecryptable.
+- **Restoring or attaching a database needs the site's original `encryption_key`.** Without it Frappe silently mints a new one and every existing encrypted secret becomes undecryptable. `--db-file` (`fmx create`/`fmx update`) and `--db-host` (attaching) both take `--encryption-key` for this.
 - **An image bench has no editable code.** App changes, `fmx bake` from workspace and developer mode are refused on it by design; a mount bench cannot `fmx switch`. Runtime is fixed at create time.
 
 ## Verify, do not assume [#verify-do-not-assume]

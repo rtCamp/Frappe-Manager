@@ -3,9 +3,11 @@ PS4='+\[\033[0;33m\](\[\033[0;36m\]${BASH_SOURCE##*/}:${LINENO}\[\033[0;33m\])\[
 
 setup_logfile() {
 	# A dry run must leave NOTHING behind, and a log file is something: the trace goes to
-	# /dev/null instead. Read from argv because this runs long before flags are parsed.
+	# /dev/null instead. Read from argv because this runs long before flags are parsed --
+	# which is also why `--help` and a bad flag are listed here: they exit during parsing,
+	# having done nothing, and each was leaving a timestamped xtrace log in the user's cwd.
 	case " $* " in
-	*" --dry-run "*)
+	*" --dry-run "* | *" --help "* | *" -h "*)
 		echo "/dev/null"
 		return
 		;;
@@ -20,7 +22,8 @@ setup_logfile() {
 		log_dir="$PWD"
 	fi
 
-	local logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
+	local logname
+	logname="$log_dir/fm-install-$(date +"%Y%m%d_%H%M%S").log"
 	touch "$logname"
 	# 600: the log records every command this script runs, which is nobody else's business.
 	chmod 600 "$logname"
@@ -30,8 +33,18 @@ setup_logfile() {
 
 LOGFILE=$(setup_logfile "$@")
 
-exec {BASH_XTRACEFD}>>"$LOGFILE"
-set -ex
+# `exec {var}>` and BASH_XTRACEFD are both bash 4.1+, and macOS ships bash 3.2, where the
+# documented `curl | bash` pipe runs: the brace form is not redirection there at all, it is a
+# command named `{BASH_XTRACEFD}`, so every install on a Mac died on this line. Fixed fd 8,
+# never 9: is_tty() borrows 9 for its /dev/tty probe and closes it, which would take the trace
+# log with it. On a bash too old to steer xtrace off stderr, the trace stays OFF rather than
+# printing the whole install over the operator's terminal.
+exec 8>>"$LOGFILE"
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
+	BASH_XTRACEFD=8
+	set -x
+fi
+set -e
 
 print_in_color() {
 	local color="$1"
@@ -94,6 +107,12 @@ have_privilege() {
 
 cleanup() {
 	local exit_code=$?
+	# A run that died while reading its own flags did nothing, so its log records nothing but
+	# the parse: `--bogus-flag` was leaving a timestamped xtrace file in the user's cwd.
+	if [ "$LOGFILE" != /dev/null ] && [ "${ARGS_PARSED:-false}" != true ]; then
+		rm -f "$LOGFILE"
+		exit $exit_code
+	fi
 	if [ "$LOGFILE" != /dev/null ]; then
 		info_green "Log: $LOGFILE"
 	fi
@@ -371,11 +390,13 @@ inspect_machine() {
 		shellrc="$(login_shell_rc)"
 	fi
 	if [ "$MODIFY_PATH" = false ]; then
-		UNCHANGED+=("PATH — ${shellrc/#$target_home/\~} left alone (--no-modify-path)")
+		UNCHANGED+=("PATH — ${shellrc/#$target_home/~} left alone (--no-modify-path)")
 	elif check_path_entry "$target_home/.local/bin" "$shellrc"; then
-		UNCHANGED+=("PATH — ~/.local/bin already in ${shellrc/#$target_home/\~}")
+		# Plain `~`, never `\~`: bash keeps a backslash in a replacement string, so the escape
+		# printed the path as `\~/.bashrc` to the operator.
+		UNCHANGED+=("PATH — ~/.local/bin already in ${shellrc/#$target_home/~}")
 	else
-		CHANGES+=("PATH line    add to ${shellrc/#$target_home/\~}")
+		CHANGES+=("PATH line    add to ${shellrc/#$target_home/~}")
 	fi
 
 	if [ -n "$SSH_KEY_FROM_GITHUB" ]; then
@@ -715,6 +736,7 @@ check_fm_version() {
 # previous write (which stores a literal $HOME) and appended a second line on every run --
 # and it could not see uv's installer, which sources ~/.local/bin/env for the very directory
 # fmx installs into.
+# shellcheck disable=SC2016
 check_path_entry() {
 	local entry="$1" shellrc="$2" line
 	[ -f "$shellrc" ] || return 1
@@ -722,8 +744,10 @@ check_path_entry() {
 		case "$line" in
 		\#*) continue ;;
 		esac
+		# `$HOME` below is matched LITERALLY: that is how rc files store it. The disable sits
+		# on the function, not inside the `case`, where shellcheck reads it as a pattern and
+		# gives up parsing the remaining 400 lines of this file entirely.
 		case "$line" in
-		# shellcheck disable=SC2016  # $HOME is matched LITERALLY: that is how rc files store it
 		*"$entry"* | *'$HOME/.local/bin'* | *'${HOME}/.local/bin'*) return 0 ;;
 		esac
 	done <"$shellrc"
@@ -754,7 +778,13 @@ check_shell_completion() {
 # /dev/tty reaches it -- which is how rustup prompts under `curl ... | sh`. So "piped" is not
 # "unattended": only a context with no terminal at all (CI, cron, a Docker build) is.
 has_tty() {
-	[ -r /dev/tty ] && [ -w /dev/tty ] && exec 9<>/dev/tty 2>/dev/null && exec 9>&- && return 0
+	# The whole probe runs in a subshell with stderr closed: bash reports a failed open on
+	# /dev/tty BEFORE the trailing `2>/dev/null` of that one command takes effect, so a CI or
+	# Docker-build run printed "/dev/tty: Device not configured" above the script's own first
+	# word -- an OS error where the script had a sentence prepared.
+	if ( [ -r /dev/tty ] && [ -w /dev/tty ] && exec 9<>/dev/tty && exec 9>&- ) 2>/dev/null; then
+		return 0
+	fi
 	if [[ "$(/usr/bin/tty || true)" == "not a tty" ]]; then
 		return 1
 	fi
@@ -1036,6 +1066,9 @@ while [[ $# -gt 0 ]]; do
 		;;
 	esac
 done
+
+# Past this line the run is doing real work, so its log is worth keeping; see cleanup().
+ARGS_PARSED=true
 
 if [ "$USERNAME_GIVEN" = true ] && { [ "$(id -u)" -ne 0 ] || [ -n "$SUDO_USER" ]; }; then
 	info_red "Error: --username is only valid when running as the root user."

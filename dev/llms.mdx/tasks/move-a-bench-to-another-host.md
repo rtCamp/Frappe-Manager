@@ -14,23 +14,17 @@ Then copy the backup directory to the new host with `scp`, `rsync`, or your back
 </Step>
 
 <Step>
-### Create a matching bench on the new host [#2-create-a-matching-bench]
+### Create the bench on the new host and restore into it [#2-create-and-restore]
 
 ```bash
-fmx create shop/erp.localhost ...   # same flags: apps, environment, runtime
+fmx create shop/erp.localhost --db-file ~/erp-dump.sql.gz --encryption-key - ...   # same flags: apps, environment, runtime
 ```
 
-`fmx list` or `fmx info` on the old host names the apps and environment to match; a production bench needs `-e prod` on the new host too.
+`--db-file` restores the dump and runs `bench migrate` as part of the create; `fmx list` or `fmx info` on the old host names the apps and environment to match, and a production bench needs `-e prod` on the new host too. A failed restore keeps the bench with its empty site and prints the exact `fmx update shop/erp.localhost --db-file ...` to retry; see [Restoring a dump](/tasks/back-up-and-restore-site-data#site-data-bench-restore) for what the warnings mean.
 </Step>
 
 <Step>
-### Restore the dump [#3-restore-the-dump]
-
-Copy the dump's `site_config_backup.json` encryption_key into the new site's `site_config.json` first, then restore: see [Backing up and restoring site data](/tasks/back-up-and-restore-site-data#site-data-bench-restore) for both steps.
-</Step>
-
-<Step>
-### Point DNS and reissue certificates [#4-point-dns-and-reissue]
+### Point DNS and reissue certificates [#3-point-dns-and-reissue]
 
 ```bash
 fmx ssl add shop/example.com

@@ -24,6 +24,7 @@ shows the new tag as current. `fmx bake --push --json` also reports the pushed d
 - The **runner** needs Docker and a registry login, nothing else: a bench-less bake (`--apps`/`--config` with no bench name) builds and pushes with no bench, compose project or site involved.
 - The **switch target** needs `fmx` already installed; it rewrites that bench's `bench_config.toml` and `docker-compose.yml`, drains its workers and dumps its database, all local filesystem and local daemon work, which is why it runs over plain SSH on the box that owns the bench.
 - `ssh host "fmx ..."` runs a non-interactive shell that reads neither `.bashrc` nor `.profile`, so an `fmx` installed by `uv tool install` into `~/.local/bin` is invisible to a bare `fmx` on that connection. Use a full path, or see the action below, which finds it for you.
+- **A tag your pipeline rewrites needs `--pull` on the switch.** A switch does not fetch an image whose name is already on the target host, which is what makes a rollback work offline. So a pipeline that pushes `:prod` or `:latest` over itself, rather than a fresh tag per build, deploys the copy already on that host and reports success. Either tag each build with its own ref (the commit sha, which is what the action does by default), or pass `--pull` so the switch fetches the name again.
 
 ## Using the GitHub Action [#the-github-action]
 

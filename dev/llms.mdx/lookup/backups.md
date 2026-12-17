@@ -45,13 +45,11 @@ fmx stop $BENCH
 # config files
 cp "$BACKUP/bench_config.toml" ~/frappe/benches/$BENCH/
 
-# database: the dump has to be inside the workspace, the only part of the
-# bench directory mounted into the containers
-cp "$BACKUP"/db-*.sql.gz ~/frappe/benches/$BENCH/workspace/frappe-bench/sites/
-
 fmx start $BENCH
-fmx shell $BENCH -c "bench --site $BENCH restore sites/db-*.sql.gz"
+fmx update $BENCH/$BENCH --db-file "$BACKUP"/db-*.sql.gz
 ```
+
+`--db-file` takes a HOST path, so there is no copying the dump into the workspace first; it also runs `bench migrate` for you. See [Restoring a dump](/tasks/back-up-and-restore-site-data#site-data-bench-restore) for `--encryption-key` and what the warnings mean.
 
 The Frappe site name is the bench name, which is why one variable serves both.
 

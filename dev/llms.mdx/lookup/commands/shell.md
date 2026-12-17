@@ -6,7 +6,7 @@
 $ fmx shell BENCH(/SITE) [OPTIONS]
 ```
 
-Open a shell in one of a bench's containers, or run a command in it.
+Open a shell in one of a bench's containers, or run a command in it
 
 A command can come from -c, from the arguments after --, or from stdin when stdin is not a terminal, and its exit code becomes fmx's. --bench-console works on the frappe service only: interactively it is bench console, and with -c or piped input it runs Python with frappe already initialised and connected.
 
@@ -49,10 +49,10 @@ EOF
 
 ### Work in the Frappe context [#work-in-the-frappe-context]
 
-An IPython console with frappe initialised. With -c or piped input it runs Python instead.
+An IPython console with frappe connected to the site you named. With -c or piped input it runs Python instead. A bare 'mybench --bench-console' uses the bench's default site.
 
 ```bash
-fmx shell mybench --bench-console
+fmx shell mybench/shop.example.com --bench-console
 ```
 
 ### Use a throwaway container [#use-a-throwaway-container]
@@ -107,6 +107,6 @@ Forward this machine's ssh agent into the shell, so git over SSH works inside it
 </Option>
 
 <Option flag="--bench-console" default="false">
-Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin.
+Enter the Frappe context on the frappe service: bench console interactively, Python from -c or stdin. Connects to the site in BENCH/SITE, else the bench's default site.
 </Option>
 </OptionList>

@@ -6,7 +6,7 @@
 $ fmx delete BENCH(/SITE) [OPTIONS]
 ```
 
-Delete a whole bench, or one site out of one.
+Delete a whole bench, or one site out of one
 
 BENCH deletes the bench: every site in it, its containers and volumes, its whole directory, and its TLS certificates. A bench serving more than one site also needs --all-sites and asks for its name typed back, because one word would otherwise destroy several separately named sites.
 
@@ -27,7 +27,7 @@ fmx delete mybench --delete-fm-managed-db
 Only that site is removed. The bench and its other sites keep running, so no --all-sites is needed: the address already names exactly one site.
 
 ```bash
-fmx delete mybench/a.example.com
+fmx delete mybench/shop.example.com
 ```
 
 ### Delete a bench that serves several sites [#delete-a-bench-that-serves-several-sites]
@@ -100,6 +100,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

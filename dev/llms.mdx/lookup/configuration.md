@@ -30,9 +30,9 @@ enforce_domain_uniqueness = true
 [logs]
 file_level = "DEBUG"
 
-[output]
-theme = "default"   # default | mono | high-contrast
-style = "rail"      # rail | box | flat | ascii
+[output]                # optional: only values you change are written
+theme = "mono"          # default | mono | high-contrast
+style = "rail"          # none | box | rail
 
 [ssl.dns_providers.cloudflare]
 api_token = "abc123..."

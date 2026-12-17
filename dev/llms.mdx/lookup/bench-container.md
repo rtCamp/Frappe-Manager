@@ -115,7 +115,7 @@ So no background job touches the database while you're making changes.
 
 ## VS Code integration [#vs-code-integration]
 
-`fmx code mybench`'s generated `.vscode/tasks.json` includes an `fm-kill-port` task:
+`fmx code mybench`'s generated `.vscode/tasks.json` includes an `fm-kill-port` task (on an `--editor zed` run the same commands are the `build` step of `.zed/debug.json`'s web configuration):
 
 ```bash
 fmx stop frappe && sleep 2

@@ -6,7 +6,7 @@
 $ fmx bake BENCH [OPTIONS]
 ```
 
-Build a bench's apps (or --apps/--config) into an app image for fmx switch or fmx create --runtime image.
+Build a bench's apps (or --apps/--config) into an app image for fmx switch or fmx create --runtime image
 
 Baking only builds. The image is always loaded into the local daemon and pushed when asked, but an image-runtime bench keeps serving its current tag until fmx switch deploys the new one. A mount bench cannot switch to a bake at all, since runtime is fixed at create time, so its image is for seeding a new bench with fmx create --runtime image. Each bake also builds the matching &lt;repo>-nginx:&lt;tag> assets image, and a push sends both.
 
@@ -121,7 +121,7 @@ Standalone bake only: Node version to bake.
 Standalone bake only: GitHub token for private app repos (or use GITHUB_TOKEN env var).
 </Option>
 
-<Option flag="--source" placeholder="TEXT">
+<Option flag="--source" placeholder="[provision|workspace]">
 Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).
 </Option>
 
@@ -134,7 +134,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 

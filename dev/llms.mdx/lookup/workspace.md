@@ -100,7 +100,7 @@ Per-site database settings live in `sites/<site>/site_config.json`; Redis and an
 | `benches/<bench>/workspace/frappe-bench/config/*.fm.supervisor.conf` | `fmx update --reconfigure-supervisor`, `fmx restart` | bench config, host CPU and RAM |
 | `benches/<bench>/workspace/frappe-bench/config/fm-web-server.sh` | the same commands | gunicorn sizing, trusted-proxy set |
 
-`fmx code --debugger` is the one near-exception: it overwrites `.vscode/{tasks,launch,settings}.json` with fmx's debug template but backs up a differing existing file with a timestamp first. An image-runtime bench gets this only inside the container, nothing on the host.
+`fmx code --debugger` is the one near-exception: it overwrites `.vscode/{tasks,launch,settings}.json` with fmx's debug template, or `.zed/debug.json` on an `--editor zed` run, backing up a differing existing file with a timestamp first. Every `fmx code` run also writes `.devcontainer/devcontainer.json`, which is how Zed finds the bench's own container. An image-runtime bench gets the debug files only inside the container, nothing on the host, and no devcontainer file at all.
 
 **Shares with you** (owns only the marked block; content outside it is never touched):
 

@@ -6,7 +6,7 @@
 $ fmx info BENCH [OPTIONS]
 ```
 
-Show a bench's URL, credentials, apps, deploy history and live service state.
+Show a bench's URL, credentials, apps, deploy history and live service state
 
 Every secret on the card is printed in cleartext: the administrator password, the site database password, and the basic auth password while a surface is protected. The shared mariadb root credentials moved to fmx services info.
 
@@ -42,6 +42,10 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
+</Option>
+
+<Option flag="--check-registry" default="false">
+Ask the registry whether a newer image was published, instead of reporting what was last seen.
 </Option>
 </OptionList>

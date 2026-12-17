@@ -1,6 +1,6 @@
 # fmx self (/lookup/commands/self)
 
-Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall.
+Manage the fmx installation itself: upgrade it, pull images, stop everything, print its agent skill, uninstall
 
 ## Usage [#usage]
 
@@ -10,11 +10,11 @@ $ fmx self COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx self upgrade`](#fmx-self-upgrade) | Upgrade fmx to the latest release published on PyPI. |
-| [`fmx self update-images`](#fmx-self-update-images) | Pull the docker images fmx's stack runs on. |
-| [`fmx self stop`](#fmx-self-stop) | Stop every bench on this host, then the global services (nginx-proxy, mariadb). |
-| [`fmx self skill`](#fmx-self-skill) | Print fmx's agent skill as a single markdown file, frontmatter included. |
-| [`fmx self uninstall`](#fmx-self-uninstall) | Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA. |
+| [`fmx self upgrade`](#fmx-self-upgrade) | Upgrade fmx to the latest release published on PyPI |
+| [`fmx self update-images`](#fmx-self-update-images) | Pull the docker images fmx's stack runs on |
+| [`fmx self stop`](#fmx-self-stop) | Stop every bench on this host, then the global services (nginx-proxy, mariadb) |
+| [`fmx self skill`](#fmx-self-skill) | Print fmx's agent skill as a single markdown file, frontmatter included |
+| [`fmx self uninstall`](#fmx-self-uninstall) | Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA |
 
 ## `fmx self upgrade` [#fmx-self-upgrade]
 
@@ -24,7 +24,7 @@ $ fmx self COMMAND [ARGS]...
 $ fmx self upgrade [OPTIONS]
 ```
 
-Upgrade fmx to the latest release published on PyPI.
+Upgrade fmx to the latest release published on PyPI
 
 An install already ahead of PyPI, such as a dev or pre-release build, is reported as up to date and left alone: fmx is never downgraded under benches whose on-disk state a newer fmx wrote.
 
@@ -58,7 +58,7 @@ Upgrade without asking for confirmation.
 $ fmx self update-images [OPTIONS]
 ```
 
-Pull the docker images fmx's stack runs on.
+Pull the docker images fmx's stack runs on
 
 Replaces your local fmx images with the published ones, including any you built or loaded yourself.
 
@@ -102,7 +102,7 @@ Report which images have moved in the registry and pull nothing.
 $ fmx self stop [OPTIONS]
 ```
 
-Stop every bench on this host, then the global services (nginx-proxy, mariadb).
+Stop every bench on this host, then the global services (nginx-proxy, mariadb)
 
 Nothing fmx manages is left running unless you narrow the blast radius with --benches-only or --global-only.
 
@@ -154,7 +154,7 @@ Stop every bench only, leaving the global services running.
 $ fmx self skill
 ```
 
-Print fmx's agent skill as a single markdown file, frontmatter included.
+Print fmx's agent skill as a single markdown file, frontmatter included
 
 Pipe it straight into a skill directory your coding agent reads, such as .claude/skills/fmx/SKILL.md: the YAML frontmatter at the top is part of the contract, not a preamble to strip, and a harness that never sees it will not load the file.
 
@@ -176,7 +176,7 @@ fmx self skill > .claude/skills/fmx/SKILL.md
 $ fmx self uninstall [OPTIONS]
 ```
 
-Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA.
+Remove everything fmx put on this host: benches, shared services, its own files, and its dev CA
 
 This destroys every bench and every database in fmx's own mariadb and postgres, with no undo and no backup taken. A schema on a database server fmx does not own is never touched, and neither is any data outside the four tiers below.
 
@@ -264,6 +264,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

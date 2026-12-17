@@ -6,7 +6,7 @@
 $ fmx switch BENCH IMAGE [OPTIONS]
 ```
 
-Switch a bench to an already-built image, or roll back.
+Switch a bench to an already-built image, or roll back
 
 A switch is not just an image change. By default it takes a database backup, raises a maintenance page for the schema-changing steps, and runs bench migrate against the new image, so plan for the site to be briefly unavailable. Each of those is a \[switch] config key and can be turned off there.
 
@@ -117,6 +117,10 @@ Force or skip bench migrate for this run, overriding the bench config.
 Wait for in-flight RQ jobs before migrating or swapping, and abort the switch if they outlast \[workers].drain_timeout; --no-drain suspends new jobs immediately and interrupts the ones already running instead -- before migrate when this switch migrates, otherwise when the swap replaces the containers.
 </Option>
 
+<Option flag="--pull" default="false">
+Fetch the image even when a copy of that name is already on this host. A republished tag (CI rebuilding ':prod' over itself) keeps its name, so without this the switch deploys the bytes already here and reports success.
+</Option>
+
 <Option flag="--maintenance" placeholder="[drain|migrate|never]">
 Override \[switch].maintenance for this run only. 'drain' pages before the drain and swap (today's order); 'migrate' drains while the site still serves, then pages before backup; 'never' never pages, asserting the migration is additive -- fmx cannot check that and says so.
 </Option>
@@ -150,7 +154,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 

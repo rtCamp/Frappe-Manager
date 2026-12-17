@@ -1,6 +1,6 @@
 # fmx jobs (/lookup/commands/jobs)
 
-Pause and resume a bench's background job processing (RQ workers).
+Pause and resume a bench's background job processing (RQ workers)
 
 ## Usage [#usage]
 
@@ -10,8 +10,8 @@ $ fmx jobs COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx jobs pause`](#fmx-jobs-pause) | Suspend a bench's background job processing until 'fmx jobs resume' runs. |
-| [`fmx jobs resume`](#fmx-jobs-resume) | Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again. |
+| [`fmx jobs pause`](#fmx-jobs-pause) | Suspend a bench's background job processing until 'fmx jobs resume' runs |
+| [`fmx jobs resume`](#fmx-jobs-resume) | Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again |
 
 ## `fmx jobs pause` [#fmx-jobs-pause]
 
@@ -21,7 +21,7 @@ $ fmx jobs COMMAND [ARGS]...
 $ fmx jobs pause BENCH [OPTIONS]
 ```
 
-Suspend a bench's background job processing until 'fmx jobs resume' runs.
+Suspend a bench's background job processing until 'fmx jobs resume' runs
 
 Nothing already running is interrupted -- suspending only blocks new jobs from starting. Frappe's scheduler, emails and backups all go through this same queue, so all of them stop too. The pause is recorded on the bench and survives 'fmx stop'/'fmx start'; 'fmx info' shows it until 'fmx jobs resume' lifts it.
 
@@ -71,7 +71,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -83,7 +83,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx jobs resume BENCH [OPTIONS]
 ```
 
-Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again.
+Lift a pause set by 'fmx jobs pause': RQ starts handing out new jobs again
 
 ### Examples [#examples_1]
 
@@ -117,6 +117,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>

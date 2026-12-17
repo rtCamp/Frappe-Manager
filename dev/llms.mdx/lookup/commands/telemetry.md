@@ -1,6 +1,6 @@
 # fmx telemetry (/lookup/commands/telemetry)
 
-Manage a bench's telemetry (APM) backends.
+Manage a bench's telemetry (APM) backends
 
 ## Usage [#usage]
 
@@ -10,9 +10,9 @@ $ fmx telemetry COMMAND [ARGS]...
 
 | Command | Description |
 |---|---|
-| [`fmx telemetry enable`](#fmx-telemetry-enable) | Turn on APM reporting for a bench. |
-| [`fmx telemetry disable`](#fmx-telemetry-disable) | Turn off APM reporting for a bench. |
-| [`fmx telemetry status`](#fmx-telemetry-status) | Report which APM providers are configured on a bench and whether they are reporting. |
+| [`fmx telemetry enable`](#fmx-telemetry-enable) | Turn on APM reporting for a bench |
+| [`fmx telemetry disable`](#fmx-telemetry-disable) | Turn off APM reporting for a bench |
+| [`fmx telemetry status`](#fmx-telemetry-status) | Report which APM providers are configured on a bench and whether they are reporting |
 
 ## `fmx telemetry enable` [#fmx-telemetry-enable]
 
@@ -22,7 +22,7 @@ $ fmx telemetry COMMAND [ARGS]...
 $ fmx telemetry enable BENCH PROVIDER [OPTIONS]
 ```
 
-Turn on APM reporting for a bench.
+Turn on APM reporting for a bench
 
 The license key is recorded in bench_config.toml and passed to the agent through the container environment, so a key rotation is just this command again with the new key.
 
@@ -94,7 +94,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -106,7 +106,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx telemetry disable BENCH PROVIDER [OPTIONS]
 ```
 
-Turn off APM reporting for a bench.
+Turn off APM reporting for a bench
 
 The web process is recreated without the agent, and the provider's license key is removed from the compose file. Nothing on disk is deleted: the recorded key stays in bench_config.toml and the agent's config file keeps your tuning, so re-enabling needs no arguments. Sweep an orphaned agent config with fmx prune.
 
@@ -156,7 +156,7 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
 
@@ -168,7 +168,7 @@ Keys to keep in the --json result, e.g. --fields name,status. Ignored without --
 $ fmx telemetry status BENCH [OPTIONS]
 ```
 
-Report which APM providers are configured on a bench and whether they are reporting.
+Report which APM providers are configured on a bench and whether they are reporting
 
 A provider needs both a stored license key and the enabled flag to report; either alone is shown as not reporting, because the web process falls back to plain Gunicorn.
 
@@ -206,6 +206,6 @@ Emit this command's result as JSON on clean stdout.
 </Option>
 
 <Option flag="--fields" placeholder="FIELD...">
-Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.
+Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.
 </Option>
 </OptionList>
