@@ -556,6 +556,43 @@ def _alias_owner(bench: str, name: str) -> str | None:
             return str(site_name)
     return None
 
+
+def _pick_site_part(bench: str, *, allow_all: bool, allow_bare: bool) -> str | None:
+    """The site half of a `BENCH/SITE` address, picked from what the bench records.
+
+    The menu follows the ADDRESS the command accepts, which is the rule `ssl add` already works
+    by: a command whose metavar reads `BENCH(/SITE)` can act on one named site, so answering
+    that half on the operator's behalf is inference -- on a three-site bench a bare address
+    silently meant the first one. A command taking a bare `BENCH` never reaches here.
+
+    `allow_bare` offers the bench itself as an entry, because for several of these commands a
+    bare address is not "the first site" but a bench-WIDE act: `fmx auth status shop` answers
+    "not configured; bench defaults apply" rather than naming a site (measured). Dropping that
+    entry would remove a reachable meaning.
+
+    None when there is nothing to choose between -- one site, no `all`, no bench-wide meaning --
+    so a single-site bench still answers in one keystroke.
+    """
+    recorded = _recorded_sites(bench)
+    choices = ([bench] if allow_bare else []) + [f"{bench}/{site}" for site in recorded]
+    if allow_all:
+        choices.append(f"{bench}/{RESERVED_BENCH_NAME}")
+    if len(choices) < 2:
+        return None
+
+    selected = get_global_output_handler().prompt_fuzzy(
+        prompt="Select address (↑↓ navigate, type to search)",
+        choices=choices,
+        vi_mode=True,
+        mandatory=True,
+        qmark="🤔",
+        amark="🤔",
+    )
+    # A bench name never contains `/`, so its absence is the bench-wide entry.
+    if not selected or "/" not in selected:
+        return None
+    return selected.split("/", 1)[1]
+
 def _resolve_bench_site(ctx: typer.Context, value: str | None, *, allow_all: bool) -> str | None:
     """`BENCH[/SITE]`, returning the BENCH and stashing the site half on `ctx.obj["site"]`.
 
@@ -569,13 +606,27 @@ def _resolve_bench_site(ctx: typer.Context, value: str | None, *, allow_all: boo
     would drop or reinstall every schema on the bench.
     """
     site = None
+    picked = False
 
     if value:
         address = _parse_or_refuse(ctx, value)
         value = address.bench
         site = address.site
+    else:
+        # Only a menu answer leads to a second menu. A bench implied by the CWD was not asked
+        # for either, but the operator stood in it deliberately, and prompting there would put a
+        # question in front of every bare command run inside a bench directory.
+        picked = not get_sitename_from_current_path()
 
     bench = _resolve_bench(value)
+
+    if site is None and picked:
+        try:
+            site = _pick_site_part(bench, allow_all=allow_all, allow_bare=True)
+        except Exception:
+            # The bench is already answered; an unanswerable second menu falls back to the bare
+            # address, which is what this command did before the menu existed.
+            site = None
 
     if site is not None:
         if allow_all and site == RESERVED_BENCH_NAME:
