@@ -120,7 +120,7 @@ import tarfile
 import threading
 import time
 import zlib
-from collections.abc import MutableMapping, MutableSequence
+from collections.abc import Iterator, MutableMapping, MutableSequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -140,7 +140,7 @@ from frappe_manager import (
     FM_IMAGE_PREFIX,
     MARIADB_IMAGE,
 )
-from frappe_manager.docker import DockerClient, DockerException
+from frappe_manager.docker import DOCKER_LINE_NOISE, DockerClient, DockerException
 from frappe_manager.exceptions import FrappeManagerException
 from frappe_manager.migration_manager.migration_base import MigrationBase, step
 from frappe_manager.migration_manager.migration_constants import DOCKER_COMPOSE_DOWN_TIMEOUT_SECONDS
@@ -5409,7 +5409,11 @@ class MigrationV100(MigrationBase):
                 )
                 self.output.display_error(
                     f"⛔ The fmx {self.version} images are not available ({image}: {error}). "
-                    "Nothing was changed; every bench is still running",
+                    # Not "Nothing was changed": on a host that started below 0.20.0 the earlier
+                    # migration in the chain has already applied and stamped the ledger, so that
+                    # sentence contradicted the version an operator then reads when deciding
+                    # whether a rollback is safe. This step's own claim is the true one.
+                    f"No bench was touched by the {self.version} upgrade and every bench is still running",
                     emoji_code="",
                 )
                 self.output.print(
@@ -5430,7 +5434,16 @@ class MigrationV100(MigrationBase):
             self.output.change_head(f"Fetching {len(missing)} image(s) this upgrade needs")
             for image in missing:
                 try:
-                    self.services_manager.docker.pull(image, stream=False)
+                    # Streamed, not captured: a multi-GB fetch on a slow link is minutes of
+                    # nothing otherwise, and a migration that appears to stall is the one an
+                    # operator interrupts. live_lines collapses docker's redraws to one line
+                    # per layer state.
+                    self.output.change_head(f"Pulling image {image}")
+                    self.output.live_lines(
+                        cast("Iterator[tuple[str, bytes]]", self.services_manager.docker.pull(image, stream=True)),
+                        padding=(0, 0, 0, 2),
+                        line_filters=DOCKER_LINE_NOISE,
+                    )
                 except DockerException as e:
                     raise MigrationExceptionInBench(
                         f"could not fetch {image}, which this host's benches need after the upgrade: {e}"
