@@ -63,17 +63,29 @@ class SinkOutputHandler(OutputHandler):
     def start(self, text: str, limit: str | None = None) -> None:
         self._emit("start", text)
         self._scope_open = True
+        self.current_head = text
         if self.terminal is not None:
             self.terminal.start(text, limit=limit)
         super().start(text)
 
+    # Read by callers that change the head temporarily and put the old one back (the migration's
+    # archive steps do, so a long compression shows its own head and restores the step's).
+    # Only the rich handler carried one, so that code raised "'SinkOutputHandler' object has no
+    # attribute 'current_head'" the moment output went through a sink -- which `--events json`
+    # always does, and which killed `fmx services migrate` outright on a CI runner. Kept here
+    # rather than on the base class: the rich handler ASSIGNS to its own `current_head`, and a
+    # base property with no setter would break it.
+    current_head: str | None = None
+
     def change_head(self, text: str, style: str | None = None, limit: str | None = None) -> None:
         self._emit("change_head", text, style=style)
+        self.current_head = text
         if self.terminal is not None:
             self.terminal.change_head(text, style, limit=limit)
 
     def update_head(self, text: str, limit: str | None = None) -> None:
         self._emit("change_head", text)
+        self.current_head = text
         if self.terminal is not None:
             self.terminal.update_head(text, limit=limit)
 
