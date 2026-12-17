@@ -266,7 +266,17 @@ def fetch_one(docker: DockerClient, image: str, output=None, *, force: bool = Fa
     if output is not None:
         output.print(f"Fetching {image} from registry")
     try:
-        docker.pull(image, stream=False)
+        # Streamed when an output handler is here to show it: a baked app image is the biggest
+        # thing a switch moves, and capturing the pull made the slowest step of a deploy the
+        # one with nothing on screen.
+        if output is not None:
+            from frappe_manager.docker import DOCKER_LINE_NOISE
+
+            output.live_lines(
+                docker.pull(image, stream=True), padding=(0, 0, 0, 2), line_filters=DOCKER_LINE_NOISE
+            )
+        else:
+            docker.pull(image, stream=False)
     except DockerException as e:
         raise TransportError(pull_failure_message(image, e)) from e
 

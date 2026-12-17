@@ -31,8 +31,14 @@ from frappe_manager.docker import ComposeFile, DockerClient, DockerException
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
     DB_PING_PROBE_TIMEOUT_SECONDS,
+    EXPORT_PROGRESS_POLL_SECONDS,
+    IMPORT_PROGRESS_POLL_SECONDS,
     DatabaseServerServiceInfo,
     DatabaseServiceManager,
+    _elapsed_head,
+    _file_size_head,
+    _host_transit_path,
+    _ProgressHead,
     _service_restart_count,
     retry_on_connection_refused,
 )
@@ -48,6 +54,7 @@ from frappe_manager.services_manager.services_exceptions import (
     DatabaseServiceUserRemoveFailError,
 )
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
+from frappe_manager.utils.prune import format_size
 
 # The database every server has and that nothing owns, used purely as a place to stand while
 # asking about other databases. Postgres has no "connect to the server itself".
@@ -309,12 +316,14 @@ class PostgresManager(DatabaseServiceManager):
             f"/usr/bin/pg_dump {self.client_flags} -d {db_name} "
             f"--clean --if-exists --no-owner --no-privileges --file={destination}"
         )
+        host_path = _host_transit_path(self.compose_file_manager, Path(destination))
         try:
-            retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(command),
-                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _file_size_head(f"Backing up {db_name}", host_path), EXPORT_PROGRESS_POLL_SECONDS):
+                retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(command),
+                    markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, db_name, dump_tool_reason(e)) from e
 
@@ -334,12 +343,14 @@ class PostgresManager(DatabaseServiceManager):
         """
         destination = str(Path(export_file_path).absolute())
         command = f"/usr/bin/pg_dumpall {self.client_flags} --clean --file={destination}"
+        host_path = _host_transit_path(self.compose_file_manager, Path(destination))
         try:
-            retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(command),
-                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _file_size_head("Backing up all databases", host_path), EXPORT_PROGRESS_POLL_SECONDS):
+                retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(command),
+                    markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
 
@@ -363,12 +374,14 @@ class PostgresManager(DatabaseServiceManager):
         shutil.copyfile(source, host_staged_path)
 
         command = f"/usr/bin/psql {self.client_flags} -d {db_name} -v ON_ERROR_STOP=1 --file={container_path}"
+        label = f"Restoring {format_size(host_db_file_path.stat().st_size)} into {db_name}"
         try:
-            retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(command),
-                markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _elapsed_head(label), IMPORT_PROGRESS_POLL_SECONDS):
+                retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(command),
+                    markers=POSTGRES_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e
         finally:

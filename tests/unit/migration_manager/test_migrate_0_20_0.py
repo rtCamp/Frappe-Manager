@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from ruamel.yaml import YAML
 
+from frappe_manager.docker import DockerException
+from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.migration_manager.migration_exceptions import MigrationExceptionInBench
 from frappe_manager.migration_manager.migration_helpers import MigrationBench
 from frappe_manager.migration_manager.migrations.migrate_0_20_0 import MigrationV0200
@@ -239,23 +241,28 @@ class TestMigrationV0200ImageTagSelection:
 
 
 class TestMigrationV0200PullFailure:
-    def test_non_zero_pull_exit_code_raises(self, make_migration, make_bench):
+    def test_a_failed_pull_fails_the_bench_by_name(self, make_migration, make_bench):
+        """The pull streams now, so a non-zero exit arrives as DockerException from the stream
+        itself rather than as an exit code on a returned object. What the caller must still get
+        is a migration failure naming the bench, not a raw docker error."""
         migration = make_migration()
         bench = make_bench()
-        bench.compose.pull.return_value = Mock(exit_code=1)
+        bench.compose.pull.side_effect = DockerException(
+            ["docker", "compose", "pull"],
+            SubprocessOutput(stdout=[], stderr=["denied"], combined=["denied"], exit_code=1),
+        )
 
         with pytest.raises(MigrationExceptionInBench, match="test-bench"):
             migration.pull_bench_images(bench)
 
-    def test_zero_pull_exit_code_does_not_raise(self, make_migration, make_bench):
+    def test_a_successful_pull_asks_for_exactly_the_missing_services(self, make_migration, make_bench):
         migration = make_migration()
         bench = make_bench()
-        bench.compose.pull.return_value = Mock(exit_code=0)
 
         migration.pull_bench_images(bench)
 
         bench.compose.pull.assert_called_once_with(
-            services=["frappe", "nginx", "socketio", "schedule", "redis-cache"], stream=False
+            services=["frappe", "nginx", "socketio", "schedule", "redis-cache"]
         )
 
 

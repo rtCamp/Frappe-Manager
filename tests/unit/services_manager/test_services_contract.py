@@ -283,7 +283,7 @@ def test_a_missing_services_directory_triggers_a_clean_creation_and_an_image_pul
         manager.entrypoint_checks()
 
     create.assert_called_once_with(clean_install=True)
-    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"])
 
 
 def test_a_host_preloaded_with_every_image_pulls_nothing_on_first_create(tmp_path):
@@ -321,7 +321,7 @@ def test_only_the_genuinely_missing_image_is_pulled_on_first_create(tmp_path):
         create.side_effect = lambda **_: write_compose(services_path)
         manager.entrypoint_checks()
 
-    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"])
 
 
 def test_a_services_directory_with_no_compose_file_is_provisioned_rather_than_refused(tmp_path):
@@ -506,7 +506,7 @@ def test_a_stopped_stack_restart_pulls_a_genuinely_missing_image(tmp_path):
     with maria, info:
         manager.entrypoint_checks(start=True)
 
-    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"])
     manager.docker_client.compose.up.assert_called_once_with(services=[], pull="never", detach=True)
 
 
@@ -1172,7 +1172,7 @@ def test_restart_recreate_pulls_only_a_genuinely_missing_image(tmp_path):
 
     manager.restart_service(["nginx-proxy"], force_recreate=True)
 
-    manager.docker_client.compose.pull.assert_called_once_with(services=["nginx-proxy"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["nginx-proxy"])
     manager.docker_client.compose.up.assert_called_once_with(
         services=["nginx-proxy"], detach=True, force_recreate=True, pull="never", stream=False
     )
@@ -1537,7 +1537,7 @@ def test_create_fetches_the_mariadb_image_when_the_host_does_not_have_it(tmp_pat
     with create_harness(tmp_path):
         manager.create()
 
-    manager.docker_client.pull.assert_called_once_with(MARIADB_IMAGE, stream=False)
+    manager.docker_client.pull.assert_called_once_with(MARIADB_IMAGE, stream=True)
 
 
 def test_create_does_not_fetch_an_image_the_host_already_has(tmp_path):

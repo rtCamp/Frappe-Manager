@@ -360,6 +360,34 @@ class BenchOperationWaitForRequiredServiceFailed(BenchOperationException):
         super().__init__(self.bench_name, self.message, self.print_combined, self.print_stdout, self.print_stderr)
 
 
+class BenchSupervisordStartupLogTimeout(BenchException):
+    """Raised when the frappe container's logs never show supervisord starting within the wait budget.
+
+    Mirrors the budget `BenchOrchestrator.verify_bench_server_responding` gives
+    `is_supervisord_running` for the same event, on the same bench: an image runtime's
+    entrypoint chowns the whole baked workspace before supervisord starts (minutes, on a large
+    image), while a mount runtime's workspace is a bind mount with nothing to copy (seconds).
+    """
+
+    def __init__(
+        self,
+        bench_name: str,
+        timeout: int,
+        message: str = "Gave up waiting for supervisord to start: no 'INFO supervisord started with pid' line appeared in the frappe service logs within {}s.",
+    ):
+        self.bench_name = bench_name
+        self.timeout = timeout
+        self.message = message.format(self.timeout)
+        super().__init__(
+            self.bench_name,
+            self.message,
+            suggestions=[
+                f"Run 'fmx logs {bench_name} --service frappe -f' to see where the frappe container stopped",
+                f"Run 'fmx shell {bench_name} frappe' to inspect the container directly",
+            ],
+        )
+
+
 class BenchOperationBenchSiteCreateFailed(BenchOperationException):
     """Raised when bench site creation fails."""
 

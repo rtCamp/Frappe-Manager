@@ -71,7 +71,7 @@ def test_a_stale_paired_tag_is_pulled_not_substituted(manager):
 
     manager._up_resolving_loaded_images(services=["global-db"])
 
-    manager.docker_client.compose.pull.assert_called_once_with(services=["global-db"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["global-db"])
     cfm.set_all_images.assert_not_called()
     manager.docker_client.compose.up.assert_called_once_with(services=["global-db"], pull="never")
 
@@ -85,7 +85,7 @@ def test_a_genuinely_missing_image_is_pulled_explicitly_then_upped(manager):
 
     manager._up_resolving_loaded_images(services=["global-db"])
 
-    manager.docker_client.compose.pull.assert_called_once_with(services=["global-db"], stream=False)
+    manager.docker_client.compose.pull.assert_called_once_with(services=["global-db"])
     cfm.set_all_images.assert_not_called()
     manager.docker_client.compose.up.assert_called_once_with(services=["global-db"], pull="never")
 

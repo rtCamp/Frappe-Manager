@@ -99,7 +99,7 @@ def test_a_stale_paired_tag_is_pulled_not_substituted(step):
 
     step._up_resolving_loaded_images(services=["global-db"])
 
-    step.services_manager.compose.pull.assert_called_once_with(services=["global-db"], stream=False)
+    step.services_manager.compose.pull.assert_called_once_with(services=["global-db"])
     cfm.set_all_images.assert_not_called()
     step.services_manager.compose.up.assert_called_once_with(services=["global-db"], pull="never")
 
@@ -133,7 +133,7 @@ def test_a_genuinely_missing_image_is_pulled_explicitly_then_upped(step):
 
     step._up_resolving_loaded_images(services=["global-db"])
 
-    step.services_manager.compose.pull.assert_called_once_with(services=["global-db"], stream=False)
+    step.services_manager.compose.pull.assert_called_once_with(services=["global-db"])
     cfm.set_all_images.assert_not_called()
     step.services_manager.compose.up.assert_called_once_with(services=["global-db"], pull="never")
 

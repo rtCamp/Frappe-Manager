@@ -404,7 +404,7 @@ class TestSharedServiceStartOffline:
 
         manager.reconcile_database_services({"mariadb"})
 
-        manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"], stream=False)
+        manager.docker_client.compose.pull.assert_called_once_with(services=["mariadb"])
         manager.docker_client.compose.up.assert_called_once_with(services=["mariadb"], detach=True, pull="never")
 
     def test_missing_and_offline_fails_with_the_clear_pull_cause_not_a_raw_docker_error(self, tmp_path):

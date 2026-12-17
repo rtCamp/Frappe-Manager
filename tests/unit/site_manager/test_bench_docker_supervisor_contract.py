@@ -1343,7 +1343,7 @@ class TestFrappeLogsTillStart:
         ops.frappe_logs_till_start()
 
         ops.docker_client.compose.logs.assert_called_once_with(
-            services=["frappe"], no_log_prefix=True, no_color=True, follow=True, stream=True
+            services=["frappe"], no_log_prefix=True, no_color=True, follow=True, stream=True, exec_timeout=60
         )
         assert ops.output.live_lines.call_args.kwargs["stop_string"] == "INFO supervisord started with pid"
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from frappe_manager import CLI_BENCH_CONFIG_FILE_NAME, CLI_BENCHES_DIRECTORY, CLI_DIR, COMMON_SITE_CONFIG_FILE
+from frappe_manager.docker import DockerException
 from frappe_manager.logger import get_logger
 from frappe_manager.migration_manager.backup_manager import BackupManager
 from frappe_manager.migration_manager.bench_migration_state import get_bench_migration_version
@@ -430,9 +431,15 @@ class MigrationBase(ABC):
             if not stock_image_present(bench.docker, info)
         ]
         if missing:
-            result = bench.compose.pull(services=missing, stream=False)
-            if result.exit_code != 0:
-                raise MigrationExceptionInBench(f"Failed to pull images for {bench.name}. Docker pull failed.")
+            # Streamed: a migration pulls a bench's whole image set, and a captured pull made
+            # the longest step of an upgrade the one with nothing on screen. A non-zero exit
+            # raises from the stream itself, which is why the exit code is no longer read.
+            try:
+                bench.compose.pull(services=missing)
+            except DockerException as e:
+                raise MigrationExceptionInBench(
+                    f"Failed to pull images for {bench.name}. Docker pull failed."
+                ) from e
 
         blocks.fact(self.output, "Images ready", self._get_image_tag_for_migration())
 

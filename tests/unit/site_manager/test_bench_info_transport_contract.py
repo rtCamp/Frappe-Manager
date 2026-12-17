@@ -1143,7 +1143,9 @@ def test_fetch_image_pulls_only_the_missing_tags():
 
     fetch_image(docker, "ghcr.io/acme/erp:jun01", "ghcr.io/acme/erp-nginx:jun01", output=MagicMock())
 
-    docker.pull.assert_called_once_with("ghcr.io/acme/erp-nginx:jun01", stream=False)
+    # stream=True because an output handler was passed: a deploy's biggest download must be
+    # visible while it runs. Without a handler (a library caller) the pull stays captured.
+    docker.pull.assert_called_once_with("ghcr.io/acme/erp-nginx:jun01", stream=True)
 
 
 def test_fetch_image_pulls_both_tags_when_neither_is_present():

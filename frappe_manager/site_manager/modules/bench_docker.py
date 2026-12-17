@@ -24,6 +24,19 @@ from frappe_manager.utils.helpers import get_container_name_prefix, get_current_
 from frappe_manager.utils.network import get_proxy_ip_on_frontend
 
 
+# Mirrors `BenchOrchestrator.verify_bench_server_responding`'s `supervisord_retries` budget for
+# the exact same event (supervisord starting inside this bench's frappe container), so an
+# operator never gets a different deadline depending on which code path happened to be watching
+# for it. An image runtime's entrypoint chowns the whole baked workspace before supervisord
+# starts -- measured at 2m14s for a frappe-only image, O(image contents) on an overlayfs
+# copy-up -- while a mount runtime's workspace is a bind mount with nothing to copy and starts in
+# seconds.
+FRAPPE_LOGS_TILL_START_TIMEOUT_SECONDS: dict[BenchRuntime, int] = {
+    BenchRuntime.image: 1200,
+    BenchRuntime.mount: 60,
+}
+
+
 class BenchDockerOps:
     """Handles all Docker and compose operations for a bench."""
 
@@ -713,7 +726,15 @@ class BenchDockerOps:
     def frappe_logs_till_start(self) -> None:
         """
         Retrieve and print the logs of the 'frappe' service until supervisor starts.
+
+        Bounded: `compose logs --follow` otherwise waits on the stream forever if supervisord
+        never prints its start line (a crashed entrypoint, a container that never reaches
+        supervisord at all), unlike every other wait for this same event in the codebase.
         """
+        from frappe_manager.site_manager.exceptions import BenchSupervisordStartupLogTimeout
+
+        timeout = FRAPPE_LOGS_TILL_START_TIMEOUT_SECONDS[self.config.runtime]
+
         output = cast(
             "Iterable[tuple[str, bytes]]",
             self.docker_client.compose.logs(
@@ -722,15 +743,25 @@ class BenchDockerOps:
                 no_color=True,
                 follow=True,
                 stream=True,
+                exec_timeout=timeout,
             ),
         )
 
-        self.output.live_lines(
-            cast("Iterator[tuple[str, bytes]]", output),
-            padding=(0, 0, 0, 2),
-            stop_string="INFO supervisord started with pid",
-            line_filters=DOCKER_LINE_NOISE,
-        )
+        try:
+            self.output.live_lines(
+                cast("Iterator[tuple[str, bytes]]", output),
+                padding=(0, 0, 0, 2),
+                stop_string="INFO supervisord started with pid",
+                line_filters=DOCKER_LINE_NOISE,
+            )
+        except DockerException as e:
+            # exec_timeout above kills the CLI with SIGKILL (-9) when the stream runs past the
+            # budget; anything else is a real `compose logs` failure, not a timeout, and gets
+            # re-raised as-is.
+            if e.output.exit_code != -9:
+                raise
+            bench_name = self.config.container_name_prefix.replace("-", ".")
+            raise BenchSupervisordStartupLogTimeout(bench_name, timeout) from e
 
     def restart_services(self, services: list, force: bool = False) -> None:
         """

@@ -4072,7 +4072,9 @@ class MigrationV100(MigrationBase):
                 missing.append(service)
 
         if missing:
-            self.services_manager.compose.pull(services=missing, stream=False)
+            # Streamed like every other pull: the shared services are the first thing an
+            # upgrade fetches, and a captured pull showed nothing while it ran.
+            self.services_manager.compose.pull(services=missing)
 
         if substitute:
             compose_file_manager.set_all_images(substitute)
@@ -4360,72 +4362,99 @@ class MigrationV100(MigrationBase):
         if not src.is_dir():
             return
         archive = src.with_name(f"{src.name}.tar.gz")
+        # This can run for tens of minutes on a large datadir with no output of its own
+        # (tarfile gives no progress callback); naming the size up front is the only signal
+        # the user gets that the still-spinning head is this step and not a hang.
+        restore_head = self.output.current_head
+        total_bytes = dir_size(src)
+        self.output.change_head(f"Compressing the {format_size(total_bytes)} datadir backup to {archive.name}")
         try:
-            with tarfile.open(archive, "w:gz") as tar:
-                tar.add(src, arcname=src.name)
-            if not archive.exists() or archive.stat().st_size == 0:
-                raise FrappeManagerException("the archive is missing or empty")
-        except Exception as e:
-            # A compression failure is a warning, never a failed migration: the migration
-            # already succeeded, and the uncompressed copy left behind is still a valid
-            # backup -- worse disk usage, not a worse outcome. The archive, if any, is
-            # removed rather than kept half-written, so a later run never mistakes it whole.
-            self.output.warning(
-                f"Could not compress the pre-upgrade datadir backup at {src} ({e}); the "
-                "uncompressed copy is left in place."
+            try:
+                with tarfile.open(archive, "w:gz") as tar:
+                    tar.add(src, arcname=src.name)
+                if not archive.exists() or archive.stat().st_size == 0:
+                    raise FrappeManagerException("the archive is missing or empty")
+            except Exception as e:
+                # A compression failure is a warning, never a failed migration: the migration
+                # already succeeded, and the uncompressed copy left behind is still a valid
+                # backup -- worse disk usage, not a worse outcome. The archive, if any, is
+                # removed rather than kept half-written, so a later run never mistakes it whole.
+                self.output.warning(
+                    f"Could not compress the pre-upgrade datadir backup at {src} ({e}); the "
+                    "uncompressed copy is left in place."
+                )
+                archive.unlink(missing_ok=True)
+                return
+            shutil.rmtree(src)
+            self.output.effect(
+                f"Compressed the pre-upgrade datadir backup to {archive} "
+                f"({format_size(archive.stat().st_size)}) and removed {src}"
             )
-            archive.unlink(missing_ok=True)
-            return
-        shutil.rmtree(src)
-        self.output.effect(
-            f"Compressed the pre-upgrade datadir backup to {archive} "
-            f"({format_size(archive.stat().st_size)}) and removed {src}"
-        )
-        replace_with_compressed_datadir_backup(self.backup_manager.restore_manifest, src, archive, datadir, engine_image)
+            replace_with_compressed_datadir_backup(self.backup_manager.restore_manifest, src, archive, datadir, engine_image)
+        finally:
+            # Whatever ran before this compression step is what the user should see resume
+            # under, success or failure; left unrestored, the LAST thing printed after this
+            # function returns would sit under a "Compressing ..." head that is no longer true.
+            if restore_head is not None:
+                self.output.change_head(str(restore_head))
 
     def _compress_volume_backup(self, old_volume: str, *, volume: str, engine_image: str) -> None:
         session_dir = self.backup_manager.backup_dir
         session_dir.mkdir(parents=True, exist_ok=True)
         archive = session_dir / "mariadb-volume.tar.gz"
+        # Kept non-streaming: `tar -czf` with no `-v` writes nothing to stdout/stderr while it
+        # runs, so switching this to `stream=True` + `live_lines` would buy nothing readable --
+        # the only real signal available is the size, named up front instead.
         try:
-            output = run_command_with_exit_code(
-                [
-                    "docker",
-                    "run",
-                    "--rm",
-                    "-v",
-                    f"{old_volume}:/data:ro",
-                    "-v",
-                    f"{session_dir}:/backup",
-                    "alpine:3",
-                    "tar",
-                    "-czf",
-                    f"/backup/{archive.name}",
-                    "-C",
-                    "/data",
-                    ".",
-                ],
-                stream=False,
+            total_bytes = self._volume_total_bytes(old_volume)
+            size_note = f"the {format_size(total_bytes)} "
+        except Exception:
+            size_note = ""
+        restore_head = self.output.current_head
+        self.output.change_head(f"Compressing {size_note}volume backup to {archive.name}")
+        try:
+            try:
+                output = run_command_with_exit_code(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "-v",
+                        f"{old_volume}:/data:ro",
+                        "-v",
+                        f"{session_dir}:/backup",
+                        "alpine:3",
+                        "tar",
+                        "-czf",
+                        f"/backup/{archive.name}",
+                        "-C",
+                        "/data",
+                        ".",
+                    ],
+                    stream=False,
+                )
+                if output.exit_code != 0 or not archive.exists() or archive.stat().st_size == 0:
+                    raise FrappeManagerException(f"tar exited {output.exit_code}")
+            except Exception as e:
+                self.output.warning(
+                    f"Could not compress the pre-upgrade volume backup {old_volume} ({e}); the "
+                    "uncompressed volume is left in place."
+                )
+                archive.unlink(missing_ok=True)
+                return
+            # The volume cannot be un-removed; the archive's own existence/size check above is
+            # what stands between this and losing both copies, so it runs ONLY after that check.
+            run_command_with_exit_code(["docker", "volume", "rm", old_volume], stream=False, expected_failure=True)
+            self.output.effect(
+                f"Compressed the pre-upgrade volume backup to {archive} "
+                f"({format_size(archive.stat().st_size)}) and removed volume {old_volume}"
             )
-            if output.exit_code != 0 or not archive.exists() or archive.stat().st_size == 0:
-                raise FrappeManagerException(f"tar exited {output.exit_code}")
-        except Exception as e:
-            self.output.warning(
-                f"Could not compress the pre-upgrade volume backup {old_volume} ({e}); the "
-                "uncompressed volume is left in place."
+            replace_with_compressed_volume_backup(
+                self.backup_manager.restore_manifest, old_volume, archive, volume, engine_image
             )
-            archive.unlink(missing_ok=True)
-            return
-        # The volume cannot be un-removed; the archive's own existence/size check above is
-        # what stands between this and losing both copies, so it runs ONLY after that check.
-        run_command_with_exit_code(["docker", "volume", "rm", old_volume], stream=False, expected_failure=True)
-        self.output.effect(
-            f"Compressed the pre-upgrade volume backup to {archive} "
-            f"({format_size(archive.stat().st_size)}) and removed volume {old_volume}"
-        )
-        replace_with_compressed_volume_backup(
-            self.backup_manager.restore_manifest, old_volume, archive, volume, engine_image
-        )
+        finally:
+            if restore_head is not None:
+                self.output.change_head(str(restore_head))
 
     def _dump_whole_engine(self, database_manager: MariaDBManager, engine_image: str) -> Path:
         """Logical backup of the entire server, taken while the old engine still runs.

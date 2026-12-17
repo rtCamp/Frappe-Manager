@@ -3,9 +3,10 @@ import os
 import platform
 import re
 import shutil
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import typer
 from jinja2 import Template
@@ -18,7 +19,13 @@ from frappe_manager import (
     OBSERVE_ONLY_COMMANDS,
     STACK_AUTOSTART_EXEMPT_PREFIXES,
 )
-from frappe_manager.docker import ComposeFile, ComposeServiceNotFound, DockerClient, DockerException
+from frappe_manager.docker import (
+    DOCKER_LINE_NOISE,
+    ComposeFile,
+    ComposeServiceNotFound,
+    DockerClient,
+    DockerException,
+)
 from frappe_manager.metadata_manager import FMConfigManager
 from frappe_manager.output_manager import OutputHandler, get_global_output_handler
 from frappe_manager.services_manager.database_service_manager import (
@@ -263,7 +270,10 @@ class ServicesManager:
         if not missing:
             return
         try:
-            self.docker_client.compose.pull(services=missing, stream=False)
+            # No `stream=False`: these are the stock images (mariadb, redis, the proxy), pulled
+            # on a first install and whenever one moves, and capturing them left the user with a
+            # single static line for the length of a multi-GB download.
+            self.docker_client.compose.pull(services=missing)
         except DockerException as e:
             self.output.display_error(
                 f"Could not start fmx's {', '.join(missing)}: {pull_failure_cause(all_images[missing[0]]['image'], e)}"
@@ -746,7 +756,9 @@ class ServicesManager:
                     if not stock_image_present(self.docker_client, info)
                 ]
                 if missing:
-                    self.docker_client.compose.pull(services=missing, stream=False)
+                    # Streamed for the same reason as _pull_missing_images: this is the FIRST
+                    # install's download, and silence here is a user's first impression of fmx.
+                    self.docker_client.compose.pull(services=missing)
                 self.output.effect(
                     f"Created global services [blue]{', '.join(self.compose_file_manager.get_services_list())}[/blue]",
                 )
@@ -1448,7 +1460,11 @@ class ServicesManager:
         # legitimately fetches; it says so rather than doing it through a default.
         if not self.docker_client.image_exists(MARIADB_IMAGE):
             self.output.change_head(f"Fetching {MARIADB_IMAGE}")
-            self.docker_client.pull(MARIADB_IMAGE, stream=False)
+            self.output.live_lines(
+                cast("Iterator[tuple[str, bytes]]", self.docker_client.pull(MARIADB_IMAGE, stream=True)),
+                padding=(0, 0, 0, 2),
+                line_filters=DOCKER_LINE_NOISE,
+            )
         host_run_cp(
             image=MARIADB_IMAGE,
             source="/etc/mysql/.",

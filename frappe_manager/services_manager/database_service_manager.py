@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from frappe_manager.services_manager.services_exceptions import (
 )
 from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.site_manager.modules.compose_shape import container_transit_path
+from frappe_manager.utils.prune import format_size
 from frappe_manager.utils.site import host_bench_dir
 
 # The exact signatures a MariaDB/MySQL client prints when the TCP connection itself is refused,
@@ -204,6 +206,104 @@ def retry_on_connection_refused(
             if time.monotonic() >= deadline:
                 raise DatabaseServiceStartTimeout(total_timeout, service_name) from e
             time.sleep(interval)
+
+
+# `db_export`/`db_export_all` refresh the head this often while mysqldump/pg_dump run: fast
+# enough that a human watching an interactive terminal sees real motion, cheap enough that an
+# extra `stat()` every couple of seconds is noise next to a dump that can run for hours.
+EXPORT_PROGRESS_POLL_SECONDS = 2.0
+
+# `db_import`'s own heartbeat (see `_elapsed_head`) carries no growing number, only elapsed
+# time, so every tick is a NEW line in a non-interactive/CI log (nothing to deduplicate against,
+# unlike a byte count that often repeats between polls). `_RECOVERY_SCAN_LSN_RE`'s own comment,
+# two files over (migrate_1_0_0.py), already established "roughly every 16s" as the accepted
+# cadence for a legitimately long engine operation with no finer-grained evidence to show; this
+# reuses that same figure rather than inventing a different one.
+IMPORT_PROGRESS_POLL_SECONDS = 15.0
+
+
+def _host_transit_path(compose_file_manager: ComposeFile, container_path: Path) -> Path | None:
+    """The host twin of a container path built by `container_transit_path` -- the one directory
+    a container can hand a file to the host through in EITHER runtime (see that function's own
+    docstring). Every current `db_export`/`db_export_all` caller builds its `export_file_path`
+    that way, so the dump is visible, growing, on the host WHILE it is written, in mount runtime
+    and image runtime alike -- `None` only for a path that was not built through it, in which
+    case there is nothing to poll, not an error worth raising over a progress line.
+    """
+    try:
+        rel = container_path.relative_to("/workspace")
+    except ValueError:
+        return None
+    return compose_file_manager.compose_path.parent / "workspace" / rel
+
+
+def _file_size_head(label: str, host_path: Path | None) -> Callable[[], str | None]:
+    """`_ProgressHead`'s `make_text` for a destination that grows while it is written: the
+    cheap, honest signal `db_export`/`db_export_all` prefer. `None` (skip this tick) before the
+    dump tool has even created the file yet, or when `host_path` itself could not be resolved.
+    """
+    if host_path is None:
+        return lambda: None
+
+    def make_text() -> str | None:
+        try:
+            size = host_path.stat().st_size
+        except OSError:
+            return None
+        return f"{label} ({format_size(size)} written)"
+
+    return make_text
+
+
+def _elapsed_head(label: str) -> Callable[[], str]:
+    """`_ProgressHead`'s `make_text` for `db_import`/restore, which has no growing destination
+    to poll: the write lands inside the engine's own storage -- a named volume, an external
+    managed server, or a bind mount this manager has no portable way to even locate, let alone
+    stat() safely. The client itself prints nothing per statement in batch mode either (checked:
+    neither `mariadb -e "source ..."` nor `psql -f` echoes anything without an explicit verbose
+    flag); turning one on would echo every statement in the dump instead -- thousands of lines
+    for an ordinary bench, which is noise, not progress. An elapsed-time heartbeat is the one
+    honest thing left to show: proof the process is still alive, not proof of how far it has got.
+    """
+    started = time.monotonic()
+
+    def make_text() -> str:
+        return f"{label} ({int(time.monotonic() - started)}s elapsed)"
+
+    return make_text
+
+
+class _ProgressHead:
+    """Keeps the output head alive with fresh text while a `_compose_exec_or_run(stream=False)`
+    call blocks the calling thread for a long time -- a daemon thread polls `make_text` every
+    `interval` seconds and pushes whatever it returns onto `output.change_head`; `None` skips
+    that tick rather than clobbering the head with a transient gap. Only a side-watcher, never
+    the thing that runs the dump itself: the subprocess call stays on the calling thread, in the
+    `with` body, exactly as unbounded as before.
+    """
+
+    def __init__(self, output: OutputHandler, make_text: Callable[[], str | None], interval: float) -> None:
+        self._output = output
+        self._make_text = make_text
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> "_ProgressHead":
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            text = self._make_text()
+            if text is not None:
+                self._output.change_head(text)
 
 
 class DatabaseServerServiceInfo(BaseModel):
@@ -735,17 +835,19 @@ class MariaDBManager(DatabaseServiceManager):
         )
 
         before = self._ddl_statement_counts()
+        host_path = _host_transit_path(self.compose_file_manager, Path(export_file_path))
         try:
-            output = retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(
-                    db_export_command,
-                    stream=False,
-                    rm=True,
-                    entrypoint=db_export_command,
-                ),
-                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _file_size_head(f"Backing up {db_name}", host_path), EXPORT_PROGRESS_POLL_SECONDS):
+                output = retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(
+                        db_export_command,
+                        stream=False,
+                        rm=True,
+                        entrypoint=db_export_command,
+                    ),
+                    markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             # mariadb-dump's own stderr -- disk full, access denied, unknown database -- is the
             # answer to "why did my dump fail?", and it was dropped on the floor here.
@@ -790,17 +892,19 @@ class MariaDBManager(DatabaseServiceManager):
         )
 
         before = self._ddl_statement_counts()
+        host_path = _host_transit_path(self.compose_file_manager, Path(export_file_path))
         try:
-            retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(
-                    db_export_command,
-                    stream=False,
-                    rm=True,
-                    entrypoint=db_export_command,
-                ),
-                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _file_size_head("Backing up all databases", host_path), EXPORT_PROGRESS_POLL_SECONDS):
+                retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(
+                        db_export_command,
+                        stream=False,
+                        rm=True,
+                        entrypoint=db_export_command,
+                    ),
+                    markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             self.logger.debug(f"db export (all databases) failed: {e}")
             raise DatabaseServiceDBExportFailed(self.run_on_compose_service, "--all-databases", dump_tool_reason(e)) from e
@@ -838,17 +942,19 @@ class MariaDBManager(DatabaseServiceManager):
 
         db_import_command = self.base_command + f" {db_name} -e 'source {container_db_file_path}'"
 
+        label = f"Restoring {format_size(host_db_file_path.stat().st_size)} into {db_name}"
         try:
-            retry_on_connection_refused(
-                lambda: self._compose_exec_or_run(
-                    db_import_command,
-                    stream=False,
-                    rm=True,
-                    entrypoint=None,
-                ),
-                markers=MARIADB_CONNECTION_REFUSED_MARKERS,
-                service_name=self.run_on_compose_service,
-            )
+            with _ProgressHead(self.output, _elapsed_head(label), IMPORT_PROGRESS_POLL_SECONDS):
+                retry_on_connection_refused(
+                    lambda: self._compose_exec_or_run(
+                        db_import_command,
+                        stream=False,
+                        rm=True,
+                        entrypoint=None,
+                    ),
+                    markers=MARIADB_CONNECTION_REFUSED_MARKERS,
+                    service_name=self.run_on_compose_service,
+                )
         except DockerException as e:
             self.logger.debug(f"db import failed from {source}: {e}")
             raise DatabaseServiceDBImportFailed(self.run_on_compose_service, source) from e

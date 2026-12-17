@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from frappe_manager import CONTAINER_BENCH_DIR, CONTAINER_SITES_DIR
-from frappe_manager.docker import DockerException
+from frappe_manager.docker import DOCKER_LINE_NOISE, DockerException
 from frappe_manager.docker.subprocess_output import SubprocessOutput
 from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler, blocks, get_global_output_handler
@@ -483,13 +483,21 @@ class BenchOrchestrator:
 
         base_image = bench.bench_config.base_image
         if base_image:
-            from frappe_manager.site_manager.modules.transport import image_present
+            from frappe_manager.site_manager.modules.transport import image_present, pull_failure_message
 
             if not image_present(bench.docker_client, base_image):
                 self.output.change_head(f"Pulling base image {base_image}")
-                pull_result = bench.docker_client.pull(base_image, stream=False)
-                if pull_result.exit_code == 0:
-                    blocks.fact(self.output, "Pulled base image", base_image)
+                # Streamed, not captured: this is the first thing a new bench does and the image
+                # runs to gigabytes, so a captured pull leaves one static line for minutes and
+                # reads as a hang. live_lines collapses docker's redraws to one line per layer.
+                try:
+                    streamed = cast(
+                        "Iterator[tuple[str, bytes]]", bench.docker_client.pull(base_image, stream=True)
+                    )
+                    self.output.live_lines(streamed, padding=(0, 0, 0, 2), line_filters=DOCKER_LINE_NOISE)
+                except DockerException as e:
+                    raise BenchOperationException(bench.name, pull_failure_message(base_image, e)) from e
+                blocks.fact(self.output, "Pulled base image", base_image)
         # Seeded creates get .uv/.fnm (and everything else) from the SEED image --
         # pre-copying runtimes from the base image would version-mismatch the venv.
         bench.create_compose_dirs(

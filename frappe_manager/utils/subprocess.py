@@ -230,50 +230,61 @@ def stream_command_output(
     deadline = monotonic() + timeout if timeout is not None else None
     killed = False
 
-    while outstanding_sentinels > 0:
-        try:
-            item = q.get(timeout=DRAIN_POLL_INTERVAL)
-        except Empty:
-            if process.poll() is None:
-                if deadline is not None and not killed and monotonic() >= deadline:
-                    killed = True
-                    logger.warning(f"Killing after {timeout}s timeout: no exit yet", extra_fields=cmd_tag)
-                    process.kill()
-                    if on_timeout is not None:
-                        try:
-                            on_timeout()
-                        except Exception as e:
-                            logger.warning(f"Timeout cleanup callback failed: {e}", extra_fields=cmd_tag)
+    try:
+        while outstanding_sentinels > 0:
+            try:
+                item = q.get(timeout=DRAIN_POLL_INTERVAL)
+            except Empty:
+                if process.poll() is None:
+                    if deadline is not None and not killed and monotonic() >= deadline:
+                        killed = True
+                        logger.warning(f"Killing after {timeout}s timeout: no exit yet", extra_fields=cmd_tag)
+                        process.kill()
+                        if on_timeout is not None:
+                            try:
+                                on_timeout()
+                            except Exception as e:
+                                logger.warning(f"Timeout cleanup callback failed: {e}", extra_fields=cmd_tag)
+                    continue
+                if grace_deadline is None:
+                    grace_deadline = monotonic() + DRAIN_GRACE_PERIOD_AFTER_EXIT
+                    continue
+                if monotonic() < grace_deadline:
+                    continue
+                logger.warning(
+                    f"Stopped draining output after {DRAIN_GRACE_PERIOD_AFTER_EXIT}s:"
+                    f" process already exited but {outstanding_sentinels} reader thread(s) appear wedged."
+                    " Trailing output may be missing."
+                )
+                break
+
+            if item is None:
+                outstanding_sentinels -= 1
                 continue
-            if grace_deadline is None:
-                grace_deadline = monotonic() + DRAIN_GRACE_PERIOD_AFTER_EXIT
-                continue
-            if monotonic() < grace_deadline:
-                continue
-            logger.warning(
-                f"Stopped draining output after {DRAIN_GRACE_PERIOD_AFTER_EXIT}s:"
-                f" process already exited but {outstanding_sentinels} reader thread(s) appear wedged."
-                " Trailing output may be missing."
-            )
-            break
 
-        if item is None:
-            outstanding_sentinels -= 1
-            continue
+            source, line = item
+            # Emitted HERE, on the thread draining the queue, rather than in the reader threads that
+            # write the log line: the machine sink holds no lock, and this is the one place both a
+            # streamed and a captured command's output passes through.
+            _command_event("command.output", cmd=cmd_id, stream="out" if source == "stdout" else "err", text=line.decode(errors="replace"))
+            yield source, line
 
-        source, line = item
-        # Emitted HERE, on the thread draining the queue, rather than in the reader threads that
-        # write the log line: the machine sink holds no lock, and this is the one place both a
-        # streamed and a captured command's output passes through.
-        _command_event("command.output", cmd=cmd_id, stream="out" if source == "stdout" else "err", text=line.decode(errors="replace"))
-        yield source, line
+        exit_code = process.wait()
 
-    exit_code = process.wait()
+        logger.debug(f"RETURN CODE: {exit_code}", extra_fields=cmd_tag)
+        # `expected` says fm asked for this and does not mind it failing -- a readiness poll's curl
+        # exiting 7 while a container boots is not a fault, and a watcher scanning the stream for
+        # trouble otherwise reports one in a run that goes on to succeed.
+        _command_event("command.finished", cmd=cmd_id, exit=exit_code, expected=expected_failure or None)
 
-    logger.debug(f"RETURN CODE: {exit_code}", extra_fields=cmd_tag)
-    # `expected` says fm asked for this and does not mind it failing -- a readiness poll's curl
-    # exiting 7 while a container boots is not a fault, and a watcher scanning the stream for
-    # trouble otherwise reports one in a run that goes on to succeed.
-    _command_event("command.finished", cmd=cmd_id, exit=exit_code, expected=expected_failure or None)
-
-    yield ("exit_code", str(exit_code).encode())
+        yield ("exit_code", str(exit_code).encode())
+    finally:
+        # Reached by GeneratorExit, not a normal return, when the CALLER abandons this generator
+        # mid-stream (e.g. `live_lines` breaking out right after a stop_string match, or simply
+        # never resuming its `for` loop again). The drain loop above only ever reaches
+        # `process.wait()` once the child has already exited, so this is the one path that can
+        # still find it running -- left alone, a `docker compose logs --follow` has no reason to
+        # ever stop by itself.
+        if process.poll() is None:
+            process.kill()
+            process.wait()
