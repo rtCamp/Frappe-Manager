@@ -475,3 +475,18 @@ class TestCauseLine:
 
     def test_an_error_carrying_no_output_still_says_something(self):
         assert _cause_line(ValueError("plain failure")) == "plain failure"
+
+
+class TestDbFileAndDbSiteAreExclusive:
+    """--db-file and --db-site both load data into the new site, and `fmx create` is the one
+    command that offers both. Given together they used to be ACCEPTED: the create started
+    building, and whichever source ran last would have decided the site's data silently."""
+
+    def test_giving_both_is_refused_before_any_bench_work(self, create_cli, benches, tmp_path):
+        db_file = tmp_path / "dump.sql"
+        db_file.write_text("-- dump")
+        result, bench_service_cls = _invoke_create(
+            create_cli, ["ztmp", "--db-file", str(db_file), "--db-site", "other/site.localhost"]
+        )
+        assert result.exit_code == 2
+        assert bench_service_cls.called is False

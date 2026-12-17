@@ -52,6 +52,7 @@ from frappe_manager.utils.callbacks import (
     bench_domain_callback,
     bench_served_domain_callback,
     bench_site_all_callback,
+    bench_site_all_autocompletion_callback,
     bench_site_autocompletion_callback,
     bench_site_callback,
     sitename_callback,
@@ -342,7 +343,7 @@ EXCEPTIONS: dict[str, BenchnameSpec] = {
             default=None,
             required=False,
             type_name="str",
-            autocompletion=bench_site_autocompletion_callback,
+            autocompletion=bench_site_all_autocompletion_callback,
             callback=bench_site_all_callback,
         )
         for command in ("apps add", "tools enable", "tools disable")
@@ -552,6 +553,9 @@ def test_shared_callables_are_the_same_object_everywhere():
         sites_autocompletion_callback,
         bench_all_autocompletion_callback,
         bench_site_autocompletion_callback,
+        # The BENCH/SITE|all alias completes the reserved word too, so the three commands that
+        # fan out over every site offer `all` where the interactive menu already offered it.
+        bench_site_all_autocompletion_callback,
         bench_domain_autocompletion_callback,
     }
 
@@ -574,6 +578,11 @@ def test_shared_callables_are_the_same_object_everywhere():
         "fm maintenance disable",
         "fm maintenance status",
         "fm domain add",
+    }
+    # The three that fan out over every site complete `all` as well, which is the whole point of
+    # the separate completer: offering it where the callback would refuse it is the failure this
+    # grouping catches.
+    assert by_completer[bench_site_all_autocompletion_callback] == {
         "fm apps add",
         "fm tools enable",
         "fm tools disable",

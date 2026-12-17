@@ -1430,6 +1430,15 @@ def create(
     added_site = ctx.obj.get("site") if ctx.obj else None
     _refuse_unhonoured_site_flags(ctx, bench_only=bench_only, added_site=added_site)
 
+    if db_file is not None and db_site is not None:
+        # Two sources for the same site's data with no rule for which wins: --db-site loads its
+        # source and --db-file would then load the dump over it, so whichever ran last would
+        # silently decide. Refused here, before any bench work, not after the bench exists.
+        raise typer.BadParameter(
+            "--db-file and --db-site both load data into the new site, so only one can be given. "
+            "Use --db-file for a dump on this machine, or --db-site to copy a site already on this host."
+        )
+
     if db_file is not None:
         try:
             validate_db_file(db_file)
