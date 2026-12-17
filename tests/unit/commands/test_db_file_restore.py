@@ -342,7 +342,20 @@ def update_cli():
     return test_app
 
 
-def _invoke_update(cli, args, bench=None):
+def _benches(tmp_path):
+    """A benches directory holding just `shop`, for the address callback to resolve against."""
+    benches = tmp_path / "benches"
+    (benches / "shop").mkdir(parents=True, exist_ok=True)
+    return benches
+
+
+def _invoke_update(cli, args, bench=None, benches_dir=None):
+    """Invoke `fmx update` with the address callback pointed at a throwaway benches directory.
+
+    The callback resolves the bench from DISK before the command body runs, so without this the
+    tests pass on a developer machine that happens to have a bench of that name and fail on a
+    clean runner with BenchNotFoundError. Measured: green locally, six red on CI.
+    """
     bench = bench or MagicMock(name="shop")
     bench.site_name = "shop.localhost"
     bench_cls = MagicMock()
@@ -351,13 +364,14 @@ def _invoke_update(cli, args, bench=None):
         patch("frappe_manager.commands.update.Bench", bench_cls),
         patch("frappe_manager.commands.update.check_bench_migration_required"),
         patch("frappe_manager.commands.update.restore_site_db_file") as restore,
+        patch("frappe_manager.utils.callbacks.CLI_BENCHES_DIRECTORY", benches_dir),
     ):
         result = runner.invoke(cli, args, obj={"services": MagicMock(), "site": None}, env={"COLUMNS": "200"})
     return result, restore, bench
 
 
-def test_db_file_mixed_with_another_flag_is_refused(update_cli):
-    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", "x.sql", "--environment", "prod"])
+def test_db_file_mixed_with_another_flag_is_refused(update_cli, tmp_path):
+    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", "x.sql", "--environment", "prod"], benches_dir=_benches(tmp_path))
     assert result.exit_code == 2
     assert restore.called is False
 
@@ -365,7 +379,7 @@ def test_db_file_mixed_with_another_flag_is_refused(update_cli):
 def test_dry_run_prints_the_plan_and_never_calls_restore(update_cli, tmp_path):
     db_file = tmp_path / "dump.sql"
     db_file.write_text("-- dump")
-    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--dry-run"])
+    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--dry-run"], benches_dir=_benches(tmp_path))
     assert result.exit_code == 0
     assert restore.called is False
     assert "Would load" in _said(result)
@@ -374,7 +388,7 @@ def test_dry_run_prints_the_plan_and_never_calls_restore(update_cli, tmp_path):
 def test_a_site_less_address_defaults_to_the_benchs_primary_site(update_cli, tmp_path):
     db_file = tmp_path / "dump.sql"
     db_file.write_text("-- dump")
-    result, restore, bench = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--yes"])
+    result, restore, bench = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--yes"], benches_dir=_benches(tmp_path))
     assert result.exit_code == 0
     assert restore.call_args.args[1] == "shop.localhost"
 
@@ -382,7 +396,7 @@ def test_a_site_less_address_defaults_to_the_benchs_primary_site(update_cli, tmp
 def test_yes_is_threaded_through_as_the_confirmed_flag(update_cli, tmp_path):
     db_file = tmp_path / "dump.sql"
     db_file.write_text("-- dump")
-    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--yes"])
+    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file), "--yes"], benches_dir=_benches(tmp_path))
     assert result.exit_code == 0
     assert restore.call_args.kwargs["confirmed"] is True
 
@@ -390,7 +404,7 @@ def test_yes_is_threaded_through_as_the_confirmed_flag(update_cli, tmp_path):
 def test_missing_yes_is_also_threaded_through_as_confirmed_false(update_cli, tmp_path):
     db_file = tmp_path / "dump.sql"
     db_file.write_text("-- dump")
-    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file)])
+    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file)], benches_dir=_benches(tmp_path))
     assert result.exit_code == 0
     assert restore.call_args.kwargs["confirmed"] is False
 
@@ -398,7 +412,7 @@ def test_missing_yes_is_also_threaded_through_as_confirmed_false(update_cli, tmp
 def test_an_unsupported_extension_is_refused_before_any_call(update_cli, tmp_path):
     db_file = tmp_path / "dump.tar"
     db_file.write_text("nope")
-    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file)])
+    result, restore, _ = _invoke_update(update_cli, ["shop", "--db-file", str(db_file)], benches_dir=_benches(tmp_path))
     assert result.exit_code == 2
     assert restore.called is False
 
