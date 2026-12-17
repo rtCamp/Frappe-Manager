@@ -1359,13 +1359,29 @@ def test_the_container_is_recreated_before_the_debug_config_is_written_into_it(d
         "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
     )
 
-    assert calls[0] == "recreate"
-    assert calls[1:] == ["write", "write"]
+    assert calls == ["recreate", "write"]
 
 
-def test_the_debugger_flag_writes_zed_debug_configs_too(devtools):
+def test_the_debugger_flag_writes_zed_debug_configs_for_a_zed_run(devtools, monkeypatch):
     """Zed reads .vscode/launch.json only when no .zed/debug.json exists, so the Zed list has to
     be written for a Zed session to get fmx's configurations at all."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: None)
+
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.zed
+    )
+
+    written = json.loads((tools.bench_path / "workspace" / "frappe-bench" / ".zed" / "debug.json").read_text())
+    labels = [config["label"] for config in written]
+    assert labels[0] == "fm-frappe-debug"
+    assert all(config["adapter"] == "Debugpy" for config in written)
+
+
+def test_a_vscode_run_leaves_no_zed_debug_file(devtools):
+    """.zed/debug.json outranks .vscode/launch.json for any Zed user, so writing it unasked
+    changes the debug list on a bench nobody opens in Zed."""
     tools = devtools()
     tools.compose_file_manager.get_labels.return_value = {}
 
@@ -1373,10 +1389,26 @@ def test_the_debugger_flag_writes_zed_debug_configs_too(devtools):
         "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
     )
 
-    written = json.loads((tools.bench_path / "workspace" / "frappe-bench" / ".zed" / "debug.json").read_text())
-    labels = [config["label"] for config in written]
-    assert labels[0] == "fm-frappe-debug"
-    assert all(config["adapter"] == "Debugpy" for config in written)
+    assert (tools.bench_path / "workspace" / "frappe-bench" / ".vscode" / "launch.json").exists()
+    assert not (tools.bench_path / "workspace" / "frappe-bench" / ".zed").exists()
+
+
+def test_asking_for_each_editor_in_turn_leaves_a_bench_with_both(devtools, monkeypatch):
+    """Nothing is removed: a bench prepared for VS Code and then for Zed carries both sets."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: None)
+    workspace = tools.bench_path / "workspace" / "frappe-bench"
+
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
+    )
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.zed
+    )
+
+    assert (workspace / ".vscode" / "launch.json").exists()
+    assert (workspace / ".zed" / "debug.json").exists()
 
 
 def test_the_zed_web_config_stops_the_served_port_before_the_adapter_starts(devtools):
@@ -1386,7 +1418,7 @@ def test_the_zed_web_config_stops_the_served_port_before_the_adapter_starts(devt
     tools.compose_file_manager.get_labels.return_value = {}
 
     tools.attach_to_bench(
-        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.zed
     )
 
     written = json.loads((tools.bench_path / "workspace" / "frappe-bench" / ".zed" / "debug.json").read_text())

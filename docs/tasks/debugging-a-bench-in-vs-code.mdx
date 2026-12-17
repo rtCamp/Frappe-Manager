@@ -76,11 +76,11 @@ Zed refuses to open a dev container from a project that is already remote, so th
 
 ### Debugging in Zed [#debugging-in-zed]
 
-`--debugger` writes `.zed/debug.json` beside the `.vscode` files, so the Run and Debug list in Zed is fmx's own, not an import. **fm-frappe-debug** carries the port stop as its `build` step, since Zed has no `preLaunchTask`, so starting it stops the supervised web server first exactly as in VS Code.
+`fmx code mybench --editor zed --debugger` writes `.zed/debug.json`, so the Run and Debug list in Zed is fmx's own, not an import. A run that does not name Zed writes the `.vscode` set only: `.zed/debug.json` takes precedence over `.vscode/launch.json` for every Zed session, so fmx does not put one on a bench nobody opens in Zed. Nothing is removed either way, so asking for each editor in turn leaves a bench carrying both. **fm-frappe-debug** carries the port stop as its `build` step, since Zed has no `preLaunchTask`, so starting it stops the supervised web server first exactly as in VS Code.
 
 Two entries differ, because both VS Code versions prompt for text through an extension Zed does not have. The single "Debug Specific Queue" becomes three fixed entries (**Debug default queue worker**, **short**, **long**) and "Debug specific function" becomes **Debug the selected function**, which runs whatever is selected in the editor, so you select `myapp.tasks.rebuild` and launch. The `Frappe: web + worker` compound is not written at all: Zed has no compounds.
 
-Zed reads `.vscode/launch.json` only when no `.zed/debug.json` exists, so on a bench prepared by this version the Zed file is the one in effect.
+Zed reads `.vscode/launch.json` only when no `.zed/debug.json` exists, so until you ask for `--editor zed --debugger` a Zed session falls back to the VS Code configurations, minus the port stop that `preLaunchTask` carries there.
 
 ## Ending a debug session [#ending-a-debug-session]
 

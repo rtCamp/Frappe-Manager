@@ -182,7 +182,7 @@ class BenchDevTools:
             self._write_zed_devcontainer(zed_dir, user, workdir)
 
         if debugger:
-            self._setup_debugger_config(workdir)
+            self._setup_debugger_config(workdir, editor)
 
         self._launch_editor(editor, workdir, zed_dir, zed_refusal)
 
@@ -412,19 +412,27 @@ class BenchDevTools:
             force_recreate=False,
         )
 
-    def _setup_debugger_config(self, workdir: str) -> None:
-        """Setup debugger configuration if workdir is in workspace."""
+    def _setup_debugger_config(self, workdir: str, editor: "CodeEditor | None" = None) -> None:
+        """Write the debug configs for the editor that will be launched: VS Code unless --editor zed.
+
+        Scoped on purpose: Zed reads `.vscode/launch.json` only while no `.zed/debug.json` exists,
+        so writing the Zed list unasked outranks the VS Code one for every Zed user on a bench
+        nobody opens in Zed. Nothing is ever removed, so asking for each editor in turn leaves a
+        bench carrying both.
+        """
         workdir = workdir.strip("/")
         if not workdir.startswith("workspace"):
             self.output.warning("Debugger configuration is only supported for workspace directory")
             return
 
-        self._sync_editor_config_files(workdir, ".vscode", self._vscode_config_files())
-        self._install_ruff()
-        self.output.info("Synced vscode debugger configuration")
+        if editor is not CodeEditor.zed:
+            self._sync_editor_config_files(workdir, ".vscode", self._vscode_config_files())
+            self._install_ruff()
+            self.output.info("Synced vscode debugger configuration")
 
-        self._sync_editor_config_files(workdir, ".zed", self._zed_config_files())
-        self.output.info("Synced zed debugger configuration")
+        if editor is CodeEditor.zed:
+            self._sync_editor_config_files(workdir, ".zed", self._zed_config_files())
+            self.output.info("Synced zed debugger configuration")
 
     def _vscode_config_files(self) -> dict:
         from frappe_manager.site_manager import get_vscode_launch_json, get_vscode_settings_json, get_vscode_tasks_json
