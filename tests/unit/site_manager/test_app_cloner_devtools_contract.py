@@ -1158,7 +1158,7 @@ def test_debugger_config_writes_the_three_vscode_files_and_installs_ruff(devtool
         user="frappe",
         stream=False,
     )
-    tools.output.info.assert_called_with("Synced vscode debugger configuration")
+    tools.output.info.assert_any_call("Synced vscode debugger configuration")
 
 
 def test_config_files_are_written_sorted_and_indented(devtools):
@@ -1178,7 +1178,7 @@ def test_an_image_bench_writes_the_config_into_the_container_not_the_host(devtoo
     attaches to -- could never see, and reported success."""
     tools = devtools(image_runtime=True)
 
-    tools._sync_vscode_config_files("/workspace/frappe-bench/")
+    tools._sync_editor_config_files("/workspace/frappe-bench/", ".vscode", tools._vscode_config_files())
 
     assert not (tools.bench_path / "workspace" / "frappe-bench" / ".vscode").exists()
     written = [c.kwargs["command"] for c in tools.docker_client.compose.exec.call_args_list]
@@ -1190,11 +1190,11 @@ def test_rewriting_identical_config_makes_no_backup(devtools):
     """The backup name is timestamped to the second and nothing ever removes one, so backing up on
     every run left three more stale files per invocation."""
     tools = devtools()
-    tools._sync_vscode_config_files("/workspace/frappe-bench/")
+    tools._sync_editor_config_files("/workspace/frappe-bench/", ".vscode", tools._vscode_config_files())
     vscode_dir = tools.bench_path / "workspace" / "frappe-bench" / ".vscode"
     before = sorted(p.name for p in vscode_dir.iterdir())
 
-    tools._sync_vscode_config_files("/workspace/frappe-bench/")
+    tools._sync_editor_config_files("/workspace/frappe-bench/", ".vscode", tools._vscode_config_files())
 
     assert sorted(p.name for p in vscode_dir.iterdir()) == before
 
@@ -1352,14 +1352,45 @@ def test_the_container_is_recreated_before_the_debug_config_is_written_into_it(d
     tools.compose_file_manager.get_labels.return_value = {}
     calls: list[str] = []
     tools._update_container_config = lambda *a, **k: calls.append("recreate")
-    tools._sync_vscode_config_files = lambda *a, **k: calls.append("write")
+    tools._sync_editor_config_files = lambda *a, **k: calls.append("write")
     tools._install_ruff = lambda *a, **k: None
 
     tools.attach_to_bench(
         "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
     )
 
-    assert calls == ["recreate", "write"]
+    assert calls[0] == "recreate"
+    assert calls[1:] == ["write", "write"]
+
+
+def test_the_debugger_flag_writes_zed_debug_configs_too(devtools):
+    """Zed reads .vscode/launch.json only when no .zed/debug.json exists, so the Zed list has to
+    be written for a Zed session to get fmx's configurations at all."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
+    )
+
+    written = json.loads((tools.bench_path / "workspace" / "frappe-bench" / ".zed" / "debug.json").read_text())
+    labels = [config["label"] for config in written]
+    assert labels[0] == "fm-frappe-debug"
+    assert all(config["adapter"] == "Debugpy" for config in written)
+
+
+def test_the_zed_web_config_stops_the_served_port_before_the_adapter_starts(devtools):
+    """Zed has no preLaunchTask: without the build step the debug session binds port 80 against
+    the supervised web server that still holds it, and dies on bind."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
+    )
+
+    written = json.loads((tools.bench_path / "workspace" / "frappe-bench" / ".zed" / "debug.json").read_text())
+    assert "fmx stop frappe" in " ".join(written[0]["build"]["args"])
 
 
 def test_an_existing_config_file_is_backed_up_before_being_replaced(devtools):
@@ -1368,7 +1399,7 @@ def test_an_existing_config_file_is_backed_up_before_being_replaced(devtools):
     vscode_dir.mkdir(parents=True)
     (vscode_dir / "launch.json").write_text('{"mine": true}')
 
-    tools._sync_vscode_config_files("workspace/frappe-bench")
+    tools._sync_editor_config_files("workspace/frappe-bench", ".vscode", tools._vscode_config_files())
 
     backups = list(vscode_dir.glob("launch.*.json"))
     assert len(backups) == 1

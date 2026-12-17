@@ -7,6 +7,7 @@ __all__ = [
     "get_vscode_launch_json",
     "get_vscode_settings_json",
     "get_vscode_tasks_json",
+    "get_zed_debug_json",
 ]
 
 
@@ -30,6 +31,13 @@ def get_vscode_tasks_json() -> dict:
 @cache
 def get_vscode_settings_json() -> dict:
     return _load_vscode_template("settings.json")
+
+
+@cache
+def get_zed_debug_json() -> list:
+    """Zed reads `.vscode/launch.json` only when no `.zed/debug.json` exists, so writing this
+    takes the debug list over on a bench that has both."""
+    return json.loads((files("frappe_manager.templates.zed") / "debug.json").read_text())
 
 
 NON_BASH_SUPPORTED_SERVICES = ["redis-cache", "redis-queue", "adminer", "mailpit"]

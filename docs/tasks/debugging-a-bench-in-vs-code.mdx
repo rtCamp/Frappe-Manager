@@ -74,6 +74,14 @@ fmx code mybench --editor zed
 
 Zed refuses to open a dev container from a project that is already remote, so this only works where Docker itself runs: asked for over SSH, fmx says so and prepares the bench instead of launching. An image-mode bench has no host folder to open, so it gets the VS Code half only. Zed's own Python and Ruff support is built in; the extension list fmx ships is VS Code's and is not translated.
 
+### Debugging in Zed [#debugging-in-zed]
+
+`--debugger` writes `.zed/debug.json` beside the `.vscode` files, so the Run and Debug list in Zed is fmx's own, not an import. **fm-frappe-debug** carries the port stop as its `build` step, since Zed has no `preLaunchTask`, so starting it stops the supervised web server first exactly as in VS Code.
+
+Two entries differ, because both VS Code versions prompt for text through an extension Zed does not have. The single "Debug Specific Queue" becomes three fixed entries (**Debug default queue worker**, **short**, **long**) and "Debug specific function" becomes **Debug the selected function**, which runs whatever is selected in the editor, so you select `myapp.tasks.rebuild` and launch. The `Frappe: web + worker` compound is not written at all: Zed has no compounds.
+
+Zed reads `.vscode/launch.json` only when no `.zed/debug.json` exists, so on a bench prepared by this version the Zed file is the one in effect.
+
 ## Ending a debug session [#ending-a-debug-session]
 
 Launching **fm-frappe-debug** runs a `preLaunchTask` (`fm-kill-port`) that stops the supervised web server first, since the debug session binds the same port 80 it holds:

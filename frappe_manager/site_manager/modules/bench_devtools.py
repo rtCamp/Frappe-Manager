@@ -419,9 +419,12 @@ class BenchDevTools:
             self.output.warning("Debugger configuration is only supported for workspace directory")
             return
 
-        self._sync_vscode_config_files(workdir)
+        self._sync_editor_config_files(workdir, ".vscode", self._vscode_config_files())
         self._install_ruff()
         self.output.info("Synced vscode debugger configuration")
+
+        self._sync_editor_config_files(workdir, ".zed", self._zed_config_files())
+        self.output.info("Synced zed debugger configuration")
 
     def _vscode_config_files(self) -> dict:
         from frappe_manager.site_manager import get_vscode_launch_json, get_vscode_settings_json, get_vscode_tasks_json
@@ -432,25 +435,30 @@ class BenchDevTools:
             "settings": get_vscode_settings_json(),
         }
 
-    def _sync_vscode_config_files(self, workdir: str) -> None:
-        """Write the .vscode files where the RUNTIME can actually read them.
+    def _zed_config_files(self) -> dict:
+        from frappe_manager.site_manager import get_zed_debug_json
+
+        return {"debug": get_zed_debug_json()}
+
+    def _sync_editor_config_files(self, workdir: str, dir_name: str, config_files: dict) -> None:
+        """Write an editor's config files where the RUNTIME can actually read them.
 
         Mount runtime binds the whole `./workspace`, so the host copy is the container's. Image
         runtime binds only the data paths, so a host write lands in a directory nothing mounts:
-        the files appeared, fm claimed success, and the container -- which is what VS Code attaches
-        to -- never saw them. There they go into the container instead, which is where they can be
-        read, and like every other image-runtime edit they last until the next deploy.
+        the files appeared, fm claimed success, and the container -- which is what the editor
+        attaches to -- never saw them. There they go into the container instead, which is where
+        they can be read, and like every other image-runtime edit they last until the next deploy.
         """
         if self._is_image_runtime():
-            self._write_config_in_container(workdir, self._vscode_config_files())
+            self._write_config_in_container(workdir, dir_name, config_files)
             return
 
         workdir = workdir.strip("/")
-        vscode_dir = self.bench_path / workdir / ".vscode"
-        vscode_dir.mkdir(exist_ok=True, parents=True)
+        config_dir = self.bench_path / workdir / dir_name
+        config_dir.mkdir(exist_ok=True, parents=True)
 
-        for filename, content in self._vscode_config_files().items():
-            file_path = vscode_dir / f"{filename}.json"
+        for filename, content in config_files.items():
+            file_path = config_dir / f"{filename}.json"
             rendered = json.dumps(content, indent=4, sort_keys=True)
             # Compare first: this used to back up and rewrite all three files on EVERY run, and the
             # backup name is timestamped to the second, so a directory collected three more stale
@@ -461,15 +469,15 @@ class BenchDevTools:
                 self._backup_config_file(file_path)
             file_path.write_text(rendered)
 
-    def _write_config_in_container(self, workdir: str, config_files: dict) -> None:
-        vscode_dir = f"/{workdir.strip('/')}/.vscode"
+    def _write_config_in_container(self, workdir: str, dir_name: str, config_files: dict) -> None:
+        config_dir = f"/{workdir.strip('/')}/{dir_name}"
         for filename, content in config_files.items():
             rendered = json.dumps(content, indent=4, sort_keys=True)
-            target = f"{vscode_dir}/{filename}.json"
+            target = f"{config_dir}/{filename}.json"
             # A quoted heredoc: `compose exec` takes no stdin, and the content is JSON full of
             # quotes and newlines, so it cannot ride as an argument. 'FMEOF' quoted stops the
             # shell expanding anything inside.
-            script = f"mkdir -p {shlex.quote(vscode_dir)} && cat > {shlex.quote(target)} <<'FMEOF'\n{rendered}\nFMEOF\n"
+            script = f"mkdir -p {shlex.quote(config_dir)} && cat > {shlex.quote(target)} <<'FMEOF'\n{rendered}\nFMEOF\n"
             try:
                 self.docker_client.compose.exec(
                     service="frappe",
@@ -478,7 +486,7 @@ class BenchDevTools:
                     stream=False,
                 )
             except DockerException:
-                self.logger.error(f"vscode config write failed: {capture_and_format_exception()}")
+                self.logger.error(f"editor config write failed: {capture_and_format_exception()}")
                 self.output.warning(f"Could not write {filename}.json into the container")
 
     def _backup_config_file(self, file_path: Path) -> None:
