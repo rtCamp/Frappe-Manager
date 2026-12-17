@@ -1222,3 +1222,67 @@ class TestThePostgresServiceIsUsable:
         written = (services_dir / "docker-compose.yml").read_text()
         assert "{{" not in written, "a template placeholder reached the services compose"
         assert "postgres:" in written
+
+
+class TestThePreflightSeesEachBenchsOwnImages:
+    """A bench pins images fmx's templates never name, and they decide whether it can start.
+
+    Measured on a production 0.19.0 clone twice. First the preflight checked only fmx's own
+    frappe/nginx pair, so four benches migrated and then refused to start on an absent
+    redis:6.2-alpine. Then the widened version joined "docker-compose.yml" onto a path that was
+    ALREADY the compose file, so every bench was skipped in silence: a deliberately unreachable
+    tag never appeared in the log and the migration completed. Silence is why this is pinned by
+    the images collected rather than by a message.
+    """
+
+    def _bench_compose(self, tmp_path, image: str):
+        bench = tmp_path / "qa1.localhost"
+        bench.mkdir()
+        compose = bench / "docker-compose.yml"
+        compose.write_text(f"services:\n  redis-cache:\n    image: {image}\n")
+        return compose
+
+    def test_a_benchs_own_pin_is_checked(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
+        compose = self._bench_compose(tmp_path, "redis:6.2-alpine")
+        m = MigrationV100(output_handler=MagicMock())
+        m.is_dev_environment = False
+        m.effective_image_tag = "v1.0.0"
+        m.logger = MagicMock()
+        m.services_manager = MagicMock()
+        m.services_manager.docker.image_exists.return_value = True
+        m.benches_manager = MagicMock()
+        m.benches_manager.get_all_benches.return_value = {"qa1.localhost": compose}
+
+        inspected = []
+        with patch(
+            "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code",
+            side_effect=lambda cmd, **kw: inspected.append(cmd[-1]),
+        ):
+            m._check_bench_tier_images_pullable()
+
+        assert "redis:6.2-alpine" in inspected, (
+            "the bench's own pin decides whether it can start, and skipping it is what let a host "
+            "migrate into benches that could not run"
+        )
+
+    def test_a_missing_image_is_fetched_rather_than_left_for_the_first_start(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("FMX_DOCKER_IMAGE_TAG", raising=False)
+        compose = self._bench_compose(tmp_path, "redis:6.2-alpine")
+        m = MigrationV100(output_handler=MagicMock())
+        m.is_dev_environment = False
+        m.effective_image_tag = "v1.0.0"
+        m.logger = MagicMock()
+        m.services_manager = MagicMock()
+        m.services_manager.docker.image_exists.side_effect = lambda ref: ref != "redis:6.2-alpine"
+        m.benches_manager = MagicMock()
+        m.benches_manager.get_all_benches.return_value = {"qa1.localhost": compose}
+
+        with patch(
+            "frappe_manager.migration_manager.migrations.migrate_1_0_0.run_command_with_exit_code",
+            return_value=None,
+        ):
+            m._check_bench_tier_images_pullable()
+
+        pulled = [c.args[0] for c in m.services_manager.docker.pull.call_args_list]
+        assert pulled == ["redis:6.2-alpine"]

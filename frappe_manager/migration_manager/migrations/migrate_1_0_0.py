@@ -5374,18 +5374,27 @@ class MigrationV100(MigrationBase):
         # checking only fmx's pair let the migration report success on four benches that then
         # could not start. Migrated-but-unstartable is a worse place to leave an operator than
         # either refusing here, while everything is still up, or fetching them.
-        for bench_name, bench_path in self.benches_manager.get_all_benches().items():
-            compose_path = Path(bench_path) / "docker-compose.yml"
+        from frappe_manager.docker.compose_file import ComposeFile
+
+        # `get_all_benches` returns {name: <bench>/docker-compose.yml}, the FILE and not the
+        # directory. Joining "docker-compose.yml" onto it built a path that can never exist, so
+        # every bench was skipped in silence and the check kept covering only fmx's own pair:
+        # measured on a production clone, where a deliberately unreachable tag in a bench's
+        # compose did not appear in the log once and the migration completed.
+        for bench_name, compose_path in self.benches_manager.get_all_benches().items():
             if not compose_path.exists():
+                self.logger.debug(f"[image preflight] {bench_name} has no compose at {compose_path}")
                 continue
             try:
                 for info in ComposeFile(loadfile=compose_path).get_all_images().values():
                     reference = info["image"] if isinstance(info, dict) else str(info)
                     if reference not in images:
                         images.append(reference)
-            except Exception as e:
-                # An unreadable bench compose is not this check's to refuse: the steps that own
-                # that file report it themselves.
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                # A malformed or unreadable compose is not this check's to refuse: the steps that
+                # own that file report it. Deliberately NOT `except Exception`, which swallowed a
+                # NameError here and made the whole loop a silent no-op -- the same silence this
+                # check exists to end.
                 self.logger.debug(f"[image preflight] could not read {bench_name}'s compose: {e}")
         for image in images:
             try:
