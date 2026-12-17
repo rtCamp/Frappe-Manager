@@ -1277,7 +1277,9 @@ def test_the_zed_config_names_the_bench_start_as_its_pre_start_hook(devtools):
     written = json.loads(
         (tools.bench_path / "workspace" / "frappe-bench" / ".devcontainer" / "devcontainer.json").read_text()
     )
-    assert written["initializeCommand"] == "fmx start test.localhost"
+    # `|| true`: Zed treats a non-zero hook as a failed attach, so a broken fmx on the GUI app's
+    # PATH would block attaching to a bench that is already running.
+    assert written["initializeCommand"] == "fmx start test.localhost || true"
     assert written["workspaceFolder"] == "/workspace/frappe-bench"
     assert written["remoteUser"] == "frappe"
 

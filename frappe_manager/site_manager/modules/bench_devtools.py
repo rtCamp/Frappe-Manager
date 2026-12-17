@@ -254,7 +254,10 @@ class BenchDevTools:
 
         `initializeCommand` runs on the HOST before Zed starts a stopped container: without it Zed
         would start the frappe container alone, leaving nginx and redis down on a bench that looks
-        attached and serves nothing.
+        attached and serves nothing. It ends in `|| true` because Zed treats a non-zero hook as a
+        failed attach: a broken or absent `fmx` on the GUI app's PATH then blocks attaching to a
+        bench that is already running, which is the common case. Measured: an fmx whose import
+        raised turned every attach into "Not a valid devcontainer config for build".
 
         It names NO image, Dockerfile or compose file on purpose. Zed falls back to BUILDING when
         the marker labels match nothing, and with an image named it pulls fmx's own and runs a
@@ -267,7 +270,7 @@ class BenchDevTools:
             "workspaceFolder": f"/{workdir.strip('/')}",
             "remoteUser": user,
             "forwardPorts": [80],
-            "initializeCommand": f"fmx start {self.bench_name}",
+            "initializeCommand": f"fmx start {self.bench_name} || true",
             "postAttachCommand": (
                 f"test -x {CONTAINER_BENCH_DIR}/env/bin/ruff || {CONTAINER_BENCH_DIR}/env/bin/pip install ruff"
             ),
