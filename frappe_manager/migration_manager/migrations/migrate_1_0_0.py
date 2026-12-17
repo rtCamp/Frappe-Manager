@@ -3941,6 +3941,19 @@ class MigrationV100(MigrationBase):
             # is the one piece of "before anything touches the live engine" that now runs AFTER
             # the stop, deliberately: see `_backup_global_db_before_upgrade`'s own docstring for
             # why a copy taken hot cannot be trusted even under a read lock.
+            # Started here if it is down, rather than refused: this step stops the engine itself
+            # a few lines below and starts it again on the new image, so "it was already stopped"
+            # is not a state the operator has to repair first. A host restored from a backup
+            # commonly arrives with nothing running, and that used to surface as "Failed to get
+            # list of all databases" from the snapshot query (measured on a real 0.19.0 upgrade).
+            # The bench-side rule is the opposite and stays that way: `_apply_bench_compose_drift`
+            # only names services already up, because starting a bench somebody switched off is a
+            # decision about their host. The shared engine is this step's own subject.
+            if not self.services_manager.compose.is_service_running("global-db"):
+                self.output.change_head("Starting global-db, which this upgrade reads before it replaces")
+                self._up_resolving_loaded_images(services=["global-db"], detach=True)
+                database_manager.wait_till_db_start()
+
             self._pre_upgrade_record = self._engine_state_snapshot(database_manager)
             pre_upgrade_record = self._write_pre_upgrade_record()
             dump_path = self._dump_whole_engine(database_manager, current_image)

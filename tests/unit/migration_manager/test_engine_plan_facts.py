@@ -367,3 +367,4 @@ class TestRestoreHeadroom:
         assert format_size(decision["take_bytes"]) in row.value
         assert "global-db is not running" in row.value
         assert "stack trace" not in row.value
+
