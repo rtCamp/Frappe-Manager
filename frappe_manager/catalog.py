@@ -65,6 +65,7 @@ CONCEPTS: dict[str, Any] = {
         "APP:REF...": "appname:ref or org/repo:ref[#subdir], repeatable",
         "DOMAIN...": "alias domains, repeatable",
         "DOMAIN": "a single hostname",
+        "(BENCH/)SITE": "a site of the bench being acted on, or BENCH/SITE on another bench (--db-site)",
         "HOST": "a hostname or IP of an external server",
         "PORT": "a TCP port number",
         "URL": "a connection URL, e.g. redis://host:6379/0",

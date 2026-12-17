@@ -395,6 +395,112 @@ case_J2() {
     expect_rc 0 "delete $bench --all-sites --yes"
 }
 
+describe J7 "reset --db-site and create --db-site both put one site's rows and encryption key into another site of the same bench, leaving the target's own schema name and routing alone"
+case_J7() {
+    local bench site1 site2 site3 marker cfg1 cfg2 db2_before db2_after key1 key2 copied
+    snapshot_bench mount-dev || return
+    bench="$SNAPSHOT_BENCH"
+
+    site1="${bench}.localhost"
+    site2="second.${bench}.e2e"
+    site3="third.${bench}.e2e"
+    fmx create "$bench/$site2"
+    expect_rc 0 "add a second site to $bench"
+
+    cfg1="/workspace/frappe-bench/sites/$site1/site_config.json"
+    cfg2="$(_bench_root "$bench")/workspace/frappe-bench/sites/$site2/site_config.json"
+
+    # A row the source has and the target does not, so "the data moved" is provable rather than
+    # inferred from an exit code. UPDATE, never REPLACE: tabSingles carries no unique key on
+    # (doctype, field), so a REPLACE inserts a SECOND row and the dump then carries both.
+    marker="FM-E2E-J7"
+    _x_my_query "$bench" "$site1" \
+        "UPDATE tabSingles SET value='$marker' WHERE doctype='Website Settings' AND field='app_name'" >/dev/null
+
+    # A fresh site has no encryption_key until something encrypted is saved, so one is planted:
+    # the copy is what keeps the source's encrypted columns readable under the target.
+    docker exec "fm__${bench}__frappe" python3 -c \
+        "import json; p='$cfg1'; c=json.load(open(p)); c['encryption_key']='fm-e2e-j7-key'; json.dump(c, open(p,'w'))"
+
+    db2_before="$(_x_db_conf "$bench" "$site2" db_name)"
+
+    fmx reset "$bench/$site2" --db-site "$site1" --yes
+    expect_rc 0 "load $site1 into $site2"
+
+    copied="$(_x_my_query "$bench" "$site2" \
+        "SELECT value FROM tabSingles WHERE doctype='Website Settings' AND field='app_name'")"
+    [[ "$copied" == "$marker" ]] || fail "$site2 holds '$copied' where $site1's '$marker' should have landed"
+
+    # The target keeps its OWN schema: copying db_name across would point two sites at one
+    # database, and the next write to either would land in the other.
+    db2_after="$(_x_db_conf "$bench" "$site2" db_name)"
+    [[ "$db2_after" == "$db2_before" ]] || fail "$site2's schema changed from $db2_before to $db2_after"
+
+    key1="$(_x_db_conf "$bench" "$site1" encryption_key)"
+    key2="$(_x_db_conf "$bench" "$site2" encryption_key)"
+    [[ "$key2" == "$key1" ]] || fail "$site2's encryption_key is '$key2', not $site1's '$key1'"
+    expect_file "$cfg2"
+
+    # Routing is per site and must survive the swap: a 200 alone is also what a bench serving
+    # the first site's data on the second hostname returns.
+    expect_http "$site1" 200
+    expect_served_by "$site2" "$bench" "$site2"
+
+    # The create path loads the same way, on a site that did not exist when the command started.
+    fmx create "$bench/$site3" --db-site "$site1"
+    expect_rc 0 "create $site3 loaded from $site1"
+    copied="$(_x_my_query "$bench" "$site3" \
+        "SELECT value FROM tabSingles WHERE doctype='Website Settings' AND field='app_name'")"
+    [[ "$copied" == "$marker" ]] || fail "$site3 holds '$copied' where $site1's '$marker' should have landed"
+    [[ "$(_x_db_conf "$bench" "$site3" encryption_key)" == "$key1" ]] ||
+        fail "$site3 did not get $site1's encryption_key"
+    expect_served_by "$site3" "$bench" "$site3"
+
+    fmx delete "$bench" --all-sites --delete-fm-managed-db --yes
+    expect_rc 0 "delete $bench --all-sites --yes"
+}
+
+describe J8 "--db-site BENCH/SITE reads a site of ANOTHER bench on the host, dumping inside that bench's own container"
+case_J8() {
+    local src dst src_site dst_site marker copied
+    src=e2ej8src
+    dst=e2ej8dst
+
+    # A run killed partway leaves these behind, and create refuses an existing bench outright.
+    fmx delete "$src" --all-sites --delete-fm-managed-db --yes
+    fmx delete "$dst" --all-sites --delete-fm-managed-db --yes
+
+    fmx create "$src" --environment dev
+    expect_rc 0 "create the source bench" || return
+    cleanup_bench "$src"
+    src_site="${src}.localhost"
+
+    fmx create "$dst" --environment dev
+    expect_rc 0 "create the target bench" || return
+    cleanup_bench "$dst"
+    dst_site="${dst}.localhost"
+
+    marker="FM-E2E-J8"
+    _x_my_query "$src" "$src_site" \
+        "UPDATE tabSingles SET value='$marker' WHERE doctype='Website Settings' AND field='app_name'" >/dev/null
+
+    fmx reset "$dst" --db-site "$src/$src_site" --yes
+    expect_rc 0 "load $src/$src_site into $dst"
+
+    copied="$(_x_my_query "$dst" "$dst_site" \
+        "SELECT value FROM tabSingles WHERE doctype='Website Settings' AND field='app_name'")"
+    [[ "$copied" == "$marker" ]] || fail "$dst_site holds '$copied', not the other bench's '$marker'"
+
+    # The source is read, never written: a dump that ran against the wrong schema would show up
+    # as the source having been reloaded from itself and losing nothing, so the row is re-read.
+    copied="$(_x_my_query "$src" "$src_site" \
+        "SELECT value FROM tabSingles WHERE doctype='Website Settings' AND field='app_name'")"
+    [[ "$copied" == "$marker" ]] || fail "$src_site lost its own marker row"
+
+    expect_served_by "$dst_site" "$dst" "$dst_site"
+    expect_served_by "$src_site" "$src" "$src_site"
+}
+
 describe J3 "delete's plan is tri-state, and an undecided non-interactive run refuses before touching anything"
 case_J3() {
     local bench

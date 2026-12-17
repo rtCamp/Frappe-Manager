@@ -111,6 +111,7 @@
 "--environment" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B1, scripts/e2e/matrix/cases/b_create.sh:B2" }
 "--fields" = { class = "unit", owner = "missing" }
 "--flow-server" = { class = "unit", test = "tests/unit/site_manager/test_create_config_overlay.py" }
+"--db-site" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J7" }
 "--github-token" = { class = "unit", test = "tests/unit/commands/test_apps_add_repo_preflight.py, tests/unit/site_manager/test_bench_app_contract.py" }
 "--json" = { class = "unit", owner = "missing" }
 "--nginx-image" = { class = "unit", owner = "missing" }
@@ -220,6 +221,8 @@
 
 ["reset"]
 "--admin-pass" = { class = "e2e", case = "scripts/e2e/matrix/cases/a_install.sh:J2" }
+"--drain" = { class = "unit", test = "tests/unit/commands/test_reset_confirmation.py" }
+"--db-site" = { class = "both", test = "tests/unit/commands/test_reset_confirmation.py", case = "scripts/e2e/matrix/cases/a_install.sh:J7, scripts/e2e/matrix/cases/a_install.sh:J8" }
 "--yes" = { class = "unit", test = "tests/unit/commands/test_reset_confirmation.py" }
 
 ["restart"]

@@ -48,6 +48,14 @@ from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError, Ben
 from frappe_manager.site_manager.modules.auth import generate_password
 from frappe_manager.site_manager.modules.compose_shape import unsupported_redis_scheme
 from frappe_manager.site_manager.modules.db_file_restore import restore_site_db_file, retry_command, validate_db_file
+from frappe_manager.site_manager.modules.site_seed import (
+    SiteSeedError,
+    resolve_source,
+    resolve_source_bench,
+    seed,
+    source_label,
+)
+from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import (
     alias_domains_validation_callback,
     apps_list_validation_callback,
@@ -412,6 +420,7 @@ _SITE_SCOPED_FLAGS: dict[str, str] = {
     "attach_existing_site": "--attach-existing-site",
     "encryption_key": "--encryption-key",
     "db_file": "--db-file",
+    "db_site": "--db-site",
 }
 
 def _refuse_unhonoured_site_flags(ctx: typer.Context, *, bench_only: bool, added_site: str | None) -> None:
@@ -656,6 +665,7 @@ def _add_site_to_bench(
     credentials: _ExternalCredentials | None = None,
     set_default_site: bool = False,
     admin_pass: str | None = None,
+    seed_source: "tuple[Bench, str] | None" = None,
 ) -> None:
     """Add `site` to the bench `benchname`, which already exists and may be serving.
 
@@ -770,6 +780,7 @@ def _add_site_to_bench(
         if apps:
             output.change_head(f"Installing apps into {site}")
             bench.app_manager.install_apps_to_site(site)
+
     except BaseException:
         # BaseException, not Exception: Ctrl-C (KeyboardInterrupt) is not an Exception, so it used
         # to skip this warning entirely and leave the partial site/schema unmentioned on an
@@ -831,7 +842,19 @@ def _add_site_to_bench(
         emoji_code=":white_check_mark:",
     )
 
-
+    if seed_source is not None:
+        try:
+            # No drain: nothing has queued a job against a site that did not exist a moment ago.
+            seed(bench, seed_source[0], seed_source[1], site, drain=False, output=output)
+        except SiteSeedError as e:
+            # The site is already created, serving and routable; only the load failed, so it is
+            # kept and retried in seconds rather than rebuilt. Same policy as --db-file.
+            output.display_error(str(e))
+            output.warning(
+                f"{site} was added empty; its database was not loaded. Retry with: "
+                f"fmx reset {benchname}/{site} --db-site {source_label(bench, seed_source[0], seed_source[1])}"
+            )
+            raise typer.Exit(1) from e
 
 
 def _resolve_external_options(
@@ -1348,6 +1371,16 @@ def create(
             rich_help_panel=_PANEL_SITE,
         ),
     ] = False,
+    db_site: Annotated[
+        str | None,
+        typer.Option(
+            "--db-site",
+            metavar="(BENCH/)SITE",
+            help="Load another site's database over the new site once it exists, with that site's encryption key so the copied secrets stay readable. A bare name is a site of this bench; BENCH/SITE may name another bench on this host, which has to be running. Only the database moves: files, site config and hostname are the new site's. It runs as part of the create, so a load that fails fails the create and --remove-on-failure takes the site down with it. Refused with --bench-only, which creates no site to load into.",
+            show_default=False,
+            rich_help_panel=_PANEL_SITE,
+        ),
+    ] = None,
     encryption_key: Annotated[
         str | None,
         typer.Option(
@@ -1470,6 +1503,15 @@ def create(
                 _print_resolved_config(output_early, f"{address}/{added_site}", bench_config)
             return
 
+        seed_source = None
+        if db_site is not None:
+            bench = Bench.get_object(address, services_manager, output_handler=output_early)
+            try:
+                seed_source = resolve_source(bench, services_manager, db_site, output_early)
+            except SiteSeedError as e:
+                output_early.display_error(str(e))
+                raise typer.Exit(2) from e
+
         _add_site_to_bench(
             # `benchname`, not `address`: this helper takes a bench DIRECTORY name, and the site it
             # adds arrives separately. A future rename of this command's `address` parameter must
@@ -1484,6 +1526,7 @@ def create(
             database=database_config,
             credentials=credentials,
             set_default_site=default_site,
+            seed_source=seed_source,
         )
         return
 
@@ -1713,6 +1756,22 @@ def create(
         # or a caught failure after that point leaves `[sites]` AND this marker on disk; cleared,
         # with the same save, in `_phase5_finalize`. See SiteCreationRecord.
         bench_config.site_creation = SiteCreationRecord(site=sitename, started_at=datetime.now(UTC).isoformat())
+    seed_source = None
+    if db_site is not None:
+        # A bare site name means "a site of the bench being acted on", and that bench does not
+        # exist yet here, so only BENCH/SITE can be resolved on a fresh create.
+        if "/" not in db_site:
+            output.display_error(
+                f"--db-site {db_site} names a site of the bench being created, which has none yet. "
+                f"Name the bench the data comes from: --db-site BENCH/{db_site}."
+            )
+            raise typer.Exit(2)
+        try:
+            seed_source = resolve_source_bench(services_manager, db_site, output)
+        except SiteSeedError as e:
+            output.display_error(str(e))
+            raise typer.Exit(2) from e
+
     # The create path already ends by showing the bench's info card, which under `--json` is the
     # same document `fmx info --json` returns; printing it again here duplicated it.
     with spinner(output, "Creating bench"):
@@ -1724,6 +1783,20 @@ def create(
             skip_version_check=skip_version_check,
             drop_provisioned_db=drop_provisioned_db,
         )
+
+    if seed_source is not None and not bench_only:
+        try:
+            seed(bench, seed_source[0], seed_source[1], sitename, drain=False, output=output)
+        except SiteSeedError as e:
+            # Same policy as --db-file beside it: the bench and its empty site are already
+            # working, only the load failed, so this never reaches the bench-removal path and
+            # the retry costs seconds instead of rebuilding a bench.
+            output.display_error(str(e))
+            output.warning(
+                f"{sitename} was created empty; its database was not loaded. Retry with: "
+                f"fmx reset {address}/{sitename} --db-site {db_site}"
+            )
+            raise typer.Exit(1) from e
 
     if db_file is not None and not bench_only:
         try:

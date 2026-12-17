@@ -93,7 +93,17 @@ def _bench(*, name=BENCH, own_site=BENCH, databases=None):
     bench.primary_domain = own_site
     bench.domains = [own_site]
     bench.external_database_config.side_effect = lambda site=None: (databases or {}).get(site)
+    # `resolve_source_site` validates `--from` against the sites the bench records, so a mock
+    # that left this a MagicMock would make every source name resolve and every refusal vanish.
+    bench.bench_config.site_names = [own_site]
     return bench
+
+
+def _bench_stub(name):
+    """Another bench on the host, as `--db-site BENCH/SITE` resolves it."""
+    other = MagicMock(name="SourceBench")
+    other.name = name
+    return other
 
 
 def _run(
@@ -106,6 +116,10 @@ def _run(
     own_site=BENCH,
     named_site=None,
     databases=None,
+    db_site=None,
+    drain=True,
+    sites=None,
+    seed_error=None,
 ):
     """Call the real `reset` body. Returns what it did, what it asked, and in what order.
 
@@ -118,6 +132,8 @@ def _run(
         ctx.obj["site"] = named_site
 
     bench = _bench(name=bench_name, own_site=own_site, databases=databases)
+    if sites is not None:
+        bench.bench_config.site_names = sites
 
     events: list[str] = []
 
@@ -135,6 +151,23 @@ def _run(
 
     def _reset(*args, **kwargs):
         events.append("reset")
+
+    def _seed(*args, **kwargs):
+        events.append("seed")
+        if seed_error is not None:
+            raise reset_cmd.SiteSeedError(seed_error)
+
+    def _resolve(_bench, _services, source, _output):
+        """`site_seed.resolve_source` without a real bench on disk for the cross-bench case."""
+        bench_part, _, site_part = source.partition("/")
+        if site_part and bench_part != bench.name:
+            return _bench_stub(bench_part), site_part
+        site = site_part or source
+        known = bench.bench_config.site_names
+        if site not in known:
+            serving = ", ".join(f"'{s}'" for s in known)
+            raise reset_cmd.SiteSeedError(f"Bench '{bench.name}' does not serve '{site}'. It serves {serving}.")
+        return bench, site
 
     bench.reset.side_effect = _reset
 
@@ -154,7 +187,13 @@ def _run(
             bench_cls.get_object.return_value = bench
             raised = None
             try:
-                reset_cmd.reset(ctx, address=bench_name, yes=yes, admin_pass=admin_pass)
+                with (
+                    patch.object(reset_cmd, "seed", side_effect=_seed) as seed,
+                    patch.object(reset_cmd, "resolve_source", side_effect=_resolve),
+                ):
+                    reset_cmd.reset(
+                        ctx, address=bench_name, db_site=db_site, drain=drain, yes=yes, admin_pass=admin_pass
+                    )
             except (typer.Exit, NonInteractiveError) as exc:
                 raised = exc
     finally:
@@ -164,6 +203,7 @@ def _run(
         raised=raised,
         bench=bench,
         prompt=prompt_ask,
+        seed=seed,
         warning=warning,
         error=display_error,
         events=events,
@@ -519,3 +559,128 @@ def test_the_migration_gate_runs_before_anything_else(yes):
     ):
         reset_cmd.reset(ctx, address=BENCH, yes=yes)
     bench_cls.get_object.assert_not_called()
+
+
+TEMPLATE = "tmpl.example.com"
+OTHER_BENCH = "templates"
+
+
+def _two_site_run(**kwargs):
+    """A bench serving the site being reset and a template beside it."""
+    kwargs.setdefault("bench_name", MIXED_BENCH)
+    kwargs.setdefault("own_site", GLOBAL_DB_SITE)
+    kwargs.setdefault("named_site", GLOBAL_DB_SITE)
+    kwargs.setdefault("sites", [GLOBAL_DB_SITE, TEMPLATE])
+    return _run(**kwargs)
+
+
+def test_db_site_loads_the_database_instead_of_reinstalling_the_site():
+    """The two outcomes are mutually exclusive: a reinstall would throw away the copy."""
+    result = _two_site_run(db_site=TEMPLATE, yes=True)
+    assert result.events == ["seed"]
+    result.bench.reset.assert_not_called()
+
+
+def test_the_load_is_handed_the_source_and_the_target_the_operator_named():
+    result = _two_site_run(db_site=TEMPLATE, yes=True)
+    args, kwargs = result.seed.call_args
+    assert args[2:] == (TEMPLATE, GLOBAL_DB_SITE)
+    assert kwargs["drain"] is True
+
+
+def test_no_drain_reaches_the_load():
+    """Opting out has to arrive where the suspend is decided, or the flag is decoration."""
+    result = _two_site_run(db_site=TEMPLATE, yes=True, drain=False)
+    assert result.seed.call_args.kwargs["drain"] is False
+
+
+def test_a_source_on_another_bench_is_carried_through_as_that_bench():
+    """Cross-bench is the point of the address form: the bench that owns the data is read,
+    not the one being reset."""
+    result = _two_site_run(db_site=f"{OTHER_BENCH}/{TEMPLATE}", yes=True)
+    assert result.seed.call_args.args[1].name == OTHER_BENCH
+
+
+def test_the_confirmation_names_both_sites():
+    """'Reset qa' and 'load tmpl into qa' destroy the same data but mean different things;
+    the question has to say which one is about to happen."""
+    result = _two_site_run(db_site=TEMPLATE, answer="no")
+    asked = result.prompt.call_args.kwargs["prompt"]
+    assert GLOBAL_DB_SITE in asked
+    assert TEMPLATE in asked
+
+
+def test_the_confirmation_qualifies_a_source_on_another_bench():
+    """A bare site name is ambiguous on a host running several benches."""
+    result = _two_site_run(db_site=f"{OTHER_BENCH}/{TEMPLATE}", answer="no")
+    assert f"{OTHER_BENCH}/{TEMPLATE}" in result.prompt.call_args.kwargs["prompt"]
+
+
+def test_declining_loads_nothing():
+    result = _two_site_run(db_site=TEMPLATE, answer="no")
+    assert "seed" not in result.events
+
+
+def test_a_source_the_bench_does_not_serve_is_refused_and_lists_what_it_does():
+    result = _two_site_run(db_site="nope.example.com", yes=True)
+    assert "seed" not in result.events
+    refusal = _said(result.error)
+    assert "nope.example.com" in refusal
+    assert TEMPLATE in refusal
+
+
+def test_loading_a_site_from_itself_is_refused():
+    """The dump and the import would be one schema, so the copy would destroy its own source."""
+    result = _two_site_run(db_site=GLOBAL_DB_SITE, yes=True)
+    assert "seed" not in result.events
+    assert GLOBAL_DB_SITE in _said(result.error)
+
+
+def test_admin_pass_with_db_site_is_refused():
+    """The users arrive in the copied database, so there is no install for a password to set."""
+    result = _two_site_run(db_site=TEMPLATE, admin_pass="s3cret", yes=True)
+    assert "seed" not in result.events
+    assert "--admin-pass" in _said(result.error)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"db_site": GLOBAL_DB_SITE},
+        {"db_site": "nope.example.com"},
+        {"db_site": TEMPLATE, "admin_pass": "s3cret"},
+    ],
+)
+def test_every_db_site_refusal_lands_before_the_operator_is_asked_anything(kwargs):
+    """Consent for something fm is going to decline anyway is consent wasted."""
+    result = _two_site_run(answer="yes", **kwargs)
+    assert result.events == ["refusal"]
+
+
+def test_a_db_site_refusal_exits_two_because_the_command_line_was_wrong():
+    """Not 1: nothing was attempted and nothing failed -- the flags did not describe a run fm
+    could make, which is the same answer a bad address gets."""
+    result = _two_site_run(db_site="nope.example.com", yes=True)
+    assert result.raised.exit_code == 2
+
+
+def test_a_load_that_fails_exits_one_because_it_was_attempted():
+    """Distinct from the refusals above: the target's schema may be part-written."""
+    result = _two_site_run(db_site=TEMPLATE, yes=True, seed_error="import died")
+    assert result.raised.exit_code == 1
+    assert "import died" in _said(result.error)
+
+
+def test_an_external_database_target_is_still_refused_with_db_site():
+    """--db-site changes where the data comes from, not whose schema fm may drop."""
+    result = _run(
+        bench_name=MIXED_BENCH,
+        own_site=UNRESOLVED,
+        named_site=EXTERNAL_SITE,
+        sites=[EXTERNAL_SITE, TEMPLATE],
+        databases=MIXED_DATABASES,
+        db_site=TEMPLATE,
+        yes=True,
+    )
+    assert "seed" not in result.events
+    assert EXTERNAL_HOST in _said(result.error)
