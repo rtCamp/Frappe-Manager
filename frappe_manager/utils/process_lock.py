@@ -218,6 +218,28 @@ def busy_reason(path: Path, *, default: str, alive_suffix: str) -> str:
     return f"{culprit} {alive_suffix}"
 
 
+def busy_operation(bench_name: str) -> str | None:
+    """The operation holding `bench_name` right now ("create", "restart"), or None.
+
+    For listing, not for deciding: a menu that offers a bench a command will then refuse is
+    what this exists to label, and the label is allowed to be a moment stale -- a create can
+    finish while the menu is on screen. Anything that ACTS takes the lock itself and is refused
+    by the flock, which is exact.
+
+    Reads rather than grips, deliberately: taking the lock to ask would make listing benches a
+    writer, and would queue behind the very operation it wants to report. A holder whose own pid
+    is gone reads as free, the same judgement `busy_reason` makes.
+    """
+    path = bench_lock_path(bench_name)
+    holder_text = read_holder(path)
+    if not holder_text:
+        return None
+    pid = _holder_pid(holder_text)
+    if pid is not None and _pid_is_dead(pid, _read_epoch(path)):
+        return None
+    return holder_text.split(" (pid", 1)[0].strip() or None
+
+
 def _check_bench_leftovers(bench_name: str, ctx: typer.Context | None) -> None:
     """Hook for `site_manager.modules.leftovers`, run right after an exclusive grip, so a
     mutating command never has to call it itself.

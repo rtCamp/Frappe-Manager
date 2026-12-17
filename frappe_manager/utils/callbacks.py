@@ -18,6 +18,7 @@ from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.exceptions import BenchNotFoundError
 from frappe_manager.utils.address import SEPARATOR, Address, parse_address
 from frappe_manager.utils.helpers import get_current_fm_version
+from frappe_manager.utils.process_lock import busy_operation
 from frappe_manager.utils.site import (
     get_sitename_from_current_path,
     host_bench_dir,
@@ -373,15 +374,26 @@ def _pick_bench_name() -> str | None:
     # menu nobody can answer.
     output.print("No bench name given. Pass one as an argument, or -n to refuse the prompt.", emoji_code="")
 
+    # Busy benches are LABELLED, not hidden: the menu used to offer a bench and the command
+    # would then refuse it ("Bench ztest is busy: create (pid 19176) is running on it"), with
+    # nothing on screen to explain the choice was never going to work. Still selectable, because
+    # the create it is waiting on can finish while the menu is on screen, and because the lock
+    # is the only honest authority on this -- the label is a hint, the flock decides.
+    labels: dict[str, str] = {}
+    for name in get_sorted_sites_list(names):
+        operation = busy_operation(name)
+        labels[f"{name}  (busy: {operation})" if operation else name] = name
+
     selected = output.prompt_fuzzy(
         prompt="Select bench (↑↓ navigate, type to search)",
-        choices=get_sorted_sites_list(names),
+        choices=list(labels),
         vi_mode=True,
         mandatory=True,
         qmark="🤔",
         amark="🤔",
     )
 
+    selected = labels.get(selected, selected)
     if selected:
         update_sites_cache(selected)
 
