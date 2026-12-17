@@ -108,6 +108,12 @@ class BenchLeftovers:
     # lock-free, since the redis-queue container is itself down while stopped, even though
     # the leftover it reports happened during that downtime.
     stale_started_jobs: int = 0
+    # True when `common_site_config.json` names fmx as the flow daemon's manager and no
+    # supervisor program for it exists. That pair means NOTHING runs it: the key is what stops
+    # Frappe forking its own copy, so claiming it without rendering the program leaves the bench
+    # with neither. Reached by upgrading Frappe to v16 inside a bench whose confs predate the
+    # program, where the binary appears but nothing loads it until the next restart.
+    flow_server_unmanaged: bool = False
 
     @property
     def mismatched_services(self) -> list[str]:
@@ -123,6 +129,7 @@ class BenchLeftovers:
             or bool(self.mismatched)
             or bool(self.python_split)
             or bool(self.stale_started_jobs)
+            or self.flow_server_unmanaged
         )
 
 
@@ -239,6 +246,34 @@ def _common_site_config(bench) -> dict:
 
 def _maintenance_mode_on(config: dict) -> bool:
     return bool(config.get("maintenance_mode"))
+
+
+def _flow_server_unmanaged(bench, config: dict) -> bool:
+    """fmx has claimed the flow daemon in Frappe's config and rendered nothing to run it.
+
+    `flow_server_manager: "supervisor"` is a promise TO FRAPPE: it is the key that stops
+    frappe's own after_install/after_migrate hook forking its copy. The promise is kept by a
+    supervisor program rendered into the bench's split confs. When the key is there and the
+    program is not, nothing runs the daemon at all -- measured on a bench upgraded to Frappe 16
+    whose confs were written before the program existed: the key set, no `flow-server` program
+    in any conf, zero flow processes, and no error anywhere, because every part did as it was
+    told.
+
+    Two host files, no container exec, so it costs the same as the config flags beside it. The
+    program is searched across every `*.fm.supervisor.conf` rather than one named file, because
+    it has moved between files once already (its own `flow-server.*` conf, now the frappe
+    service's `web.*`), and this asks whether ANY loaded conf runs it.
+    """
+    if config.get("flow_server_manager") != "supervisor":
+        return False
+    bench_path = _bench_path(bench)
+    if bench_path is None:
+        return False
+    config_dir = host_bench_dir(bench_path) / "config"
+    try:
+        return not any("flow-server" in conf.read_text() for conf in config_dir.glob("*.fm.supervisor.conf"))
+    except Exception:
+        return False
 
 
 def _scheduler_paused_on(config: dict) -> bool:
@@ -569,6 +604,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
     scheduler_paused = False
     stale_started_jobs = 0
     python_split = None
+    flow_server_unmanaged = False
     recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
         try:
@@ -580,6 +616,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
                 maintenance_on = _maintenance_mode_on(common_config)
                 scheduler_paused = _scheduler_paused_on(common_config)
                 maintenance_abandoned = _maintenance_abandoned(bench)
+                flow_server_unmanaged = _flow_server_unmanaged(bench, common_config)
         except Exception as e:
             get_logger(component="leftovers").warning(f"leftovers check failed for {_bench_name(bench)}: {e}")
         if check_python:
@@ -597,6 +634,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
         mismatched=mismatched,
         python_split=python_split,
         stale_started_jobs=stale_started_jobs,
+        flow_server_unmanaged=flow_server_unmanaged,
     )
 
 
@@ -664,6 +702,13 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
         output.warning(
             f"{bench_name}'s processes run different Python versions (web {web_version}, workers {workers_version}).\n"
             f"  Apply one: fmx restart {bench_name}"
+        )
+    if leftovers.flow_server_unmanaged:
+        output.warning(
+            f"{bench_name} is set to run Frappe's AI agent daemon, and nothing is running it.\n"
+            "  fmx claims it in common_site_config.json, so Frappe will not start its own,\n"
+            "  and no supervisor program for it is loaded.\n"
+            f"  Start it: fmx restart {bench_name}"
         )
     if leftovers.stale_started_jobs:
         n = leftovers.stale_started_jobs

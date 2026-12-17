@@ -780,6 +780,7 @@ class BenchInfo:
                 "mismatched_containers": leftovers.mismatched_services,
                 "python_split": leftovers.python_split,
                 "stale_started_jobs": leftovers.stale_started_jobs,
+                "flow_server_unmanaged": leftovers.flow_server_unmanaged,
             },
         }
 
@@ -887,6 +888,8 @@ class BenchInfo:
             if leftovers.python_split:
                 web_version, workers_version = leftovers.python_split
                 card.fact("python split", f"web {web_version} / workers {workers_version} -- restart to reconcile")
+            if leftovers.flow_server_unmanaged:
+                card.fact("flow server", "configured but not running -- restart to start it")
             if leftovers.stale_started_jobs:
                 n = leftovers.stale_started_jobs
                 noun = "job" if n == 1 else "jobs"

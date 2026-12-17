@@ -832,8 +832,35 @@ def _apply_common_site_config_reconfigure(bench: Bench, output) -> None:
     common_bench_config_path = host_bench_dir(bench.path) / "sites" / "common_site_config.json"
     if not common_bench_config_path.exists():
         raise BenchException(bench.name, message="common_site_config.json not found.")
-    save_dict_to_file(bench.bench_config.get_commmon_site_config_data(), common_bench_config_path)
+    data = bench.bench_config.get_commmon_site_config_data()
+    # `flow_server_manager: "supervisor"` is a promise to frappe: it is the key that stops
+    # frappe forking its own copy of the AI agent daemon. Reconfiguring the config WITHOUT
+    # `--reconfigure-supervisor` is a supported combination, so on a bench whose confs predate
+    # the flow program this would claim the daemon and leave nothing running it -- frappe
+    # declining to fork, no supervisor program loaded, zero processes, measured on a real bench
+    # in exactly that state. Claim it only when something was rendered to keep the promise.
+    if "flow_server_manager" in data and not _flow_program_rendered(bench):
+        del data["flow_server_manager"]
+        output.warning(
+            f"{bench.name} has no supervisor program for the AI agent daemon yet, so frappe's own "
+            f"is left in charge.\n  Hand it to fmx: fmx restart {bench.name}"
+        )
+    save_dict_to_file(data, common_bench_config_path)
     output.effect("Rewrote common_site_config.json")
+
+
+def _flow_program_rendered(bench: Bench) -> bool:
+    """Whether any loaded supervisor conf actually runs the flow daemon.
+
+    Across every `*.fm.supervisor.conf` rather than one named file: the program has already
+    moved once (its own `flow-server.*` conf, now the frappe service's `web.*`), and the
+    question is whether ANYTHING runs it, not where.
+    """
+    config_dir = host_bench_dir(bench.path) / "config"
+    try:
+        return any("flow-server" in conf.read_text() for conf in config_dir.glob("*.fm.supervisor.conf"))
+    except Exception:
+        return False
 
 
 

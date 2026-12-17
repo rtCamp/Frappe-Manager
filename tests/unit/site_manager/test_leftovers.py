@@ -709,3 +709,55 @@ def test_clear_abandoned_maintenance_page_is_a_no_op_when_nothing_is_active(tmp_
     clear_frags.assert_called_once()
     assert disabled == []
     output.effect.assert_not_called()
+
+
+# ----------------------------------------------------- flow daemon claimed but not running
+
+
+def _flow_bench(tmp_path, *, manager, program: bool):
+    """A bench whose common_site_config names `manager` as the flow manager, with or without a
+    supervisor program rendered to actually be it."""
+    sites = _sites_dir(tmp_path)
+    config = {} if manager is None else {"flow_server_manager": manager}
+    (sites / "common_site_config.json").write_text(json.dumps(config))
+    conf_dir = tmp_path / "workspace" / "frappe-bench" / "config"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    body = "[program:mybench-frappe-web]\n"
+    if program:
+        body += "[program:mybench-frappe-flow-server]\ncommand=bench flow-server serve\n"
+    (conf_dir / "web.fm.supervisor.conf").write_text(body)
+    bench = _bench(tmp_path)
+    bench.docker_client.compose.exec.side_effect = RuntimeError("exit 1")
+    return bench
+
+
+def test_a_claimed_flow_daemon_with_no_program_is_reported(tmp_path):
+    """The state that leaves NOTHING running it: the key stops frappe forking its own copy, and
+    no supervisor program was rendered to take over. Measured on a real bench upgraded to frappe
+    16 whose confs predate the program -- key set, no program, zero flow processes, no error."""
+    bench = _flow_bench(tmp_path, manager="supervisor", program=False)
+
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is True
+
+
+def test_a_claimed_flow_daemon_with_its_program_is_not_reported(tmp_path):
+    bench = _flow_bench(tmp_path, manager="supervisor", program=True)
+
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is False
+
+
+def test_a_bench_fmx_never_claimed_is_not_reported(tmp_path):
+    """`flow_server = false` leaves the key absent, so frappe runs its own fork and nothing is
+    wrong -- reporting it would nag every bench that opted out."""
+    bench = _flow_bench(tmp_path, manager=None, program=False)
+
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is False
+
+
+def test_the_warning_names_the_command_that_fixes_it(tmp_path):
+    output = MagicMock()
+    check_and_warn(_flow_bench(tmp_path, manager="supervisor", program=False), output, lock_held_by_caller=True)
+
+    said = " ".join(str(call.args[0]) for call in output.warning.call_args_list)
+    assert "AI agent daemon" in said
+    assert f"fmx restart {BENCH}" in said
