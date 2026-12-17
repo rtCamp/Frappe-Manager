@@ -94,6 +94,7 @@ from frappe_manager.utils.callbacks import (
     bench_domain_autocompletion_callback,
     bench_domain_callback,
     bench_served_domain_callback,
+    bench_site_all_autocompletion_callback,
     bench_site_all_callback,
     bench_site_autocompletion_callback,
     bench_site_callback,
@@ -155,7 +156,7 @@ BenchSiteAllArgument = Annotated[
     typer.Argument(
         metavar="BENCH(/SITE|all)",
         help="Bench, BENCH/SITE for one of its sites, or BENCH/all for every site it serves.",
-        autocompletion=bench_site_autocompletion_callback,
+        autocompletion=bench_site_all_autocompletion_callback,
         callback=bench_site_all_callback,
     ),
 ]

@@ -266,6 +266,25 @@ def bench_site_autocompletion_callback(incomplete: str = "") -> list[str]:
     return [f"{bench}{SEPARATOR}{site}" for site in _completable_sites(bench) if site.startswith(site_prefix)]
 
 
+def bench_site_all_autocompletion_callback(incomplete: str = "") -> list[str]:
+    """Shell completion for the `BENCH[/SITE|all]` arguments.
+
+    `bench_site_autocompletion_callback` plus `BENCH/all`, for the same reason `all` is offered
+    beside the bench names: a reserved word nothing completes reads like a word that does not
+    exist. It was missing here while the interactive menu offered it, so the two surfaces
+    disagreed about one entry on exactly the commands that accept it (`tools enable`,
+    `apps add`).
+    """
+    incomplete = incomplete or ""
+    bench, separator, site_prefix = incomplete.partition(SEPARATOR)
+
+    if not separator:
+        return sites_autocompletion_callback(incomplete)
+
+    offered = [*_completable_sites(bench), RESERVED_BENCH_NAME]
+    return [f"{bench}{SEPARATOR}{site}" for site in offered if site.startswith(site_prefix)]
+
+
 RESERVED_BENCH_NAME = "all"
 """Refused as a bench name: a bare `all` is the address meaning every bench."""
 
