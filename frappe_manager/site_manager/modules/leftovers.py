@@ -108,12 +108,12 @@ class BenchLeftovers:
     # lock-free, since the redis-queue container is itself down while stopped, even though
     # the leftover it reports happened during that downtime.
     stale_started_jobs: int = 0
-    # True when `common_site_config.json` names fmx as the flow daemon's manager and no
-    # supervisor program for it exists. That pair means NOTHING runs it: the key is what stops
-    # Frappe forking its own copy, so claiming it without rendering the program leaves the bench
-    # with neither. Reached by upgrading Frappe to v16 inside a bench whose confs predate the
-    # program, where the binary appears but nothing loads it until the next restart.
-    flow_server_unmanaged: bool = False
+    # The command that would start it ("restart" or "migrate"), or None when something is
+    # running it. `common_site_config.json` naming fmx as the flow daemon's manager with no
+    # supervisor program rendered means NOTHING runs it: the key is what stops Frappe forking
+    # its own copy. Which command depends on whether the `fm-flow` volume is there, since a
+    # restart never adds one -- see `_flow_server_unmanaged`.
+    flow_server_unmanaged: str | None = None
 
     @property
     def mismatched_services(self) -> list[str]:
@@ -129,7 +129,7 @@ class BenchLeftovers:
             or bool(self.mismatched)
             or bool(self.python_split)
             or bool(self.stale_started_jobs)
-            or self.flow_server_unmanaged
+            or bool(self.flow_server_unmanaged)
         )
 
 
@@ -248,8 +248,8 @@ def _maintenance_mode_on(config: dict) -> bool:
     return bool(config.get("maintenance_mode"))
 
 
-def _flow_server_unmanaged(bench, config: dict) -> bool:
-    """fmx has claimed the flow daemon in Frappe's config and rendered nothing to run it.
+def _flow_server_unmanaged(bench, config: dict) -> str | None:
+    """Why nothing runs the flow daemon, as the command that would fix it, or None when fine.
 
     `flow_server_manager: "supervisor"` is a promise TO FRAPPE: it is the key that stops
     frappe's own after_install/after_migrate hook forking its copy. The promise is kept by a
@@ -259,21 +259,41 @@ def _flow_server_unmanaged(bench, config: dict) -> bool:
     in any conf, zero flow processes, and no error anywhere, because every part did as it was
     told.
 
-    Two host files, no container exec, so it costs the same as the config flags beside it. The
+    Two answers, because two different things are missing and only one of them a restart fixes.
+    `fm-flow` is a volume mounted over the daemon's own runtime directory, and compose
+    generation applies env, labels and users onto the file already on disk -- it never
+    re-renders from the template, which is what preserves a pinned subnet and anything else set
+    earlier. So a restart renders the PROGRAM and never adds the VOLUME, and on macOS a daemon
+    started without it crash-loops (B262: that bind mount is virtiofs, where the daemon's chmod
+    of its own socket fails). Only `fmx migrate` adds it, alongside the program, so a bench
+    missing the volume is told to migrate rather than restart.
+
+    Host files only, no container exec, so it costs the same as the config flags beside it. The
     program is searched across every `*.fm.supervisor.conf` rather than one named file, because
     it has moved between files once already (its own `flow-server.*` conf, now the frappe
     service's `web.*`), and this asks whether ANY loaded conf runs it.
     """
     if config.get("flow_server_manager") != "supervisor":
-        return False
+        return None
     bench_path = _bench_path(bench)
     if bench_path is None:
-        return False
+        return None
     config_dir = host_bench_dir(bench_path) / "config"
     try:
-        return not any("flow-server" in conf.read_text() for conf in config_dir.glob("*.fm.supervisor.conf"))
+        if any("flow-server" in conf.read_text() for conf in config_dir.glob("*.fm.supervisor.conf")):
+            return None
     except Exception:
-        return False
+        return None
+    return "restart" if _flow_volume_mounted(bench) else "migrate"
+
+
+def _flow_volume_mounted(bench) -> bool:
+    """Whether the bench's compose mounts `fm-flow` over the daemon's runtime directory."""
+    try:
+        compose = Path(bench.compose_file_manager.compose_path).read_text()
+    except Exception:
+        return True
+    return "fm-flow:" in compose
 
 
 def _scheduler_paused_on(config: dict) -> bool:
@@ -604,7 +624,7 @@ def check_leftovers(bench, *, lock_held_by_caller: bool = False, check_python: b
     scheduler_paused = False
     stale_started_jobs = 0
     python_split = None
-    flow_server_unmanaged = False
+    flow_server_unmanaged = None
     recorded_pause = _jobs_recorded_pause(bench)
     if not parked:
         try:
@@ -704,11 +724,16 @@ def warn(bench, output, leftovers: BenchLeftovers) -> None:
             f"  Apply one: fmx restart {bench_name}"
         )
     if leftovers.flow_server_unmanaged:
+        # `migrate` when the bench has no `fm-flow` volume: a restart would render the program
+        # and leave the daemon on the bind-mounted path, which crash-loops on macOS (B262).
+        extra = (
+            "" if leftovers.flow_server_unmanaged == "restart" else "\n  Its runtime volume is missing too."
+        )
         output.warning(
             f"{bench_name} is set to run Frappe's AI agent daemon, and nothing is running it.\n"
             "  fmx claims it in common_site_config.json, so Frappe will not start its own,\n"
-            "  and no supervisor program for it is loaded.\n"
-            f"  Start it: fmx restart {bench_name}"
+            f"  and no supervisor program for it is loaded.{extra}\n"
+            f"  Start it: fmx {leftovers.flow_server_unmanaged} {bench_name}"
         )
     if leftovers.stale_started_jobs:
         n = leftovers.stale_started_jobs

@@ -714,7 +714,7 @@ def test_clear_abandoned_maintenance_page_is_a_no_op_when_nothing_is_active(tmp_
 # ----------------------------------------------------- flow daemon claimed but not running
 
 
-def _flow_bench(tmp_path, *, manager, program: bool):
+def _flow_bench(tmp_path, *, manager, program: bool, volume: bool = True):
     """A bench whose common_site_config names `manager` as the flow manager, with or without a
     supervisor program rendered to actually be it."""
     sites = _sites_dir(tmp_path)
@@ -726,7 +726,10 @@ def _flow_bench(tmp_path, *, manager, program: bool):
     if program:
         body += "[program:mybench-frappe-flow-server]\ncommand=bench flow-server serve\n"
     (conf_dir / "web.fm.supervisor.conf").write_text(body)
-    bench = _bench(tmp_path)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  frappe:\n    volumes:\n      - fm-flow:/workspace/frappe-bench/flow-server\n" if volume else "services:\n  frappe: {}\n")
+    cfm, dc = _compose(compose_path=compose)
+    bench = _bench(tmp_path, compose=(cfm, dc))
     bench.docker_client.compose.exec.side_effect = RuntimeError("exit 1")
     return bench
 
@@ -737,13 +740,13 @@ def test_a_claimed_flow_daemon_with_no_program_is_reported(tmp_path):
     16 whose confs predate the program -- key set, no program, zero flow processes, no error."""
     bench = _flow_bench(tmp_path, manager="supervisor", program=False)
 
-    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is True
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged == "restart"
 
 
 def test_a_claimed_flow_daemon_with_its_program_is_not_reported(tmp_path):
     bench = _flow_bench(tmp_path, manager="supervisor", program=True)
 
-    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is False
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is None
 
 
 def test_a_bench_fmx_never_claimed_is_not_reported(tmp_path):
@@ -751,7 +754,7 @@ def test_a_bench_fmx_never_claimed_is_not_reported(tmp_path):
     wrong -- reporting it would nag every bench that opted out."""
     bench = _flow_bench(tmp_path, manager=None, program=False)
 
-    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is False
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged is None
 
 
 def test_the_warning_names_the_command_that_fixes_it(tmp_path):
@@ -761,3 +764,24 @@ def test_the_warning_names_the_command_that_fixes_it(tmp_path):
     said = " ".join(str(call.args[0]) for call in output.warning.call_args_list)
     assert "AI agent daemon" in said
     assert f"fmx restart {BENCH}" in said
+
+
+def test_a_bench_without_the_runtime_volume_is_told_to_migrate(tmp_path):
+    """A restart renders the program and never adds a volume: compose generation applies env,
+    labels and users onto the file on disk and never re-renders from the template. Starting the
+    daemon without `fm-flow` crash-loops on macOS (B262), so the only honest answer there is
+    migrate, which adds both."""
+    bench = _flow_bench(tmp_path, manager="supervisor", program=False, volume=False)
+
+    assert check_leftovers(bench, lock_held_by_caller=True).flow_server_unmanaged == "migrate"
+
+
+def test_the_warning_names_migrate_when_the_volume_is_missing(tmp_path):
+    output = MagicMock()
+    bench = _flow_bench(tmp_path, manager="supervisor", program=False, volume=False)
+
+    check_and_warn(bench, output, lock_held_by_caller=True)
+
+    said = " ".join(str(call.args[0]) for call in output.warning.call_args_list)
+    assert f"fmx migrate {BENCH}" in said
+    assert f"fmx restart {BENCH}" not in said
