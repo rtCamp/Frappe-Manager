@@ -390,11 +390,13 @@ inspect_machine() {
 		shellrc="$(login_shell_rc)"
 	fi
 	if [ "$MODIFY_PATH" = false ]; then
-		UNCHANGED+=("PATH — ${shellrc/#$target_home/\~} left alone (--no-modify-path)")
+		UNCHANGED+=("PATH — ${shellrc/#$target_home/~} left alone (--no-modify-path)")
 	elif check_path_entry "$target_home/.local/bin" "$shellrc"; then
-		UNCHANGED+=("PATH — ~/.local/bin already in ${shellrc/#$target_home/\~}")
+		# Plain `~`, never `\~`: bash keeps a backslash in a replacement string, so the escape
+		# printed the path as `\~/.bashrc` to the operator.
+		UNCHANGED+=("PATH — ~/.local/bin already in ${shellrc/#$target_home/~}")
 	else
-		CHANGES+=("PATH line    add to ${shellrc/#$target_home/\~}")
+		CHANGES+=("PATH line    add to ${shellrc/#$target_home/~}")
 	fi
 
 	if [ -n "$SSH_KEY_FROM_GITHUB" ]; then

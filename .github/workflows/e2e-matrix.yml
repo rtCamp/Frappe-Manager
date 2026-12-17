@@ -231,6 +231,24 @@ jobs:
       # and mirror settings every consumer job sets were absent exactly where the bytes come
       # from. Measured: prewarm died on "auth.docker.io/token: 429 Too Many Requests" while
       # the mirror sat configured in five jobs that only ever load a tar.
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
+
       - name: Configure Docker daemon MTU
         run: |
           echo '{"mtu": 1400, "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json >/dev/null
@@ -425,6 +443,24 @@ jobs:
       # measured as a build's own "cannot reach redis_cache" mid-create and, past that, every
       # site answering 000 to a request that reached the proxy fine. 1400 is the safe value
       # cloud-hosted Docker runners use for exactly this gap.
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
+
       - name: Configure Docker daemon MTU
         run: |
           # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
@@ -745,6 +781,24 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af >/dev/null || true
+
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
 
       - name: Configure Docker daemon MTU
         run: |
@@ -1103,6 +1157,24 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af >/dev/null || true
 
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
+
       - name: Configure Docker daemon MTU
         run: |
           # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
@@ -1396,6 +1468,24 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af >/dev/null || true
 
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
+
       - name: Configure Docker daemon MTU
         run: |
           # registry-mirrors: Docker Hub rate-limits anonymous token requests per runner IP,
@@ -1684,6 +1774,24 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af >/dev/null || true
+
+      # GitHub's own `outbound-proxy` listens on 127.0.0.2:443 on some runner images, and a
+      # docker publish of 0.0.0.0:443 cannot bind while any address holds that port: every case
+      # that creates fm's shared services died with "failed to set up container networking".
+      # Measured on run 50008137789 (X4, Y8, Z40 and the cascade behind them) and earlier on
+      # M10/M22. Freeing the port is safe here: that proxy serves agentic workflows, which this
+      # one is not, and the step is a no-op on an image that does not run it.
+      - name: Free port 443 from the runner's outbound proxy
+        run: |
+          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
+            sudo pkill -f outbound-proxy || true
+            sleep 2
+            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
+          else
+            echo "no outbound-proxy on :443"
+          fi
+          # Egress must still work after the kill, or every pull below fails for a new reason.
+          curl -fsS -o /dev/null --max-time 20 https://github.com
 
       - name: Configure Docker daemon MTU
         run: |

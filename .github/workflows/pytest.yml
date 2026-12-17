@@ -188,8 +188,10 @@ jobs:
           BREW_BASH="$(brew --prefix)/bin/bash"
           [[ -x "$BREW_BASH" ]] || brew install bash
           "$BREW_BASH" --version | head -1
-          # GNU `timeout` ships in coreutils on a Mac, not in the base image.
+          # GNU `timeout` ships in coreutils on a Mac, not in the base image, and `flock` (which
+          # the lane's build-slot lock needs) is its own formula there.
           command -v timeout >/dev/null || brew install coreutils
+          command -v flock >/dev/null || brew install flock
           export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:/tmp/fmvenv/bin:$PATH"
           # FM_BIN, not PATH: the harness defaults to the repo's own .venv, which this job never
           # creates -- it tests the built WHEEL, installed into /tmp/fmvenv above.

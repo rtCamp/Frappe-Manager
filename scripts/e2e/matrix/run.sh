@@ -167,7 +167,10 @@ fi
 # cases that run there -- the installer's own plan, consent and PATH idempotence, and the help
 # walk -- never start one. Demanding it anyway refused the whole slice on the one platform
 # whose bash and filesystem differences are why that slice exists.
-required=(python3 curl timeout)
+# `flock` is not optional and not on a Mac by default: acquire_build_slot loops forever when it
+# is absent, printing "flock: command not found" once per retry (measured: 15 minutes of it
+# before the run was killed, with no case ever started). `brew install flock` provides it.
+required=(python3 curl timeout flock)
 [[ -n "${E2E_NO_DOCKER:-}" ]] || required+=(docker)
 missing=()
 for tool in "${required[@]}"; do
