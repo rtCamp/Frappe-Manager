@@ -178,3 +178,41 @@ def test_a_dev_certificate_stray_named_dns_provider_is_never_resolved(tmp_path):
         # Nothing is configured anywhere; a resolved stray label would raise. The base default
         # ("cloudflare") is also unconfigured, so the un-shadowed read is a quiet None, not a crash.
         assert resolve_dns_provider(dev_cert, _bench(tmp_path)) is None
+
+
+class TestAMalformedEmailDoesNotTakeTheHostDown:
+    """A bad value in an optional table must not stop fmx reading the host.
+
+    Measured on a real 0.19.0 install whose cloudflare email had been hand-edited to a non-email:
+    the model typed it `EmailStr`, so it raised at LOAD and every command died with "1 validation
+    error for DNSProviderConfig" -- `fmx list` included, which is whitelisted out of the migration
+    gate precisely so it degrades on a host it cannot fully read.
+    """
+
+    def test_the_model_keeps_a_malformed_email_instead_of_raising(self):
+        provider = DNSProviderConfig(api_key="k", email="not-an-email")
+
+        assert provider.email == "not-an-email"
+
+    def test_it_round_trips_rather_than_being_dropped_on_save(self):
+        """extra="allow" retains what it does not understand; a value fmx rewrote or dropped would
+        silently edit an operator's own file."""
+        provider = DNSProviderConfig(api_key="k", email="not-an-email")
+
+        assert provider.get_toml_doc()["email"] == "not-an-email"
+
+    def test_using_it_for_cloudflare_refuses_and_names_the_fix(self, tmp_path):
+        """The check belongs where the credential is acted on: acme.sh would reject CF_Email, so
+        say so before a certificate run starts rather than failing inside the challenge."""
+        bench = _bench(tmp_path, cloudflare=DNSProviderConfig(api_key="k", email="not-an-email"))
+
+        with pytest.raises(ValueError, match="not an email address"):
+            get_dns_credentials_for_certificate(_cert(), bench)
+
+    def test_an_api_token_set_never_looks_at_the_email(self, tmp_path):
+        """Token auth sends no CF_Email at all, so a malformed one beside it is inert."""
+        bench = _bench(tmp_path, cloudflare=DNSProviderConfig(api_token="t", email="not-an-email"))
+
+        credentials = get_dns_credentials_for_certificate(_cert(), bench)
+
+        assert credentials == {"CF_Token": "t"}

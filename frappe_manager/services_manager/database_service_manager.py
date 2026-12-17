@@ -774,8 +774,18 @@ class MariaDBManager(DatabaseServiceManager):
             output: SubprocessOutput = self.db_run_query(db_exits_commmand, capture_output=True)
             return output.stdout
         except DockerException as e:
-            if "access denied" in " ".join(e.output.combined).lower():
+            combined = " ".join(e.output.combined).lower()
+            if "access denied" in combined:
                 raise DatabaseServiceQueryAccessDenied(db_exits_commmand)
+            # A stopped engine is not a failed query: the same DockerException arrives either way,
+            # and reporting the query made "Failed to get list of all databases" the only thing an
+            # operator saw while the honest sentence sat in fm.log (measured on a 0.19.0 upgrade).
+            if not self._is_service_running(self.run_on_compose_service):
+                raise DatabaseServiceException(
+                    self.database_server_info.host,
+                    f"{self.run_on_compose_service} is not running, so its databases cannot be listed. "
+                    "Start it with 'fmx services start', then run this again.",
+                ) from e
         raise db_exits_exception
 
     def check_db_exists(self, db_name: str):
@@ -836,6 +846,11 @@ class MariaDBManager(DatabaseServiceManager):
 
         before = self._ddl_statement_counts()
         host_path = _host_transit_path(self.compose_file_manager, Path(export_file_path))
+        # A missing destination is fmx's to create, not a database failure to report: mariadb-dump
+        # answers one with "Can't create/write to file ... (Errcode: 2)", which surfaced as "DB
+        # export failed for db name <site>" and sent an operator hunting grants (measured, 0.19.0).
+        if host_path is not None:
+            host_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with _ProgressHead(self.output, _file_size_head(f"Backing up {db_name}", host_path), EXPORT_PROGRESS_POLL_SECONDS):
                 output = retry_on_connection_refused(

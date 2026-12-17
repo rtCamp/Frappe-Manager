@@ -116,7 +116,18 @@ def get_dns_credentials_for_certificate(
         elif provider.api_key:
             credentials["CF_Key"] = provider.api_key
             if provider.email:
-                credentials["CF_Email"] = str(provider.email)
+                # Checked HERE rather than on the model: a malformed value must not stop a host
+                # being read (it used to raise at load and took `fmx list` down with it), but an
+                # api_key pair that acme.sh will reject should say so before a certificate run
+                # starts rather than failing inside the challenge.
+                if "@" not in provider.email:
+                    raise ValueError(
+                        f"The DNS credential's email is not an email address: {provider.email!r}. "
+                        "Cloudflare's api_key authentication sends it as CF_Email; fix it in "
+                        "fm_config.toml under \\[ssl.dns_providers], or use api_token instead, "
+                        "which needs no email."
+                    )
+                credentials["CF_Email"] = provider.email
         return credentials
 
     # DNS_PROVIDER is a closed enum and every member has to be handled here, because the CF_* names

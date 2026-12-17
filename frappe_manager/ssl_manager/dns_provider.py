@@ -7,7 +7,7 @@ cycle, and both scopes now store labelled credential sets. Keep this module's im
 """
 
 import tomlkit
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from frappe_manager.ssl_manager import DNS_PROVIDER
 from frappe_manager.utils.config_keys import coerce_enum_repr, unwrap_enum_for_toml
@@ -25,7 +25,13 @@ class DNSProviderConfig(BaseModel):
     # The table key is a free-form label (an account name, or a least-privilege token's purpose), so
     # the provider type has to be carried in the entry itself.
     provider: DNS_PROVIDER = Field(DNS_PROVIDER.cloudflare, description="DNS provider this credential set is for.")
-    email: EmailStr | None = Field(None, description="DNS provider account email (if required).")
+    # `str`, not `EmailStr`: a malformed value here used to raise at MODEL LOAD, which took down
+    # every command on the host, `fmx list` included -- measured on a real 0.19.0 install whose
+    # cloudflare email had been hand-edited. `[ssl.dns_providers]` is an optional table that
+    # `fmx list` has no interest in, and list is whitelisted out of the migration gate precisely
+    # so it degrades rather than raises. The shape is checked where the credential is USED
+    # (`ssl_utils.build_dns_credentials`), which is the only place it can be acted on.
+    email: str | None = Field(None, description="DNS provider account email (if required).")
     api_token: str | None = Field(None, description="DNS provider API Token.")
     api_key: str | None = Field(None, description="DNS provider API Key.")
 

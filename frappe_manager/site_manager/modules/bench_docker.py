@@ -847,6 +847,15 @@ class BenchDockerOps:
             if not stock_image_present(self.docker_client, value):
                 not_available_images.append(value["image"])
 
+        # `get_all_docker_images` builds its list from the TEMPLATES, i.e. what a bench created
+        # today would run. A bench restored from an older install declares its own older pins
+        # (measured on a 0.19.0 host: redis:6.2-alpine, adminer:4), which that list does not
+        # mention, so the check passed and docker failed afterwards with a bare "No such image"
+        # instead of naming the command that fetches it.
+        for value in self.compose_file_manager.get_all_images().values():
+            if not stock_image_present(self.docker_client, value):
+                not_available_images.append(value["image"])
+
         not_available_images = list(dict.fromkeys(not_available_images))
 
         if not_available_images:
