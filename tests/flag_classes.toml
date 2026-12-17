@@ -95,6 +95,7 @@
 "--db-admin-password" = { class = "both", test = "tests/unit/commands/test_create_guards.py", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C1" }
 "--db-admin-user" = { class = "both", test = "tests/unit/commands/test_create_guards.py", case = "scripts/e2e/matrix/cases/b_create.sh:B4, scripts/e2e/matrix/cases/c_lifecycle.sh:C1" }
 "--db-ca" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B6, scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
+"--db-file" = { class = "unit", test = "tests/unit/commands/test_db_file_restore.py" }
 "--db-host" = { class = "both", test = "tests/unit/site_manager/test_external_db_config.py", case = "scripts/e2e/matrix/cases/c_lifecycle.sh:C2, scripts/e2e/matrix/cases/b_create.sh:B4" }
 "--db-name" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B4" }
 "--db-no-verify-hostname" = { class = "e2e", case = "scripts/e2e/matrix/cases/b_create.sh:B6, scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
@@ -422,10 +423,12 @@
 ["update"]
 "--abandon-queued" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
 "--db-ca" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U11" }
+"--db-file" = { class = "unit", test = "tests/unit/commands/test_db_file_restore.py" }
 "--default-site" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U10" }
 "--developer-mode" = { class = "unit", test = "tests/unit/commands/test_update_and_deploy_contract.py" }
 "--drain" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U9" }
 "--dry-run" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F1" }
+"--encryption-key" = { class = "unit", test = "tests/unit/commands/test_db_file_restore.py" }
 "--environment" = { class = "both", test = "tests/unit/commands/test_update_and_deploy_contract.py", case = "scripts/e2e/matrix/cases/e_deploy.sh:F1, scripts/e2e/matrix/cases/u_update_restart.sh:U5" }
 "--fields" = { class = "unit", owner = "missing" }
 "--include-custom-workers" = { class = "both", test = "tests/unit/commands/test_update_reconfigure_flags.py", case = "scripts/e2e/matrix/cases/u_update_restart.sh:U2" }

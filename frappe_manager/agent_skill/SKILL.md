@@ -125,7 +125,7 @@ SHELL
 - **A migration gate can refuse before your command runs.** "Run `fmx services migrate` first" means the shared services are behind the CLI; the bench tier never migrates them as a side effect.
 - **`fmx logs` shows the bench's containers, not fmx's own log.** fmx logs to `~/frappe/logs/fm.log`, filterable by the `corr=<id>` printed in an error.
 - **Redis config is per-bench, the database endpoint is per-site.** `common_site_config.json` holds redis, `sites/<site>/site_config.json` holds the db. Do not swap them.
-- **Restoring or attaching a database needs the site's original `encryption_key`.** Without it Frappe silently mints a new one and every existing encrypted secret becomes undecryptable.
+- **Restoring or attaching a database needs the site's original `encryption_key`.** Without it Frappe silently mints a new one and every existing encrypted secret becomes undecryptable. `--db-file` (`fmx create`/`fmx update`) and `--db-host` (attaching) both take `--encryption-key` for this.
 - **An image bench has no editable code.** App changes, `fmx bake` from workspace and developer mode are refused on it by design; a mount bench cannot `fmx switch`. Runtime is fixed at create time.
 
 ## Verify, do not assume

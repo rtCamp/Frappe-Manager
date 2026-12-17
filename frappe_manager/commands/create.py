@@ -10,8 +10,8 @@ from typing import Annotated, cast
 
 import tomlkit
 import typer
-from typer._click.core import ParameterSource
 from pydantic import BaseModel, ValidationError
+from typer._click.core import ParameterSource
 from typer_examples import example
 
 from frappe_manager import (
@@ -47,6 +47,7 @@ from frappe_manager.site_manager.domain_conflict import DomainConflictError, val
 from frappe_manager.site_manager.exceptions import BenchConfigNotFoundError, BenchNotFoundError
 from frappe_manager.site_manager.modules.auth import generate_password
 from frappe_manager.site_manager.modules.compose_shape import unsupported_redis_scheme
+from frappe_manager.site_manager.modules.db_file_restore import restore_site_db_file, retry_command, validate_db_file
 from frappe_manager.utils.callbacks import (
     alias_domains_validation_callback,
     apps_list_validation_callback,
@@ -410,6 +411,7 @@ _SITE_SCOPED_FLAGS: dict[str, str] = {
     "db_no_verify_hostname": "--db-no-verify-hostname",
     "attach_existing_site": "--attach-existing-site",
     "encryption_key": "--encryption-key",
+    "db_file": "--db-file",
 }
 
 def _refuse_unhonoured_site_flags(ctx: typer.Context, *, bench_only: bool, added_site: str | None) -> None:
@@ -456,6 +458,22 @@ def _refuse_unhonoured_site_flags(ctx: typer.Context, *, bench_only: bool, added
             "attached site as the bench's default and skips its own app install, both of which only "
             "make sense for a bench's first site. Create the bench and its attached site together "
             "with 'fmx create BENCH --db-host ... --attach-existing-site' instead."
+        )
+        raise typer.Exit(2)
+
+    if added_site and "--db-file" in given:
+        output.display_error(
+            "'fmx create BENCH/SITE' does not take --db-file: that path adds a site to a bench that "
+            "already has others serving, and this command has no hook to load a dump into it. Create "
+            "the site first, then load the dump with 'fmx update BENCH/SITE --db-file PATH'."
+        )
+        raise typer.Exit(2)
+
+    if "--attach-existing-site" in given and "--db-file" in given:
+        output.display_error(
+            "--attach-existing-site builds the site directory around a schema that already holds a "
+            "site, and --db-file loads a dump onto a fresh one; they name two different sources for "
+            "the same site's data. Pick one."
         )
         raise typer.Exit(2)
 
@@ -834,6 +852,7 @@ def _resolve_external_options(
     encryption_key: str | None,
     redis_cache: str | None,
     redis_queue: str | None,
+    db_file_given: bool = False,
 ) -> tuple[DatabaseConfig | None, RedisConfig | None, _ExternalCredentials | None]:
     """Validate the external database and redis flags and turn them into config.
 
@@ -865,7 +884,7 @@ def _resolve_external_options(
         "--db-admin-user": db_admin_user is not None,
         "--db-admin-password": db_admin_password is not None,
         "--attach-existing-site": attach_existing_site,
-        "--encryption-key": encryption_key is not None,
+        "--encryption-key": encryption_key is not None and not db_file_given,
     }
 
     if db_host is None:
@@ -995,6 +1014,12 @@ def _resolve_external_options(
     "Clean up automatically in CI",
     "{benchname} --apps erpnext --remove-on-failure",
     detail="Pair with fmx's own global -n: fmx -n create {benchname} --apps erpnext --remove-on-failure removes the bench and its containers on failure instead of leaving them, and still exits non-zero either way.",
+    benchname="mybench",
+)
+@example(
+    "Restore a production dump into a new bench",
+    "{benchname} --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-key -",
+    detail="--db-file is a host path read before the restore starts, not a path inside the container; - on --encryption-key reads the dump's own key from stdin instead of the shell. A failed restore keeps the bench and its empty site, and the error prints the exact fmx update retry command.",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="create")
@@ -1327,7 +1352,7 @@ def create(
         str | None,
         typer.Option(
             "--encryption-key",
-            help="The attached site's encryption_key, - to read from stdin. Without it Frappe mints a new one and existing encrypted secrets stop being readable.",
+            help="The attached site's encryption_key, or a --db-file dump's own encryption_key, - to read from stdin. Without it Frappe mints a new one and existing encrypted secrets stop being readable.",
             show_default=False,
             rich_help_panel=_PANEL_DATABASE,
         ),
@@ -1341,6 +1366,17 @@ def create(
             rich_help_panel=_PANEL_DATABASE,
         ),
     ] = None,
+    db_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--db-file",
+            metavar="PATH",
+            help="Load a SQL dump (.sql or .sql.gz) from a HOST path, not one inside the container, over the new site's empty schema and run bench migrate. Without --encryption-key the restore mints a new one, see --encryption-key for the consequence. A failed restore keeps the bench and its empty site; the error names the 'fmx update BENCH/SITE --db-file PATH' to retry.",
+            show_default=False,
+            readable=False,
+            rich_help_panel=_PANEL_SITE,
+        ),
+    ] = None,
 ):
     """
     Create a new bench, or add a site to one that already exists
@@ -1350,6 +1386,8 @@ def create(
     Which half of the address a flag acts on is written on its help panel: Bench Options apply either way, Site Options describe the site being created and are refused when there is no site to apply them to.
 
     Image runtime (--runtime image) refuses --apps, --python, --node and developer mode, which the image already carries.
+
+    --db-file loads a SQL dump over the new site's empty schema instead of leaving it empty; see fmx update --db-file for the same restore against a site that already exists.
     """
 
     services_manager: ServicesManager = ctx.obj["services"]
@@ -1358,6 +1396,15 @@ def create(
 
     added_site = ctx.obj.get("site") if ctx.obj else None
     _refuse_unhonoured_site_flags(ctx, bench_only=bench_only, added_site=added_site)
+
+    if db_file is not None:
+        try:
+            validate_db_file(db_file)
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from e
+        # Resolved here, once: `_resolve_external_options` only reads stdin on the --db-host path,
+        # and a plain --db-file create never reaches that branch.
+        encryption_key = _resolve_secret(encryption_key, "--encryption-key")
 
     # `BENCH/SITE` adds a site to a bench that already exists. The callback resolved the bench and
     # put the new site here, so this branch has to come before ANY bench-creation work: phase 1
@@ -1539,6 +1586,7 @@ def create(
         encryption_key=encryption_key,
         redis_cache=redis_cache,
         redis_queue=redis_queue,
+        db_file_given=db_file is not None,
     )
     # `--bench-only` stops before the site is created, so recording one would have `[sites]` claim a
     # site that has no directory, no schema and no `site_config.json`. Everything downstream trusts
@@ -1668,7 +1716,7 @@ def create(
     # The create path already ends by showing the bench's info card, which under `--json` is the
     # same document `fmx info --json` returns; printing it again here duplicated it.
     with spinner(output, "Creating bench"):
-        bench_service.create_bench(
+        bench = bench_service.create_bench(
             address,
             bench_config,
             bench_only=bench_only,
@@ -1676,3 +1724,17 @@ def create(
             skip_version_check=skip_version_check,
             drop_provisioned_db=drop_provisioned_db,
         )
+
+    if db_file is not None and not bench_only:
+        try:
+            with spinner(output, f"Restoring {db_file.name} into {sitename}"):
+                restore_site_db_file(bench, sitename, db_file, encryption_key=encryption_key, output=output)
+        except Exception as e:
+            # The bench and its empty site are already fully created and working; only the dump
+            # failed to land, so this must not trigger the bench-removal path a phase failure does.
+            output.display_error(str(e))
+            output.warning(
+                f"{sitename} was created empty; the dump was not loaded. Retry with: "
+                f"{retry_command(address, sitename, db_file)}"
+            )
+            raise typer.Exit(1) from e

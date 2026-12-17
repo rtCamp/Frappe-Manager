@@ -22,6 +22,7 @@ from frappe_manager.site_manager.bench_config import (
 from frappe_manager.site_manager.exceptions import BenchException
 from frappe_manager.site_manager.modules import db_tls
 from frappe_manager.site_manager.modules.compose_shape import redis_queue_depth
+from frappe_manager.site_manager.modules.db_file_restore import restore_site_db_file, validate_db_file
 from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
 from frappe_manager.site_manager.modules.worker_drain import frappe_maintenance_mode, rq_suspended
 from frappe_manager.site_manager.site import Bench
@@ -39,6 +40,66 @@ _PANEL_MOUNT = "Bench Options: Workspace (mount runtime only)"
 _PANEL_REDIS = "Bench Options: External Redis (every site)"
 _PANEL_RECONFIGURE = "Bench Options: Reconfigure (moved here from fmx start)"
 _PANEL_SITE = "Site Options (BENCH alone means its primary site)"
+
+# Every other flag is refused alongside --db-file: there is no sensible meaning for "restore a
+# dump AND change the environment/redis/etc in one invocation", and silently dropping the other
+# flags (an early return before the plan ever builds) would be a worse surprise than refusing.
+_DB_FILE_COMPATIBLE_FLAGS = {"address", "db_file", "encryption_key", "dry_run", "yes", "json_result", "fields"}
+
+
+def _apply_db_file_restore(
+    ctx: typer.Context,
+    bench: Bench,
+    db_file: Path,
+    encryption_key: str | None,
+    *,
+    dry_run: bool,
+    yes: bool,
+    output,
+) -> None:
+    """`fmx update BENCH/SITE --db-file PATH`: the recovery path `fmx create --db-file`'s
+    failure message points at, sharing its restore sequence with that command via
+    `restore_site_db_file` so the two can never silently diverge.
+    """
+    conflicting = [
+        f"--{name.replace('_', '-')}"
+        for name in ctx.params
+        if name not in _DB_FILE_COMPATIBLE_FLAGS
+        and ctx.get_parameter_source(name) in (ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT, ParameterSource.PROMPT)
+    ]
+    if conflicting:
+        output.display_error(
+            f"--db-file restores a dump and runs bench migrate; it does not mix with "
+            f"{', '.join(sorted(conflicting))}. Run them as a separate fmx update."
+        )
+        raise typer.Exit(2)
+
+    try:
+        validate_db_file(db_file)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+
+    from frappe_manager.commands.create import _resolve_secret
+
+    encryption_key = _resolve_secret(encryption_key, "--encryption-key")
+    site = ctx.obj.get("site") or bench.site_name
+
+    if dry_run:
+        output.print(
+            f"Would load {db_file} into {bench.name}/{site} and run bench migrate. "
+            + ("An --encryption-key was given." if encryption_key else "No --encryption-key was given.")
+        )
+        if output.wants_structured_data:
+            output.print_data(
+                {"bench": bench.name, "site": site, "kind": "plan", "db_file": str(db_file), "encryption_key_given": bool(encryption_key)}
+            )
+        return
+
+    restore_site_db_file(bench, site, db_file, encryption_key=encryption_key, output=output, confirmed=yes)
+
+    if output.wants_structured_data:
+        output.print_data({"bench": bench.name, "site": site, "db_file": str(db_file), "restored": True})
+
 
 
 @example(
@@ -82,6 +143,12 @@ _PANEL_SITE = "Site Options (BENCH alone means its primary site)"
 @example(
     "Sync dev packages after an environment change",
     "{benchname} --sync-dev-packages",
+    benchname="mybench",
+)
+@example(
+    "Retry a failed restore",
+    "{benchname}/shop.example.com --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-key -",
+    detail="The exact command a failed fmx create --db-file names; --db-file is a host path and --yes skips the typed-schema-name confirmation that otherwise asks before an existing site's data is overwritten.",
     benchname="mybench",
 )
 @bench_lock(param="address", operation="update")
@@ -290,6 +357,26 @@ def update(
             rich_help_panel=_PANEL_SITE,
         ),
     ] = None,
+    db_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--db-file",
+            metavar="PATH",
+            help="Load a SQL dump (.sql or .sql.gz) from a HOST path, not one inside the container, over the addressed site's schema and run bench migrate. Without --encryption-key the restore mints a new one, see --encryption-key for the consequence. This is the recovery path 'fmx create --db-file' points at on a failed restore, and it mixes with no other flag on this command.",
+            show_default=False,
+            readable=False,
+            rich_help_panel=_PANEL_SITE,
+        ),
+    ] = None,
+    encryption_key: Annotated[
+        str | None,
+        typer.Option(
+            "--encryption-key",
+            help="The --db-file dump's own encryption_key, - to read from stdin. Without it Frappe mints a new one and existing encrypted secrets stop being readable.",
+            show_default=False,
+            rich_help_panel=_PANEL_SITE,
+        ),
+    ] = None,
     default_site: Annotated[
         bool,
         typer.Option(
@@ -324,6 +411,8 @@ def update(
     Most options change the whole bench. --db-ca is the one Site Option below, and a plain fmx update BENCH applies it to the bench's primary site; name the site with fmx update BENCH/SITE when the bench serves more than one. --upload-limit follows the same address: fmx update BENCH sets the bench-wide default, which a site that has set its own survives, and fmx update BENCH/SITE sets only that site's limit, naming the sites a bench-wide change left alone.
 
     The whole update is decided before any of it is applied, so an invalid flag changes nothing and a value that already matches is reported instead of reapplied. The plan is printed and confirmed before anything is touched; --yes skips the question and --dry-run prints the plan and exits without touching the bench. An update with nothing to do never asks. --reconfigure-supervisor, --reconfigure-common-site-config, --reconfigure-workers and --sync-dev-packages rewrite config or the workers compose and bounce only what each one touched; 'fmx start' only starts what is stopped and never rewrites or recreates anything.
+
+    --db-file is its own thing: it loads a dump over BENCH/SITE's schema and runs bench migrate instead, mixes with no other flag here, --dry-run prints what it would do without touching the site, and --yes answers the typed-schema-name confirmation that otherwise asks before an existing site's data is overwritten.
     """
     output = get_global_output_handler()
     if json_result:
@@ -350,6 +439,11 @@ def update(
     check_bench_migration_required(address)
 
     bench = Bench.get_object(address, services_manager, output_handler=output)
+
+    if db_file is not None:
+        _apply_db_file_restore(ctx, bench, db_file, encryption_key, dry_run=dry_run, yes=yes, output=output)
+        return
+
     # Snapshot before planning touches anything: the state `plan_update` compares against, kept
     # so `--json` can report what each setting changed FROM.
     # A COPY: the plan applies onto this same object, so holding the reference made every

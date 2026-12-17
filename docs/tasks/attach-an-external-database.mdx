@@ -143,9 +143,9 @@ fmx create shop/erp.localhost \
   --encryption-key -
 ```
 
-`new-site` is never called, and neither is `bench migrate` or `install-app`: the only statements fmx sends are its read-only probe queries. fmx verifies the schema really is a Frappe schema first, because attaching to someone else's data and reporting success is the failure mode that matters here.
+`new-site` is never called, and neither is `bench migrate` or `install-app`: the only statements fmx sends are its read-only probe queries. fmx verifies the schema really is a Frappe schema first, because attaching to someone else's data and reporting success is the failure mode that matters here. This is a different job from `fmx create --db-file`: that one restores a SQL dump over a FRESH, empty schema and runs `bench migrate` afterwards; `--attach-existing-site` builds around a schema that already holds a live site and moves no data at all.
 
-Pass the original site's `encryption_key`. Without it Frappe mints a new one and every existing encrypted secret stops being readable. Two `-` flags mean two secrets: on a terminal fmx prompts for each in turn, and from a pipe it reads one line per flag, in the order the flags are listed above.
+Pass the original site's `encryption_key` with `--encryption-key`; see [Restoring a dump](/tasks/back-up-and-restore-site-data#site-data-bench-restore) for why. Two `-` flags mean two secrets: on a terminal fmx prompts for each in turn, and from a pipe it reads one line per flag, in the order the flags are listed above.
 
 ## External redis [#external-redis]
 
@@ -187,7 +187,7 @@ The decision is made from what is **recorded**, not from what is running, so a s
 
 There is no fmx command that repoints a bench's site at a different server: `[database]` is written at create time and only its `ca` is editable afterwards. Hand-editing `site_config.json` is not a substitute; fmx writes that file's database keys from `bench_config.toml` at create time and never reads them back, so an edited endpoint leaves fmx and the site disagreeing.
 
-Back up the site, create a new bench with the flags above, and restore into it: both halves are `bench` operations, and `bench restore` needs a login that can drop and recreate the schema on the target server, which fmx does not hold for you. See [Backing up and restoring site data](/tasks/back-up-and-restore-site-data).
+Back up the site, create a new bench on the target server with the flags above plus `--db-file` pointed at the dump, and let the create restore it: `--db-file` needs a login that can drop and recreate the schema on the target server, which fmx does not hold for you. See [Restoring a dump](/tasks/back-up-and-restore-site-data#site-data-bench-restore).
 
 <Callout type="warn">
 
