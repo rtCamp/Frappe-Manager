@@ -1374,17 +1374,42 @@ case_M5() {
     expect_not_out "check for a typo"
 }
 
-describe M6 "migrating a second time is clean and the bench still serves"
+describe M6 "migrating a second time changes nothing but the timestamp, and the bench still serves"
 case_M6() {
     _mb_allowed || return 0
-    local bench
+    local bench root before after planted
     _mb_source prod || return 1
     bench="$M_SOURCE_BENCH"
     fmx migrate "$bench" --yes --on-failure rollback
     expect_rc 0 "fmx migrate $bench"
 
+    # What a re-run must not touch, including things fmx has never heard of. Exit 0 and a
+    # serving site were the whole of this case, so it passed whatever the second run did to an
+    # operator's settings -- the property an operator actually asks about went unguarded.
+    root="$(_bench_root "$bench")"
+    planted="$root/bench_config.toml"
+    printf '\n[custom_team]\nowner = "e2e"\n' >>"$planted"
+    before="$(mktemp -d)"
+    after="$(mktemp -d)"
+    _m6_snapshot "$root" "$before"
+
     fmx migrate "$bench" --yes --rerun
     expect_rc 0 "fmx migrate $bench --rerun on an up-to-date bench"
+    _m6_snapshot "$root" "$after"
+
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+    grep -q 'owner = "e2e"' "$planted" ||
+        fail "the re-migration dropped a section fmx does not own from $planted"
+
+    # `last_migration_date` is the one legitimate difference: it records WHEN this ran.
+    CASE_ASSERTIONS=$((CASE_ASSERTIONS + 1))
+    local changed
+    changed="$(diff -ru "$before" "$after" | grep -E '^[+-][^+-]' | grep -v last_migration_date)"
+    [[ -z "$changed" ]] ||
+        fail "a re-migration rewrote config beyond its own timestamp:
+$changed"
+    rm -rf "$before" "$after"
+
     # Same claim as M2: bench-tier migrate drains and restarts the bench itself, so this is
     # the state the (re)migration actually left before `fmx start` can mask it.
     _assert_host_healthy "$bench"
@@ -1393,6 +1418,18 @@ case_M6() {
     expect_rc 0 "fmx start after the second migration"
     expect_http_until "$bench" 200
     _assert_host_healthy "$bench"
+}
+
+# Everything a migration may legitimately own, in one place: the bench's own config, the two
+# compose files, frappe's common config and every supervisor conf.
+_m6_snapshot() {
+    local root="$1" dest="$2"
+    cp "$root/bench_config.toml" "$dest/" 2>/dev/null
+    cp "$root/docker-compose.yml" "$dest/" 2>/dev/null
+    cp "$root/workers/docker-compose.workers.yml" "$dest/" 2>/dev/null
+    cp "$root/workspace/frappe-bench/sites/common_site_config.json" "$dest/" 2>/dev/null
+    cp "$root"/workspace/frappe-bench/config/*.conf "$dest/" 2>/dev/null
+    return 0
 }
 
 
