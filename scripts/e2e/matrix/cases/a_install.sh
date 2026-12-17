@@ -702,6 +702,15 @@ case_A7() {
     rm -rf "$home" "$work"
 }
 
+# Runs a command under a pty, which is what makes /dev/tty answer and so makes this the human
+# `curl | bash` path rather than a pipe. Not script(1): the two implementations take their
+# arguments in incompatible orders, and the BSD one does not deliver PIPED stdin into the pty at
+# all, so the answer never reaches the prompt and the case reports the wrong behaviour instead
+# of failing to run. Measured on a Mac runner, where it cost exit 127 and five assertions.
+_a_script_pty() {
+    python3 "${BASH_SOURCE[0]%/cases/*}/pty_run.py" "$1"
+}
+
 describe A8 "install.sh consent: a run with no terminal refuses naming --yes; a terminal-backed pipe prompts, and n cancels with nothing changed"
 case_A8() {
     local home work out rc
@@ -710,8 +719,15 @@ case_A8() {
     out="$work/out.txt"
 
     # setsid detaches the controlling terminal, which is the one thing that makes this the
-    # CI/cron shape rather than merely a pipe: a pipe alone still reaches /dev/tty.
-    (cd "$work" && HOME="$home" setsid bash "$A_INSTALL_SH" </dev/null >"$out" 2>&1)
+    # CI/cron shape rather than merely a pipe: a pipe alone still reaches /dev/tty. macOS has
+    # no setsid at all (it is util-linux), and a plain subprocess there is already without a
+    # controlling terminal in CI, so the detach is skipped rather than the case: running the
+    # installer with no tty is exactly the shape macOS operators hit through `curl | bash`.
+    if command -v setsid >/dev/null; then
+        (cd "$work" && HOME="$home" setsid bash "$A_INSTALL_SH" </dev/null >"$out" 2>&1)
+    else
+        (cd "$work" && HOME="$home" bash "$A_INSTALL_SH" </dev/null >"$out" 2>&1)
+    fi
     rc=$?
     cat "$out" >>"$CURRENT_LOG"
     [[ $rc -eq 1 ]] || fail "no-terminal run exited $rc, wanted 1"
@@ -720,7 +736,7 @@ case_A8() {
     pass "no terminal: refused, named --yes, installed nothing"
 
     # script(1) allocates a pty, so /dev/tty answers -- the `curl | bash` human path.
-    (cd "$work" && printf 'n\n' | HOME="$home" script -qec "bash '$A_INSTALL_SH'" /dev/null >"$out" 2>&1) || true
+    (cd "$work" && printf 'n\n' | HOME="$home" _a_script_pty "bash '$A_INSTALL_SH'" >"$out" 2>&1) || true
     cat "$out" >>"$CURRENT_LOG"
     grep -qa "Proceed?" "$out" || fail "a terminal-backed run never prompted"
     grep -qa "Cancelled. Nothing was changed." "$out" || fail "declining did not cancel"
@@ -728,7 +744,7 @@ case_A8() {
     pass "terminal: prompted, and n cancelled with nothing changed"
 
     # EOF is not consent: the Y default may only stand for someone who pressed enter.
-    (cd "$work" && printf '' | HOME="$home" script -qec "bash '$A_INSTALL_SH'" /dev/null >"$out" 2>&1) || true
+    (cd "$work" && printf '' | HOME="$home" _a_script_pty "bash '$A_INSTALL_SH'" >"$out" 2>&1) || true
     cat "$out" >>"$CURRENT_LOG"
     grep -qa "No answer arrived" "$out" || fail "EOF on the prompt did not refuse"
     expect_absent "$home/.local/bin/fmx"
