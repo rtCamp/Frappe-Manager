@@ -5417,6 +5417,7 @@ class MigrationV100(MigrationBase):
                     emoji_code="",
                 )
                 from frappe_manager.metadata_manager import FMConfigManager
+                from frappe_manager.output_manager import blocks
 
                 # The ledger as it stands right now, not as it was when this command started: an
                 # earlier migration in the chain may have applied and stamped it, and an operator
@@ -5424,9 +5425,10 @@ class MigrationV100(MigrationBase):
                 # run and wonder what moved it.
                 applied = FMConfigManager.import_from_toml().get_system_migration_version()
                 if applied is not None and str(applied) != str(self.version):
-                    self.output.print(
-                        f"  The {applied} upgrade already applied and is kept; re-running continues from there",
-                        emoji_code="",
+                    blocks.fact(
+                        self.output,
+                        "  Already applied",
+                        f"{applied}, kept -- re-running continues from there",
                     )
                 self.output.print(
                     "  Try again once they are published, or check your network/registry access",
