@@ -175,6 +175,12 @@ def seed(
     from frappe_manager.site_manager.modules.deploy_orchestrator import DeployOrchestrator
     from frappe_manager.site_manager.modules.worker_drain import rq_suspended
 
+    # Before the drain, not inside the load: `seed_site_from` refuses these too, but by then
+    # the target's workers have been suspended and the operator has read "Loading X into Y"
+    # for something that was never going to happen. Measured on a real external bench.
+    _refuse_external(source_bench, source, "source")
+    _refuse_external(bench, target, "target")
+
     orchestrator = DeployOrchestrator(bench, output_handler=output)
     # `[workers].drain` gates the automatic drain restart/stop/update use; a seed is an explicit
     # request to replace a live database, so it drains regardless of that bench's own default.

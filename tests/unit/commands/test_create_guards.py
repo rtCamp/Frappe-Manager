@@ -570,3 +570,25 @@ def test_db_no_verify_hostname_with_db_ca_passes_the_guard(cli, benches, tmp_pat
 
     assert "--db-no-verify-hostname needs --db-ca" not in _said(result)
     assert bench_service_cls.return_value.create_bench.called is True
+
+
+def test_db_site_into_an_external_database_is_refused_before_anything_is_built(cli, benches):
+    """The load reads and writes through the bench's own container against fmx's server; a
+    schema on someone else's is neither read from nor written to by that path. Caught at the
+    flags, not inside the load, so it does not cost a whole create first."""
+    result, bench_service_cls = _invoke(
+        cli,
+        ["newbench", "--db-host", "db.example.com", "--db-name", "sch", "--db-password", "x", "--db-site", "other/tmpl.localhost"],
+    )
+    assert result.exit_code == 2
+    assert "db.example.com" in _said(result)
+    assert bench_service_cls.return_value.create_bench.called is False
+
+
+def test_the_external_refusal_names_a_way_forward(cli, benches):
+    """A refusal an operator cannot act on is just a wall."""
+    result, _ = _invoke(
+        cli,
+        ["newbench", "--db-host", "db.example.com", "--db-name", "sch", "--db-password", "x", "--db-site", "other/tmpl.localhost"],
+    )
+    assert "--db-host" in _said(result)

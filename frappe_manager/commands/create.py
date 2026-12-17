@@ -1514,6 +1514,17 @@ def create(
 
         seed_source = None
         if db_site is not None:
+            if database_config is not None and database_config.external:
+                # Refused HERE, not inside the load: the seed reads and writes through the
+                # bench's own frappe container against fmx's server, and an external schema is
+                # neither read from nor written to by that path. Caught late it would cost a
+                # whole create first.
+                output_early.display_error(
+                    f"--db-site cannot load into a site on '{database_config.host}', a database "
+                    f"server fmx does not own. Create the site, then load it with that server's "
+                    f"own tools, or drop --db-host to put it on fmx's."
+                )
+                raise typer.Exit(2)
             bench = Bench.get_object(address, services_manager, output_handler=output_early)
             try:
                 seed_source = resolve_source(bench, services_manager, db_site, output_early)
@@ -1767,6 +1778,13 @@ def create(
         bench_config.site_creation = SiteCreationRecord(site=sitename, started_at=datetime.now(UTC).isoformat())
     seed_source = None
     if db_site is not None:
+        if database_config is not None and database_config.external:
+            output.display_error(
+                f"--db-site cannot load into a site on '{database_config.host}', a database "
+                f"server fmx does not own. Create the bench, then load it with that server's own "
+                f"tools, or drop --db-host to put it on fmx's."
+            )
+            raise typer.Exit(2)
         # A bare site name means "a site of the bench being acted on", and that bench does not
         # exist yet here, so only BENCH/SITE can be resolved on a fresh create.
         if "/" not in db_site:
