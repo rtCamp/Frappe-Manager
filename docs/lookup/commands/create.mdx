@@ -120,7 +120,7 @@ fmx create mybench --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-ke
 <Option flag="--redis-queue" placeholder="URL">External redis URL for the queue and realtime. Use a different logical index from --redis-cache: a restore mass-deletes the cache index.</Option>
 <Option flag="--admin-pass" placeholder="TEXT">Administrator password for the site being created. A random one is minted when this is omitted, and recorded in that site's own site_config.json.</Option>
 <Option flag="--allow-domain-conflicts" default="false">Skip the domain uniqueness check.</Option>
-<Option flag="--alias-domains" placeholder="DOMAIN...">Extra domains THIS SITE answers on. Certificates come from 'fmx ssl add'.</Option>
+<Option flag="--alias-domains" placeholder="DOMAIN...">Extra domains THIS SITE answers on, comma-separated or repeated. Certificates come from 'fmx ssl add'.</Option>
 <Option flag="--db-type" placeholder="[mariadb|postgres]" default="mariadb">Database engine for this site: mariadb or postgres. Without --db-host it is fmx's own server for that engine.</Option>
 <Option flag="--db-host" placeholder="HOST">External database host, replacing fmx's own server for this site's engine. MySQL is not a supported backend.</Option>
 <Option flag="--db-port" placeholder="PORT" default="3306">Port of the external database server. Defaults to the engine's own: 3306 or 5432.</Option>

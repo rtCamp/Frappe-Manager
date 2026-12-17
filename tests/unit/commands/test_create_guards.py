@@ -308,6 +308,24 @@ def test_adding_a_site_still_takes_the_aliases_it_does_forward(cli, benches):
     assert "--alias-domains" not in _said(result)
 
 
+def test_repeating_alias_domains_keeps_every_one(cli, benches):
+    """The metavar is DOMAIN..., which in fmx's catalogue means repeatable. A second occurrence
+    used to REPLACE the first silently, so a bench created with two of them served one domain."""
+    with patch("frappe_manager.commands.create._add_site_to_bench") as add_site:
+        _invoke(
+            cli,
+            [
+                "existing/second.example.com",
+                "--alias-domains",
+                "a.example.com",
+                "--alias-domains",
+                "b.example.com,c.example.com",
+            ],
+        )
+
+    assert add_site.call_args.kwargs["alias_domains"] == ["a.example.com", "b.example.com", "c.example.com"]
+
+
 # ----------------------------------- the BENCH/SITE dispatch itself
 
 

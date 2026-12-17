@@ -929,23 +929,19 @@ def create_command_sitename_callback(ctx: typer.Context, sitename: str):
     return benchname
 
 
-def alias_domains_validation_callback(value: str | None) -> list[str]:
-    """
-    Validate the comma-separated list of alias domains.
+def alias_domains_validation_callback(value: "str | list[str] | None") -> list[str]:
+    """Validate `--alias-domains`, given once, several times, or comma-separated in each.
 
-    Args:
-        value (Optional[str]): Comma-separated list of alias domains
-
-    Returns:
-        List[str]: List of validated alias domains
-
-    Raises:
-        typer.BadParameter: If any domain is invalid
+    The metavar is `DOMAIN...`, which in fmx's catalogue means repeatable, so a second
+    occurrence has to ADD rather than replace. It did neither: typer handed the last value
+    through and the earlier domains vanished with nothing said, so a bench created with two
+    `--alias-domains` flags served one of them. Measured.
     """
     if not value:
         return []
 
-    domains = [domain.strip() for domain in value.split(",") if domain.strip()]
+    raw = [value] if isinstance(value, str) else list(value)
+    domains = [domain.strip() for part in raw for domain in part.split(",") if domain.strip()]
 
     if not domains:
         return []

@@ -1247,10 +1247,10 @@ def create(
         ),
     ] = False,
     alias_domains: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             metavar="DOMAIN...",
-            help="Extra domains THIS SITE answers on. Certificates come from 'fmx ssl add'.",
+            help="Extra domains THIS SITE answers on, comma-separated or repeated. Certificates come from 'fmx ssl add'.",
             callback=alias_domains_validation_callback,
             show_default=False,
             rich_help_panel=_PANEL_SITE,
