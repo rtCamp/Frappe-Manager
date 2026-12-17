@@ -95,6 +95,38 @@ _m_small_fs() {
     fi
 }
 
+# Grows the datadir so the disk gate has a host that can reach the ARCHIVE tier, and proves it
+# did. Called after EVERY `_m_source`, because that restore puts the pristine 259 MB datadir
+# back: M8's rollback half rebuilds the fixture a second time, and without a second fill that
+# half silently ran on a copy-tier host and failed asserting an archive nothing had written.
+#
+# Not baked into a snapshot: a derived snapshot under a private $M_STATE is discarded the
+# moment _m_old_bin finds the old fmx there unusable (a venv is not relocatable, so a symlinked
+# one never is) and rebuilds the fixture over it.
+#
+# Repetitive rather than random: a real InnoDB datadir compressed 39:1 when measured, and
+# incompressible filler would push the archive estimate up to the datadir itself, leaving no
+# free-space band in which the archive tier is the cheaper answer.
+_m8_fill_datadir() {
+    local datadir wrote
+    [[ -n "${E2E_DATADIR_FILLER_BYTES:-}" && "${E2E_DATADIR_FILLER_BYTES}" -gt 0 ]] || return 0
+    datadir="$HOME/frappe/services/mariadb/data"
+    [[ -d "$datadir" ]] || { setup_error "no datadir at $datadir to size the disk gate against"; return 1; }
+    # `yes` catches SIGPIPE when `head -c` stops reading at the limit, and under pipefail that
+    # is the pipeline's status even though head succeeded -- which would end the case silently.
+    (set +o pipefail; yes 'fm disk tier filler row 0123456789abcdef' |
+        head -c "$E2E_DATADIR_FILLER_BYTES" >"$datadir/fm-e2e-filler.dat")
+    sync
+    # Verified, not assumed: a short or absent filler leaves the gate measuring the pristine
+    # datadir and choosing copy, which this case would then report as fmx picking the wrong tier.
+    wrote="$(stat -c %s "$datadir/fm-e2e-filler.dat" 2>/dev/null || echo 0)"
+    if [[ "$wrote" -lt "$E2E_DATADIR_FILLER_BYTES" ]]; then
+        setup_error "the datadir filler is $wrote B, wanted $E2E_DATADIR_FILLER_BYTES B: the disk gate would read a datadir this case never built"
+        return 1
+    fi
+}
+
+
 case_M8() {
     _m_allowed || return 0
     _m_small_fs || return 0
@@ -107,36 +139,7 @@ case_M8() {
     _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench"; return 1; }
     expect_http_until "$bench" 200
 
-    # The datadir filler is written HERE, not baked into a snapshot: a derived snapshot under a
-    # private $M_STATE is discarded the moment _m_old_bin decides the old fmx there will not run
-    # (a venv is not relocatable, so a symlinked one never is), which rebuilds the whole fixture
-    # over it and restores the pristine 259 MB datadir. Measured: the filler vanished and the
-    # gate took the copy tier M8 exists to avoid. After _m_source and before the gate reads the
-    # disk is the one point where nothing else can overwrite it.
-    #
-    # Repetitive rather than random: a real InnoDB datadir compressed 39:1 when measured, and
-    # incompressible filler would push the archive estimate up to the datadir itself, leaving no
-    # free-space band in which the archive tier is the cheaper answer.
-    if [[ -n "${E2E_DATADIR_FILLER_BYTES:-}" && "${E2E_DATADIR_FILLER_BYTES}" -gt 0 ]]; then
-        local datadir="$HOME/frappe/services/mariadb/data"
-        [[ -d "$datadir" ]] || { setup_error "no datadir at $datadir to size the disk gate against"; return 1; }
-        # `yes` catches SIGPIPE when `head -c` stops reading at the limit, and under pipefail
-        # that is the pipeline's status even though head succeeded -- which would end the case
-        # here with no message at all.
-        (set +o pipefail; yes 'fm disk tier filler row 0123456789abcdef' |
-            head -c "$E2E_DATADIR_FILLER_BYTES" >"$datadir/fm-e2e-filler.dat")
-        sync
-        # Verified, not assumed: a short or absent filler leaves the gate measuring the
-        # pristine datadir and choosing the copy tier, which this case then reports as fmx
-        # picking the wrong tier. Measured twice -- once when a snapshot was rebuilt over the
-        # filler, once when the write itself produced nothing the gate could see.
-        local wrote
-        wrote="$(stat -c %s "$datadir/fm-e2e-filler.dat" 2>/dev/null || echo 0)"
-        if [[ "$wrote" -lt "$E2E_DATADIR_FILLER_BYTES" ]]; then
-            setup_error "the datadir filler is $wrote B, wanted $E2E_DATADIR_FILLER_BYTES B: the disk gate would read a datadir this case never built"
-            return 1
-        fi
-    fi
+    _m8_fill_datadir || return 1
 
     fmx services migrate --dry-run
     expect_rc 0 "fmx services migrate --dry-run"
@@ -200,6 +203,10 @@ from it costs: an operator cannot learn either before committing to the run"
     bench="$M_SOURCE_BENCH"
     _m_old_start_bench "$old" "$bench" || { setup_error "the old fmx could not start $bench (second build)"; return 1; }
     expect_http_until "$bench" 200
+
+    # _m_source above restored the pristine datadir over the first fill: without this the
+    # rollback half runs on a copy-tier host and fails asserting an archive nothing wrote.
+    _m8_fill_datadir || return 1
 
     marker="$(mktemp)"
     local injected
