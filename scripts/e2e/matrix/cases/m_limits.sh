@@ -126,6 +126,16 @@ case_M8() {
         (set +o pipefail; yes 'fm disk tier filler row 0123456789abcdef' |
             head -c "$E2E_DATADIR_FILLER_BYTES" >"$datadir/fm-e2e-filler.dat")
         sync
+        # Verified, not assumed: a short or absent filler leaves the gate measuring the
+        # pristine datadir and choosing the copy tier, which this case then reports as fmx
+        # picking the wrong tier. Measured twice -- once when a snapshot was rebuilt over the
+        # filler, once when the write itself produced nothing the gate could see.
+        local wrote
+        wrote="$(stat -c %s "$datadir/fm-e2e-filler.dat" 2>/dev/null || echo 0)"
+        if [[ "$wrote" -lt "$E2E_DATADIR_FILLER_BYTES" ]]; then
+            setup_error "the datadir filler is $wrote B, wanted $E2E_DATADIR_FILLER_BYTES B: the disk gate would read a datadir this case never built"
+            return 1
+        fi
     fi
 
     fmx services migrate --dry-run
