@@ -10,12 +10,6 @@
 
 [**Documentation**](https://opensource.rtcamp.com/Frappe-Manager/latest/) · [Guides](https://opensource.rtcamp.com/Frappe-Manager/latest/tasks/) · [Reference](https://opensource.rtcamp.com/Frappe-Manager/latest/lookup/) · [Changelog](https://opensource.rtcamp.com/Frappe-Manager/latest/changelog/) · [Discussions](../../discussions)
 
-<br>
-
-<video src="https://github.com/user-attachments/assets/8ec1dbd9-b79c-4e12-8175-e4ec1085f772" controls muted playsinline width="860"></video>
-
-<sub>41 seconds on a server, recorded live: <code>fmx bake</code> builds an image, <code>fmx create</code> runs a production bench and two more sites on it, <code>fmx ssl add</code> puts all three on HTTPS, <code>fmx switch</code> deploys the next image and <code>--previous</code> takes it back.</sub>
-
 </div>
 
 ## Try it
