@@ -889,9 +889,12 @@ class BenchInfo:
                 web_version, workers_version = leftovers.python_split
                 card.fact("python split", f"web {web_version} / workers {workers_version} -- restart to reconcile")
             if leftovers.flow_server_unmanaged:
+                # The command in full, styled like the disk row above: "migrate" alone is a word,
+                # and `fmx migrate` without a bench name is a different command.
                 card.fact(
                     "flow server",
-                    f"configured but not running -- {leftovers.flow_server_unmanaged} to start it",
+                    "configured but not running  "
+                    f"[fm.info]fmx {leftovers.flow_server_unmanaged} {self.bench_name}[/fm.info]",
                 )
             if leftovers.stale_started_jobs:
                 n = leftovers.stale_started_jobs
