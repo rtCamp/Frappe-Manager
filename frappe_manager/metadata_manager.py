@@ -390,6 +390,24 @@ class FMConfigManager(BaseModel):
         if hasattr(self, "_raw_config") and "schema" in self._raw_config:
             fm_config_dict["schema"] = self._raw_config["schema"]
 
+        # [output] records a LOOK, and a look re-read from code is as correct as one read from
+        # the file, so only a value the operator actually chose is written. The operational
+        # tables are deliberately not treated this way: a written subnet_cidr or http_port PINS
+        # that value, so a future fmx shipping different defaults cannot move a host that is
+        # already built. A theme has nothing to pin.
+        #
+        # Keys this model does not know (extra="allow") are kept whatever their value: dropping
+        # one would delete something a reader wrote on purpose, and `apply` prunes from disk
+        # exactly what is missing here.
+        output = fm_config_dict.get("output")
+        if isinstance(output, dict):
+            cosmetic_defaults = {"theme": "default", "style": "none", "colors": {}}
+            for key, default in cosmetic_defaults.items():
+                if key in output and output[key] == default:
+                    del output[key]
+            if not output:
+                del fm_config_dict["output"]
+
         desired: dict = dict(fm_config_dict)
 
         # [ssl.dns_providers.<label>], matching the bench-side table. Attached only when
