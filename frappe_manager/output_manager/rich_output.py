@@ -15,6 +15,7 @@ from rich.text import Text
 
 from frappe_manager.output_manager.base import CHECKLIST_GLYPHS, OutputHandler, StepChecklist
 from frappe_manager.output_manager.console_singleton import get_stderr_console, get_stdout_console
+from frappe_manager.output_manager.docker_progress import DockerLayerProgress
 from frappe_manager.output_manager.install_noise import InstallNoiseFilter
 
 EMOJI_WORKING = "⚙️"
@@ -390,6 +391,9 @@ class RichOutputHandler(OutputHandler):
         # failure's captured output (stream_stdout_and_stderr, utils/docker.py) are both built
         # upstream of this filter and see every line regardless of what it does here.
         install_noise = None if self.verbose else InstallNoiseFilter()
+        # Only docker-streaming call sites pass line_filters, and only they produce layer
+        # redraws. Verbose keeps every frame, which is what asking for everything means.
+        layer_progress = None if (self.verbose or not filters) else DockerLayerProgress()
 
         if not self._animates:
 
@@ -409,6 +413,10 @@ class RichOutputHandler(OutputHandler):
                     if isinstance(line, bytes):
                         line = line.decode(errors="replace")
 
+                    shown = layer_progress.feed(line) if layer_progress is not None else line
+                    if shown is None:
+                        continue
+                    line = shown
                     if any(f in line.lower() for f in filters):
                         continue
 
@@ -459,6 +467,10 @@ class RichOutputHandler(OutputHandler):
                 if isinstance(line, bytes):
                     line = line.decode(errors="replace")
 
+                shown = layer_progress.feed(line) if layer_progress is not None else line
+                if shown is None:
+                    continue
+                line = shown
                 if any(f in line.lower() for f in filters):
                     continue
 
