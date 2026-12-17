@@ -239,13 +239,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
@@ -451,13 +456,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
@@ -790,13 +800,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
@@ -1165,13 +1180,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
@@ -1476,13 +1496,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
@@ -1783,13 +1808,18 @@ jobs:
       # one is not, and the step is a no-op on an image that does not run it.
       - name: Free port 443 from the runner's outbound proxy
         run: |
-          if ss -lntp 2>/dev/null | grep -q ':443 .*outbound-proxy'; then
-            sudo pkill -f outbound-proxy || true
-            sleep 2
-            ss -lntp 2>/dev/null | grep ':443 ' && echo "port 443 still held" >&2 || echo "port 443 free"
-          else
-            echo "no outbound-proxy on :443"
+          # `sudo ss`, not `ss`: an unprivileged ss hides the users:(()) field for another
+          # user's socket, so the guard that looked for the process NAME never matched and the
+          # step reported "no outbound-proxy on :443" on a runner whose own failure snapshot
+          # showed it holding the port (run 50018951117, slice 08b).
+          sudo ss -lntp | grep ':443 ' || echo "nothing on :443 before"
+          sudo pkill -f outbound-proxy || true
+          sleep 2
+          if sudo ss -lntp | grep ':443 '; then
+            echo "port 443 is still held; container publishes to it will fail" >&2
+            exit 1
           fi
+          echo "port 443 free"
           # Egress must still work after the kill, or every pull below fails for a new reason.
           curl -fsS -o /dev/null --max-time 20 https://github.com
 
