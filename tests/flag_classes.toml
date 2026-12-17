@@ -75,8 +75,8 @@
 "--source" = { class = "e2e", case = "scripts/e2e/matrix/cases/e_deploy.sh:E8, scripts/e2e/matrix/cases/e_deploy.sh:E9" }
 
 ["code"]
-"--attach" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }
 "--debugger" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py, tests/unit/site_manager/test_site_contract.py" }
+"--editor" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }
 "--extension" = { class = "unit", owner = "missing" }
 "--force-start" = { class = "unit", owner = "missing" }
 "--user" = { class = "unit", test = "tests/unit/site_manager/test_app_cloner_devtools_contract.py" }

@@ -82,6 +82,7 @@ FOREIGN = {
     "--cask",  # brew install --cask
     "--proto",  # curl --proto '=https'
     "--tlsv1",  # curl --tlsv1.2 (parsed up to the dot)
+    "--dev-container",  # zed --dev-container, named on the editor-attach page
     # generic, or ours-by-coincidence across many tools
     "--help",
     "--version",

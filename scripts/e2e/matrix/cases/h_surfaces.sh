@@ -362,8 +362,8 @@ case_H11() {
         *) fail "logs -f exited $follow_rc instead of streaming or finishing" ;;
     esac
 
-    fmx code "$bench" --no-attach --extension ms-python.python --debugger
-    expect_rc 0 "code --no-attach --extension --debugger"
+    fmx code "$bench" --editor none --extension ms-python.python --debugger
+    expect_rc 0 "code --editor none --extension --debugger"
     expect_not_out 'Waiting for VS Code'
 
     if [[ -z "${FM_E2E_NGROK_TOKEN:-}" ]]; then

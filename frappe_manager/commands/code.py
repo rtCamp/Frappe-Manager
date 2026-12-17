@@ -8,6 +8,7 @@ from frappe_manager.commands import check_bench_migration_required
 from frappe_manager.commands.arguments import BenchNameArgument
 from frappe_manager.output_manager import get_global_output_handler
 from frappe_manager.site_manager.bench_config import BenchRuntime
+from frappe_manager.site_manager.modules.bench_devtools import CodeEditor
 from frappe_manager.site_manager.site import Bench
 from frappe_manager.utils.callbacks import code_command_extensions_callback
 
@@ -60,22 +61,22 @@ def code(
         str,
         typer.Option("--work-dir", "-w", metavar="PATH", help="Directory VSCode opens inside the container."),
     ] = CONTAINER_BENCH_DIR,
-    attach: Annotated[
-        bool,
+    editor: Annotated[
+        CodeEditor | None,
         typer.Option(
-            "--attach/--no-attach",
-            help="Launch VSCode on THIS machine and attach it to the bench's container. --no-attach prepares the bench and stops, which is what a server wants: connect later with Remote-SSH plus 'Dev Containers: Attach to Running Container'. Without the flag fmx attaches when the 'code' CLI is available and prepares-and-explains when it is not.",
+            "--editor",
+            help="Which editor to launch on THIS machine: vscode, zed, or none. Left unset fmx launches VSCode when the 'code' CLI is on PATH and otherwise prepares the bench and tells you how to connect from another machine. 'none' asks for that explicitly, which is what a server wants. 'zed' needs the 'zed' CLI here and a bench whose workspace is on this host: Zed cannot open a container over SSH.",
         ),
-    ] = True,
+    ] = None,
 ):
     """
-    Write fmx's VSCode devcontainer config into the bench's container, then launch VSCode and attach to it
+    Write fmx's devcontainer config for VSCode and Zed into the bench, then launch an editor and attach it
 
-    Writing is the durable half and always happens: the metadata covers extensions, the user VSCode runs as, and editor settings, and VSCode applies it however you connect. Needs the bench up; --force-start starts it.
+    Writing is the durable half and always happens: the metadata label covers extensions, the user VSCode runs as, and editor settings, and a .devcontainer/devcontainer.json plus two marker labels let 'zed --dev-container' find this bench's running container instead of building one. Needs the bench up; --force-start starts it.
 
-    Attaching launches VSCode on THIS machine, so it needs the 'code' CLI on PATH. Without it fmx prepares the bench and tells you how to connect from another one -- Remote-SSH to this host, then 'Dev Containers: Attach to Running Container' -- which is the normal way to use a bench on a server. --no-attach asks for that explicitly.
+    Attaching launches the editor on THIS machine. Without the CLI it needs, fmx prepares the bench and tells you how to connect from another one -- for VSCode, Remote-SSH to this host then 'Dev Containers: Attach to Running Container', which is the normal way to use a bench on a server. Zed has no such path: it refuses a dev container from a remote project, so --editor zed only works where Docker itself runs.
 
-    --debugger writes the debug configuration and installs ruff. An image-mode bench has no mounted workspace, so both live inside that container only and are lost on the next deploy or switch.
+    --debugger writes the debug configuration and installs ruff. An image-mode bench has no mounted workspace, so both live inside that container only and are lost on the next deploy or switch, and the Zed half is skipped entirely because there is no host folder to open.
     """
 
     check_bench_migration_required(benchname)
@@ -96,4 +97,4 @@ def code(
     if force_start:
         bench.start()
 
-    bench.attach_to_bench(user=user, extensions=extensions, workdir=workdir, debugger=debugger, attach=attach)
+    bench.attach_to_bench(user=user, extensions=extensions, workdir=workdir, debugger=debugger, editor=editor)

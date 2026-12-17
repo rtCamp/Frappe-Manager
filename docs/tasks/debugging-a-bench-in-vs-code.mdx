@@ -50,17 +50,29 @@ The set, and the connecting user, are stored as a `devcontainer.metadata` label 
 Preparing the bench and writing the devcontainer metadata (and, with `--debugger`, the launch configs) always happens, with no need for the `code` CLI at all. Attaching VS Code on your own machine is the one step that needs it.
 
 ```bash
-fmx code mybench --no-attach
+fmx code mybench --editor none
 ```
 
-Without `code` on `PATH`, or with `--no-attach`, fmx prepares the bench and prints how to finish the connection instead of attaching: open VS Code on another machine, Remote-SSH to this host, run "Dev Containers: Attach to Running Container", and pick the bench's frappe container. This is the normal path for a bench on a server, where nobody runs VS Code on the host itself.
+Without `code` on `PATH`, or with `--editor none`, fmx prepares the bench and prints how to finish the connection instead of attaching: open VS Code on another machine, Remote-SSH to this host, run "Dev Containers: Attach to Running Container", and pick the bench's frappe container. This is the normal path for a bench on a server, where nobody runs VS Code on the host itself.
 
 | Option | What it does |
 | --- | --- |
-| `--attach` (default) | Launch VS Code on this machine once the bench is prepared, if `code` is on `PATH`. Falls back to the connect-from-another-machine instructions if it is not. |
-| `--no-attach` | Prepare the bench and stop there, even if `code` is available. |
+| `--editor` unset (default) | Launch VS Code on this machine once the bench is prepared, if `code` is on `PATH`. Falls back to the connect-from-another-machine instructions if it is not. |
+| `--editor vscode` | The same, asked for explicitly. |
+| `--editor zed` | Launch Zed on this machine with `zed --dev-container`; see [Opening the bench in Zed](#opening-the-bench-in-zed). |
+| `--editor none` | Prepare the bench and stop there, even if an editor is available. |
 | `--user` | User VS Code connects as inside the container. Defaults to `frappe`. |
 | `--work-dir` / `-w` | Directory VS Code opens. Defaults to `/workspace/frappe-bench`. |
+
+## Opening the bench in Zed [#opening-the-bench-in-zed]
+
+Every `fmx code` run also writes `.devcontainer/devcontainer.json` into the bench workspace and puts two marker labels on the frappe service. Zed 1.31 and later filter running containers on exactly those labels, so it attaches to the bench's own container instead of building one beside it:
+
+```bash
+fmx code mybench --editor zed
+```
+
+Zed refuses to open a dev container from a project that is already remote, so this only works where Docker itself runs: asked for over SSH, fmx says so and prepares the bench instead of launching. An image-mode bench has no host folder to open, so it gets the VS Code half only. Zed's own Python and Ruff support is built in; the extension list fmx ships is VS Code's and is not translated.
 
 ## Ending a debug session [#ending-a-debug-session]
 
@@ -83,7 +95,7 @@ This talks to supervisord inside the container over a Unix socket, so it cycles 
 - **`--debugger` did nothing**: it needs a workspace `--work-dir`; pointed elsewhere, fmx warns and skips the setup.
 - **Changed `-e` or `--user` and the bench container restarted unexpectedly**: expected. Any change to the extension set or connecting user rewrites the devcontainer label and recreates the frappe container.
 - **Debug session ended but the site is unreachable**: the web process is still stopped from the `preLaunchTask`; run `fmx shell mybench -c "fmx start frappe"`.
-- **No VS Code window opened**: `code` is not on `PATH`, or `--no-attach` was passed. Follow the printed Remote-SSH instructions, or add `code` to `PATH` and re-run.
+- **No editor window opened**: the CLI it needs is not on `PATH`, or `--editor none` was passed. Follow the printed instructions, or put `code`/`zed` on `PATH` and re-run.
 
 ## Mechanism [#mechanism]
 

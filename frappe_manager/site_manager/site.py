@@ -43,7 +43,7 @@ from frappe_manager.site_manager.exceptions import (
 from frappe_manager.site_manager.modules.bench_admin_tools import BenchAdminTools
 from frappe_manager.site_manager.modules.bench_app import BenchAppManager
 from frappe_manager.site_manager.modules.bench_database import BenchDatabase
-from frappe_manager.site_manager.modules.bench_devtools import BenchDevTools
+from frappe_manager.site_manager.modules.bench_devtools import BenchDevTools, CodeEditor
 from frappe_manager.site_manager.modules.bench_docker import BenchDockerOps
 from frappe_manager.site_manager.modules.bench_info import BenchInfo
 from frappe_manager.site_manager.modules.bench_orchestrator import BenchOrchestrator
@@ -1362,22 +1362,28 @@ class Bench:
             pass
 
     def attach_to_bench(
-        self, user: str, extensions: list[str], workdir: str, debugger: bool = False, attach: bool = True
+        self,
+        user: str,
+        extensions: list[str],
+        workdir: str,
+        debugger: bool = False,
+        editor: "CodeEditor | None" = None,
     ) -> None:
         """
-        Attaches to a running bench's container using Visual Studio Code Remote Containers extension.
+        Prepares the bench's container for VS Code and Zed, then launches the chosen editor.
 
         Args:
             user: Username to be used in the container
             extensions: List of VS Code extensions to install
             workdir: Working directory path inside container
             debugger: Whether to setup debugging configuration
+            editor: Which editor to launch; None keeps VS Code when its CLI is present
 
         Raises:
             BenchNotRunning: If the bench container is not running
             BenchAttachTocontainerFailed: If attaching to container fails
         """
-        return self.devtools.attach_to_bench(user, extensions, workdir, debugger, attach)
+        return self.devtools.attach_to_bench(user, extensions, workdir, debugger, editor)
 
     @property
     def sites_dir(self) -> Path:

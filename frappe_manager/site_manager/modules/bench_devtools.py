@@ -9,17 +9,19 @@ This module handles development-related operations for a bench including:
 
 import copy
 import json
+import os
 import shlex
 import shutil
 import subprocess
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from frappe_manager import BENCH_PYTHON, CONTAINER_BENCH_DIR
 from frappe_manager.docker.docker_exceptions import DockerException
 from frappe_manager.logger import get_logger
-from frappe_manager.output_manager import OutputHandler, get_global_output_handler
+from frappe_manager.output_manager import OutputHandler, blocks, get_global_output_handler
 from frappe_manager.site_manager.exceptions import (
     BenchAttachTocontainerFailed,
     BenchFailedToInstallDevPackages,
@@ -39,6 +41,14 @@ def _pip_failure_message(summary: str, error: DockerException) -> str:
     travels with the message instead of dying with the DockerException."""
     reason = "\n".join(error.output.combined).strip()
     return f"{summary}\n{reason}" if reason else summary
+
+
+class CodeEditor(StrEnum):
+    """Which editor `fmx code` launches once the bench is prepared."""
+
+    vscode = "vscode"
+    zed = "zed"
+    none = "none"
 
 
 class BenchDevTools:
@@ -136,9 +146,14 @@ class BenchDevTools:
         self.output.effect("Installed dev packages in env")
 
     def attach_to_bench(
-        self, user: str, extensions: list[str], workdir: str, debugger: bool = False, attach: bool = True
+        self,
+        user: str,
+        extensions: list[str],
+        workdir: str,
+        debugger: bool = False,
+        editor: "CodeEditor | None" = None,
     ) -> None:
-        """Prepare the bench for VS Code, then attach this machine's editor to it if it can.
+        """Prepare the bench for both editors, then launch one of them if this machine can.
 
         Preparation is the durable half and always runs: the `devcontainer.metadata` label carries
         the extensions, remoteUser and settings, and VS Code reads it however you connect --
@@ -151,36 +166,139 @@ class BenchDevTools:
         """
         self._verify_bench_running()
 
+        zed_dir, zed_refusal = self._zed_project_dir(workdir)
+
         # The label update comes FIRST because it can RECREATE the frappe container, and a recreate
         # replaces the container filesystem. In image runtime the debug config is written inside the
         # container (nothing mounts it on the host), so writing it first meant fm created the files
         # and then destroyed them in the next step, silently. Proven on a live bench: a file written
         # into the container is GONE after a force-recreate. Mount runtime is unaffected either way,
         # since its .vscode lives on the host.
-        self._update_container_config(user, sorted(extensions))
+        self._update_container_config(user, sorted(extensions), zed_dir)
+
+        if zed_dir is None:
+            self.output.warning(f"{zed_refusal}; only the VS Code setup was written")
+        else:
+            self._write_zed_devcontainer(zed_dir, user, workdir)
 
         if debugger:
             self._setup_debugger_config(workdir)
 
-        vscode_path = shutil.which("code") if attach else None
+        self._launch_editor(editor, workdir, zed_dir, zed_refusal)
+
+    def _launch_editor(
+        self, editor: "CodeEditor | None", workdir: str, zed_dir: Path | None, zed_refusal: str
+    ) -> None:
+        if editor is CodeEditor.none:
+            self._report_manual_attach("--editor none was given, so nothing was launched")
+            return
+
+        if editor is CodeEditor.zed:
+            self._launch_zed(zed_dir, zed_refusal)
+            return
+
+        vscode_path = shutil.which("code")
         if vscode_path is None:
-            self._report_manual_attach(reason_is_flag=not attach)
+            self._report_manual_attach("the 'code' CLI is not on this machine, so nothing was launched")
             return
 
         container_name = self._get_frappe_container_name()
-        self._attach_to_container(self._build_vscode_command(vscode_path, container_name, workdir))
-
-    def _report_manual_attach(self, reason_is_flag: bool) -> None:
-        reason = (
-            "--no-attach was given, so nothing was launched"
-            if reason_is_flag
-            else "the 'code' CLI is not on this machine, so nothing was launched"
+        self._attach_to_container(
+            self._build_vscode_command(vscode_path, container_name, workdir), "Attaching to Container"
         )
-        self.output.effect(f"Prepared '{self.bench_name}' for VS Code; {reason}", emoji_code=":information:")
+
+    def _launch_zed(self, zed_dir: Path | None, zed_refusal: str) -> None:
+        """Launch Zed against the HOST folder; Zed reopens it in the running container itself.
+
+        `zed --dev-container` (Zed 1.31+) finds that container by the two marker labels on the
+        frappe service rather than building one. Zed refuses a dev container from a project that is
+        already remote, so over SSH there is nothing to launch -- the bench is prepared and the
+        operator finishes from a machine whose own Docker runs it.
+        """
+        if zed_dir is None:
+            self.output.warning(f"{zed_refusal}; nothing was launched")
+            return
+
+        if os.environ.get("SSH_CONNECTION"):
+            self.output.warning(
+                "This fmx is running over SSH and Zed cannot open a dev container on a remote host; "
+                f"'{self.bench_name}' is prepared, nothing was launched"
+            )
+            return
+
+        zed_path = shutil.which("zed")
+        if zed_path is None:
+            self.output.warning(f"'zed' is not on this machine; '{self.bench_name}' is prepared, nothing was launched")
+            return
+
+        container = self._frappe_container_display_name()
+        self._attach_to_container(
+            shlex.join([zed_path, "--dev-container", str(zed_dir)]), f"Attaching Zed to {container}"
+        )
+
+    def _zed_project_dir(self, workdir: str) -> tuple[Path | None, str]:
+        """The host folder Zed opens, or None plus the reason there is not one.
+
+        Zed runs on the host and opens a host path; an image-runtime bench binds only its data
+        paths, so nothing it would open exists there, and a --work-dir outside the workspace is not
+        on the host at all.
+        """
+        if self._is_image_runtime():
+            return None, "Zed needs a folder on this host to open and an image-mode bench has none"
+        if not workdir.strip("/").startswith("workspace"):
+            return None, f"Zed needs a folder on this host to open and '{workdir}' is not under the workspace"
+        return self.bench_path / workdir.strip("/"), ""
+
+    def _write_zed_devcontainer(self, zed_dir: Path, user: str, workdir: str) -> None:
+        """Write the config Zed reads before it looks for a container.
+
+        `initializeCommand` runs on the HOST before Zed starts a stopped container: without it Zed
+        would start the frappe container alone, leaving nginx and redis down on a bench that looks
+        attached and serves nothing.
+        """
+        config = {
+            "name": self.bench_name,
+            "image": self._frappe_image(),
+            "workspaceFolder": f"/{workdir.strip('/')}",
+            "remoteUser": user,
+            "forwardPorts": [80],
+            "initializeCommand": f"fmx start {self.bench_name}",
+            "postAttachCommand": (
+                f"test -x {CONTAINER_BENCH_DIR}/env/bin/ruff || {CONTAINER_BENCH_DIR}/env/bin/pip install ruff"
+            ),
+        }
+        rendered = json.dumps(config, indent=4, sort_keys=True)
+        config_path = zed_dir / ".devcontainer" / "devcontainer.json"
+        if config_path.exists() and config_path.read_text() == rendered:
+            return
+        config_path.parent.mkdir(exist_ok=True, parents=True)
+        config_path.write_text(rendered)
+        self.output.effect("Wrote .devcontainer/devcontainer.json for Zed")
+
+    def _frappe_image(self) -> str:
+        return self.compose_file_manager.get_all_images()["frappe"]["image"]
+
+    def _zed_marker_labels(self, zed_dir: Path | None) -> dict:
+        """The two labels `zed --dev-container` filters `docker ps` on. Matching both is what makes
+        Zed REUSE the bench's running frappe container instead of building one of its own."""
+        if zed_dir is None:
+            return {}
+        return {
+            "devcontainer.local_folder": str(zed_dir),
+            "devcontainer.config_file": str(zed_dir / ".devcontainer" / "devcontainer.json"),
+        }
+
+    def _report_manual_attach(self, reason: str) -> None:
+        self.output.effect(f"Prepared '{self.bench_name}' for VS Code and Zed; {reason}", emoji_code=":information:")
         self.output.print(
-            "To connect from another machine: open VS Code there, Remote-SSH to this host, then run "
-            f"'Dev Containers: Attach to Running Container' and pick {self._frappe_container_display_name()}",
+            "VS Code, from anywhere: Remote-SSH to this host, then run 'Dev Containers: Attach to "
+            f"Running Container' and pick {self._frappe_container_display_name()}",
             emoji_code="",
+        )
+        blocks.hint(
+            self.output,
+            f"fmx code {self.bench_name} --editor zed",
+            because="opens it in Zed, on this machine only; Zed cannot reach a container over SSH",
         )
 
     def _frappe_container_display_name(self) -> str:
@@ -201,8 +319,8 @@ class BenchDevTools:
         it up a second time here needed an assert to convince a reader it could not be None."""
         return shlex.join([vscode_path, f"--folder-uri=vscode-remote://attached-container+{container_hex}+{workdir}"])
 
-    def _update_container_config(self, user: str, extensions: list[str]) -> None:
-        """Update container configuration with user and extensions."""
+    def _update_container_config(self, user: str, extensions: list[str], zed_dir: Path | None = None) -> None:
+        """Update container configuration with user, extensions and Zed's marker labels."""
         from frappe_manager.site_manager import get_vscode_settings_json
 
         base_config = [
@@ -230,11 +348,12 @@ class BenchDevTools:
         config_with_extensions = copy.deepcopy(base_config)
         config_with_extensions[0]["customizations"]["vscode"]["extensions"] = extensions
 
-        labels = {"devcontainer.metadata": json.dumps(config_with_extensions)}
+        zed_labels = self._zed_marker_labels(zed_dir)
+        labels = {"devcontainer.metadata": json.dumps(config_with_extensions), **zed_labels}
 
         previous_config = self._get_previous_container_config()
 
-        if self._config_needs_update(previous_config, extensions, user):
+        if self._config_needs_update(previous_config, extensions, user, zed_labels):
             self._apply_new_config(labels)
 
     def _get_previous_container_metadata(self) -> dict:
@@ -255,9 +374,17 @@ class BenchDevTools:
         vscode = self._get_previous_container_metadata().get("customizations", {}).get("vscode", {})
         return vscode.get("extensions", [])
 
-    def _config_needs_update(self, previous_extensions: list[str], new_extensions: list[str], user: str) -> bool:
+    def _config_needs_update(
+        self, previous_extensions: list[str], new_extensions: list[str], user: str, zed_labels: dict
+    ) -> bool:
         """Check if container config needs updating."""
         if previous_extensions != new_extensions:
+            return True
+        # A bench prepared before Zed support carries the metadata label and neither marker, so the
+        # markers missing IS drift: without them `zed --dev-container` builds its own container
+        # beside the bench instead of finding this one.
+        previous_labels = self.compose_file_manager.get_labels("frappe") or {}
+        if any(previous_labels.get(key) != value for key, value in zed_labels.items()):
             return True
         # `user` becomes the remoteUser of the label; now that the extension comparison actually
         # works, an unread `user` would silently strip a changed --user from the container.
@@ -378,10 +505,9 @@ class BenchDevTools:
             self.logger.error(f"ruff installation exception: {capture_and_format_exception()}")
             self.output.warning("Could not install ruff in the container; VS Code linting will be silently absent")
 
-    def _attach_to_container(self, vscode_cmd: str) -> None:
-        """Attach to the container using VS Code."""
-        self.output.change_head("Attaching to Container")
-        output = subprocess.run(vscode_cmd, shell=True)
+    def _attach_to_container(self, editor_cmd: str, head: str) -> None:
+        self.output.change_head(head)
+        output = subprocess.run(editor_cmd, shell=True)
 
         if output.returncode != 0:
             raise BenchAttachTocontainerFailed(self.bench_name, "frappe")

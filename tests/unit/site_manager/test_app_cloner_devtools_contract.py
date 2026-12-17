@@ -800,9 +800,11 @@ def devtools(tmp_path):
     """A BenchDevTools whose only real collaborator is the filesystem under tmp_path."""
 
     def build(*, running: bool = True, image_runtime: bool = False) -> BenchDevTools:
+        compose_file_manager = MagicMock()
+        compose_file_manager.get_all_images.return_value = {"frappe": {"image": "fm-frappe:v1"}}
         return BenchDevTools(
             docker_client=MagicMock(),
-            compose_file_manager=MagicMock(),
+            compose_file_manager=compose_file_manager,
             bench_path=tmp_path / "bench",
             bench_name="test.localhost",
             is_running_fn=lambda: running,
@@ -1197,16 +1199,122 @@ def test_rewriting_identical_config_makes_no_backup(devtools):
     assert sorted(p.name for p in vscode_dir.iterdir()) == before
 
 
-def test_no_attach_prepares_without_looking_for_the_code_cli(devtools, monkeypatch):
+def test_editor_none_prepares_without_looking_for_the_code_cli(devtools, monkeypatch):
     """The flag is for scripts and servers: it must not depend on whether `code` happens to exist."""
     tools = devtools()
     tools.compose_file_manager.get_labels.return_value = {}
     tools.compose_file_manager.get_container_names.return_value = {"frappe": "fm__x__frappe"}
     monkeypatch.setattr(devtools_module.shutil, "which", lambda name: "/usr/bin/code")
 
-    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", attach=False)
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.none)
 
-    assert "--no-attach" in " ".join(str(c) for c in tools.output.effect.call_args_list)
+    assert "--editor none" in " ".join(str(c) for c in tools.output.effect.call_args_list)
+
+
+def test_zed_is_launched_against_the_host_folder_not_the_container(devtools, monkeypatch):
+    """`zed --dev-container` takes a HOST path and finds the running container by the marker
+    labels; handed a container path it would open a folder that does not exist on this machine."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+    tools.compose_file_manager.get_container_names.return_value = {"frappe": "fm__x__frappe"}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: "/usr/bin/zed")
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(devtools_module.subprocess, "run", run)
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.zed)
+
+    expected = tools.bench_path / "workspace" / "frappe-bench"
+    assert run.call_args.args[0] == shlex.join(["/usr/bin/zed", "--dev-container", str(expected)])
+
+
+def test_the_zed_marker_labels_point_at_the_folder_and_its_config(devtools):
+    """Zed filters `docker ps` on both labels: matching them is what makes it REUSE the bench's
+    frappe container instead of building one of its own beside it."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.none)
+
+    labels = tools.compose_file_manager.configure_service.call_args.kwargs["labels"]
+    workspace = tools.bench_path / "workspace" / "frappe-bench"
+    assert labels["devcontainer.local_folder"] == str(workspace)
+    assert labels["devcontainer.config_file"] == str(workspace / ".devcontainer" / "devcontainer.json")
+
+
+def test_a_bench_carrying_the_metadata_but_no_markers_is_still_drift(devtools):
+    """A bench prepared before Zed support has the metadata label and neither marker; without
+    treating that as drift it would never get them, and `zed --dev-container` would build its own."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = _written_label([])
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.none)
+
+    tools.compose_file_manager.configure_service.assert_called_once()
+
+
+def test_the_zed_config_names_the_bench_start_as_its_pre_start_hook(devtools):
+    """Zed starts a stopped container itself; without the hook it would start frappe alone, leaving
+    nginx and redis down on a bench that looks attached and serves nothing."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.none)
+
+    written = json.loads(
+        (tools.bench_path / "workspace" / "frappe-bench" / ".devcontainer" / "devcontainer.json").read_text()
+    )
+    assert written["initializeCommand"] == "fmx start test.localhost"
+    assert written["workspaceFolder"] == "/workspace/frappe-bench"
+    assert written["remoteUser"] == "frappe"
+
+
+def test_an_image_bench_gets_no_zed_half_and_says_why(devtools, monkeypatch):
+    """Image runtime binds only the data paths, so there is no host folder for Zed to open."""
+    tools = devtools(image_runtime=True)
+    tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: "/usr/bin/zed")
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(devtools_module.subprocess, "run", run)
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.zed)
+
+    run.assert_not_called()
+    assert not (tools.bench_path / "workspace" / "frappe-bench" / ".devcontainer").exists()
+    labels = tools.compose_file_manager.configure_service.call_args.kwargs["labels"]
+    assert "devcontainer.local_folder" not in labels
+    assert "image-mode" in " ".join(str(c) for c in tools.output.warning.call_args_list)
+
+
+def test_zed_over_ssh_is_refused_rather_than_launched(devtools, monkeypatch):
+    """Zed refuses a dev container from a remote project, so launching it from an SSH session can
+    only fail; the bench is prepared and the operator finishes where Docker runs."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: "/usr/bin/zed")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22")
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(devtools_module.subprocess, "run", run)
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.zed)
+
+    run.assert_not_called()
+    assert "SSH" in " ".join(str(c) for c in tools.output.warning.call_args_list)
+
+
+def test_a_missing_zed_cli_is_not_a_failure(devtools, monkeypatch):
+    """Preparation is the durable half; asking for an editor this machine lacks is not an error."""
+    tools = devtools()
+    tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: None)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(devtools_module.subprocess, "run", run)
+
+    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", editor=devtools_module.CodeEditor.zed)
+
+    run.assert_not_called()
+    assert "'zed' is not on this machine" in " ".join(str(c) for c in tools.output.warning.call_args_list)
 
 
 def test_the_devcontainer_metadata_forwards_the_bench_port(devtools):
@@ -1247,7 +1355,9 @@ def test_the_container_is_recreated_before_the_debug_config_is_written_into_it(d
     tools._sync_vscode_config_files = lambda *a, **k: calls.append("write")
     tools._install_ruff = lambda *a, **k: None
 
-    tools.attach_to_bench("frappe", [], "/workspace/frappe-bench", debugger=True, attach=False)
+    tools.attach_to_bench(
+        "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.none
+    )
 
     assert calls == ["recreate", "write"]
 
