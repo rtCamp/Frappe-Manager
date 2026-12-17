@@ -1250,7 +1250,7 @@ def create(
         list[str] | None,
         typer.Option(
             metavar="DOMAIN...",
-            help="Extra domains THIS SITE answers on, comma-separated or repeated. Certificates come from 'fmx ssl add'.",
+            help="Extra domains THIS SITE answers on, comma-separated or repeated. They are written before the bench's nginx is first rendered, so the site answers on them from the start; on a bench that already exists, 'fmx domain add' is what adds one. Certificates come from 'fmx ssl add' either way.",
             callback=alias_domains_validation_callback,
             show_default=False,
             rich_help_panel=_PANEL_SITE,
