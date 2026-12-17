@@ -112,7 +112,7 @@ fmx switch mybench local/mybench:20260718-9f21e0 --no-migrate
 <Option flag="--rolling/--no-rolling">Force or disable the rolling web swap; the default is automatic whenever the overlap is safe. Forcing it is only safe when both versions run against the same database schema. A rolling swap drains the old replica before removing it and minimises the request-drop window, it does not close it (about one request per swap under continuous load) -- for zero loss, use --no-rolling with a maintenance window.</Option>
 <Option flag="--dismiss" default="false">Accept a parked (unfinished) switch as final: clears the mark, drops the maintenance page, and resumes job processing. Decides what happens rather than confirming it, so it is its own flag, not --yes; takes no image and no --previous.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## See also [#see-also]

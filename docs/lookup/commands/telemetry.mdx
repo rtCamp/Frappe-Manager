@@ -82,7 +82,7 @@ fmx telemetry enable mybench newrelic --force-config
 <Option flag="--license-key" placeholder="TEXT">Ingest license key for the provider. Required the first time; reused from bench_config.toml afterwards.</Option>
 <Option flag="--force-config" default="false">Overwrite the provider's on-disk agent config with fmx's generated one, discarding local edits.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx telemetry disable` [#fmx-telemetry-disable]
@@ -134,7 +134,7 @@ fmx telemetry disable otherbench newrelic
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx telemetry status` [#fmx-telemetry-status]
@@ -177,5 +177,5 @@ fmx telemetry status otherbench --json
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>

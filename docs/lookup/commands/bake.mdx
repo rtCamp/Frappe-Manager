@@ -98,7 +98,7 @@ fmx bake --config ci/build.toml
 <Option flag="--source" placeholder="[provision|workspace]">Where app code comes from: 'provision' (default) clones and installs fresh, 'workspace' snapshots the bench's current on-disk workspace (bench mode only).</Option>
 <Option flag="--include" placeholder="SRC[:DEST]">Host path to copy into the image; dest defaults to the src basename. Overwrites whatever the app source put there. Repeatable.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## See also [#see-also]

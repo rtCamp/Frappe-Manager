@@ -105,6 +105,19 @@ class TestApplyFieldsParsing:
             _apply_fields(None)
         handler.set_result_fields.assert_called_once_with(None)
 
+    def test_repeating_the_flag_adds_rather_than_replacing(self):
+        """`FIELD...` means repeatable; a second `--fields` used to replace the first silently."""
+        handler = MagicMock()
+        with patch("frappe_manager.output_manager.get_global_output_handler", return_value=handler):
+            _apply_fields(["name", "status"])
+        handler.set_result_fields.assert_called_once_with(["name", "status"])
+
+    def test_repeats_and_commas_mix(self):
+        handler = MagicMock()
+        with patch("frappe_manager.output_manager.get_global_output_handler", return_value=handler):
+            _apply_fields(["name", "status,url"])
+        handler.set_result_fields.assert_called_once_with(["name", "status", "url"])
+
     def test_an_all_blank_string_is_parsed_to_an_empty_list_which_the_handler_treats_as_no_filter(self):
         """`_apply_fields` itself hands over `[]`, not `None`, for an all-comma string -- it is
         `OutputHandler.set_result_fields` (`fields or None`) that folds an empty list back to no

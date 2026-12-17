@@ -73,7 +73,7 @@ fmx domain add mybench shared.example.com --allow-domain-conflicts
 <OptionList>
 <Option flag="--allow-domain-conflicts" default="false">Skip the uniqueness check against every other bench's domains.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx domain remove` [#fmx-domain-remove]
@@ -116,7 +116,7 @@ fmx domain remove mybench/www.example.com --json
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx domain list` [#fmx-domain-list]
@@ -159,5 +159,5 @@ fmx domain list mybench --json
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>

@@ -65,7 +65,7 @@ fmx jobs pause mybench --no-drain
 <OptionList>
 <Option flag="--drain/--no-drain" default="true">Wait for in-flight RQ jobs to finish before returning; --no-drain pauses immediately and leaves them to finish on their own.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx jobs resume` [#fmx-jobs-resume]
@@ -104,5 +104,5 @@ fmx jobs resume mybench --json
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>

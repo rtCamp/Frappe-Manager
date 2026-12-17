@@ -105,7 +105,7 @@ fmx create mybench --db-file /home/frappe/dumps/shop-prod.sql.gz --encryption-ke
 <Option flag="--remove-on-failure" default="false">On failure, skip the removal prompt and remove the bench directory and its containers, interactively or not, instead of asking (interactive) or declining and reporting (non-interactive). The command still exits non-zero either way: this cleans up, it does not turn the failure into success. Says nothing about a schema on an external database (--db-host): that is --drop-provisioned-db's decision, and unanswered it stays declined.</Option>
 <Option flag="--dry-run" default="false">Print the bench_config.toml this invocation would write, after --config and the flags are merged, and exit without creating anything.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 <Option flag="-t, --github-token" placeholder="TEXT">Token for cloning private app repos.</Option>
 <Option flag="--python" placeholder="PYVER">Python version. Auto-detected by default.</Option>
 <Option flag="--node" placeholder="NODEVER">Node version. Auto-detected by default.</Option>

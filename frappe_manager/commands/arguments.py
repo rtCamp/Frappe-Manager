@@ -248,20 +248,27 @@ parseable without suppressing anything."""
 
 
 JsonFieldsOption = Annotated[
-    str | None,
+    list[str] | None,
     typer.Option(
         "--fields",
         metavar="FIELD...",
-        help="Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.",
+        help="Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.",
     ),
 ]
 """Sits on the command beside its `--json`, because a flag that trims that flag's output and
 cannot be typed next to it is a flag nobody finds. An unknown key is ignored rather than
 refused: a caller naming a key this version does not emit wants the rest of its answer."""
 
-def _apply_fields(fields: str | None) -> None:
+
+def _apply_fields(fields: "str | list[str] | None") -> None:
     """Trim a `--json` result to the named keys. One parser for twelve commands, so the spelling
-    cannot drift between them."""
+    cannot drift between them.
+
+    `FIELD...` means repeatable in fmx's catalogue, so a second `--fields` ADDS. It used to
+    replace, silently, the same way `--alias-domains` did.
+    """
     from frappe_manager.output_manager import get_global_output_handler
 
-    get_global_output_handler().set_result_fields([f.strip() for f in fields.split(",") if f.strip()] if fields else None)
+    raw = [fields] if isinstance(fields, str) else list(fields or [])
+    keys = [key.strip() for part in raw for key in part.split(",") if key.strip()]
+    get_global_output_handler().set_result_fields(keys if fields else None)

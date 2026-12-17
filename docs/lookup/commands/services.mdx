@@ -57,7 +57,7 @@ fmx services info --json --fields benches
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx services migrate` [#fmx-services-migrate]
@@ -119,7 +119,7 @@ fmx services migrate --on-failure halt
 <Option flag="--drain/--no-drain" default="true">Suspend RQ workers and wait for in-flight jobs on every running bench before migrating, and abort if they outlast \[workers].drain_timeout; --no-drain interrupts them instead.</Option>
 <Option flag="--maintenance/--no-maintenance" default="true">Raise fmx's own maintenance page for every running bench before migrating, and drop it once the bench answers again; --no-maintenance leaves visitors seeing whatever the bench serves mid-migration.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx services start` [#fmx-services-start]
@@ -328,7 +328,7 @@ fmx services ports --http 80 --https 443
 <Option flag="--bind" placeholder="IP">Host address to publish on, e.g. 127.0.0.1 to accept only a local front. Absent publishes on every interface.</Option>
 <Option flag="-y, --yes" default="false">Apply to a running stack without asking; the proxy is recreated.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx services prune` [#fmx-services-prune]
@@ -375,7 +375,7 @@ fmx services prune --only containers
 <Option flag="-y, --yes" default="false">Prune without asking for confirmation.</Option>
 <Option flag="--dry-run" default="false">Print the plan and exit without deleting anything; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx services trusted-proxies` [#fmx-services-trusted-proxies]
@@ -426,7 +426,7 @@ fmx services trusted-proxies status --json
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### `fmx services trusted-proxies set` [#fmx-services-trusted-proxies-set]
@@ -486,7 +486,7 @@ fmx services trusted-proxies set --local --json
 <Option flag="--client-ip-header" placeholder="HEADER">Header the client IP is read from. Defaults to CF-Connecting-IP for --cdn cloudflare and X-Forwarded-For otherwise; anything that is not a valid header name is refused.</Option>
 <Option flag="--dry-run" default="false">Print what would be trusted and exit without writing; never prompts.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ### `fmx services trusted-proxies clear` [#fmx-services-trusted-proxies-clear]
@@ -516,5 +516,5 @@ fmx services trusted-proxies clear
 <OptionList>
 <Option flag="--dry-run" default="false">Print what would stop being trusted and exit without writing.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>

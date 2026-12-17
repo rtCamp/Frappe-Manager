@@ -70,7 +70,7 @@ fmx restart mybench --rolling
 <Option flag="--drain/--no-drain" default="true">Wait for in-flight RQ jobs before restarting workers, and abort the restart if they outlast \[workers].drain_timeout.</Option>
 <Option flag="--service" placeholder="SERVICE">Restart only the named service (repeatable); overrides the group flags and skips the drain.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## See also [#see-also]

@@ -78,7 +78,7 @@ fmx maintenance enable mybench --message 'Back at 17:00 UTC' --retry-after 1800
 <Option flag="--rotate-token" default="false">Mint a fresh bypass token, invalidating every bypass URL and cookie already handed out once fmx confirms the proxy is serving it (up to 10s); past that it warns instead of claiming the old one is gone.</Option>
 <Option flag="-y, --yes" default="false">Serve the maintenance page without asking for confirmation.</Option>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx maintenance disable` [#fmx-maintenance-disable]
@@ -117,7 +117,7 @@ fmx maintenance disable mybench/shop.example.com
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
 
 ## `fmx maintenance status` [#fmx-maintenance-status]
@@ -168,5 +168,5 @@ fmx maintenance status
 
 <OptionList>
 <Option flag="--json" default="false">Emit this command's result as JSON on clean stdout.</Option>
-<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, e.g. --fields name,status. Ignored without --json.</Option>
+<Option flag="--fields" placeholder="FIELD...">Keys to keep in the --json result, comma-separated or repeated, e.g. --fields name,status. Ignored without --json.</Option>
 </OptionList>
