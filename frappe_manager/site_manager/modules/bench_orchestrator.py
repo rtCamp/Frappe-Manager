@@ -1769,8 +1769,18 @@ class BenchOrchestrator:
             # Inside the guard: the line used to print on every `fm start`, including the common
             # case where the tools were already up and `enable()` was never called.
             if not bench.admin_tools.is_running():
-                bench.admin_tools.enable(force_recreate_container=False)
-                self.output.info("Started admin tools services")
+                try:
+                    bench.admin_tools.enable(force_recreate_container=False)
+                    self.output.info("Started admin tools services")
+                except Exception as e:
+                    # Admin tools are a bonus on top of the bench, the same call the 1.0.0
+                    # migration already makes for them: measured on a real host where all eight
+                    # bench containers were healthy and the site was serving, and `fmx start`
+                    # still exited 1 because adminer did not come up.
+                    self.output.warning(
+                        f"{bench.name}: admin tools did not start ({e}). The bench itself is "
+                        f"unaffected; retry them with 'fmx tools enable {bench.name}'."
+                    )
 
             if not bench._is_service_running("nginx"):
                 bench.docker_ops.start(services=["nginx"], force_recreate=False, pull="never")

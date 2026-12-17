@@ -838,8 +838,10 @@ class TestBenchTierImagePreflight:
         ):
             m._service_rename_services()
 
-        # Nothing taken down: enumerating benches is the first thing the down loop needs.
-        m.benches_manager.get_all_benches.assert_not_called()
+        # Nothing taken down. Not "benches were never enumerated": the preflight READS each
+        # bench's compose to learn the third-party images it pins, which touches nothing.
+        # `_rename_started` is the flag that actually says this host is owed a teardown.
+        assert getattr(m, "_rename_started", False) is False
         lines = [c.args[0] for c in m.output.display_error.call_args_list]
         assert lines == [
             "⛔ The fmx 1.0.0 images are not available "

@@ -728,7 +728,9 @@ class BenchDockerOps:
             # nothing, so a caller could not distinguish empty logs from a container that was down.
             from frappe_manager.site_manager.exceptions import BenchServiceNotRunning
 
-            bench_name = self.config.container_name_prefix.replace("-", ".")
+            # `config.name`, not the container prefix: that prefix is a container-naming artifact
+            # ("fm__ed.qa_rt_gw") and reads as noise in a sentence addressed to a person.
+            bench_name = self.config.name
             raise BenchServiceNotRunning(bench_name, services_list[0])
 
         output = self.docker_client.compose.logs(services=services_list, follow=follow, stream=True)
@@ -773,7 +775,7 @@ class BenchDockerOps:
             # re-raised as-is.
             if e.output.exit_code != -9:
                 raise
-            bench_name = self.config.container_name_prefix.replace("-", ".")
+            bench_name = self.config.name
             raise BenchSupervisordStartupLogTimeout(bench_name, timeout) from e
 
     def restart_services(self, services: list, force: bool = False) -> None:
@@ -862,5 +864,5 @@ class BenchDockerOps:
             for image in not_available_images:
                 self.output.display_error(f"Docker image '{image}' is not available locally")
 
-            bench_name = self.config.container_name_prefix.replace("-", ".")
+            bench_name = self.config.name
             raise BenchOperationRequiredDockerImagesNotAvailable(bench_name, "fmx self update-images")

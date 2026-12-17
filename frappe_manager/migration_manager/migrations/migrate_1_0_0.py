@@ -5368,8 +5368,26 @@ class MigrationV100(MigrationBase):
         running.
         """
         tag = self._get_image_tag_for_migration()
-        for component in ("frappe", "nginx"):
-            image = f"{FM_IMAGE_PREFIX}-{component}:{tag}"
+        images = [f"{FM_IMAGE_PREFIX}-{component}:{tag}" for component in ("frappe", "nginx")]
+        # The benches' OWN pins as well as fmx's two. A bench carries third-party images fmx's
+        # templates do not name (measured on a 0.19.0 host: redis:6.2-alpine, adminer:4), and
+        # checking only fmx's pair let the migration report success on four benches that then
+        # could not start. Migrated-but-unstartable is a worse place to leave an operator than
+        # either refusing here, while everything is still up, or fetching them.
+        for bench_name, bench_path in self.benches_manager.get_all_benches().items():
+            compose_path = Path(bench_path) / "docker-compose.yml"
+            if not compose_path.exists():
+                continue
+            try:
+                for info in ComposeFile(loadfile=compose_path).get_all_images().values():
+                    reference = info["image"] if isinstance(info, dict) else str(info)
+                    if reference not in images:
+                        images.append(reference)
+            except Exception as e:
+                # An unreadable bench compose is not this check's to refuse: the steps that own
+                # that file report it themselves.
+                self.logger.debug(f"[image preflight] could not read {bench_name}'s compose: {e}")
+        for image in images:
             try:
                 run_command_with_exit_code(
                     ["docker", "manifest", "inspect", image], stream=False, expected_failure=True
@@ -5392,6 +5410,22 @@ class MigrationV100(MigrationBase):
                 raise MigrationExceptionInBench(
                     f"fmx {self.version} images are not available: {image}: {error}"
                 ) from e
+
+        # Fetched here, not left to the first `fmx start`: a migration is an explicit, consented
+        # upgrade that already reaches the registry for the manifest check above, and leaving an
+        # image absent produced four benches that migrated cleanly and then refused to start.
+        # This is the opposite of `fmx start`'s rule on purpose -- a start must never quietly
+        # reach a registry, which is why the pull lives in the step the operator asked for.
+        missing = [image for image in images if not self.services_manager.docker.image_exists(image)]
+        if missing:
+            self.output.change_head(f"Fetching {len(missing)} image(s) this upgrade needs")
+            for image in missing:
+                try:
+                    self.services_manager.docker.pull(image, stream=False)
+                except DockerException as e:
+                    raise MigrationExceptionInBench(
+                        f"could not fetch {image}, which this host's benches need after the upgrade: {e}"
+                    ) from e
 
     def _service_rename_services(self):
         self._rename_global_services()
