@@ -795,6 +795,19 @@ def test_standalone_and_monorepo_apps_are_routed_to_different_destinations(tmp_p
 # --------------------------------------------------------------------------- BenchDevTools: fixtures
 
 
+@pytest.fixture(autouse=True)
+def _never_launch_a_real_editor(monkeypatch):
+    """The launch path shells out, so a test that reaches it with `code`/`zed` on the developer's
+    PATH opens a real editor window on a tmp_path bench. It happened: a full-suite run opened Zed
+    on `/private/var/.../pytest-345/...` and ran its `fmx start test.localhost` hook. A test that
+    means to exercise the launch patches `subprocess.run` itself and overrides this."""
+
+    def refuse(command, *args, **kwargs):
+        raise AssertionError(f"test reached the real editor launch: {command}")
+
+    monkeypatch.setattr(devtools_module.subprocess, "run", refuse)
+
+
 @pytest.fixture
 def devtools(tmp_path):
     """A BenchDevTools whose only real collaborator is the filesystem under tmp_path."""
@@ -1427,11 +1440,12 @@ def test_asking_for_each_editor_in_turn_leaves_a_bench_with_both(devtools, monke
     assert (workspace / ".zed" / "debug.json").exists()
 
 
-def test_the_zed_web_config_stops_the_served_port_before_the_adapter_starts(devtools):
+def test_the_zed_web_config_stops_the_served_port_before_the_adapter_starts(devtools, monkeypatch):
     """Zed has no preLaunchTask: without the build step the debug session binds port 80 against
     the supervised web server that still holds it, and dies on bind."""
     tools = devtools()
     tools.compose_file_manager.get_labels.return_value = {}
+    monkeypatch.setattr(devtools_module.shutil, "which", lambda name: None)
 
     tools.attach_to_bench(
         "frappe", [], "/workspace/frappe-bench", debugger=True, editor=devtools_module.CodeEditor.zed
