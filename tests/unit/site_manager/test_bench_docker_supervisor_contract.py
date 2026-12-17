@@ -150,6 +150,24 @@ class TestServiceRunningDecisions:
         ops.compose_file_manager.get_services_list.assert_called_once_with(exclude_disabled=True)
 
     @pytest.mark.timeout(15)
+    def test_a_service_an_operator_added_does_not_decide_whether_the_bench_is_running(self, tmp_path):
+        """fm never starts a service it did not declare, so a stopped one says nothing about the
+        bench. Counting it made `fmx restart` refuse forever, naming `fmx start`, which cannot
+        start that service either -- a refusal with no way out, measured on a real bench."""
+        ops = _ops(tmp_path)
+        ops.compose_file_manager.get_services_list.return_value = ["frappe", "nginx", "my-sidecar"]
+        ops.compose_file_manager.get_container_names.return_value = {
+            "frappe": "c-frappe",
+            "nginx": "c-nginx",
+            "my-sidecar": "c-sidecar",
+        }
+        ops.docker_client.compose.get_all_services_status.return_value = self._statuses(
+            ("frappe", "running", "c-frappe"), ("nginx", "running", "c-nginx")
+        )
+
+        assert ops.is_running() is True
+
+    @pytest.mark.timeout(15)
     def test_is_running_is_false_when_one_expected_service_is_down(self, tmp_path):
         ops = _ops(tmp_path)
         ops.compose_file_manager.get_services_list.return_value = ["frappe", "nginx"]

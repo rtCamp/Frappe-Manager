@@ -73,15 +73,28 @@ class BenchDockerOps:
         except DockerException:
             return False
 
+    # The services fm's own bench template declares, and the only ones it ever starts. Anything
+    # else in the compose file was put there by an operator: fm leaves it alone, so it must not
+    # decide whether the BENCH is running. Measured: adding one service by hand made
+    # `fmx restart` refuse forever, naming `fmx start`, which does not start a service fm does
+    # not own either -- a refusal with no way out of it.
+    FM_BENCH_SERVICES = frozenset({"frappe", "nginx", "socketio", "schedule", "redis-cache", "redis-queue"})
+
     def is_running(self) -> bool:
-        """Check if all bench services are running.
+        """Check if all of fm's own bench services are running.
 
         Services suppressed via the ``disabled`` compose profile are excluded: fm
         deliberately never starts them (a bench on an external redis), so counting
-        them would report a healthy bench as broken.
+        them would report a healthy bench as broken. A service an operator ADDED is
+        excluded for the same reason -- fm never starts it, so its state says nothing
+        about whether fm's bench is up.
         """
         try:
-            services = self.compose_file_manager.get_services_list(exclude_disabled=True)
+            services = [
+                service
+                for service in self.compose_file_manager.get_services_list(exclude_disabled=True)
+                if service in self.FM_BENCH_SERVICES
+            ]
             containers = self.compose_file_manager.get_container_names().values()
             all_statuses = self.docker_client.compose.get_all_services_status()
             running_statuses = {
