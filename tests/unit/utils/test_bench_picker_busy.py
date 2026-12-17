@@ -33,6 +33,9 @@ def _pick(index: int, busy: dict[str, str]):
         patch.object(callbacks, "get_global_output_handler", lambda: picker),
         patch.object(callbacks, "update_sites_cache", lambda name: None),
         patch.object(callbacks, "busy_operation", lambda name: busy.get(name)),
+        # Pinned: the real one orders by the recent-benches cache on disk, which other tests
+        # write, so the menu's ORDER is not this file's subject and must not be its flake.
+        patch.object(callbacks, "get_sorted_sites_list", lambda names: list(names)),
     ):
         return callbacks._pick_bench_name(), picker.choices
 
