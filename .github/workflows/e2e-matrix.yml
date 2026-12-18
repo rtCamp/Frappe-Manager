@@ -559,6 +559,10 @@ jobs:
               docker logs ext-mariadb >&2
               exit 1
             fi
+            # A value written to GITHUB_ENV is echoed into the public job log. Harmless for this
+            # throwaway container, but lane.sh reads the same variables on the shared test hosts,
+            # where the database can be a real one.
+            echo "::add-mask::$MARIADB_PASS"
             {
               echo "FM_E2E_EXT_MARIADB_HOST=$GATEWAY"
               echo "FM_E2E_EXT_MARIADB_PORT=3306"
@@ -575,6 +579,7 @@ jobs:
               -v ext-postgres-data:/var/lib/postgresql \
               postgres:18
             for _ in $(seq 1 60); do docker exec ext-postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2; done
+            echo "::add-mask::$PG_PASS"
             {
               echo "FM_E2E_EXT_POSTGRES_HOST=$GATEWAY"
               echo "FM_E2E_EXT_POSTGRES_PORT=5432"
