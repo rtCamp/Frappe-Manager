@@ -421,6 +421,12 @@ _AUTOLINK = re.compile(r"<(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[^\s<>@]+@[^
 # Fumadocs' equivalent is `[#id]` -- brackets, not braces -- because `{` is never inert text
 # to MDX; this gets a one-line fix instead of the generic brace message below.
 _HEADING_ID = re.compile(r"\{#[\w-]+\}\s*$")
+# A lone `<word>` in prose. MDX reads it as a JSX element and fails the build demanding a
+# closing tag, which no markdown preview shows: "DB export failed for db name <site>" in a
+# changelog entry took the published docs deploy down. Tags we use on purpose are excluded by
+# an allowlist rather than by shape, because shape cannot tell them apart.
+_BARE_TAG_ALLOWED = {"br", "sub", "sup", "kbd", "video", "details", "summary", "div", "span", "img", "p"}
+_BARE_TAG = re.compile(r"<(?!/)(?P<name>[a-z][a-z0-9_-]*)>")
 
 
 def check_mdx_hazards(files: list[Path]) -> list[str]:
@@ -451,8 +457,16 @@ def check_mdx_hazards(files: list[Path]) -> list[str]:
     hits: list[str] = []
     for f in files:
         fenced = False
+        in_frontmatter = False
         for i, line in enumerate(f.read_text().splitlines(), 1):
             stripped = line.lstrip()
+            # YAML frontmatter is not MDX: a `<benchname>` in a description compiles fine, and
+            # flagging it would make the check cry wolf on every page that documents a path.
+            if stripped == "---" and (i == 1 or in_frontmatter):
+                in_frontmatter = not in_frontmatter
+                continue
+            if in_frontmatter:
+                continue
             if stripped.startswith("```"):
                 if not fenced:
                     info = stripped[3:].split()
@@ -488,6 +502,16 @@ def check_mdx_hazards(files: list[Path]) -> list[str]:
                         f"{f}:{i}: heading id `{{#...}}` -- Fumadocs spells this `[#id]`, not "
                         f"`{{#id}}`: {line.strip()[:70]}"
                     )
+
+            for m in _BARE_TAG.finditer(line):
+                name = m.group("name")
+                # A tag closed on the same line is deliberate JSX, not a stray placeholder.
+                if quoted(m.start()) or name in _BARE_TAG_ALLOWED or f"</{name}>" in line:
+                    continue
+                hits.append(
+                    f"{f}:{i}: `{m.group(0)}` reads as a JSX tag and MDX demands a closing one -- "
+                    f"backtick it if it is a placeholder: {line.strip()[:70]}"
+                )
     return hits
 
 
