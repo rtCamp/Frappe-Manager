@@ -215,7 +215,7 @@ class BakeManager:
         otherwise reconstruct it from the live bench's cloned repos."""
         return self.bench_config.apps_list or self._derive_apps_list()
 
-    def _derive_apps_list(self) -> list[AppConfig]:
+    def _derive_apps_list(self, *, require_git: bool = True) -> list[AppConfig]:
         """Reconstruct the app clone specs from the live bench.
 
         ``apps_list`` is not persisted to ``bench_config.toml``; the source of
@@ -223,6 +223,13 @@ class BakeManager:
         ``apps/`` (ordered by ``sites/apps.txt``, frappe first). Each app's
         origin URL + current ref (branch, or -- on a detached HEAD -- the
         exact tag/commit) become a reproducible clone spec.
+
+        ``require_git`` is False for a ``workspace`` source, where the code is COPIED rather
+        than cloned and git only supplies provenance for the image's labels. Refusing there
+        contradicted the flag's own promise to bake what is on disk, and broke two real shapes:
+        a bench restored from a backup that excluded `.git`, and a deployer-built bench, since
+        frappe-deployer clones `--depth=1`. An app with no history is baked with its ref left
+        unknown rather than claimed.
         """
         bench_dir = Path(self.bench_config.root_path).parent
         frappe_bench = host_bench_dir(bench_dir)
@@ -235,16 +242,25 @@ class BakeManager:
         if apps_txt.exists():
             names = [n.strip() for n in apps_txt.read_text().splitlines() if n.strip()]
         for child in sorted(apps_dir.iterdir()):
-            if child.name not in names and (child / ".git").exists():
+            if child.name in names or not child.is_dir():
+                continue
+            if (child / ".git").exists() or not require_git:
                 names.append(child.name)
         if "frappe" in names:
             names = ["frappe"] + [n for n in names if n != "frappe"]
 
         apps: list[AppConfig] = []
+        unknown: list[str] = []
         for name in names:
             app_path = apps_dir / name
+            if not app_path.is_dir():
+                continue
             if not (app_path / ".git").exists():
-                self.output.warning(f"Skipping app '{name}': not a git repository")
+                if require_git:
+                    self.output.warning(f"Skipping app '{name}': not a git repository")
+                    continue
+                unknown.append(name)
+                apps.append(AppConfig.from_string(name))
                 continue
             url = self._git_output(app_path, "config", "--get", "remote.origin.url")
             if not url:
@@ -261,8 +277,16 @@ class BakeManager:
                 spec = f"{spec}:{ref}"
             apps.append(AppConfig.from_string(spec))
 
+        if unknown:
+            # Said once, naming them: the image's `fm.apps` label carries no ref for these, so a
+            # later `fmx switch` cannot report what it is deploying for them.
+            self.output.warning(
+                f"{len(unknown)} app(s) have no git history; version unknown: {', '.join(unknown)}"
+            )
+
         if not apps:
-            raise BakeError(f"No git-backed apps found under {apps_dir} to bake.")
+            what = "git-backed apps" if require_git else "apps"
+            raise BakeError(f"No {what} found under {apps_dir} to bake.")
         return apps
 
     def _derive_app_ref(self, app_path: Path, name: str, branch: str | None) -> str | None:
@@ -417,7 +441,7 @@ class BakeManager:
         src = host_bench_dir(Path(self.bench_config.root_path).parent)
         if not src.is_dir():
             raise BakeError(f"Workspace not found for source=workspace: {src}")
-        apps = self._derive_apps_list()  # read git specs from the real workspace first
+        apps = self._derive_apps_list(require_git=False)  # provenance only; the copy below is the code
         self._copy_workspace(src, dest_frappe_bench)
         return apps
 

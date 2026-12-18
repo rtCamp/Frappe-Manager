@@ -145,3 +145,55 @@ def test_detached_at_sha_raises_when_head_unreadable(tmp_path, monkeypatch):
 
     with pytest.raises(BakeError):
         manager._derive_apps_list()
+
+
+def test_a_workspace_bake_includes_an_app_with_no_git_history(tmp_path):
+    """`--source workspace` means "bake the code that is here", and the code is COPIED rather
+    than cloned, so git only supplies provenance. Refusing over it broke two real shapes: a
+    bench restored from a backup that excluded `.git`, and a deployer-built bench, since
+    frappe-deployer clones --depth=1."""
+    apps_dir = _apps_dir(tmp_path)
+    _make_app_repo(apps_dir, name="frappe", origin_url="https://example.com/x/frappe.git")
+    (apps_dir / "easydash").mkdir()
+    (apps_dir / "easydash" / "hooks.py").write_text("app_name = 'easydash'")
+
+    apps = _manager(tmp_path)._derive_apps_list(require_git=False)
+
+    assert sorted(a.name for a in apps) == ["easydash", "frappe"]
+    assert next(a for a in apps if a.name == "easydash").ref is None
+    assert next(a for a in apps if a.name == "frappe").ref == "main"
+
+
+def test_the_apps_with_no_history_are_named_once(tmp_path):
+    """An unknown ref is not recorded in the image's `fm.apps` label, so a later switch cannot
+    say what it is deploying for them. Said once, naming them, rather than per app."""
+    apps_dir = _apps_dir(tmp_path)
+    _make_app_repo(apps_dir, name="frappe", origin_url="https://example.com/x/frappe.git")
+    for name in ("easydash", "helpdesk"):
+        (apps_dir / name).mkdir()
+
+    manager = _manager(tmp_path)
+    manager._derive_apps_list(require_git=False)
+
+    warned = " ".join(str(c.args) for c in manager.output.warning.call_args_list)
+    assert "easydash" in warned
+    assert "helpdesk" in warned
+    assert "version unknown" in warned
+
+
+def test_a_clone_source_bake_still_refuses_an_app_with_no_git(tmp_path):
+    """Unchanged for `source = provision`: that path CLONES each app, so a checkout with no
+    origin to clone from is not bakeable."""
+    apps_dir = _apps_dir(tmp_path)
+    (apps_dir / "easydash").mkdir()
+
+    with pytest.raises(BakeError):
+        _manager(tmp_path)._derive_apps_list()
+
+
+def test_an_empty_apps_directory_still_refuses_a_workspace_bake(tmp_path):
+    """The one case that is genuinely unbakeable: nothing on disk to copy."""
+    _apps_dir(tmp_path)
+
+    with pytest.raises(BakeError):
+        _manager(tmp_path)._derive_apps_list(require_git=False)
