@@ -8,20 +8,27 @@ that depends on someone remembering to grep is not a rule, so this runs in CI.
 
 Scope is everything that leaves the fork: tracked files, and commit messages since the last tag.
 
-**The list is hashed, and that is the whole point.** A denylist spelling the names out would put
-every one of them into the published tree -- the exact leak this exists to stop, committed by the
-gate itself. So the tree carries SHA-256 digests: this file can recognise a name it does not
-contain. Add one with `python scripts/scrub_check.py --hash <name>`, which prints the line to
-paste and never writes the name anywhere.
+**The names come from outside the repo, and that is the whole point.** A denylist spelling them
+out would put every one of them into the published tree -- the exact leak this exists to stop,
+committed by the gate itself. Two sources, both outside:
 
-The cost is honest: a digest list cannot be read back, so a reviewer cannot audit WHAT is denied,
-only that something is. The category beside each digest is the compromise -- enough to argue with,
-not enough to leak.
+- `FMX_SCRUB_NAMES`: names separated by commas or newlines. CI reads it from a repository secret.
+- `.scrub-names` at the repo root, gitignored: one name per line, `#` comments allowed. This is
+  the readable, auditable copy for a developer, and it never reaches a commit.
+
+Neither is required. With both absent the committed digests below still enforce the names we
+already know, so a fresh clone and a fork's CI are protected without holding any secret. What a
+digest cannot do is be read back, so with no plaintext source a reviewer sees THAT something is
+denied, not what; the category beside each digest is the compromise.
+
+Add a name with `python scripts/scrub_check.py --hash <name>`, which prints the line to paste and
+writes the name nowhere.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +47,23 @@ DENIED_DIGESTS = {
     "d9c083a36eacf761c32e782d763e73b85e4cf9c321c07c98ad7b2a73e10167fe": "real bench name",
     "72e02537d6c5b27c156b1e71d09290c8a004c38be1faa7d618b211158a37cf23": "real bench name",
 }
+
+ENV_VAR = "FMX_SCRUB_NAMES"
+LOCAL_LIST = ROOT / ".scrub-names"
+
+
+def extra_digests() -> dict[str, str]:
+    """Names held outside the repo, hashed on the way in so nothing plaintext is ever stored or
+    printed. Both sources are optional; the committed digests are the floor."""
+    names: list[str] = []
+    raw = os.environ.get(ENV_VAR, "")
+    names += [n for chunk in raw.replace("\n", ",").split(",") if (n := chunk.strip())]
+    if LOCAL_LIST.is_file():
+        for line in LOCAL_LIST.read_text(encoding="utf-8").splitlines():
+            if (n := line.split("#", 1)[0].strip()):
+                names.append(n)
+    return {digest(n): "name held outside the repo" for n in names}
+
 
 # A denied name may legitimately appear where it IS the subject.
 ALLOWED = {
@@ -67,13 +91,16 @@ def digest(name: str) -> str:
     return hashlib.sha256(name.strip().lower().encode()).hexdigest()
 
 
+_ALL_DIGESTS: dict[str, str] = {}
+
+
 def denied(token: str) -> str | None:
     """Checks the token and each of its dotted prefixes, so a full hostname inside a URL and its
     bare first label both resolve against a list that stored neither."""
     parts = token.split(".")
     for end in range(len(parts), 0, -1):
         candidate = ".".join(parts[:end]).strip("-_.")
-        if candidate and (why := DENIED_DIGESTS.get(digest(candidate))):
+        if candidate and (why := _ALL_DIGESTS.get(digest(candidate))):
             return why
     return None
 
@@ -144,6 +171,10 @@ def main() -> int:
             print(f'    "{digest(name)}": "",  # fill in the category, not the name')
         return 0
 
+    external = extra_digests()
+    _ALL_DIGESTS.update(DENIED_DIGESTS)
+    _ALL_DIGESTS.update(external)
+
     since = argv[0] if argv else ""
     if not since:
         try:
@@ -159,10 +190,13 @@ def main() -> int:
         print(f"scrub-check: {len(hits)} published reference(s) to a real host or project\n")
         for h in hits:
             print(f"  {h}")
-        print("\nRename it, or add the path to ALLOWED in scripts/scrub_check.py with a reason.")
+        print(f"\nRename it, or add the path to ALLOWED in {Path(__file__).name} with a reason.")
         return 1
     scope = f"tree + commits since {since}" if since else "tree"
-    print(f"clean: no real host or project names in what we publish ({scope})")
+    # Names, not digests: the count tells a reader whether the external list was picked up at all,
+    # which is the failure that would otherwise pass silently as a clean run.
+    source = f"{len(DENIED_DIGESTS)} committed + {len(external)} external" if external else f"{len(DENIED_DIGESTS)} committed, no external list"
+    print(f"clean: no real host or project names in what we publish ({scope}; {source})")
     return 0
 
 

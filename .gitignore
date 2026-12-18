@@ -45,3 +45,7 @@ media/launch-film/.hyperframes/
 media/launch-film/.media/
 media/launch-film/node_modules/
 media/launch-film/casts/*-raw.cast
+
+# The readable half of scripts/scrub_check.py: real host and customer names, one per line.
+# Committing it would publish exactly what the check exists to keep out of the tree.
+.scrub-names
