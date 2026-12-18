@@ -85,6 +85,28 @@ def _clear_uv_cache(frappe_bench_dir: Path) -> None:
     os.chmod(uv_cache, 0o777)
 
 
+def _materialize_bench_dirs(frappe_bench_dir: Path) -> None:
+    """Make `config`, `config/pids` and `logs` real directories in a staged bench.
+
+    `bench` decides whether it is inside a bench at all by `os.path.exists` on apps, sites,
+    config, config/pids and logs (`is_bench_directory`); failing it silently drops every
+    frappe-provided subcommand, so `bench version`/`migrate` become "No such command". A
+    frappe-deployer bench points config and logs at `../deployment-data/*`, OUTSIDE the tree
+    `_copy_workspace` copies, so `symlinks=True` lands them in the image dangling and
+    `os.path.exists` on a dangling link is False. Running the image under fm hides this --
+    both paths are bind-mounted over -- so it surfaces only where the image runs bare, as in
+    `fmx switch`'s pre-flight boot check. Replace a link that does not resolve; leave a real
+    directory, and a link that does resolve, alone.
+    """
+    for relative in ("config", "config/pids", "logs"):
+        path = frappe_bench_dir / relative
+        if path.is_dir() and not path.is_symlink():
+            continue
+        if path.is_symlink() and not path.exists():
+            path.unlink()
+        path.mkdir(parents=True, exist_ok=True)
+
+
 class BakeManager:
     """Bakes an immutable app image from a bench configuration."""
 
@@ -479,6 +501,7 @@ class BakeManager:
         sites = dest / "sites"
         if not sites.is_dir():
             sites.mkdir(parents=True, exist_ok=True)
+        _materialize_bench_dirs(dest)
         # B124: `ignore` above skips .uv/cache's CONTENTS (never read off disk, same reasoning
         # as sites/logs/pids), but the directory itself needs to exist whether or not the source
         # bench had ever used uv -- runtime points UV_CACHE_DIR at it unconditionally.

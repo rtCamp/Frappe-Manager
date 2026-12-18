@@ -9,6 +9,7 @@ directory -- runtime points `UV_CACHE_DIR` at it unconditionally.
 """
 
 import json
+import shutil
 import stat
 
 from frappe_manager.site_manager.modules.bake import BakeManager
@@ -190,3 +191,43 @@ def test_copy_creates_uv_cache_when_source_never_had_one(tmp_path):
     assert cache.is_dir()
     assert list(cache.iterdir()) == []
     assert stat.S_IMODE(cache.stat().st_mode) == 0o777
+
+
+def test_copy_materializes_config_and_logs_a_deployer_bench_points_outside(tmp_path):
+    """`bench` reads apps, sites, config, config/pids and logs to decide it is in a bench at
+    all, and silently drops every frappe subcommand when one is missing. A frappe-deployer
+    bench symlinks config and logs to `../deployment-data/*`, outside the copied tree, so they
+    reach the image dangling -- and a dangling link fails `os.path.exists`."""
+    fb = _make_workspace(tmp_path)
+    deployment = fb.parent / "deployment-data"
+    (deployment / "config").mkdir(parents=True)
+    (deployment / "logs").mkdir(parents=True)
+    for name in ("config", "logs"):
+        target = fb / name
+        if target.exists():
+            shutil.rmtree(target)
+        target.symlink_to(f"../deployment-data/{name}")
+    dest = tmp_path / "ctx" / "frappe-bench"
+
+    BakeManager._copy_workspace(fb, dest)
+
+    for relative in ("config", "config/pids", "logs"):
+        path = dest / relative
+        assert path.is_dir(), f"{relative} must exist for bench to see a bench"
+        assert not path.is_symlink()
+
+
+def test_copy_keeps_a_symlink_whose_target_is_inside_the_tree(tmp_path):
+    """Only a link that cannot resolve is replaced. One pointing somewhere the copy also
+    carries still works in the image, and rewriting it would discard the bench's own layout."""
+    fb = _make_workspace(tmp_path)
+    (fb / "real-config").mkdir()
+    (fb / "real-config" / "marker").write_text("kept")
+    shutil.rmtree(fb / "config", ignore_errors=True)
+    (fb / "config").symlink_to("real-config")
+    dest = tmp_path / "ctx" / "frappe-bench"
+
+    BakeManager._copy_workspace(fb, dest)
+
+    assert (dest / "config").is_symlink()
+    assert (dest / "config" / "marker").read_text() == "kept"
