@@ -80,7 +80,6 @@ jobs:
   # letter matches its whole group" rule run.sh itself uses, so the input reads the same for
   # both.
   prepare:
-    if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.build.outputs.matrix }}
@@ -222,7 +221,6 @@ jobs:
   # rate limit.
   prewarm:
     needs: prepare
-    if: github.repository_owner == 'Xieyt'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -336,7 +334,6 @@ jobs:
     name: composite action (bake)
     needs: [prepare, prewarm]
     if: >-
-      github.repository_owner == 'Xieyt' &&
       needs.prepare.outputs.run_ay == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -415,7 +412,6 @@ jobs:
     # suite=migrations or cases naming only M ids, which also dodges GitHub failing an empty
     # `strategy.matrix`.
     if: >-
-      github.repository_owner == 'Xieyt' &&
       needs.prepare.outputs.run_ay == 'true' 
     runs-on: ubuntu-latest
     # A hang (a stuck lock, a case waiting on something that never arrives) used to burn the
@@ -775,7 +771,6 @@ jobs:
     # own): it exists purely to warm the default branch's fixture cache without paying for
     # every M job too, so it is admitted here even though run_m stays false for it.
     if: >-
-      github.repository_owner == 'Xieyt' &&
       (needs.prepare.outputs.run_m == 'true' || github.event.inputs.suite == 'seed')
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1151,7 +1146,6 @@ jobs:
     # `matrix` job keeps its own `needs: [prepare, prewarm]` and is unaffected.
     needs: [prepare, prewarm, migrations_fixture_prewarm]
     if: >-
-      github.repository_owner == 'Xieyt' &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_ms).case[0] != null
     runs-on: ubuntu-latest
@@ -1467,7 +1461,6 @@ jobs:
     needs: [prepare, prewarm, migrations_fixture_prewarm]
     # Same routing as migrations_ms above.
     if: >-
-      github.repository_owner == 'Xieyt' &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_mb).case[0] != null
     runs-on: ubuntu-latest
@@ -1779,7 +1772,6 @@ jobs:
     needs: [prepare, prewarm, migrations_fixture_prewarm]
     # Same routing as migrations_ms above.
     if: >-
-      github.repository_owner == 'Xieyt' &&
       needs.prepare.outputs.run_m == 'true' &&
       fromJson(needs.prepare.outputs.m_disk).case[0] != null
     runs-on: ubuntu-latest
@@ -2093,7 +2085,7 @@ jobs:
   summary:
     name: summary
     needs: [matrix, migrations_ms, migrations_mb, migrations_disk]
-    if: always() && github.repository_owner == 'Xieyt'
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
