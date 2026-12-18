@@ -292,12 +292,17 @@ jobs:
         run: |
           # Writes to a file rather than stdout: `$(curl ...)` strips trailing newlines, so a
           # byte-for-byte diff against the source could never match.
+          # 80 x 15s = 20 minutes, deliberately longer than the 10-minute max-age GitHub Pages'
+          # Varnish layer serves (`cache-control: max-age=600`). A path that 404'd before the
+          # deploy keeps answering 404 for that long, and the cache-buster query does not reliably
+          # bust it, so a budget under the TTL fails a deploy that in fact published correctly:
+          # the 18 December run gave up at 08:22 on a Pages deployment that finished at 08:18.
           fetch() {
-            for _ in $(seq 1 20); do
+            for _ in $(seq 1 80); do
               curl -fsSL --max-time 20 -o "$2" "$1?cb=$RANDOM$RANDOM" 2>/dev/null && return 0
               sleep 15
             done
-            echo "::error::$1 did not answer after 5 minutes" >&2
+            echo "::error::$1 did not answer after 20 minutes" >&2
             return 1
           }
 
