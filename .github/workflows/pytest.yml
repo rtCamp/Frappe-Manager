@@ -86,6 +86,13 @@ jobs:
       - name: Check every e2e case is wired into a slice
         run: |
           uv run python scripts/e2e/matrix/check_case_coverage.py
+
+      # Item 12 of the 1.0.0 checklist -- "nothing published names our test servers" -- was open
+      # for weeks, reported done from memory, and two fixture names had survived the scrub. A
+      # rule enforced by remembering to grep is not a rule.
+      - name: Check nothing published names a real host or customer
+        run: |
+          uv run python scripts/scrub_check.py
       
       - name: Upload coverage to Codecov
         if: matrix.python-ver == '3.13'

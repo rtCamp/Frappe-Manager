@@ -321,6 +321,12 @@ output-lint:
 case-coverage:
     uv run python scripts/e2e/matrix/check_case_coverage.py
 
+
+# Refuse a real host, person or customer name in anything we publish. The denylist is hashed,
+# so this file can recognise a name it does not contain: `scrub_check.py --hash <name>` adds one.
+scrub-check since="":
+    uv run python scripts/scrub_check.py {{since}}
+
 # Refuse commits that ship behavior with no changelog entry. Pass a ref to audit older history.
 changelog-check since="":
     uv run python scripts/changelog_check.py {{since}}
