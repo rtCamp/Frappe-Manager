@@ -3,4 +3,4 @@
 :HL["/Frappe-Manager/dev/_next/static/media/5f7025a340c0f0da-s.p.27fa3ydrbgk29.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":{"n":"slug","t":"oc","k":"lookup/commands/prune","s":["api","deploy","llms-full.txt","llms.mdx","llms.txt","og","variants"]},"h":64,"c":"$Q2"}]]
-0:{"b":"fyTOyD0pPhdOEgIf7Idkn","t":{"t":{"s":"","h":16,"c":"$Q1"}}}
+0:{"b":"CHvkNojXWx29TiZ-iqrnO","t":{"t":{"s":"","h":16,"c":"$Q1"}}}

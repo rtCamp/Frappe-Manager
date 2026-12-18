@@ -54,7 +54,53 @@ Every `--json` command returns the same envelope, success or failure:
 
 `next` carries the commands fmx would have suggested to a human. Read it before deciding what to do about a failure; it is usually the answer.
 
-Trim large results with `--fields name,status`. For a long or failing run you want to narrate, use `--events json` instead: one JSON line per event, sealed by `run.finished` carrying `ok` and `code`. Ignore event types you do not recognise rather than treating the line as malformed.
+Trim large results with `--fields name,status`.
+
+### Narrating a long run: `--events json` [#narrating-a-long-run---events-json]
+
+`--json` hands you one document when the command ENDS. A create, a migration or a switch is minutes of silence before that, which is no use if you have to report progress or work out where a failure happened.
+
+**The flag goes BEFORE the subcommand.** `fmx list --events json` is accepted and emits nothing at all; the stream only starts when it precedes the command. This is the mistake to expect.
+
+```bash
+fmx --events json migrate all --yes | jq -r 'select(.event == "step.started") | .step'
+```
+
+One JSON object per line on stdout. Every line carries `event`, `ts`, `run` (one id for the whole run, so interleaved runs can be told apart) and `level`. The eight types:
+
+| event | the fields worth reading |
+|---|---|
+| `run.started` | `fm` (version), `argv` |
+| `step.started` / `step.finished` | `step`, `text`; finished adds `ok` |
+| `command.started` | `cmd` (id), `argv` -- a docker/bench command fmx is running |
+| `command.output` | `cmd`, `stream` (`out`/`err`), `text` |
+| `command.finished` | `cmd`, `exit` |
+| `result` | `data` -- the same payload `--json` would have returned |
+| `run.finished` | `ok`, `code`, `duration_ms` |
+
+Ignore event types you do not recognise rather than treating the line as malformed: the set grows.
+
+**A non-zero `command.finished` is not a failure.** fmx probes with commands it expects to fail -- a plain `fmx list` emits one with `exit: 1` -- so keying on that reports trouble on a healthy run. The signals that mean something went wrong are `step.finished` with `ok: false` and `run.finished` with `ok: false`.
+
+Watch a bench come up, printing only the steps that actually failed:
+
+```bash
+fmx --events json start mybench \
+  | jq -r 'select(.event == "step.finished" and .ok == false) | "failed: \(.step)"'
+```
+
+Take the result without losing the progress, in one run:
+
+```bash
+fmx --events json create mybench --apps erpnext \
+  | tee /tmp/run.jsonl \
+  | jq -r 'select(.event == "step.started") | .step'
+jq -r 'select(.event == "result") | .data.sites[].url' /tmp/run.jsonl
+```
+
+**The stream is sealed.** `run.finished` is always the last line, including on interrupt: a SIGTERM still emits it with `code: 143`, so a watcher never has to infer the end from silence. A refusal emits an `error` event and then `run.finished` with `ok: false` and the exit code (`2` for a bad address or a refused flag).
+
+Use `--json` when you want the answer. Use `--events json` when you want progress, or when a run failed and you need to see which command inside it did.
 
 Some commands have no `--json`: they stream, they hand over a session, or they have not grown one yet. The set moves, so read it rather than memorising it:
 
