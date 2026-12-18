@@ -321,11 +321,16 @@ output-lint:
 case-coverage:
     uv run python scripts/e2e/matrix/check_case_coverage.py
 
-
-# Refuse a real host, person or customer name in anything we publish. The denylist is hashed,
-# so this file can recognise a name it does not contain: `scrub_check.py --hash <name>` adds one.
+# Refuse a real host, person or customer name in anything we publish. Deliberately NOT in CI: a
+# failed step would print the name publicly and keep it in the run history forever. Run it here,
+# or let `just hooks` run it on every push.
 scrub-check since="":
     uv run python scripts/scrub_check.py {{since}}
+
+# Install the repo's git hooks (pre-push runs scrub-check, the last point a name is still private)
+hooks:
+    git config core.hooksPath scripts/hooks
+    @echo "hooks installed: scripts/hooks"
 
 # Refuse commits that ship behavior with no changelog entry. Pass a ref to audit older history.
 changelog-check since="":

@@ -3,8 +3,14 @@
 
 Item 12 of the 1.0.0 release checklist was "no published commit names our test servers". It sat
 open for weeks, was reported done from memory, and two fixture names had in fact survived the
-scrub. Both read as plausible placeholders, which is exactly why nobody looked twice. A rule
-that depends on someone remembering to grep is not a rule, so this runs in CI.
+scrub. Both read as plausible placeholders, which is exactly why nobody looked twice.
+
+**This runs locally, never in CI, and that is deliberate.** A failed CI step is public: the log
+line names the very thing the check exists to hide, on a public repository, permanently, in the
+run history. A green run says nothing; a red one says everything. So it runs from `just
+scrub-check` and from the pre-push hook (`just hooks`) -- the last point where the name is still
+private AND the history is still rewritable. The gap this leaves is real: a name reaches the
+remote if nobody ran the check and nobody installed the hook.
 
 Scope is everything that leaves the fork: tracked files, and commit messages since the last tag.
 
@@ -12,14 +18,14 @@ Scope is everything that leaves the fork: tracked files, and commit messages sin
 out would put every one of them into the published tree -- the exact leak this exists to stop,
 committed by the gate itself. Two sources, both outside:
 
-- `FMX_SCRUB_NAMES`: names separated by commas or newlines. CI reads it from a repository secret.
+- `FMX_SCRUB_NAMES`: names separated by commas or newlines.
 - `.scrub-names` at the repo root, gitignored: one name per line, `#` comments allowed. This is
   the readable, auditable copy for a developer, and it never reaches a commit.
 
 Neither is required. With both absent the committed digests below still enforce the names we
-already know, so a fresh clone and a fork's CI are protected without holding any secret. What a
-digest cannot do is be read back, so with no plaintext source a reviewer sees THAT something is
-denied, not what; the category beside each digest is the compromise.
+already know, so a fresh clone is protected without holding any list. What a digest cannot do is
+be read back, so with no plaintext source a reviewer sees THAT something is denied, not what; the
+category beside each digest is the compromise.
 
 Add a name with `python scripts/scrub_check.py --hash <name>`, which prints the line to paste and
 writes the name nowhere.

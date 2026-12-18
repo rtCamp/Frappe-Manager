@@ -87,18 +87,6 @@ jobs:
         run: |
           uv run python scripts/e2e/matrix/check_case_coverage.py
 
-      # Item 12 of the 1.0.0 checklist -- "nothing published names our test servers" -- was open
-      # for weeks, reported done from memory, and two fixture names had survived the scrub. A
-      # rule enforced by remembering to grep is not a rule.
-      - name: Check nothing published names a real host or customer
-        env:
-          # Optional: names too sensitive to commit even as a category, held as a repo secret.
-          # Absent (a fork, or before the secret exists) the committed digests still enforce the
-          # names we already know, so this never silently becomes a no-op.
-          FMX_SCRUB_NAMES: ${{ secrets.FMX_SCRUB_NAMES }}
-        run: |
-          uv run python scripts/scrub_check.py
-      
       - name: Upload coverage to Codecov
         if: matrix.python-ver == '3.13'
         uses: codecov/codecov-action@v7

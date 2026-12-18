@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Refuse a push carrying a real host, person or customer name.
+#
+# This is deliberately NOT a CI step. A failed CI step is public: the log line names the very
+# thing the check exists to hide, on a public repository, permanently, in the run history. A
+# green run says nothing; a red one says everything. So the check runs here instead -- the last
+# point where the name is still private AND the history is still rewritable.
+#
+# What that gives up, stated plainly: a name reaches the remote if nobody ran the check. The hook
+# closes most of that gap, but only for people who installed it (`just hooks`).
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+if ! output=$(uv run python scripts/scrub_check.py 2>&1); then
+    printf '%s\n' "$output" >&2
+    printf '\npush refused: fix the names above, or amend the commit that carries one.\n' >&2
+    printf 'This runs locally and not in CI, because a public failure would print the name.\n' >&2
+    exit 1
+fi
+
+exit 0
