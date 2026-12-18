@@ -5,17 +5,21 @@ This module tests the SSLCertificateManager class which orchestrates
 SSL certificate operations by coordinating between multiple services.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from frappe_manager.services_manager.proxy_dropins import INCLUDE_BEGIN, ProxyDropins
+from frappe_manager.ssl_manager.certificate import DevCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import (
     SSLCertificateNotDueForRenewalError,
     SSLCertificateNotFoundError,
 )
+from frappe_manager.ssl_manager.proxy_conf import https_redirect_conf
 from frappe_manager.ssl_manager.ssl_certificate_manager import SSLCertificateManager
+from frappe_manager.utils.config_keys import collect_unknown_keys
 
 
 class TestSSLCertificateManagerInitialization:
@@ -32,14 +36,11 @@ class TestSSLCertificateManagerInitialization:
         mock_output_handler,
     ):
         """Test that initialization stores all dependencies."""
-        mock_logger = mocker.MagicMock()
-        mock_logger.child.return_value = mock_logger
 
         def service_factory(cert, storage_cfg, output_handler):
             return mock_ssl_service
 
         manager = SSLCertificateManager(
-            logger=mock_logger,
             certificates=[mock_certificate],
             service_factory=service_factory,
             link_manager=mock_link_manager,
@@ -55,17 +56,20 @@ class TestSSLCertificateManagerInitialization:
         assert manager.output_handler == mock_output_handler
 
     def test_init_with_empty_certificate_list(
-        self, mocker, mock_ssl_service, mock_storage_config, mock_link_manager, mock_nginx_controller, mock_output_handler,
+        self,
+        mocker,
+        mock_ssl_service,
+        mock_storage_config,
+        mock_link_manager,
+        mock_nginx_controller,
+        mock_output_handler,
     ):
         """Test that initialization works with empty certificate list."""
-        mock_logger = mocker.MagicMock()
-        mock_logger.child.return_value = mock_logger
 
         def service_factory(cert, storage_cfg, output_handler):
             return mock_ssl_service
 
         manager = SSLCertificateManager(
-            logger=mock_logger,
             certificates=[],
             service_factory=service_factory,
             link_manager=mock_link_manager,
@@ -78,18 +82,21 @@ class TestSSLCertificateManagerInitialization:
         assert manager.get_primary_certificate() is None
 
     def test_init_raises_if_link_manager_is_none(
-        self, mocker, mock_certificate, mock_ssl_service, mock_storage_config, mock_nginx_controller, mock_output_handler,
+        self,
+        mocker,
+        mock_certificate,
+        mock_ssl_service,
+        mock_storage_config,
+        mock_nginx_controller,
+        mock_output_handler,
     ):
         """Test that initialization raises ValueError if link_manager is None."""
-        mock_logger = mocker.MagicMock()
-        mock_logger.child.return_value = mock_logger
 
         def service_factory(cert, storage_cfg, output_handler):
             return mock_ssl_service
 
         with pytest.raises(ValueError, match="Certificate link manager is required"):
             SSLCertificateManager(
-                logger=mock_logger,
                 certificates=[mock_certificate],
                 service_factory=service_factory,
                 link_manager=None,
@@ -99,18 +106,21 @@ class TestSSLCertificateManagerInitialization:
             )
 
     def test_init_raises_if_nginx_controller_is_none(
-        self, mocker, mock_certificate, mock_ssl_service, mock_storage_config, mock_link_manager, mock_output_handler,
+        self,
+        mocker,
+        mock_certificate,
+        mock_ssl_service,
+        mock_storage_config,
+        mock_link_manager,
+        mock_output_handler,
     ):
         """Test that initialization raises ValueError if nginx_controller is None."""
-        mock_logger = mocker.MagicMock()
-        mock_logger.child.return_value = mock_logger
 
         def service_factory(cert, storage_cfg, output_handler):
             return mock_ssl_service
 
         with pytest.raises(ValueError, match="Nginx controller is required"):
             SSLCertificateManager(
-                logger=mock_logger,
                 certificates=[mock_certificate],
                 service_factory=service_factory,
                 link_manager=mock_link_manager,
@@ -247,10 +257,9 @@ class TestSSLCertificateManagerNeedsRenewal:
 
     def test_needs_renewal_handles_timezone_aware_expiry(self, mocker, ssl_certificate_manager):
         """Test that needs_renewal correctly handles timezone-aware expiry dates."""
-        from datetime import timezone
 
         # Mock expiry date with timezone
-        expiry_date = datetime.now(tz=timezone.utc) + timedelta(days=10)
+        expiry_date = datetime.now(tz=UTC) + timedelta(days=10)
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
 
         # Mock SSL_RENEW_BEFORE_DAYS to be 30 days
@@ -264,19 +273,15 @@ class TestSSLCertificateManagerNeedsRenewal:
 class TestSSLCertificateManagerAddCertificate:
     """Tests for SSLCertificateManager.add_certificate method."""
 
-    def test_add_certificate_success(self, mocker, ssl_certificate_manager, mock_letsencrypt_certificate_http01):
-        """Test successful certificate addition."""
-        # Mock the service
+    def test_add_certificate_success(
+        self, mocker, tmp_path, ssl_certificate_manager, mock_letsencrypt_certificate_http01
+    ):
+        """Adding a certificate writes a 40-https-redirect.conf fragment and the include bootstrap for its domain."""
         mock_service = MagicMock()
         mock_service.generate_certificate.return_value = (Path("/key.pem"), Path("/fullchain.pem"))
-
-        # Mock service factory
         ssl_certificate_manager.service_factory = MagicMock(return_value=mock_service)
+        ssl_certificate_manager.dropins = ProxyDropins.for_services_path(tmp_path)
 
-        # Mock vhost manager
-        ssl_certificate_manager.vhost_manager = MagicMock()
-
-        # Add new certificate
         new_cert = mock_letsencrypt_certificate_http01
         new_cert.domain = "new-domain.com"
 
@@ -285,19 +290,19 @@ class TestSSLCertificateManagerAddCertificate:
         assert new_cert in ssl_certificate_manager.certificates
         assert "new-domain.com" in ssl_certificate_manager.services
 
-        mock_service.generate_certificate.assert_called_once_with(new_cert, dry_run=False)
-
-        # Verify symlinks were created
+        mock_service.generate_certificate.assert_called_once_with(new_cert, test_ca=False)
         ssl_certificate_manager.link_manager.link_certificate.assert_called_once()
 
-        # Verify vhost redirect was enabled
-        ssl_certificate_manager.vhost_manager.enable_https_redirect.assert_called_once_with("new-domain.com")
+        fragment = tmp_path / "nginx-proxy" / "fmd" / "vhost" / "new-domain.com" / "40-https-redirect.conf"
+        assert fragment.read_text() == https_redirect_conf()
+        assert INCLUDE_BEGIN in (tmp_path / "nginx-proxy" / "vhostd" / "new-domain.com").read_text()
 
-        # Verify nginx was restarted
         ssl_certificate_manager.nginx_controller.restart.assert_called_once()
 
     def test_add_certificate_raises_if_domain_exists(
-        self, ssl_certificate_manager, mock_letsencrypt_certificate_http01,
+        self,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
     ):
         """Test that adding duplicate domain raises ValueError."""
         # Try to add certificate for existing domain
@@ -307,10 +312,15 @@ class TestSSLCertificateManagerAddCertificate:
         with pytest.raises(ValueError, match="already exists"):
             ssl_certificate_manager.add_certificate(duplicate_cert)
 
-    def test_add_certificate_dry_run_uses_staging(
-        self, mocker, tmp_path, ssl_certificate_manager, mock_letsencrypt_certificate_http01, monkeypatch,
+    def test_add_certificate_test_ca_uses_staging(
+        self,
+        mocker,
+        tmp_path,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
+        monkeypatch,
     ):
-        """Test that dry run mode uses staging server."""
+        """Test that test-CA rehearsal mode uses staging server."""
         cert_dir = tmp_path / "ssl" / "acmesh" / "test.com"
         cert_dir.mkdir(parents=True)
         key_path = cert_dir / "key.pem"
@@ -322,29 +332,29 @@ class TestSSLCertificateManagerAddCertificate:
         mock_service.generate_certificate.return_value = (key_path, fullchain_path)
 
         ssl_certificate_manager.service_factory = MagicMock(return_value=mock_service)
-        ssl_certificate_manager.vhost_manager = MagicMock()
         ssl_certificate_manager.storage_config.ssl_dir = tmp_path / "ssl"
 
         new_cert = mock_letsencrypt_certificate_http01
         new_cert.domain = "test.com"
 
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
-        ssl_certificate_manager.add_certificate(new_cert, dry_run=True)
+        ssl_certificate_manager.add_certificate(new_cert, test_ca=True)
 
         assert new_cert not in ssl_certificate_manager.certificates
         ssl_certificate_manager.link_manager.link_certificate.assert_not_called()
         ssl_certificate_manager.nginx_controller.restart.assert_not_called()
 
     def test_add_certificate_calls_config_save_callback(
-        self, ssl_certificate_manager, mock_letsencrypt_certificate_http01,
+        self,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
     ):
         """Test that config save callback is called after adding certificate."""
         mock_service = MagicMock()
         mock_service.generate_certificate.return_value = (Path("/key.pem"), Path("/fullchain.pem"))
 
         ssl_certificate_manager.service_factory = MagicMock(return_value=mock_service)
-        ssl_certificate_manager.vhost_manager = MagicMock()
 
         # Set up callback
         mock_callback = MagicMock()
@@ -358,39 +368,54 @@ class TestSSLCertificateManagerAddCertificate:
         # Verify callback was called
         mock_callback.assert_called_once()
 
+    def test_add_certificate_fallback_ignores_a_stray_acme_client(self, ssl_certificate_manager):
+        """A stray named `acme_client` on a `dev` certificate must never reach `link_certificate`.
+
+        `acme_client` is declared only on `LetsencryptSSLCertificate`. The exception-path fallback
+        (`declared_field(certificate, "acme_client", "letsencrypt")`) fires here because the mocked
+        service returns an absolute path outside `storage_config.ssl_dir`, exactly like
+        `test_add_certificate_success` above. Before the fix, plain `getattr` resolved the stray
+        straight through and would have handed `link_certificate` a directory ("zerossl") fm never
+        created on disk.
+        """
+        stray_cert = DevCertificate.model_validate({"domain": "stray-dev.com", "acme_client": "zerossl"})
+        assert collect_unknown_keys(stray_cert) == ["acme_client"]
+
+        mock_service = MagicMock()
+        mock_service.generate_certificate.return_value = (Path("/key.pem"), Path("/fullchain.pem"))
+        ssl_certificate_manager.service_factory = MagicMock(return_value=mock_service)
+
+        ssl_certificate_manager.add_certificate(stray_cert)
+
+        assert ssl_certificate_manager.link_manager.link_certificate.call_args.kwargs["cert_type"] == "letsencrypt"
+        # Tolerating the stray at load is the design: it must still be there afterwards.
+        assert collect_unknown_keys(stray_cert) == ["acme_client"]
+
 
 class TestSSLCertificateManagerRemoveCertificate:
     """Tests for SSLCertificateManager.remove_certificate_by_domain method."""
 
-    def test_remove_certificate_success(self, ssl_certificate_manager):
-        """Test successful certificate removal."""
+    def test_remove_certificate_success(self, tmp_path, ssl_certificate_manager):
+        """Removing a certificate deletes its 40-https-redirect.conf fragment."""
         domain = ssl_certificate_manager.certificates[0].domain
 
-        # Mock the service
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        # Mock vhost manager
-        ssl_certificate_manager.vhost_manager = MagicMock()
+        ssl_certificate_manager.dropins = ProxyDropins.for_services_path(tmp_path)
+        ssl_certificate_manager.dropins.set(domain, "https-redirect", https_redirect_conf())
+        fragment = tmp_path / "nginx-proxy" / "fmd" / "vhost" / domain / "40-https-redirect.conf"
+        assert fragment.exists()
 
         ssl_certificate_manager.remove_certificate_by_domain(domain)
 
-        # Verify certificate was removed from list
         assert len(ssl_certificate_manager.certificates) == 0
-
-        # Verify service was removed
         assert domain not in ssl_certificate_manager.services
-
-        # Verify symlinks were removed
         ssl_certificate_manager.link_manager.unlink_certificate.assert_called_once_with(domain, alias_domains=None)
 
-        # Verify vhost redirect was disabled
-        ssl_certificate_manager.vhost_manager.disable_https_redirect.assert_called_once_with(domain)
+        assert not fragment.exists()
 
-        # Verify service remove was called
         mock_service.remove_certificate.assert_called_once()
-
-        # Verify nginx was restarted
         ssl_certificate_manager.nginx_controller.restart.assert_called_once()
 
     def test_remove_certificate_raises_if_not_found(self, ssl_certificate_manager):
@@ -404,7 +429,6 @@ class TestSSLCertificateManagerRemoveCertificate:
 
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
-        ssl_certificate_manager.vhost_manager = MagicMock()
 
         # Set up callback
         mock_callback = MagicMock()
@@ -479,7 +503,8 @@ class TestSSLCertificateManagerListCertificates:
         # Mock expiry date
         expiry_date = datetime.now() + timedelta(days=60)
         mocker.patch(
-            "frappe_manager.ssl_manager.ssl_certificate_manager.get_certificate_expiry_date", return_value=expiry_date,
+            "frappe_manager.ssl_manager.ssl_certificate_manager.get_certificate_expiry_date",
+            return_value=expiry_date,
         )
 
         # Mock SSL_RENEW_BEFORE_DAYS
@@ -522,7 +547,9 @@ class TestSSLCertificateManagerRenewCertificate:
 
         # Mock get_certificate_paths
         mocker.patch.object(
-            ssl_certificate_manager, "get_certificate_paths", return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
         )
 
         # Mock the service
@@ -552,7 +579,9 @@ class TestSSLCertificateManagerRenewCertificate:
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
 
         mocker.patch.object(
-            ssl_certificate_manager, "get_certificate_paths", return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
         )
 
         mock_service = MagicMock()
@@ -560,7 +589,7 @@ class TestSSLCertificateManagerRenewCertificate:
 
         ssl_certificate_manager.renew_certificate(domain=domain)
 
-        mock_service.renew_certificate.assert_called_once_with(ssl_certificate_manager.certificates[0], dry_run=False)
+        mock_service.renew_certificate.assert_called_once_with(ssl_certificate_manager.certificates[0], test_ca=False)
 
     def test_renew_certificate_raises_if_not_due(self, mocker, ssl_certificate_manager):
         """Test that renewal raises error if certificate not due for renewal."""
@@ -578,8 +607,8 @@ class TestSSLCertificateManagerRenewCertificate:
         with pytest.raises(SSLCertificateNotFoundError):
             ssl_certificate_manager.renew_certificate(domain="nonexistent.com")
 
-    def test_renew_certificate_dry_run_uses_staging(self, mocker, ssl_certificate_manager, monkeypatch):
-        """Test that dry run mode uses staging server and skips system modifications."""
+    def test_renew_certificate_test_ca_uses_staging(self, mocker, ssl_certificate_manager, monkeypatch):
+        """Test that test-CA rehearsal mode uses staging server and skips system modifications."""
         # Mock needs_renewal to return True
         mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
 
@@ -590,42 +619,68 @@ class TestSSLCertificateManagerRenewCertificate:
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        # Clear any existing FM_LETSENCRYPT_STAGING
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        # Clear any existing FMX_LETSENCRYPT_STAGING
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
-        ssl_certificate_manager.renew_certificate(dry_run=True)
+        ssl_certificate_manager.renew_certificate(test_ca=True)
 
         # Verify service renew was called
         mock_service.renew_certificate.assert_called_once()
 
-        # Verify symlinks were NOT updated (dry run)
+        # Verify symlinks were NOT updated (test-CA rehearsal)
         ssl_certificate_manager.link_manager.link_certificate.assert_not_called()
 
-        # Verify nginx was NOT restarted (dry run)
+        # Verify nginx was NOT restarted (test-CA rehearsal)
         ssl_certificate_manager.nginx_controller.restart.assert_not_called()
 
-    def test_renew_certificate_handles_symlink_recreation_failure(self, mocker, ssl_certificate_manager):
-        """Test that renewal succeeds even if symlink recreation fails."""
+    def test_renew_certificate_does_not_claim_success_when_the_link_fails(self, mocker, ssl_certificate_manager):
+        """A failed re-link means nginx still reads the OLD certificate.
+
+        This used to assert the opposite -- "renewal succeeds even if symlink recreation fails" --
+        so the operator was told the renewal landed while the expiring certificate stayed in
+        service until it ran out.
+        """
         mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
 
         expiry_date = datetime.now() + timedelta(days=10)
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
-
-        # Mock get_certificate_paths to raise error (simulating symlink failure)
         mocker.patch.object(ssl_certificate_manager, "get_certificate_paths", side_effect=Exception("Symlink error"))
 
         domain = ssl_certificate_manager.certificates[0].domain
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        # Should not raise - renewal still succeeds even if symlink recreation fails
+        renewed = ssl_certificate_manager.renew_certificate()
+
+        assert renewed is False
+        mock_service.renew_certificate.assert_called_once()
+        # No restart, which would imply the new certificate is live.
+        ssl_certificate_manager.nginx_controller.restart.assert_not_called()
+        warned = " ".join(str(c.args[0]) for c in ssl_certificate_manager.output_handler.warning.call_args_list)
+        assert "nginx still serves the old certificate" in warned
+
+    def test_renew_certificate_fallback_ignores_a_stray_acme_client(self, mocker, ssl_certificate_manager):
+        """Same hazard as `add_certificate`, on the renewal path's fallback in `_renew_single_certificate`."""
+        stray_cert = DevCertificate.model_validate({"domain": "example.com", "acme_client": "zerossl"})
+        ssl_certificate_manager.certificates[0] = stray_cert
+
+        mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
+        expiry_date = datetime.now() + timedelta(days=10)
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
+        mocker.patch.object(
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+        )
+
+        mock_service = MagicMock()
+        ssl_certificate_manager.services[stray_cert.domain] = mock_service
+
         ssl_certificate_manager.renew_certificate()
 
-        # Verify service renew was called
-        mock_service.renew_certificate.assert_called_once()
-
-        # Verify nginx was still restarted
-        ssl_certificate_manager.nginx_controller.restart.assert_called_once()
+        assert ssl_certificate_manager.link_manager.link_certificate.call_args.kwargs["cert_type"] == "letsencrypt"
+        # Tolerating the stray at load is the design: it must still be there afterwards.
+        assert collect_unknown_keys(stray_cert) == ["acme_client"]
 
 
 class TestSSLCertificateManagerRenewAllCertificates:
@@ -645,7 +700,9 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
 
         mocker.patch.object(
-            ssl_certificate_manager, "get_certificate_paths", return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
         )
 
         # Mock services for both domains
@@ -666,8 +723,45 @@ class TestSSLCertificateManagerRenewAllCertificates:
         # Verify nginx was restarted once
         ssl_certificate_manager.nginx_controller.restart.assert_called_once()
 
+    def test_renew_all_certificates_reports_failure_when_a_link_fails(
+        self, mocker, ssl_certificate_manager, mock_letsencrypt_certificate_http01
+    ):
+        """A link failure on one domain is not counted as renewed, and the whole call reports
+        failure so the CLI exits 1 instead of claiming every certificate renewed."""
+        cert2 = mock_letsencrypt_certificate_http01
+        cert2.domain = "second.com"
+        ssl_certificate_manager.certificates.append(cert2)
+
+        mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
+        expiry_date = datetime.now() + timedelta(days=10)
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
+
+        good_domain = ssl_certificate_manager.certificates[0].domain
+
+        def get_paths(domain):
+            if domain == "second.com":
+                raise Exception("Symlink error")
+            return (Path("/key.pem"), Path("/fullchain.pem"))
+
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_paths", side_effect=get_paths)
+
+        mock_service1 = MagicMock()
+        mock_service2 = MagicMock()
+        ssl_certificate_manager.services[good_domain] = mock_service1
+        ssl_certificate_manager.services["second.com"] = mock_service2
+
+        result = ssl_certificate_manager.renew_all_certificates()
+
+        assert result is False
+        ssl_certificate_manager.nginx_controller.restart.assert_called_once()
+        warned = " ".join(str(c.args[0]) for c in ssl_certificate_manager.output_handler.warning.call_args_list)
+        assert "second.com, but could not link it; nginx still serves the old certificate" in warned
+
     def test_renew_all_certificates_skips_not_due(
-        self, mocker, ssl_certificate_manager, mock_letsencrypt_certificate_http01,
+        self,
+        mocker,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
     ):
         """Test that certificates not due for renewal are skipped."""
         # Add second certificate
@@ -692,7 +786,9 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", side_effect=get_expiry_side_effect)
 
         mocker.patch.object(
-            ssl_certificate_manager, "get_certificate_paths", return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
         )
 
         # Mock services
@@ -715,7 +811,10 @@ class TestSSLCertificateManagerRenewAllCertificates:
             ssl_certificate_manager.renew_all_certificates()
 
     def test_renew_all_certificates_continues_on_error(
-        self, mocker, ssl_certificate_manager, mock_letsencrypt_certificate_http01,
+        self,
+        mocker,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
     ):
         """Test that renewal continues even if one certificate fails."""
         # Add second certificate
@@ -729,7 +828,9 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
 
         mocker.patch.object(
-            ssl_certificate_manager, "get_certificate_paths", return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
         )
 
         # Mock first service to raise error, second to succeed
@@ -747,8 +848,52 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mock_service1.renew_certificate.assert_called_once()
         mock_service2.renew_certificate.assert_called_once()
 
-    def test_renew_all_certificates_dry_run_mode(self, mocker, ssl_certificate_manager, monkeypatch):
-        """Test that dry run mode uses staging server."""
+    def test_renew_all_certificates_reports_a_manual_renewal_required_cert_as_a_skip_not_a_failure(
+        self,
+        mocker,
+        ssl_certificate_manager,
+        mock_letsencrypt_certificate_http01,
+    ):
+        """A custom certificate's renew_certificate always raises SSLCertificateManualRenewalRequired
+        by design (see custom_certificate_service.py) -- working as intended, not a failure, so it
+        must be printed with the same skip framing as 'not due yet', never the ❌/'Failed to renew'
+        line, and it must not stop the next certificate from renewing."""
+        from frappe_manager.ssl_manager.certificate_exceptions import SSLCertificateManualRenewalRequired
+
+        cert2 = mock_letsencrypt_certificate_http01
+        cert2.domain = "second.com"
+        ssl_certificate_manager.certificates.append(cert2)
+
+        mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
+        expiry_date = datetime.now() + timedelta(days=10)
+        mocker.patch.object(ssl_certificate_manager, "get_certificate_expiry", return_value=expiry_date)
+        mocker.patch.object(
+            ssl_certificate_manager,
+            "get_certificate_paths",
+            return_value=(Path("/key.pem"), Path("/fullchain.pem")),
+        )
+
+        custom_service = MagicMock()
+        custom_service.renew_certificate.side_effect = SSLCertificateManualRenewalRequired("custom.example.com")
+        le_service = MagicMock()
+        le_service.renew_certificate.return_value = True
+
+        ssl_certificate_manager.services[ssl_certificate_manager.certificates[0].domain] = custom_service
+        ssl_certificate_manager.services["second.com"] = le_service
+
+        ssl_certificate_manager.renew_all_certificates()  # must not raise
+
+        custom_service.renew_certificate.assert_called_once()
+        le_service.renew_certificate.assert_called_once()  # the other cert is unaffected
+
+        prints = [c.args[0] for c in ssl_certificate_manager.output_handler.print.call_args_list]
+        emojis = [c.kwargs.get("emoji_code") for c in ssl_certificate_manager.output_handler.print.call_args_list]
+        assert not any("Failed to renew" in p for p in prints)
+        assert not any(e == "❌" for e in emojis)
+        assert any("custom.example.com" in p and "--custom" in p for p in prints)
+
+    def test_renew_all_certificates_test_ca_mode(self, mocker, ssl_certificate_manager, monkeypatch):
+        """Test that test-CA rehearsal mode uses staging server."""
         mocker.patch.object(ssl_certificate_manager, "needs_renewal", return_value=True)
 
         expiry_date = datetime.now() + timedelta(days=10)
@@ -758,47 +903,39 @@ class TestSSLCertificateManagerRenewAllCertificates:
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
 
-        monkeypatch.delenv("FM_LETSENCRYPT_STAGING", raising=False)
+        monkeypatch.delenv("FMX_LETSENCRYPT_STAGING", raising=False)
 
-        ssl_certificate_manager.renew_all_certificates(dry_run=True)
+        ssl_certificate_manager.renew_all_certificates(test_ca=True)
 
         # Verify service renew was called
         mock_service.renew_certificate.assert_called_once()
 
-        # Verify symlinks were NOT updated (dry run)
+        # Verify symlinks were NOT updated (test-CA rehearsal)
         ssl_certificate_manager.link_manager.link_certificate.assert_not_called()
 
-        # Verify nginx was NOT restarted (dry run)
+        # Verify nginx was NOT restarted (test-CA rehearsal)
         ssl_certificate_manager.nginx_controller.restart.assert_not_called()
 
 
 class TestSSLCertificateManagerRemoveCertificateMethod:
     """Tests for SSLCertificateManager.remove_certificate method (file removal only)."""
 
-    def test_remove_certificate_primary_domain(self, ssl_certificate_manager):
+    def test_remove_certificate_primary_domain(self, tmp_path, ssl_certificate_manager):
         """Test removing primary certificate files using remove_certificate method."""
         domain = ssl_certificate_manager.certificates[0].domain
 
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
-        ssl_certificate_manager.vhost_manager = MagicMock()
+        ssl_certificate_manager.dropins = ProxyDropins.for_services_path(tmp_path)
+        ssl_certificate_manager.dropins.set(domain, "https-redirect", https_redirect_conf())
+        fragment = tmp_path / "nginx-proxy" / "fmd" / "vhost" / domain / "40-https-redirect.conf"
 
-        # Call without domain parameter (should use primary)
         ssl_certificate_manager.remove_certificate()
 
-        # Verify certificate is still in list (remove_certificate only removes files, not from list)
         assert len(ssl_certificate_manager.certificates) == 1
-
-        # Verify symlinks were removed
         ssl_certificate_manager.link_manager.unlink_certificate.assert_called_once()
-
-        # Verify vhost redirect was disabled
-        ssl_certificate_manager.vhost_manager.disable_https_redirect.assert_called_once_with(domain)
-
-        # Verify service remove was called
+        assert not fragment.exists()
         mock_service.remove_certificate.assert_called_once()
-
-        # Verify nginx was restarted
         ssl_certificate_manager.nginx_controller.restart.assert_called_once()
 
     def test_remove_certificate_specific_domain(self, ssl_certificate_manager, mock_letsencrypt_certificate_http01):
@@ -814,7 +951,6 @@ class TestSSLCertificateManagerRemoveCertificateMethod:
         mock_service2 = MagicMock()
         ssl_certificate_manager.services[domain1] = mock_service1
         ssl_certificate_manager.services["second.com"] = mock_service2
-        ssl_certificate_manager.vhost_manager = MagicMock()
 
         # Remove second domain
         ssl_certificate_manager.remove_certificate(domain="second.com")
@@ -838,15 +974,16 @@ class TestSSLCertificateManagerRemoveCertificateMethod:
         with pytest.raises(SSLCertificateNotFoundError):
             ssl_certificate_manager.remove_certificate(domain="nonexistent.com")
 
-    def test_remove_certificate_disables_vhost_redirect(self, ssl_certificate_manager):
-        """Test that remove_certificate disables HTTPS redirect."""
+    def test_remove_certificate_removes_https_redirect_fragment(self, tmp_path, ssl_certificate_manager):
+        """remove_certificate deletes the domain's https-redirect fragment."""
         domain = ssl_certificate_manager.certificates[0].domain
 
         mock_service = MagicMock()
         ssl_certificate_manager.services[domain] = mock_service
-        ssl_certificate_manager.vhost_manager = MagicMock()
+        ssl_certificate_manager.dropins = ProxyDropins.for_services_path(tmp_path)
+        ssl_certificate_manager.dropins.set(domain, "https-redirect", https_redirect_conf())
+        fragment = tmp_path / "nginx-proxy" / "fmd" / "vhost" / domain / "40-https-redirect.conf"
 
         ssl_certificate_manager.remove_certificate(domain=domain)
 
-        # Verify vhost redirect was disabled
-        ssl_certificate_manager.vhost_manager.disable_https_redirect.assert_called_once_with(domain)
+        assert not fragment.exists()

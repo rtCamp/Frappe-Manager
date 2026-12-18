@@ -1,13 +1,3 @@
-"""BenchSSL - SSL Certificate Management Module
-
-This module handles all SSL certificate operations for a bench including:
-- Creating certificates
-- Checking certificate existence
-- Removing certificates
-- Updating certificates
-- Renewing certificates
-"""
-
 from frappe_manager.site_manager.bench_config import SSLCertificate
 from frappe_manager.site_manager.exceptions import (
     BenchServiceNotRunning,
@@ -91,7 +81,7 @@ class BenchSSL:
             BenchSSLCertificateAlreadyIssued: If certificate already exists (when raise_error=True)
             BenchSSLCertificateNotIssued: If trying to remove non-existent cert (when raise_error=True)
         """
-        if certificate.ssl_type == SUPPORTED_SSL_TYPES.le:
+        if certificate.ssl_type == SUPPORTED_SSL_TYPES.le or certificate.ssl_type == SUPPORTED_SSL_TYPES.dev:
             if self.has_certificate():
                 if raise_error:
                     raise BenchSSLCertificateAlreadyIssued(self.bench_name)
@@ -108,18 +98,22 @@ class BenchSSL:
 
         return True
 
-    def renew_certificate(self, domain: str | None = None, dry_run: bool = False, force: bool = False) -> None:
+    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False) -> bool:
         """
         Renew existing SSL certificate.
 
         Args:
             domain: Domain to renew certificate for. If None, renews primary certificate.
-            dry_run: If True, uses Let's Encrypt staging server and skips system modifications
+            test_ca: If True, uses Let's Encrypt staging server and skips system modifications
             force: If True, forces renewal even if certificate is not due for renewal
 
         Raises:
             BenchSSLCertificateNotIssued: If no certificate exists
             BenchServiceNotRunning: If nginx service is not running
+
+        Returns:
+            False when the certificate was renewed but could not be relinked (nginx keeps
+            serving the old one) or this is a --test-ca rehearsal; True otherwise.
         """
         if not self.has_certificate():
             raise BenchSSLCertificateNotIssued(self.bench_name)
@@ -127,22 +121,24 @@ class BenchSSL:
         if not self._is_service_running("nginx"):
             raise BenchServiceNotRunning(self.bench_name, "nginx")
 
-        self.certificate_manager.renew_certificate(domain, dry_run=dry_run, force=force)
+        return self.certificate_manager.renew_certificate(domain, test_ca=test_ca, force=force)
 
-    def renew_all_certificates(self, dry_run: bool = False, force: bool = False) -> None:
+    def renew_all_certificates(self, test_ca: bool = False, force: bool = False) -> bool:
         """
         Renew all SSL certificates for the bench.
 
-        This renews all certificates that are due for renewal.
         Certificates not due for renewal are skipped.
 
         Args:
-            dry_run: If True, uses Let's Encrypt staging server and skips system modifications
+            test_ca: If True, uses Let's Encrypt staging server and skips system modifications
             force: If True, forces renewal for all certificates regardless of expiry
 
         Raises:
             BenchSSLCertificateNotIssued: If no certificates exist
             BenchServiceNotRunning: If nginx service is not running
+
+        Returns:
+            False when at least one certificate was renewed but could not be relinked.
         """
         if not self.has_certificate():
             raise BenchSSLCertificateNotIssued(self.bench_name)
@@ -150,4 +146,4 @@ class BenchSSL:
         if not self._is_service_running("nginx"):
             raise BenchServiceNotRunning(self.bench_name, "nginx")
 
-        self.certificate_manager.renew_all_certificates(dry_run=dry_run, force=force)
+        return self.certificate_manager.renew_all_certificates(test_ca=test_ca, force=force)

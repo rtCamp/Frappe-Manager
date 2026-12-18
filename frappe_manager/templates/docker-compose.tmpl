@@ -1,13 +1,19 @@
 services:
   frappe:
-    image: ghcr.io/rtcamp/frappe-manager-frappe:{{ frappe_image_tag }}
+    image: "{{ fm_frappe_image }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     environment:
       USERID: REPLACE_ME_WITH_CURRENT_USER
       USERGROUP: REPLACE_ME_WITH_CURRENT_USER_GROUP
       SERVICE_NAME: frappe
     volumes:
       - fm-sockets:/fm-sockets
+      - fm-flow:/workspace/frappe-bench/flow-server
       - ./workspace:/workspace
     expose:
       - 80
@@ -15,11 +21,22 @@ services:
         devcontainer.metadata: '[{ "remoteUser": "frappe"}]'
     networks:
       site-network:
-      global-backend-network:
+        aliases:
+          - frappe-site
+      backend-network:
+      frontend-network:
 
   nginx:
-    image: ghcr.io/rtcamp/frappe-manager-nginx:{{ nginx_image_tag }}
+    image: "{{ fm_nginx_image }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    depends_on:
+      - frappe
+      - socketio
     user: REPLACE_ME_WITH_CURRENT_USER:REPLACE_ME_WITH_CURRENT_USER_GROUP
     environment:
       SITE_MAPPINGS: REPLACE_ME_WITH_SITE_MAPPINGS
@@ -37,11 +54,18 @@ services:
       - 80
     networks:
       site-network:
-      global-frontend-network:
+        aliases:
+          - nginx-site
+      frontend-network:
 
   socketio:
-    image: ghcr.io/rtcamp/frappe-manager-frappe:{{ frappe_image_tag }}
+    image: "{{ fm_frappe_image }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     environment:
       USERID: REPLACE_ME_WITH_CURRENT_USER
       USERGROUP: REPLACE_ME_WITH_CURRENT_USER_GROUP
@@ -54,10 +78,18 @@ services:
       - ./workspace:/workspace
     networks:
       site-network:
+        aliases:
+          - socketio-site
+      frontend-network:
 
   schedule:
-    image: ghcr.io/rtcamp/frappe-manager-frappe:{{ frappe_image_tag }}
+    image: "{{ fm_frappe_image }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     environment:
       USERID: REPLACE_ME_WITH_CURRENT_USER
       USERGROUP: REPLACE_ME_WITH_CURRENT_USER_GROUP
@@ -65,14 +97,21 @@ services:
     command: launch_supervisor_service.sh
     volumes:
       - fm-sockets:/fm-sockets
+      - fm-flow:/workspace/frappe-bench/flow-server
       - ./workspace:/workspace
     networks:
       site-network:
-      global-backend-network:
+      backend-network:
+      frontend-network:
 
   redis-cache:
-    image: redis:8-alpine
+    image: "{{ images.redis }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     volumes:
       - redis-cache-data:/data
     expose:
@@ -81,8 +120,13 @@ services:
       site-network:
 
   redis-queue:
-    image: redis:8-alpine
+    image: "{{ images.redis }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     volumes:
       - redis-queue-data:/data
     expose:
@@ -93,6 +137,8 @@ services:
 volumes:
   fm-sockets:
     name: fm__SITE_NAME_PREFIX__fm-sockets
+  fm-flow:
+    name: fm__SITE_NAME_PREFIX__fm-flow
   redis-queue-data:
     name: fm__SITE_NAME_PREFIX__redis-queue-data
   redis-cache-data:
@@ -101,9 +147,9 @@ volumes:
 networks:
   site-network:
     name: fm__SITE_NAME_PREFIX__site-network
-  global-frontend-network:
-    name: fm-global-frontend-network
+  frontend-network:
+    name: fm-frontend-network
     external: true
-  global-backend-network:
-    name: fm-global-backend-network
+  backend-network:
+    name: fm-backend-network
     external: true

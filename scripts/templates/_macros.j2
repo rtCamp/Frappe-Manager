@@ -1,0 +1,107 @@
+{#
+Shared MDX shape for a command page (command.mdx.j2) and a group page (group.mdx.j2).
+All anchors, escaping and example variable substitution already happened in Python
+(build_command_mdx_data / build_group_mdx_data in scripts/update_cli_docs.py); this file
+only arranges markup around that data, so it never computes an anchor or escapes text.
+#}
+{% macro command_body(cmd) -%}
+{% if cmd.heading %}
+{{ "#" * cmd.heading.level }} `{{ cmd.heading.text }}` [#{{ cmd.heading.anchor }}]
+
+{% endif -%}
+{#- Usage before the prose: man-pages(7) fixes NAME, SYNOPSIS, DESCRIPTION and says not
+   to reorder it -- a reader wants the command's shape before its explanation. #}
+{{ "#" * cmd.usage.level }} Usage [#{{ cmd.usage.anchor }}]
+
+```console
+$ {{ cmd.usage.line }}
+```
+
+{% if cmd.description %}
+{{ cmd.description }}
+
+{% endif -%}
+{#- Examples before Arguments/Options: GitLab's CLI doc style guide puts Examples ahead
+   of Options on every generated page -- a runnable line earns its place before a wall
+   of flags, not after it. #}
+{% if cmd.examples %}
+{{ "#" * cmd.examples.level }} Examples [#{{ cmd.examples.anchor }}]
+
+{% for ex in cmd.examples.entries %}
+{{ "#" * (cmd.examples.level + 1) }} {{ ex.heading }} [#{{ ex.anchor }}]
+
+{% if ex.detail %}
+{{ ex.detail }}
+
+{% endif -%}
+```bash
+{{ ex.cmd }}
+```
+
+{% endfor -%}
+{% endif -%}
+{% if cmd.arguments %}
+{{ "#" * cmd.arguments.level }} Arguments [#{{ cmd.arguments.anchor }}]
+
+<ArgList>
+{% for item in cmd.arguments.entries %}
+{% if item.help %}<Arg {{ item.attrs }}>{{ item.help }}</Arg>
+{% else %}<Arg {{ item.attrs }} />
+{% endif %}
+{% endfor -%}
+</ArgList>
+
+{% endif -%}
+{% if cmd.options %}
+{{ "#" * cmd.options.level }} Options [#{{ cmd.options.anchor }}]
+
+<OptionList>
+{% for item in cmd.options.entries %}
+{% if item.help %}<Option {{ item.attrs }}>{{ item.help }}</Option>
+{% else %}<Option {{ item.attrs }} />
+{% endif %}
+{% endfor -%}
+</OptionList>
+
+{% endif -%}
+{%- endmacro %}
+
+
+{#
+Section order here (title, help, usage, subcommand table, children) is unchanged by the
+reorder below: a group has no prose-vs-synopsis tension of its own, only a one-line
+"COMMAND [ARGS]..." synopsis. Each embedded command/subgroup carries its OWN order.
+#}
+{% macro group_body(group) -%}
+{% if group.heading %}
+{{ "#" * group.heading.level }} `{{ group.heading.text }}` [#{{ group.heading.anchor }}]
+
+{% endif -%}
+{% if group.help %}
+{{ group.help }}
+
+{% endif -%}
+{{ "#" * group.usage.level }} Usage [#{{ group.usage.anchor }}]
+
+```console
+$ {{ group.usage.line }}
+```
+
+{% if group.table %}
+| Command | Description |
+|---|---|
+{% for row in group.table %}
+| [`{{ row.command }}`]({{ row.anchor }}) | {{ row.description }} |
+{% endfor %}
+
+{% endif -%}
+{% for child in group.children %}
+{% if child.kind == "command" %}
+{{ command_body(child.data) }}
+
+{% else %}
+{{ group_body(child.data) }}
+
+{% endif -%}
+{% endfor -%}
+{%- endmacro %}

@@ -11,24 +11,57 @@ to use different certificate types and validation methods.
 """
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from frappe_manager import SSL_RENEW_BEFORE_DAYS
-from frappe_manager.logger.contextual import ContextualLogger
+from frappe_manager.logger import get_logger
 from frappe_manager.output_manager import OutputHandler
+from frappe_manager.services_manager.proxy_dropins import ProxyDropins
+from frappe_manager.ssl_manager import SUPPORTED_SSL_TYPES
 from frappe_manager.ssl_manager.certificate import SSLCertificate
 from frappe_manager.ssl_manager.certificate_exceptions import (
+    SSLCertificateManualRenewalRequired,
     SSLCertificateNotDueForRenewalError,
     SSLCertificateNotFoundError,
 )
 from frappe_manager.ssl_manager.certificate_link_manager import CertificateLinkManager
 from frappe_manager.ssl_manager.nginx_controller import NginxController
+from frappe_manager.ssl_manager.proxy_conf import https_redirect_conf
 from frappe_manager.ssl_manager.ssl_certificate_service import SSLCertificateService
 from frappe_manager.ssl_manager.storage_config import SSLStorageConfig
-from frappe_manager.ssl_manager.vhost_config_manager import VhostConfigManager
+from frappe_manager.utils.config_keys import declared_field
 from frappe_manager.utils.helpers import get_certificate_expiry_date
+
+if TYPE_CHECKING:
+    from frappe_manager.site_manager.bench_config import BenchConfig
+
+
+@contextmanager
+def _letsencrypt_staging(enabled: bool) -> Iterator[None]:
+    """Point acme.sh at the Let's Encrypt staging CA for the block, then restore.
+
+    ``FMX_LETSENCRYPT_STAGING`` is read by the acme.sh service to select the staging
+    directory. Restoring the prior value (or unsetting it) is the point of this
+    helper: leaking staging mode into a real issuance would mint untrusted
+    certificates. No-op when ``enabled`` is False.
+    """
+    if not enabled:
+        yield
+        return
+
+    original_staging = os.environ.get("FMX_LETSENCRYPT_STAGING")
+    os.environ["FMX_LETSENCRYPT_STAGING"] = "1"
+    try:
+        yield
+    finally:
+        if original_staging is not None:
+            os.environ["FMX_LETSENCRYPT_STAGING"] = original_staging
+        else:
+            os.environ.pop("FMX_LETSENCRYPT_STAGING", None)
 
 
 class SSLCertificateManager:
@@ -45,7 +78,7 @@ class SSLCertificateManager:
         service_factory: Factory function to create certificate services
         link_manager: Manages symlinks between cert files and nginx-proxy
         nginx_controller: Controls nginx service operations
-        vhost_manager: Manages per-domain HTTPS redirect configuration
+        dropins: Writes/removes per-domain nginx-proxy vhost.d fragments (ProxyDropins)
         storage_config: Storage configuration for SSL operations
         config_save_callback: Callback to persist config changes to bench_config.toml
         output_handler: Output handler for user-facing messages
@@ -54,20 +87,19 @@ class SSLCertificateManager:
 
     def __init__(
         self,
-        logger: ContextualLogger,
         certificates: list[SSLCertificate],
         service_factory: Callable[[SSLCertificate, SSLStorageConfig, OutputHandler], SSLCertificateService],
         link_manager: CertificateLinkManager,
         nginx_controller: NginxController,
         storage_config: SSLStorageConfig,
         output_handler: OutputHandler,
-        config_save_callback: Callable[[], None] | None = None,
+        config_save_callback: Callable[..., None] | None = None,
+        bench_config: "BenchConfig | None" = None,
     ):
         """
         Initialize the SSL certificate manager.
 
         Args:
-            logger: Contextual logger for audit/debug logging
             certificates: List of SSL certificate configurations to manage
             service_factory: Factory function to create certificate services
             link_manager: Manager for certificate symlink operations
@@ -75,12 +107,15 @@ class SSLCertificateManager:
             storage_config: Storage configuration for SSL operations
             output_handler: Output handler for user messages
             config_save_callback: Optional callback to save config after modifications
+            bench_config: The owning bench's config, so an add/remove can record itself as
+                in-progress BEFORE acting (`begin_ssl_operation`/`end_ssl_operation`) and a kill
+                leaves `[ssl.pending]` behind instead of nothing. None for standalone
+                certificates, which have no bench config and use their own marker (the nginx
+                vhost file itself) instead.
 
         Raises:
             ValueError: If any required dependency is None or invalid
         """
-        if logger is None:
-            raise ValueError("Logger is required")
         if certificates is None:
             raise ValueError("Certificate configuration is required")
         if service_factory is None:
@@ -94,7 +129,7 @@ class SSLCertificateManager:
         if output_handler is None:
             raise ValueError("Output handler is required")
 
-        self.logger = logger.child(component="ssl_manager")
+        self.logger = get_logger(component="ssl_manager")
         self.certificates: list[SSLCertificate] = certificates if isinstance(certificates, list) else [certificates]
         self.service_factory = service_factory
         self.storage_config = storage_config
@@ -102,8 +137,9 @@ class SSLCertificateManager:
         self.link_manager = link_manager
         self.nginx_controller = nginx_controller
         self.config_save_callback = config_save_callback
+        self.bench_config = bench_config
 
-        self.vhost_manager = VhostConfigManager(storage_config.vhostd_dir)
+        self.dropins = ProxyDropins.for_services_path(storage_config.vhostd_dir.parent.parent)
 
         self.services: dict[str, SSLCertificateService] = {}
         for cert in self.certificates:
@@ -118,8 +154,25 @@ class SSLCertificateManager:
         """
         return self.certificates[0] if self.certificates else None
 
-    def add_certificate(self, certificate: SSLCertificate, dry_run: bool = False):
-        self.logger.info("Adding certificate", extra_fields={"domain": certificate.domain, "dry_run": dry_run})
+    def adopt_existing(self, certificate: SSLCertificate) -> None:
+        """Register an already-ISSUED certificate this instance was not built with, so
+        `remove_certificate`/`remove_all_certificates` can find and drop it.
+
+        For a certificate recovered from a shape this manager's constructor never reads -- a
+        pre-1.0.0 `bench_config.toml`'s top-level `ssl_certificates`, read straight off disk by
+        the caller because `BenchConfig` deliberately does not. The files and the ACME
+        registration already exist on disk; only the in-memory service bookkeeping `__init__`
+        would normally have built for it does not, and removal needs that to find the right
+        files. A no-op when a certificate for the domain is already tracked, so a caller cannot
+        shadow the real (migrated) record with a stale recovered one.
+        """
+        if any(cert.domain == certificate.domain for cert in self.certificates):
+            return
+        self.certificates.append(certificate)
+        self.services[certificate.domain] = self.service_factory(certificate, self.storage_config, self.output_handler)
+
+    def add_certificate(self, certificate: SSLCertificate, test_ca: bool = False):
+        self.logger.info("Adding certificate", extra_fields={"domain": certificate.domain, "test_ca": test_ca})
 
         if any(cert.domain == certificate.domain for cert in self.certificates):
             self.logger.warning("Certificate already exists", extra_fields={"domain": certificate.domain})
@@ -135,23 +188,30 @@ class SSLCertificateManager:
                 "Cannot add certificate: service_factory, storage_config, and output_handler are required",
             )
 
-        original_staging = None
-        if dry_run:
+        if test_ca:
             self.output_handler.print(
-                "[bold yellow]DRY RUN MODE: Using Let's Encrypt staging server[/bold yellow]",
+                "[fm.warn]DRY RUN MODE: Using Let's Encrypt staging server[/fm.warn]",
                 emoji_code="🧪",
             )
             self.output_handler.print(
-                "[dim]No system modifications will be made (no symlinks, nginx restart, or config save)[/dim]",
+                "[fm.muted]No system modifications will be made (no symlinks, nginx restart, or config save)[/fm.muted]",
             )
+            self.logger.debug("Enabled staging mode for test-CA rehearsal")
+        elif self.bench_config is not None:
+            # Written BEFORE acme.sh/the local CA issues anything: a kill between here and the
+            # matching `end_ssl_operation` below leaves this domain's certificate possibly live
+            # (symlinked, serving) with no `[[ssl.certificates]]` entry, which is exactly what let
+            # a certificate expire unrenewed and unnoticed before `[ssl.pending]` existed.
+            self.bench_config.begin_ssl_operation(certificate.domain, "add", certificate.ssl_type.value)
+            if self.config_save_callback:
+                # Quiet like every other marker save (see save_bench_config): a bare "Saved bench
+                # config" here would announce the in-progress record, not the add itself, which
+                # `output.effect("SSL certificate added for ...")` reports once it actually lands.
+                self.config_save_callback(print_message=False)
 
-            original_staging = os.environ.get("FM_LETSENCRYPT_STAGING")
-            os.environ["FM_LETSENCRYPT_STAGING"] = "1"
-            self.logger.debug("Enabled staging mode for dry run")
-
-        try:
+        with _letsencrypt_staging(test_ca):
             self.logger.info("Generating certificate", extra_fields={"domain": certificate.domain})
-            privkey_path, fullchain_path = service.generate_certificate(certificate, dry_run=dry_run)
+            privkey_path, fullchain_path = service.generate_certificate(certificate, test_ca=test_ca)
             self.logger.info(
                 "Certificate generated",
                 extra_fields={
@@ -167,18 +227,18 @@ class SSLCertificateManager:
                 relative_path = privkey_path.relative_to(ssl_dir)
                 actual_cert_type = relative_path.parts[0]
             except (ValueError, IndexError):
-                actual_cert_type = getattr(certificate, "acme_client", "letsencrypt")
+                actual_cert_type = declared_field(certificate, "acme_client", "letsencrypt")
 
-            if dry_run:
-                self.output_handler.print(f"[green]Certificate validated successfully for {certificate.domain}[/green]")
-                self.output_handler.print("[yellow]Skipped: Creating symlinks (dry run)[/yellow]", emoji_code="⏭️ ")
+            if test_ca:
+                self.output_handler.print(f"[fm.ok]Certificate validated for {certificate.domain}[/fm.ok]")
+                self.output_handler.print("[fm.warn]Skipped: Creating symlinks (test-CA rehearsal)[/fm.warn]", emoji_code="⏭️ ")
                 self.output_handler.print(
-                    "[yellow]Skipped: Creating vhost.d redirect config (dry run)[/yellow]",
+                    "[fm.warn]Skipped: Creating vhost.d redirect config (test-CA rehearsal)[/fm.warn]",
                     emoji_code="⏭️ ",
                 )
-                self.output_handler.print("[yellow]Skipped: Restarting nginx (dry run)[/yellow]", emoji_code="⏭️ ")
-                self.output_handler.print("[yellow]Skipped: Saving configuration (dry run)[/yellow]", emoji_code="⏭️ ")
-                self.logger.info("Dry run completed successfully", extra_fields={"domain": certificate.domain})
+                self.output_handler.print("[fm.warn]Skipped: Restarting nginx (test-CA rehearsal)[/fm.warn]", emoji_code="⏭️ ")
+                self.output_handler.print("[fm.warn]Skipped: Saving configuration (test-CA rehearsal)[/fm.warn]", emoji_code="⏭️ ")
+                self.logger.info("Test-CA rehearsal completed successfully", extra_fields={"domain": certificate.domain})
             else:
                 self.logger.info(
                     "Creating certificate symlinks",
@@ -192,25 +252,20 @@ class SSLCertificateManager:
                     alias_domains=None,
                 )
 
-                self.vhost_manager.enable_https_redirect(certificate.domain)
-                self.output_handler.print(f"Created vhost.d redirect config for {certificate.domain}")
+                self.dropins.set(certificate.domain, "https-redirect", https_redirect_conf())
+                self.output_handler.info(f"Created vhost.d redirect config for {certificate.domain}")
                 self.logger.debug("Enabled HTTPS redirect", extra_fields={"domain": certificate.domain})
 
                 self.certificates.append(certificate)
                 self.logger.info("Restarting nginx")
                 self.nginx_controller.restart()
+                if self.bench_config is not None:
+                    self.bench_config.end_ssl_operation(certificate.domain)
                 if self.config_save_callback:
                     self.config_save_callback()
                     self.logger.debug("Saved configuration")
 
                 self.logger.info("Certificate added successfully", extra_fields={"domain": certificate.domain})
-
-        finally:
-            if dry_run:
-                if original_staging is not None:
-                    os.environ["FM_LETSENCRYPT_STAGING"] = original_staging
-                else:
-                    os.environ.pop("FM_LETSENCRYPT_STAGING", None)
 
     def remove_certificate_by_domain(self, domain: str):
         self.logger.info("Removing certificate", extra_fields={"domain": domain})
@@ -222,29 +277,52 @@ class SSLCertificateManager:
                 break
 
         if not cert_to_remove:
-            self.logger.warning("Certificate not found", extra_fields={"domain": domain})
-            raise SSLCertificateNotFoundError(domain)
+            # Not recorded, but a kill mid-`fmx ssl add` can leave it live anyway (see
+            # `begin_ssl_operation`): the pending record is the only place left that still knows
+            # what type it was, which is what lets this undo it instead of refusing outright. A
+            # record left by a KILLED undo (action "remove", `ssl_type` carried over below) is
+            # accepted the same way, so a retry after that kill still finds the files.
+            pending = self.bench_config.ssl_pending.get(domain) if self.bench_config else None
+            if pending and pending.ssl_type:
+                cert_to_remove = SSLCertificate(domain=domain, ssl_type=SUPPORTED_SSL_TYPES(pending.ssl_type))
+            else:
+                self.logger.warning("Certificate not found", extra_fields={"domain": domain})
+                raise SSLCertificateNotFoundError(domain)
 
         service = self.services.get(domain)
         if not service:
-            self.logger.error("No service found for domain", extra_fields={"domain": domain})
-            raise RuntimeError(f"No service found for domain {domain}")
+            service = self.service_factory(cert_to_remove, self.storage_config, self.output_handler)
+            self.services[domain] = service
+
+        if self.bench_config is not None:
+            # Written BEFORE the first destructive step: a kill between here and the matching
+            # `end_ssl_operation` below leaves symlinks/files gone with the proxy not yet told,
+            # which is what can make its next reload fail. `ssl_type` carries over so a kill HERE
+            # (undoing an interrupted add) still leaves a record a retry can resolve, instead of
+            # one `remove_certificate_by_domain` can neither find a cert for nor fall back on.
+            self.bench_config.begin_ssl_operation(domain, "remove", cert_to_remove.ssl_type.value)
+            if self.config_save_callback:
+                # Quiet for the same reason as the add path's begin marker, above.
+                self.config_save_callback(print_message=False)
 
         self.logger.debug("Unlinking certificate symlinks", extra_fields={"domain": domain})
         self.link_manager.unlink_certificate(domain, alias_domains=None)
 
-        self.vhost_manager.disable_https_redirect(domain)
+        self.dropins.remove(domain, "https-redirect")
         self.logger.debug("Disabled HTTPS redirect", extra_fields={"domain": domain})
 
         self.logger.debug("Removing certificate files", extra_fields={"domain": domain})
         service.remove_certificate(cert_to_remove)
 
-        self.certificates.remove(cert_to_remove)
-        del self.services[domain]
+        if cert_to_remove in self.certificates:
+            self.certificates.remove(cert_to_remove)
+        self.services.pop(domain, None)
 
         self.logger.info("Restarting nginx")
         self.nginx_controller.restart()
 
+        if self.bench_config is not None:
+            self.bench_config.end_ssl_operation(domain)
         if self.config_save_callback:
             self.config_save_callback()
             self.logger.debug("Saved configuration")
@@ -270,7 +348,7 @@ class SSLCertificateManager:
             info = {
                 "domain": cert.domain,
                 "ssl_type": cert.ssl_type.value,
-                "challenge_type": cert.challenge_type.value,
+                "challenge_type": cert.challenge_type.value if cert.challenge_type else None,
                 "exists": False,
                 "expiry_date": None,
                 "needs_renewal": False,
@@ -278,15 +356,12 @@ class SSLCertificateManager:
             }
 
             try:
-                # Check if certificate exists
                 privkey_path, fullchain_path = self.link_manager.get_certificate_paths(cert.domain)
                 info["exists"] = True
 
-                # Get expiry information
                 expiry_date = get_certificate_expiry_date(fullchain_path)
                 info["expiry_date"] = expiry_date
 
-                # Calculate renewal status
                 expiry_date_with_threshold = expiry_date - timedelta(days=SSL_RENEW_BEFORE_DAYS)
                 today_date = datetime.now()
                 if expiry_date_with_threshold.tzinfo:
@@ -294,7 +369,6 @@ class SSLCertificateManager:
 
                 info["needs_renewal"] = not expiry_date_with_threshold > today_date
 
-                # Calculate days until expiry
                 days_until_expiry = (expiry_date - today_date).days
                 info["days_until_expiry"] = days_until_expiry
 
@@ -408,27 +482,20 @@ class SSLCertificateManager:
         self.output_handler.change_head("Generating individual certificates for all domains")
 
         for certificate in self.certificates:
-            # Get service for this certificate
             service = self.services.get(certificate.domain)
             if not service:
                 raise RuntimeError(f"No service found for domain {certificate.domain}")
 
-            # Generate certificate for this domain ONLY (individual cert)
             self.output_handler.print(f"Generating certificate for {certificate.domain}")
             privkey_path, fullchain_path = service.generate_certificate(certificate)
 
-            # Determine actual cert_type from the returned path
-            # (e.g., letsencrypt service stores in "letsencrypt", acmesh stores in "acmesh")
             ssl_dir = self.storage_config.ssl_dir
             try:
-                # Path structure is: ssl_dir / cert_type / domain / file
                 relative_path = privkey_path.relative_to(ssl_dir)
-                actual_cert_type = relative_path.parts[0]  # First directory after ssl_dir
+                actual_cert_type = relative_path.parts[0]
             except (ValueError, IndexError):
-                # Fallback to certificate's ssl_type if path detection fails
                 actual_cert_type = certificate.ssl_type.value
 
-            # Create symlinks for nginx-proxy (no alias_domains)
             self.link_manager.link_certificate(
                 cert_type=actual_cert_type,
                 domain=certificate.domain,
@@ -437,21 +504,19 @@ class SSLCertificateManager:
                 alias_domains=None,
             )
 
-            # Enable HTTPS redirect for this domain
-            self.vhost_manager.enable_https_redirect(certificate.domain)
-            self.output_handler.print(f"Created vhost.d redirect config for {certificate.domain}")
+            self.dropins.set(certificate.domain, "https-redirect", https_redirect_conf())
+            self.output_handler.info(f"Created vhost.d redirect config for {certificate.domain}")
 
-        # Restart nginx once after all certificates are generated
         self.nginx_controller.restart()
-        self.output_handler.print("All individual certificates generated successfully")
+        self.output_handler.effect("All individual certificates generated")
 
     def _renew_single_certificate(
         self,
         certificate: SSLCertificate,
-        dry_run: bool,
+        test_ca: bool,
         force: bool,
         skip_nginx_restart: bool = False,
-    ):
+    ) -> bool:
         """
         Core renewal logic for a single certificate.
 
@@ -460,7 +525,7 @@ class SSLCertificateManager:
 
         Args:
             certificate: The certificate to renew
-            dry_run: If True, uses Let's Encrypt staging server and skips system modifications
+            test_ca: If True, uses Let's Encrypt staging server and skips system modifications
             force: If True, forces renewal even if certificate is not due for renewal
             skip_nginx_restart: If True, skips nginx restart (for batch renewals)
 
@@ -474,34 +539,31 @@ class SSLCertificateManager:
                 self.get_certificate_expiry(certificate.domain),
             )
 
-        # Get service for this certificate
         service = self.services.get(certificate.domain)
         if not service:
             raise RuntimeError(f"No service found for domain {certificate.domain}")
 
-        # Renew the certificate
-        self.output_handler.print(f"Renewing certificate for {certificate.domain}", emoji_code="🔄")
-        renewal_success = service.renew_certificate(certificate, dry_run=dry_run)
+        renewal_success = service.renew_certificate(certificate, test_ca=test_ca)
 
         reissued_paths = None
         if not renewal_success:
             self.output_handler.print(
-                "[yellow]Certificate not found in acme.sh, re-issuing...[/yellow]",
+                "[fm.warn]Certificate not found in acme.sh, re-issuing[/fm.warn]",
                 emoji_code="⚠️",
             )
-            key_path, fullchain_path = service.generate_certificate(certificate, dry_run=dry_run)
+            key_path, fullchain_path = service.generate_certificate(certificate, test_ca=test_ca)
             reissued_paths = (key_path, fullchain_path)
 
-            if not dry_run:
-                self.output_handler.print(f"[green]Certificate re-issued successfully for {certificate.domain}[/green]")
+            if not test_ca:
+                self.output_handler.effect(f"[fm.ok]Certificate re-issued for {certificate.domain}[/fm.ok]")
 
-        if dry_run:
+        if test_ca:
             self.output_handler.print(
-                f"[green]Certificate renewal validated successfully for {certificate.domain}[/green]",
+                f"[fm.ok]Certificate renewal validated for {certificate.domain}[/fm.ok]",
             )
-            self.output_handler.print("[yellow]️Skipped: Updating symlinks (dry run)[/yellow]", emoji_code="⏭ ")
+            self.output_handler.print("[fm.warn]️Skipped: Updating symlinks (test-CA rehearsal)[/fm.warn]", emoji_code="⏭ ")
             if not skip_nginx_restart:
-                self.output_handler.print("[yellow]Skipped: Restarting nginx (dry run)[/yellow]", emoji_code="⏭️ ")
+                self.output_handler.print("[fm.warn]Skipped: Restarting nginx (test-CA rehearsal)[/fm.warn]", emoji_code="⏭️ ")
         else:
             try:
                 if reissued_paths:
@@ -514,7 +576,7 @@ class SSLCertificateManager:
                     relative_path = privkey_path.relative_to(ssl_dir)
                     actual_cert_type = relative_path.parts[0]
                 except (ValueError, IndexError):
-                    actual_cert_type = getattr(certificate, "acme_client", "letsencrypt")
+                    actual_cert_type = declared_field(certificate, "acme_client", "letsencrypt")
 
                 self.link_manager.link_certificate(
                     cert_type=actual_cert_type,
@@ -523,18 +585,28 @@ class SSLCertificateManager:
                     fullchain_path=fullchain_path,
                     alias_domains=None,
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                # The link is what puts the NEW certificate where nginx reads it. Swallowing this
+                # and printing success told the operator the renewal landed while nginx carried
+                # on serving the old certificate until it expired.
+                self.logger.warning(f"Certificate link failed for {certificate.domain}: {e}")
+                self.output_handler.warning(
+                    f"Renewed {certificate.domain}, but could not link it; nginx still serves the old certificate."
+                )
+                return False
 
             if not skip_nginx_restart:
                 self.nginx_controller.restart()
 
-            self.output_handler.print(f"Successfully renewed {certificate.domain}")
+            self.output_handler.print(f"Certificate renewed for {certificate.domain}")
+            return True
 
-    def renew_certificate(self, domain: str | None = None, dry_run: bool = False, force: bool = False):
+        return False
+
+    def renew_certificate(self, domain: str | None = None, test_ca: bool = False, force: bool = False) -> bool:
         self.logger.info(
             "Renewing certificate",
-            extra_fields={"domain": domain or "primary", "dry_run": dry_run, "force": force},
+            extra_fields={"domain": domain or "primary", "test_ca": test_ca, "force": force},
         )
 
         if domain is None:
@@ -553,98 +625,100 @@ class SSLCertificateManager:
                 self.logger.warning("Certificate not found for renewal", extra_fields={"domain": domain})
                 raise SSLCertificateNotFoundError(domain)
 
-        original_staging = None
-        if dry_run:
+        if test_ca:
             self.output_handler.print(
-                "[bold yellow]DRY RUN MODE: Using Let's Encrypt staging server[/bold yellow]",
+                "[fm.warn]DRY RUN MODE: Using Let's Encrypt staging server[/fm.warn]",
                 emoji_code="🧪 ",
             )
-            self.output_handler.print("[dim]No system modifications will be made (no symlinks or nginx restart)[/dim]")
+            self.output_handler.print(
+                "[fm.muted]No system modifications will be made (no symlinks or nginx restart)[/fm.muted]"
+            )
+            self.logger.debug("Enabled staging mode for test-CA rehearsal")
 
-            original_staging = os.environ.get("FM_LETSENCRYPT_STAGING")
-            os.environ["FM_LETSENCRYPT_STAGING"] = "1"
-            self.logger.debug("Enabled staging mode for dry run")
-
-        try:
-            self._renew_single_certificate(
+        with _letsencrypt_staging(test_ca):
+            # The file log must not disagree with the terminal: a failed re-link leaves nginx on
+            # the old certificate, so "renewed successfully" there would outlive the honest
+            # warning the operator saw.
+            renewed = self._renew_single_certificate(
                 certificate=certificate,
-                dry_run=dry_run,
+                test_ca=test_ca,
                 force=force,
                 skip_nginx_restart=False,
             )
-            self.logger.info("Certificate renewed successfully", extra_fields={"domain": certificate.domain})
+            if renewed:
+                self.logger.info("Certificate renewed successfully", extra_fields={"domain": certificate.domain})
+            return renewed
 
-        finally:
-            if dry_run:
-                if original_staging is not None:
-                    os.environ["FM_LETSENCRYPT_STAGING"] = original_staging
-                else:
-                    os.environ.pop("FM_LETSENCRYPT_STAGING", None)
-
-    def renew_all_certificates(self, dry_run: bool = False, force: bool = False):
+    def renew_all_certificates(self, test_ca: bool = False, force: bool = False) -> bool:
         """
-        Renew all SSL certificates that are due for renewal.
-
-        This method iterates through all configured certificates and renews
-        those that are due for renewal. Certificates not due for renewal are
-        skipped with a warning. After all renewals, nginx is restarted once.
+        Certificates not due for renewal are skipped with a warning instead of failing the run;
+        nginx is restarted once at the end, batched rather than per domain.
 
         Args:
-            dry_run: If True, uses Let's Encrypt staging server and skips system modifications
+            test_ca: If True, uses Let's Encrypt staging server and skips system modifications
             force: If True, forces renewal for all certificates regardless of expiry
 
         Raises:
             SSLCertificateNotFoundError: If any certificate doesn't exist
+
+        Returns:
+            True unless a real (non-test_ca) renewal came back from acme.sh but could not be
+            relinked, in which case nginx keeps serving the old certificate for that domain.
         """
         if not self.certificates:
             raise ValueError("No certificates configured")
 
         self.output_handler.change_head("Renewing certificates for all domains")
 
-        original_staging = None
-        if dry_run:
+        if test_ca:
             self.output_handler.print(
-                "[bold yellow]DRY RUN MODE: Using Let's Encrypt staging server[/bold yellow]",
+                "[fm.warn]DRY RUN MODE: Using Let's Encrypt staging server[/fm.warn]",
                 emoji_code="🧪",
             )
-            self.output_handler.print("[dim]No system modifications will be made (no symlinks or nginx restart)[/dim]")
-
-            original_staging = os.environ.get("FM_LETSENCRYPT_STAGING")
-            os.environ["FM_LETSENCRYPT_STAGING"] = "1"
+            self.output_handler.print(
+                "[fm.muted]No system modifications will be made (no symlinks or nginx restart)[/fm.muted]"
+            )
 
         renewed_count = 0
         skipped_count = 0
+        link_failed_domains: list[str] = []
 
-        try:
+        with _letsencrypt_staging(test_ca):
             for certificate in self.certificates:
                 try:
-                    self._renew_single_certificate(
+                    renewed = self._renew_single_certificate(
                         certificate=certificate,
-                        dry_run=dry_run,
+                        test_ca=test_ca,
                         force=force,
                         skip_nginx_restart=True,
                     )
-                    renewed_count += 1
+                    if test_ca or renewed:
+                        renewed_count += 1
+                    else:
+                        # The warning already named the domain; this only keeps the tally and
+                        # the overall exit code from claiming a renewal that never reached nginx.
+                        link_failed_domains.append(certificate.domain)
 
                 except SSLCertificateNotDueForRenewalError as e:
+                    self.output_handler.print(f"{e}", emoji_code="⏭️ ")
+                    skipped_count += 1
+                except SSLCertificateManualRenewalRequired as e:
+                    # Working as designed, not a failure: fm never auto-renews this type, so this
+                    # is the same "nothing to do here" outcome as not-due-yet, just for a
+                    # different reason. The message already names the exact command to run.
                     self.output_handler.print(f"{e}", emoji_code="⏭️ ")
                     skipped_count += 1
                 except Exception as e:
                     self.output_handler.print(f"Failed to renew {certificate.domain}: {e}", emoji_code="❌")
 
             if renewed_count > 0:
-                if dry_run:
-                    self.output_handler.print("[yellow]Skipped: Restarting nginx (dry run)[/yellow]", emoji_code="⏭️ ")
+                if test_ca:
+                    self.output_handler.print("[fm.warn]Skipped: Restarting nginx (test-CA rehearsal)[/fm.warn]", emoji_code="⏭️ ")
                 else:
                     self.nginx_controller.restart()
                 self.output_handler.print(f"Renewal complete: {renewed_count} renewed, {skipped_count} skipped")
 
-        finally:
-            if dry_run:
-                if original_staging is not None:
-                    os.environ["FM_LETSENCRYPT_STAGING"] = original_staging
-                else:
-                    os.environ.pop("FM_LETSENCRYPT_STAGING", None)
+        return not link_failed_domains
 
     def remove_certificate(self, domain: str | None = None):
         """
@@ -661,7 +735,6 @@ class SSLCertificateManager:
                 raise ValueError("No primary certificate configured")
             certificate = primary
         else:
-            # Find certificate for this domain
             certificate = None
             for cert in self.certificates:
                 if cert.domain == domain:
@@ -670,22 +743,21 @@ class SSLCertificateManager:
             if not certificate:
                 raise SSLCertificateNotFoundError(domain)
 
-        # Get service for this certificate
         service = self.services.get(certificate.domain)
         if not service:
             raise RuntimeError(f"No service found for domain {certificate.domain}")
 
-        # Remove symlinks first
         self.link_manager.unlink_certificate(certificate.domain, None)
 
-        # Disable HTTPS redirect for this domain (remove vhost.d config)
-        self.vhost_manager.disable_https_redirect(certificate.domain)
+        self.dropins.remove(certificate.domain, "https-redirect")
 
-        # Remove actual certificate files
         service.remove_certificate(certificate)
 
-        # Restart nginx to apply changes
         self.nginx_controller.restart()
+        # Reached from a site delete and from an ssl_type=none update, neither of which says
+        # anything on success -- so a cert went and the proxy bounced with no trace. The
+        # `fm ssl remove` command takes a different path and prints its own line.
+        self.output_handler.print(f"Removed the certificate for {certificate.domain} and restarted the proxy")
 
     def remove_all_certificates(self):
         """
@@ -706,29 +778,25 @@ class SSLCertificateManager:
         removed_count = 0
         failed_domains = []
 
-        for certificate in self.certificates[:]:  # Create a copy to iterate over
+        for certificate in self.certificates[:]:
             try:
                 self.output_handler.print(f"Removing certificate for {certificate.domain}")
 
-                # Get service for this certificate
                 service = self.services.get(certificate.domain)
                 if not service:
                     self.output_handler.warning(f"No service found for domain {certificate.domain}, skipping")
                     continue
 
-                # Remove symlinks
                 try:
                     self.link_manager.unlink_certificate(certificate.domain, None)
                 except Exception as e:
                     self.output_handler.warning(f"Failed to remove symlinks for {certificate.domain}: {e}")
 
-                # Disable HTTPS redirect for this domain (remove vhost.d config)
                 try:
-                    self.vhost_manager.disable_https_redirect(certificate.domain)
+                    self.dropins.remove(certificate.domain, "https-redirect")
                 except Exception as e:
                     self.output_handler.warning(f"Failed to remove vhost config for {certificate.domain}: {e}")
 
-                # Remove actual certificate files and acme.sh configuration
                 try:
                     service.remove_certificate(certificate)
                     removed_count += 1
@@ -740,13 +808,11 @@ class SSLCertificateManager:
                 self.output_handler.warning(f"Error removing certificate for {certificate.domain}: {e}")
                 failed_domains.append(certificate.domain)
 
-        # Restart nginx once after all removals
         try:
             self.nginx_controller.restart()
         except Exception as e:
             self.output_handler.warning(f"Failed to restart nginx: {e}")
 
-        # Report results
         if removed_count > 0:
             self.output_handler.print(f"Successfully removed {removed_count} certificate(s)")
         if failed_domains:

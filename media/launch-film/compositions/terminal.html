@@ -1,0 +1,277 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: "JetBrains Mono", monospace;
+    }
+    #term-window {
+      position: absolute;
+      left: 180px;
+      top: 190px;
+      width: 1560px;
+      height: 700px;
+      background: #1c1424;
+      border: 1px solid rgba(255, 110, 66, 0.18);
+      border-radius: 14px;
+      box-shadow: 0 40px 120px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+    }
+    #term-chrome {
+      height: 58px;
+      background: #241a2d;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      display: flex;
+      align-items: center;
+      padding: 0 22px;
+      gap: 10px;
+    }
+    .dot {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+    }
+    #term-title {
+      margin-left: 18px;
+      color: #a79cb0;
+      font-size: 28px;
+      letter-spacing: 0.04em;
+    }
+    #term-body {
+      position: absolute;
+      left: 0;
+      top: 58px;
+      right: 0;
+      bottom: 0;
+      padding: 38px 48px;
+    }
+    .row {
+      display: flex;
+      align-items: baseline;
+      height: 52px;
+      font-size: 30px;
+      color: #c5c8c6;
+      white-space: pre;
+    }
+    .prompt {
+      color: #ff6e42;
+      margin-right: 16px;
+      font-weight: 700;
+    }
+    #cmd-row {
+      position: relative;
+      font-size: 34px;
+      height: 62px;
+    }
+    #cmd-text {
+      clip-path: inset(0 100% 0 0);
+    }
+    #cursor {
+      position: absolute;
+      left: 46px;
+      top: 6px;
+      width: 17px;
+      height: 40px;
+      background: #ff6e42;
+    }
+    .zap {
+      color: #ff6e42;
+      margin-right: 14px;
+    }
+    .svc {
+      color: #31bb71;
+    }
+    .cont {
+      padding-left: 44px;
+    }
+    #build-lines {
+      margin-top: 18px;
+    }
+    .build {
+      opacity: 0;
+    }
+    #panel {
+      position: absolute;
+      left: 48px;
+      top: 120px;
+      width: 1430px;
+      opacity: 0;
+    }
+    #panel-head {
+      font-size: 34px;
+      color: #d876a0;
+      margin-bottom: 22px;
+    }
+    #panel-head .state {
+      color: #31bb71;
+    }
+    #panel-head .mode {
+      color: #a79cb0;
+      font-size: 29px;
+    }
+    .prow {
+      display: flex;
+      font-size: 29px;
+      height: 50px;
+      align-items: baseline;
+      white-space: pre;
+    }
+    .bar {
+      color: #8a6c9c;
+      margin-right: 26px;
+    }
+    .pkey {
+      width: 230px;
+      flex: none;
+      color: #a79cb0;
+    }
+    .pval {
+      color: #c5c8c6;
+    }
+    .pval.svc {
+      color: #31bb71;
+    }
+    .psec {
+      color: #ff6e42;
+      font-size: 29px;
+    }
+    .ship {
+      position: absolute;
+      left: 48px;
+      width: 1430px;
+      font-size: 30px;
+      opacity: 0;
+    }
+    .ship .cmd {
+      color: #c5c8c6;
+    }
+    .ship .res {
+      display: block;
+      padding-left: 44px;
+      margin-top: 10px;
+      color: #a79cb0;
+      font-size: 28px;
+    }
+    .ship .ok {
+      color: #31bb71;
+    }
+    .ship .host {
+      color: #7f8fa6;
+    }
+    #lock {
+      display: inline-block;
+      opacity: 0;
+    }
+  </style>
+
+  <div id="root" data-composition-id="terminal" data-width="1920" data-height="1080">
+    <div id="term-window">
+      <div id="term-chrome">
+        <div class="dot" style="background: #ff5a54"></div>
+        <div class="dot" style="background: #e6bf29"></div>
+        <div class="dot" style="background: #52c12b"></div>
+        <div id="term-title">frappe@prod</div>
+      </div>
+      <div id="term-body">
+        <div class="row" id="cmd-row">
+          <span class="prompt">❯</span><span id="cmd-text">fmx bake --apps erpnext --app-image local/shop:v1</span>
+          <span id="cursor"></span>
+        </div>
+
+        <div id="build-lines" data-layout-allow-overlap>
+          <div class="row build" id="b1"><span class="zap">⚡</span>Created virtual environment with Python 3.14.10</div>
+          <div class="row build" id="b1b"><span class="zap">⚡</span>Installed Python dependencies</div>
+          <div class="row build" id="b2"><span class="zap">⚡</span>Installed Node dependencies</div>
+          <div class="row build" id="b3"><span class="zap">⚡</span>Built frontend assets</div>
+          <div class="row build" id="b4"><span class="zap">⚡</span>Baked image: <span class="svc">local/shop:v1</span></div>
+          <div class="row build" id="b5"><span class="prompt">❯</span><span class="cmd"> fmx create shop/shop.example.com -e prod \</span></div>
+          <div class="row build cont" id="b5b" data-hold><span class="cmd">     --runtime image --app-image local/shop:v1</span></div>
+        </div>
+
+        <div id="panel">
+          <div id="panel-head">shop  <span class="state">running</span> <span class="mode">· image · prod</span></div>
+          <div class="prow" id="p1"><span class="bar">┃</span><span class="pkey">  site</span><span class="pval">shop.example.com</span></div>
+          <div class="prow" id="p2"><span class="bar">┃</span><span class="pkey">  image</span><span class="pval">local/shop:v1</span></div>
+          <div class="prow" id="p3"><span class="bar">┃</span><span class="pkey">  apps</span><span class="pval">frappe  version-16    erpnext  version-16</span></div>
+          <div class="prow" id="p4"><span class="bar">┃</span><span class="pkey">  frappe</span><span class="pval">administrator / ••••••••</span></div>
+          <div class="prow" id="p5"><span class="bar">┃</span><span class="pkey">  bench</span><span class="pval svc">● frappe   ● nginx   ● redis-cache</span></div>
+          <div class="prow" id="p6"><span class="bar">┃</span><span class="pkey"></span><span class="pval svc">● redis-queue   ● schedule   ● socketio</span></div>
+          <div class="prow" id="p7"><span class="bar">┃</span><span class="pkey">  workers</span><span class="pval svc">● long-worker   ● short-worker</span></div>
+        </div>
+
+        <div class="ship" id="s0" style="top: 96px">
+          <span class="prompt">❯</span><span class="cmd">fmx ssl add shop/shop.example.com</span>
+          <span class="res"><span class="ok">https://shop.example.com</span> <span id="lock">🔒</span></span>
+        </div>
+        <div class="ship" id="s1" style="top: 226px">
+          <span class="prompt">❯</span><span class="cmd">fmx bake --apps erpnext --app-image local/shop:v2</span>
+          <span class="res">baked <span class="svc">local/shop:v2</span></span>
+        </div>
+        <div class="ship" id="s2" style="top: 366px">
+          <span class="prompt">❯</span><span class="cmd">fmx switch shop local/shop:v2</span>
+          <span class="res">deployed onto the image, rolling swap</span>
+        </div>
+        <div class="ship" id="s3" style="top: 506px" data-hold>
+          <span class="prompt">❯</span><span class="cmd">fmx switch shop --previous</span>
+          <span class="res">rolled back to <span class="svc">local/shop:v1</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // The caret rides the same steps ease as the clip-path reveal, so it sits on the glyph being typed.
+    const cmdWidth = document.getElementById("cmd-text").getBoundingClientRect().width;
+
+    tl.fromTo(
+      "#term-window",
+      { opacity: 0.62, scale: 0.992, filter: "blur(7px)" },
+      { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.6, ease: "power3.out" },
+      0,
+    );
+
+    tl.fromTo("#cmd-text", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 1.5, ease: "steps(32)" }, 0.95);
+    tl.fromTo("#cursor", { x: 0 }, { x: cmdWidth, duration: 1.5, ease: "steps(32)" }, 0.95);
+    tl.fromTo("#cursor", { opacity: 1 }, { opacity: 0.12, duration: 0.26, ease: "none", repeat: 3, yoyo: true }, 2.5);
+    tl.to("#cursor", { opacity: 0, duration: 0.12 }, 3.6);
+
+    // beat-grid at 114.84 BPM (1.05s apart). The create command is the longest line in the
+    // film and holds three beats alone before the panel replaces it.
+    [
+      ["#b1", 3.7],
+      ["#b1b", 4.75],
+      ["#b2", 5.8],
+      ["#b3", 6.86],
+      ["#b4", 7.91],
+      ["#b5", 8.96],
+      ["#b5b", 9.2],
+    ].forEach(([sel, at]) => {
+      tl.fromTo(sel, { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.34, ease: "power3.out" }, at);
+    });
+
+    tl.to("#build-lines", { opacity: 0, filter: "blur(6px)", y: -20, duration: 0.42, ease: "power2.in" }, 12.9);
+    tl.to("#cmd-row", { opacity: 0.22, duration: 0.42, ease: "power2.in" }, 12.9);
+    tl.fromTo("#panel", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 13.2);
+    ["#p1", "#p2", "#p3", "#p4", "#p5", "#p6", "#p7"].forEach((sel, i) => {
+      tl.fromTo(sel, { opacity: 0, x: -12 }, { opacity: 1, x: 0, duration: 0.3, ease: "power3.out" }, 13.34 + i * 0.12);
+    });
+
+    tl.to("#panel", { opacity: 0, y: -24, filter: "blur(6px)", duration: 0.4, ease: "power2.in" }, 16.9);
+
+    [
+      ["#s0", 17.3],
+      ["#s1", 18.35],
+      ["#s2", 19.41],
+      ["#s3", 20.46],
+    ].forEach(([sel, at]) => {
+      tl.fromTo(sel, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.34, ease: "power3.out" }, at);
+    });
+    tl.fromTo("#lock", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.3, ease: "back.out(1.6)" }, 17.8);
+
+    tl.to("#term-window", { opacity: 0, scale: 0.99, filter: "blur(10px)", duration: 0.5, ease: "power2.in" }, 23.0);
+
+    window.__timelines["terminal"] = tl;
+  </script>
+</template>

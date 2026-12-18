@@ -69,7 +69,7 @@ jobs:
           fi
 
       - name: Extract release notes from changelog
-        run: python3 scripts/release_notes.py "${GITHUB_REF_NAME#v}" --output release-notes.md
+        run: python3 scripts/release_notes.py "${GITHUB_REF_NAME#v}" > release-notes.md
 
       - name: Create draft GitHub Release
         env:

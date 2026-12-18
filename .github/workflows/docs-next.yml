@@ -1,0 +1,359 @@
+name: Deploy Documentation
+
+# Publishes the Fumadocs/Next.js static export in website/ to the gh-pages
+# branch in the same shape the retired mike publisher used (pages.yml,
+# deleted; see git history): a directory per version, a `latest/` alias refreshed on every release, a
+# `versions.json` at the branch root in mike's own format so versions mike
+# already published stay selectable, and a root redirect into `latest/`.
+# `keep_files: true` on every publish step is what makes this additive: it is
+# the same mechanism the previous `next/`-subdirectory preview build used to
+# leave the mike-published tree alone, just no longer pointed at a side
+# subdirectory.
+
+on:
+  push:
+    # Both, because this file lives in two repos with different default branches: the fork's is
+    # `main`, rtCamp's is `develop`. Each repo only ever has one of them, so neither publishes
+    # twice -- and a `dev` publish is overwritten in place anyway. Hardcoding `main` alone is why
+    # the rtCamp site never updated after a merge, leaving the advertised install URL a 404 until
+    # the next release tag.
+    branches:
+      - main
+      - develop
+    tags:
+      - 'v*'
+    paths:
+      - 'docs/**'
+      - 'website/**'
+      - 'scripts/generate_llms_txt.py'
+      # The root copy of the installer comes from here, so a fix to it must publish.
+      - 'scripts/install.sh'
+      # Without this, a change to the publish steps themselves never reaches
+      # the site: the push that fixes a deploy does not trigger the deploy.
+      - '.github/workflows/docs-next.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Version slug to publish (e.g. v1.0.0). Manual-run only: lets a
+          version directory be rehearsed under its own slug without moving
+          the `latest` alias or touching `dev/`. Blank defaults to `preview`.
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+# One group for everything that pushes to gh-pages; queuing (not
+# cancelling) keeps two concurrent pushes from racing the same ref.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: 'latest'
+      - name: Install Python dependencies
+        run: uv sync --no-dev
+      # app/llms.txt and app/llms-full.txt (website/app/) read these straight
+      # off disk at request time; the build fails outright without them
+      # (see app/llms-full.txt/route.ts).
+      - name: Generate llms.txt and llms-full.txt
+        run: uv run python scripts/generate_llms_txt.py
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install website dependencies
+        run: bun install --frozen-lockfile
+        working-directory: website
+
+      # A fork's build must not send readers back to the upstream repo: "Edit
+      # this page", "View on GitHub" and every basePath need to point at the
+      # fork. There is no single config file for this, so these become env vars
+      # consumed by website/next.config.mjs, website/lib/shared.ts and
+      # website/components/version-switcher.tsx instead.
+      - name: Resolve fork-aware repo info and site root
+        id: repo
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          if [ -n "${{ vars.PAGES_CNAME }}" ]; then
+            root="/Frappe-Manager"
+          else
+            root="/${repo}"
+          fi
+          # The origin this build is actually served from. Without it the readers in
+          # website/lib/llms-txt.ts fall back to the upstream host, so a fork published
+          # its own version path on somebody else's domain.
+          if [ -n "${{ vars.PAGES_CNAME }}" ]; then
+            site="https://${{ vars.PAGES_CNAME }}"
+          else
+            site="https://${owner}.github.io"
+          fi
+          echo "root=${root}" >> "$GITHUB_OUTPUT"
+          echo "site=${site}" >> "$GITHUB_OUTPUT"
+          echo "owner=${owner}" >> "$GITHUB_OUTPUT"
+          echo "repo=${repo}" >> "$GITHUB_OUTPUT"
+
+      # mike's three deploy shapes (pages.yml), ported: a release tag owns its
+      # own slug and takes over `latest`; a push to the default branch is
+      # `dev`, always overwritten in place rather than rotated like mike's
+      # full-version dev slugs, since nothing else ever points at the old
+      # content; anything else (manual dispatch) is a rehearsal slug that
+      # never touches `dev/`, `latest/` or an existing alias.
+      - name: Resolve version slug and mode
+        id: ver
+        run: |
+          full=$(uv run python -c "from frappe_manager.__about__ import __version__; print(__version__)")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            mode="manual"
+            slug="${{ inputs.version }}"
+            slug="${slug:-preview}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            mode="release"
+            slug="${{ github.ref_name }}"
+          else
+            mode="dev"
+            slug="dev"
+          fi
+          echo "full=${full}" >> "$GITHUB_OUTPUT"
+          echo "slug=${slug}" >> "$GITHUB_OUTPUT"
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static export (${{ steps.ver.outputs.slug }})
+        working-directory: website
+        env:
+          NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/${{ steps.ver.outputs.slug }}
+          NEXT_PUBLIC_SITE_URL: ${{ steps.repo.outputs.site }}
+          NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
+          NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
+          NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
+          NEXT_PUBLIC_GITHUB_BRANCH: main
+        run: bun run build
+
+      # GitHub Pages ignores any `_next/` directory (leading underscore)
+      # unless `.nojekyll` is present. The branch root carries one too (see
+      # the root-publish step below), but each version directory needs its
+      # own copy so it still works if that root file is ever moved.
+      - name: Write .nojekyll
+        run: touch website/out/.nojekyll
+
+      - name: Publish ${{ steps.ver.outputs.slug }}/ to gh-pages
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: website/out
+          destination_dir: ${{ steps.ver.outputs.slug }}
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Deploy docs (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # mike's `--update-aliases`: a release becomes `latest` by rebuilding
+      # with that basePath baked in (Next inlines it at build time, so the
+      # version directory's own build can't be reused for this) and
+      # republishing. Gated to real tags so a manual rehearsal slug never
+      # steals `latest` off whatever release holds it.
+      - name: Build static export (latest)
+        if: steps.ver.outputs.mode == 'release'
+        working-directory: website
+        env:
+          NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/latest
+          NEXT_PUBLIC_SITE_URL: ${{ steps.repo.outputs.site }}
+          NEXT_PUBLIC_DOCS_ROOT: ${{ steps.repo.outputs.root }}
+          NEXT_PUBLIC_GITHUB_USER: ${{ steps.repo.outputs.owner }}
+          NEXT_PUBLIC_GITHUB_REPO: ${{ steps.repo.outputs.repo }}
+          NEXT_PUBLIC_GITHUB_BRANCH: main
+        run: bun run build
+
+      - name: Write .nojekyll (latest)
+        if: steps.ver.outputs.mode == 'release'
+        run: touch website/out/.nojekyll
+
+      - name: Publish latest/ to gh-pages
+        if: steps.ver.outputs.mode == 'release'
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: website/out
+          destination_dir: latest
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Refresh latest/ (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # versions.json lives at the branch root, alongside every version
+      # directory including mike's, so it has to be read-modify-written
+      # rather than regenerated: `git show` a committed file straight out of
+      # gh-pages without checking out the whole branch, falling back to `[]`
+      # the first time this workflow ever runs against a repo.
+      - name: Read current versions.json from gh-pages
+        run: |
+          git fetch origin gh-pages 2>/dev/null || true
+          git show origin/gh-pages:versions.json 2>/dev/null > /tmp/current-versions.json || echo '[]' > /tmp/current-versions.json
+
+      - name: Merge versions.json, write root redirect and installer
+        env:
+          SLUG: ${{ steps.ver.outputs.slug }}
+          FULL: ${{ steps.ver.outputs.full }}
+          MODE: ${{ steps.ver.outputs.mode }}
+        run: |
+          mkdir -p /tmp/root-publish
+          node - <<'JS'
+          const fs = require('fs');
+          const current = JSON.parse(fs.readFileSync('/tmp/current-versions.json', 'utf8') || '[]');
+          const { SLUG: slug, FULL: full, MODE: mode } = process.env;
+          const title = mode === 'manual' ? slug : full;
+          // mike's update-aliases: moving `latest` onto the new release means
+          // taking it off whatever version held it before -- never done for
+          // a dev push or a manual rehearsal slug, both of which keep their
+          // own empty alias list and leave every other entry untouched.
+          let versions = mode === 'release'
+            ? current.map((v) => ({ ...v, aliases: v.aliases.filter((a) => a !== 'latest') }))
+            : current;
+          // An entry is identified by its SLUG, but mike published a dev build under its full
+          // VERSION and pointed a `dev` alias at it, so rtCamp's list carried
+          // {version: "0.20.0.dev0", aliases: ["dev"]}. Writing our own {version: "dev"} entry
+          // beside it left two records answering to `dev`, and the switcher -- which matches a
+          // version OR an alias -- read the stale one and showed 0.20.0.dev0 on a site that had
+          // just published 1.0.0.dev0. Whatever this publish is called, nothing else may keep
+          // claiming that name.
+          versions = versions.filter((v) => v.version === slug || !v.aliases.includes(slug));
+          const entry = { version: slug, title, aliases: mode === 'release' ? ['latest'] : [] };
+          const idx = versions.findIndex((v) => v.version === slug);
+          if (idx >= 0) versions[idx] = entry; else versions.push(entry);
+          fs.writeFileSync('/tmp/root-publish/versions.json', JSON.stringify(versions, null, 2) + '\n');
+          JS
+          cat > /tmp/root-publish/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="utf-8">
+            <title>Redirecting</title>
+            <noscript>
+              <meta http-equiv="refresh" content="1; url=latest/" />
+            </noscript>
+            <script>
+              window.location.replace(
+                "latest/" + window.location.search + window.location.hash
+              );
+            </script>
+          </head>
+          <body>
+            Redirecting to <a href="latest/">latest/</a>...
+          </body>
+          </html>
+          HTML
+          touch /tmp/root-publish/.nojekyll
+          # The advertised one-liner curls /Frappe-Manager/install.sh, with no version
+          # word in it: website/public/ only ever exports INTO a version directory, so
+          # the root URL every README and link points at served nothing. Copied on every
+          # publish, which is safe because the script pins no version -- it asks PyPI for
+          # the current one -- and it is what gives a fork, which only ever publishes
+          # `dev`, a working root URL too.
+          # scripts/install.sh is the source; website/public/install.sh is a synced copy
+          # that only exists once a build has run, so the root takes the source directly.
+          cp scripts/install.sh /tmp/root-publish/install.sh
+
+      - name: Publish versions.json, root redirect and installer to gh-pages
+        uses: peaceiris/actions-gh-pages@v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: /tmp/root-publish
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: 'Update versions.json (${{ steps.ver.outputs.slug }}): ${{ github.sha }}'
+
+      # Everything above publishes; nothing above ever reads back. Two defects this cycle were
+      # correct in the tree and broken on the site (the root install.sh that no build exported,
+      # and llms.txt links baked to the upstream origin), and both were found by a person using
+      # the thing rather than by CI. This step fetches what was just published and fails the
+      # deploy if the site disagrees with the commit. Pages serves from a CDN that lags the
+      # branch push, so each URL is retried rather than read once.
+      - name: Verify what was published
+        env:
+          BASE: ${{ steps.repo.outputs.site }}${{ steps.repo.outputs.root }}
+          SLUG: ${{ steps.ver.outputs.slug }}
+          IS_RELEASE: ${{ steps.ver.outputs.mode == 'release' && '1' || '' }}
+        run: |
+          # Writes to a file rather than stdout: `$(curl ...)` strips trailing newlines, so a
+          # byte-for-byte diff against the source could never match.
+          # 80 x 15s = 20 minutes, deliberately longer than the 10-minute max-age GitHub Pages'
+          # Varnish layer serves (`cache-control: max-age=600`). A path that 404'd before the
+          # deploy keeps answering 404 for that long, and the cache-buster query does not reliably
+          # bust it, so a budget under the TTL fails a deploy that in fact published correctly:
+          # the 18 December run gave up at 08:22 on a Pages deployment that finished at 08:18.
+          fetch() {
+            for _ in $(seq 1 80); do
+              curl -fsSL --max-time 20 -o "$2" "$1?cb=$RANDOM$RANDOM" 2>/dev/null && return 0
+              sleep 15
+            done
+            echo "::error::$1 did not answer after 20 minutes" >&2
+            return 1
+          }
+
+          echo "Base: $BASE"
+
+          # The advertised one-liner. Compare against the source in this commit, so a stale
+          # root copy fails rather than merely existing.
+          fetch "$BASE/install.sh" /tmp/published-install.sh
+          if ! diff -q scripts/install.sh /tmp/published-install.sh >/dev/null; then
+            echo "::error::$BASE/install.sh is not scripts/install.sh from this commit" >&2
+            diff scripts/install.sh /tmp/published-install.sh | head -20 >&2
+            exit 1
+          fi
+          # It is piped straight into bash by every reader of the README: a truncated or
+          # half-published file must not be something bash will start executing.
+          bash -n /tmp/published-install.sh
+
+          # The root is a redirect into latest/, and the version switcher reads versions.json.
+          fetch "$BASE/" /tmp/root-index.html
+          grep -q 'latest/' /tmp/root-index.html || { echo "::error::root does not redirect to latest/" >&2; exit 1; }
+          fetch "$BASE/versions.json" /tmp/versions.json
+          uv run python -c "
+          import json, os, sys
+          versions = json.load(open('/tmp/versions.json'))
+          slug = os.environ['SLUG']
+          if not any(v['version'] == slug for v in versions):
+              sys.exit(f'versions.json does not list {slug}: {[v[\"version\"] for v in versions]}')
+          "
+
+          # llms.txt is generated with the upstream site baked into every link, and the readers
+          # rebase it onto this build. A link still naming the upstream origin means the rebase
+          # stopped working and every agent reading it is sent to another site's pages.
+          for f in llms.txt llms-full.txt; do
+            fetch "$BASE/$SLUG/$f" "/tmp/$f"
+            if [ "$BASE" != "https://opensource.rtcamp.com/Frappe-Manager" ] &&
+               grep -q 'opensource\.rtcamp\.com' "/tmp/$f"; then
+              echo "::error::$SLUG/$f still links to the upstream site" >&2
+              exit 1
+            fi
+            grep -q "$BASE/$SLUG/" "/tmp/$f" || { echo "::error::$SLUG/$f carries no link to its own build" >&2; exit 1; }
+          done
+
+          # Every deep link in README.md points at `latest/`, which only moves when a release is
+          # tagged: between the docs restructure and the first tag carrying it, all six of them
+          # 404ed against the release still holding the alias. Checked here because this is the
+          # run that moves the alias, and the only moment the breakage is fixable.
+          if [ -n "${IS_RELEASE:-}" ]; then
+            for path in $(grep -oE 'Frappe-Manager/latest/[a-z/-]*' README.md | sed 's#.*latest/##' | sort -u); do
+              curl -fsSL --max-time 20 -o /dev/null "$BASE/latest/$path" ||
+                { echo "::error::README links $BASE/latest/$path, which the published site does not serve" >&2; exit 1; }
+            done
+          fi
+
+          echo "Published site matches this commit."

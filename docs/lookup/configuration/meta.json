@@ -1,0 +1,11 @@
+{
+  "title": "Configuration files",
+  "pages": [
+    "global",
+    "bench-basics",
+    "security",
+    "deploy",
+    "state",
+    "environment"
+  ]
+}

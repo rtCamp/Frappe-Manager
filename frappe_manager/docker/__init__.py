@@ -22,15 +22,22 @@ class DockerVolumeType(str, Enum):
 
 
 class DockerVolumeMount:
-    def __init__(self, host: str | Path, container: str, type: str, compose_path: Path):
+    def __init__(
+        self,
+        host: str | Path,
+        container: str,
+        type: str,
+        compose_path: Path,
+        read_only: bool = False,
+    ):
         self.host = host
         self.type = type
         self.container = Path(container)
         self.compose_path = compose_path
+        self.read_only = read_only
 
         if type == DockerVolumeType.bind:
             self.host = Path(self.host)
-            # only join ./ paths
             if str(host).startswith("./"):
                 self.host = compose_path.parent.joinpath(host)
 
@@ -41,11 +48,12 @@ class DockerVolumeMount:
             source = str(self.host).replace(str(self.compose_path.parent), ".")
 
         dest = str(self.container)
-        return f"{source}:{dest}"
+        mount = f"{source}:{dest}"
+        # A read-only bind must carry `:ro` all the way through: this string is what gets
+        # rewritten to the compose file on disk on every regeneration.
+        return f"{mount}:ro" if self.read_only else mount
 
 
-# For convenient imports: from frappe_manager.docker import ComposeFile, DockerClient, etc.
-# These use lazy imports to avoid circular dependency issues
 def __getattr__(name):
     """Lazy import to avoid circular dependencies."""
     if name == "ComposeFile":
@@ -80,16 +88,17 @@ def __getattr__(name):
 
 
 __all__ = [
-    # Compose file management
     "ComposeFile",
     "ComposeSecretNotFoundError",
     "ComposeServiceNotFound",
-    # Docker wrappers
     "DockerClient",
     "DockerComposeWrapper",
     "DockerException",
-    "SubprocessOutput",
-    # Volume utilities
     "DockerVolumeMount",
     "DockerVolumeType",
+    "SubprocessOutput",
 ]
+
+# Progress-bar noise emitted by docker pull/build streams; pass to
+# OutputHandler.live_lines(line_filters=...) at docker-streaming call sites.
+DOCKER_LINE_NOISE = ("[==", "updating files:")

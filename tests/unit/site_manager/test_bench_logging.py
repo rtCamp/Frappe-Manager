@@ -9,19 +9,33 @@ extra fields and exception handling for all operation categories:
 - Worker/admin tool operations (sync, ensure running)
 """
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from frappe_manager.logger.contextual import ContextualLogger
+from frappe_manager.logger import FMLogger, current_context, reset_context
 from frappe_manager.site_manager.site import Bench
+
+
+def write_site_on_disk(bench_path: Path, site: str, db_name: str | None = None) -> Path:
+    """Put one site under `<bench>/workspace/frappe-bench/sites/<site>/`.
+
+    Sites are enumerated from DISK, not from `bench_config.toml`, so a bench that is only a
+    MagicMock has no sites at all and the database paths walk nothing.
+    """
+    site_dir = bench_path / "workspace" / "frappe-bench" / "sites" / site
+    site_dir.mkdir(parents=True, exist_ok=True)
+    config = {"db_name": db_name} if db_name else {}
+    (site_dir / "site_config.json").write_text(json.dumps(config))
+    return site_dir
 
 
 @pytest.fixture
 def mock_logger():
     """Create a mock ContextualLogger for testing."""
-    logger = MagicMock(spec=ContextualLogger)
+    logger = MagicMock(spec=FMLogger)
     logger.debug = MagicMock()
     logger.info = MagicMock()
     logger.warning = MagicMock()
@@ -40,11 +54,10 @@ def mock_bench_dependencies():
         "compose_file_manager": MagicMock(),
         "docker_client": MagicMock(),
         "services": MagicMock(),
-        "workers_check": False,
-        "admin_tools_check": False,
+        "start_workers_if_stopped": False,
+        "start_admin_tools_if_stopped": False,
         "verbose": False,
         "output_handler": MagicMock(),
-        "logger": None,
     }
 
     # Setup nested mocks to prevent AttributeErrors
@@ -57,32 +70,24 @@ def mock_bench_dependencies():
     return deps
 
 
-class TestBenchLoggerStorage:
-    """Test logger parameter handling in Bench.__init__()."""
+class TestBenchAmbientContext:
+    """Bench logging is ambient: self-acquired component logger + bench tag via set_context."""
 
-    def test_bench_accepts_custom_logger(self, mock_bench_dependencies, mocker):
-        """Bench should accept and store custom logger."""
-        custom_logger = MagicMock(spec=ContextualLogger)
-        mock_bench_dependencies["logger"] = custom_logger
+    def test_bench_init_signature_takes_no_logger(self):
+        import inspect
 
-        # Mock all required initializations
-        mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
-        bench = Bench.__new__(Bench)
-        bench.logger = custom_logger
+        from frappe_manager.site_manager.site import Bench as B
 
-        assert bench.logger is custom_logger
+        assert "logger" not in inspect.signature(B.__init__).parameters
+        assert "logger" not in inspect.signature(B.get_object).parameters
 
-    def test_bench_defaults_to_plain_logger_when_none(self, mock_bench_dependencies, mocker):
-        """Bench should use log.get_logger() when logger=None."""
-        mock_get_logger = mocker.patch("frappe_manager.logger.log.get_logger")
-        mock_plain_logger = MagicMock()
-        mock_get_logger.return_value = mock_plain_logger
+    def test_set_context_bench_tag_shape(self):
+        from frappe_manager.logger import set_context
 
-        mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
-        bench = Bench.__new__(Bench)
-        bench.logger = mock_bench_dependencies.get("logger") or mock_plain_logger
-
-        assert bench.logger is mock_plain_logger
+        reset_context()
+        set_context(bench="test.localhost")
+        assert current_context().bench == "test.localhost"
+        reset_context()
 
 
 class TestLifecycleOperationLogging:
@@ -97,7 +102,7 @@ class TestLifecycleOperationLogging:
         bench.orchestrator = MagicMock()
         bench.orchestrator.create_bench = MagicMock()
 
-        bench.create(is_template_bench=False)
+        bench.create(bench_only=False)
 
         # Verify debug log was called
         debug_calls = mock_logger.debug.call_args_list
@@ -108,7 +113,7 @@ class TestLifecycleOperationLogging:
         extra = first_call_kwargs["extra_fields"]
         assert extra["operation"] == "bench_create"
         assert extra["bench_name"] == "test.localhost"
-        assert extra["is_template_bench"] is False
+        assert extra["bench_only"] is False
 
         # Verify info log was called on success
         info_calls = mock_logger.info.call_args_list
@@ -138,24 +143,26 @@ class TestLifecycleOperationLogging:
         assert "extra_fields" in call_kwargs
         assert call_kwargs["extra_fields"]["error"] == "Creation failed"
 
-    def test_start_logs_with_parameters(self, mock_bench_dependencies, mock_logger, mocker):
-        """start() should log with force and reconfigure parameters."""
+    def test_start_logs_bench_start(self, mock_bench_dependencies, mock_logger, mocker):
+        """start() should log the operation, bench name included."""
         mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
         bench = Bench.__new__(Bench)
         bench.name = "test.localhost"
         bench.logger = mock_logger
+        bench.path = Path("/tmp/test-bench")
+        bench.docker_ops = MagicMock()
+        bench.output = MagicMock()
         bench.orchestrator = MagicMock()
         bench.orchestrator.start_bench = MagicMock()
 
-        bench.start(force=True, reconfigure_workers=True)
+        bench.start()
 
         debug_calls = mock_logger.debug.call_args_list
         assert len(debug_calls) > 0
         call_args, call_kwargs = debug_calls[0]
         extra = call_kwargs["extra_fields"]
         assert extra["operation"] == "bench_start"
-        assert extra["force"] is True
-        assert extra["reconfigure_workers"] is True
+        assert extra["bench_name"] == "test.localhost"
 
     def test_stop_logs_with_correct_operation(self, mock_bench_dependencies, mock_logger, mocker):
         """stop() should log with operation=bench_stop."""
@@ -200,25 +207,6 @@ class TestLifecycleOperationLogging:
 
 class TestSSLOperationLogging:
     """Test logging for SSL certificate operations."""
-
-    def test_create_certificate_logs_with_correct_extra(self, mock_bench_dependencies, mock_logger, mocker):
-        """create_certificate() should log with operation=ssl_create_certificate."""
-        mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
-        bench = Bench.__new__(Bench)
-        bench.name = "test.localhost"
-        bench.logger = mock_logger
-        bench.ssl = MagicMock()
-        bench.ssl.create_individual_certificates = MagicMock()
-        bench.save_bench_config = MagicMock()
-
-        bench.create_certificate()
-
-        debug_calls = mock_logger.debug.call_args_list
-        assert len(debug_calls) > 0
-        call_args, call_kwargs = debug_calls[0]
-        extra = call_kwargs["extra_fields"]
-        assert extra["operation"] == "ssl_create_certificate"
-        assert extra["bench_name"] == "test.localhost"
 
     def test_remove_certificate_logs_with_correct_extra(self, mock_bench_dependencies, mock_logger, mocker):
         """remove_certificate() should log with operation=ssl_remove_certificate."""
@@ -352,40 +340,60 @@ class TestDatabaseOperationLogging:
     """Test logging for database operations."""
 
     def test_remove_database_and_user_logs_with_correct_operation(self, mock_bench_dependencies, mock_logger, mocker):
-        """remove_database_and_user() should log with operation=db_remove."""
+        """remove_database_and_user() should log with operation=db_remove and the site it drops."""
         mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
         bench = Bench.__new__(Bench)
-        bench.name = "test.localhost"
+        bench.name = "shop"
         bench.logger = mock_logger
         bench.database = MagicMock()
         bench.database.remove_database_and_user = MagicMock()
 
-        bench.remove_database_and_user()
+        bench.remove_database_and_user("shop.localhost")
 
         debug_calls = mock_logger.debug.call_args_list
         assert len(debug_calls) > 0
         call_args, call_kwargs = debug_calls[0]
         extra = call_kwargs["extra_fields"]
         assert extra["operation"] == "db_remove"
+        assert extra["bench_name"] == "shop"
+        # The drop is per SITE now, so the record has to say which one: a bench has several.
+        assert extra["site"] == "shop.localhost"
+        bench.database.remove_database_and_user.assert_called_once_with("shop.localhost")
 
     def test_handle_database_deletion_logs_deletion_handler_operation(
-        self, mock_bench_dependencies, mock_logger, mocker,
+        self,
+        mock_bench_dependencies,
+        mock_logger,
+        mocker,
+        tmp_path,
     ):
-        """_handle_database_deletion() should log with operation=db_deletion_handler."""
+        """_handle_database_deletion() should log with operation=db_deletion_handler.
+
+        The handler walks the sites `[sites]` RECORDS, reading each schema off that site's own file,
+        so the bench needs both the record and a real `path`. A site present only on disk is
+        deliberately not walked: fm never drops a schema it did not write down.
+        """
         mocker.patch.object(Bench, "__init__", lambda *args, **kwargs: None)
         bench = Bench.__new__(Bench)
-        bench.name = "test.localhost"
+        bench.name = "shop"
+        bench.path = tmp_path / "shop"
         bench.logger = mock_logger
-        bench._is_using_global_db = MagicMock(return_value=False)
+        bench.bench_config = MagicMock()
+        bench.bench_config.sites = {"shop.localhost": MagicMock()}
+        bench.bench_config.get_database_config.return_value = None
+        bench.remove_database_and_user = MagicMock()
         bench.output = MagicMock()
+        write_site_on_disk(bench.path, "shop.localhost", "fm_shop_localhost_ab12")
 
-        bench._handle_database_deletion(None)
+        bench._handle_database_deletion(True)
 
         debug_calls = mock_logger.debug.call_args_list
         assert len(debug_calls) > 0
         call_args, call_kwargs = debug_calls[0]
         extra = call_kwargs["extra_fields"]
         assert extra["operation"] == "db_handle_deletion"
+        assert extra["bench_name"] == "shop"
+        bench.remove_database_and_user.assert_called_once_with("shop.localhost")
 
 
 class TestWorkerOperationLogging:

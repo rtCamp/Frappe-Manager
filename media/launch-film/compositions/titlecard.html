@@ -1,0 +1,75 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 34px;
+    }
+    #name {
+      font-family: "Inter", sans-serif;
+      font-weight: 800;
+      font-size: 104px;
+      letter-spacing: -0.02em;
+      color: #1c1c1c;
+      opacity: 1;
+    }
+    #name em {
+      font-style: normal;
+      background: linear-gradient(90deg, #ab3a6c 0%, #e6533a 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    #line {
+      font-family: "Inter", sans-serif;
+      font-weight: 500;
+      font-size: 44px;
+      color: #3a3a3a;
+      opacity: 1;
+    }
+    #install {
+      margin-top: 26px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 24px;
+      color: #1c1c1c;
+      background: #ffffff;
+      border: 1px solid rgba(255, 110, 66, 0.2);
+      border-radius: 10px;
+      padding: 20px 34px;
+      opacity: 1;
+    }
+    #install span {
+      color: #c63c51;
+      margin-right: 16px;
+    }
+    #docs {
+      margin-top: 22px;
+      font-family: "Inter", sans-serif;
+      font-weight: 500;
+      font-size: 30px;
+      color: #4a4a4a;
+      opacity: 1;
+    }
+    #docs em {
+      font-style: normal;
+      color: #1c1c1c;
+    }
+  </style>
+
+  <div id="root" data-composition-id="titlecard" data-width="1920" data-height="1080">
+    <div id="name" data-hold>Frappe <em>Manager</em></div>
+    <div id="line" data-hold>One command to create one, one to ship it.</div>
+    <div id="install" data-hold><span>❯</span>curl --proto '=https' --tlsv1.2 -fsSL opensource.rtcamp.com/Frappe-Manager/install.sh | bash</div>
+    <div id="docs" data-hold>Docs at <em>opensource.rtcamp.com/Frappe-Manager</em></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // The closing line needs 2s on screen to be read: 0.5s plus 0.3s a word, six words.
+    window.__timelines["titlecard"] = tl;
+  </script>
+</template>

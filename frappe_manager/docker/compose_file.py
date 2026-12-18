@@ -1,6 +1,7 @@
 import copy
+from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from jinja2 import Template
 from ruamel.yaml import YAML
@@ -9,29 +10,71 @@ from ruamel.yaml.comments import CommentedSeq as OrderedList
 
 from frappe_manager import CLI_DEFAULT_DELIMETER
 from frappe_manager.docker import DockerVolumeMount
-from frappe_manager.docker.compose_exceptions import ComposeSecretNotFoundError, ComposeServiceNotFound
+from frappe_manager.docker.compose_exceptions import (
+    ComposeFileException,
+    ComposeSecretNotFoundError,
+    ComposeServiceNotFound,
+)
 from frappe_manager.migration_manager.version import Version
 from frappe_manager.output_manager import get_global_output_handler
-from frappe_manager.utils.helpers import get_template_path, represent_null_empty, get_docker_image_tag
+from frappe_manager.utils.atomic_write import write_text_atomic
+from frappe_manager.utils.helpers import (
+    ImageRef,
+    fm_image,
+    get_template_path,
+    represent_null_empty,
+    upstream_images,
+)
 from frappe_manager.utils.site import parse_docker_volume
 
 yaml = YAML(typ="rt")
 yaml.representer.ignore_aliases = lambda *args: True
 
-# Set the default flow style to None to preserve the null representation
 yaml.default_flow_style = False
 yaml.default_style = None
+# A digest-pinned image is 85 characters; ruamel's default width folds it onto its own line,
+# which is valid YAML docker accepts but reads like a mistake in a file operators open.
+yaml.width = 4096
+
+
+def _warn_missing_service(container: str, what: str) -> None:
+    """A setter asked to configure a service the compose file does not define.
+
+    Swallowed, the caller carries on believing the service is configured and the symptom lands
+    much later, inside a running container, as a setting that simply is not there.
+    """
+    get_global_output_handler().warning(
+        f"Compose file has no '{container}' service, so its {what} were not applied."
+    )
+
+
+
+def _image_report(image: str) -> dict[str, str | None]:
+    """Decompose ``image`` into the ``{name, tag, digest, image}`` shape ``get_all_images``
+    reports to its callers, via ``ImageRef`` -- the one place fm parses
+    a docker image reference -- rather than each re-deriving it with its own naive ``split``.
+
+    This is a READ-ONLY report, so a floating untagged reference (no ``:tag``, no ``@digest``)
+    reports the tag docker would actually resolve it to, the literal string ``"latest"``:
+    existing callers compare against exactly that. A DIGEST reference is a different case: it
+    has no tag at all, floating or otherwise, so ``"latest"`` would be a lie about what it is
+    pinned to -- ``tag`` stays ``None`` there and the real pin surfaces through ``digest``
+    instead, which is legitimate information a caller may want (e.g. to refuse retagging it).
+    """
+    ref = ImageRef.parse(image)
+    tag = ref.tag if ref.has_tag else (None if ref.is_digest_pinned else "latest")
+    return {"name": ref.name, "tag": tag, "digest": ref.digest, "image": image}
 
 
 class ComposeFile:
     yml: dict[Any, Any]
+    _logs_config_cache: ClassVar[Any] = None
 
     def __init__(
         self,
         loadfile: Path,
         template_name: str = "docker-compose.tmpl",
         template_dir: str | None = None,
-        auto_save: bool = True,
     ):
         self.compose_path: Path = loadfile
         self.template_name = template_name
@@ -42,18 +85,11 @@ class ComposeFile:
         if template_dir:
             self.template_dir = template_dir
 
-        # New: Transaction support
-        self._auto_save = auto_save
         self._pending_changes: list[tuple[str, Any]] = []
         self._snapshot: dict | None = None
+        self._pending_snapshot: list[tuple[str, Any]] = []
 
-        # check for if the docker-compose.yml file is present if not then use template provided
-        if self.exists():
-            with open(self.compose_path) as f:
-                self.yml = yaml.load(f)
-        else:
-            self.yml = self.load_template()
-            self.is_template_loaded = True
+        self.reload()
 
     def exists(self):
         """
@@ -64,30 +100,89 @@ class ComposeFile:
         """
         return self.compose_path.exists()
 
-    def get_compose_path(self):
+    def reload(self) -> "ComposeFile":
+        """Re-read ``yml`` from ``compose_path``, discarding all in-memory state.
+
+        A live ComposeFile is a cache of the file at load time: anything that rewrites the
+        file behind it (a backup restore, another writer on the same path) leaves this
+        instance stale, and a later save would clobber the newer content with the cached
+        copy. Call this after such an external rewrite. Pending changes and snapshots are
+        dropped too -- they described the abandoned state, not the file just read. Missing
+        file falls back to the template, same as construction.
         """
-        Returns the path of the compose file.
-        """
-        return self.compose_path
+        self._pending_changes.clear()
+        self._snapshot = None
+        self._pending_snapshot = []
+        if self.exists():
+            with open(self.compose_path) as f:
+                self.yml = yaml.load(f)
+            self.is_template_loaded = False
+        else:
+            self.yml = self.load_template()
+            self.is_template_loaded = True
+        return self
 
     def load_template(self):
         """
         Load the template file and return its contents as a YAML object.
         Renders Jinja2 template variables for dynamic Docker image tags.
 
+        Every service gets a `logging` block: docker's default json-file driver NEVER rotates, so
+        an unattended bench writes container output to disk forever. The template's values are the
+        floor; `[logs]` in fm_config.toml overrides them. Existing compose files keep whatever they
+        were written with until something recreates them.
+
         Returns:
             dict: The contents of the template file as a YAML object.
         """
         template_path: Path = get_template_path(self.template_name, self.template_dir)
 
-        # Render Jinja2 template with dynamic image tags
         template = Template(template_path.read_text())
-        image_tag = get_docker_image_tag()
-        rendered_template = template.render(frappe_image_tag=image_tag, nginx_image_tag=image_tag)
+        rendered_template = template.render(
+            fm_frappe_image=fm_image("frappe"),
+            fm_nginx_image=fm_image("nginx"),
+            images=upstream_images(),
+        )
 
-        # Parse rendered YAML
         yml = yaml.load(rendered_template)
+        self._apply_configured_log_limits(yml)
         return yml
+
+    def apply_log_limits(self) -> None:
+        """Write each service's log cap from `[logs]`, after services have their final names.
+
+        Worker services are copies of one template block renamed per worker, so their per-service
+        overrides can only be resolved once the rename has happened.
+        """
+        self._apply_configured_log_limits(self.yml)
+
+    @classmethod
+    def _apply_configured_log_limits(cls, yml) -> None:
+        for name, service in yml.get("services", {}).items():
+            max_size, max_files = cls._log_limits(name)
+            service["logging"] = {
+                "driver": "json-file",
+                "options": {"max-size": max_size, "max-file": str(max_files)},
+            }
+
+    @classmethod
+    def _log_limits(cls, service_name: str) -> tuple[str, int]:
+        # Read once per process: a run writes several compose files, and import_from_toml warns
+        # about unknown keys every time it parses.
+        if cls._logs_config_cache is None:
+            from frappe_manager.metadata_manager import FMConfigManager, FMLogsConfig
+
+            try:
+                cls._logs_config_cache = FMConfigManager.import_from_toml().logs
+            except Exception:
+                # A compose write must never be what takes a command down over a malformed config.
+                cls._logs_config_cache = FMLogsConfig()
+
+        logs = cls._logs_config_cache
+        override = logs.containers.get(service_name)
+        max_size = (override.max_size if override else None) or logs.container_max_size
+        max_files = (override.max_files if override else None) or logs.container_max_files
+        return max_size, max_files
 
     def set_container_names(self, prefix):
         """
@@ -103,14 +198,39 @@ class ComposeFile:
         """
         Returns a dictionary of container names for each service defined in the Compose file.
 
+        A rolling swap strips ``container_name`` off the scaled web services (``frappe``,
+        ``nginx``) so ``compose up --scale`` is accepted (``remove_container_name``); the
+        canonical render restores it once the swap finishes. A process killed mid-swap leaves
+        that stripped shape on disk, and every caller here -- status probes, drift checks,
+        ``fmx info``, the deploy pipeline's own ``_frappe_running`` -- used to KeyError the
+        instant it touched such a service, which is exactly the state a crash leaves behind and
+        the one time fm most needs to still answer. Every OTHER service's ``container_name`` is
+        untouched and follows the same ``"{prefix}{DELIMITER}{service}"`` fm has always named
+        containers with, so a stripped service's name is reconstructed from that pattern rather
+        than looked up -- the container running under it (the swap's old replica, never
+        touched while it keeps serving) is found by the same name a non-rolling render would
+        have written back, not silently dropped from the result.
+
         Returns:
             dict: A dictionary where the keys are service names and the values are container names.
         """
         container_names: dict = {}
         if self.exists():
             services = self.get_services_list()
+            missing: list[str] = []
             for service in services:
-                container_names[service] = self.yml["services"][service]["container_name"]
+                name = self.yml["services"][service].get("container_name")
+                if name:
+                    container_names[service] = name
+                else:
+                    missing.append(service)
+            if missing and container_names:
+                any_service, any_name = next(iter(container_names.items()))
+                suffix = CLI_DEFAULT_DELIMETER + any_service
+                if any_name.endswith(suffix):
+                    prefix = any_name[: -len(suffix)]
+                    for service in missing:
+                        container_names[service] = prefix + CLI_DEFAULT_DELIMETER + service
         return container_names
 
     def get_services_list(self, exclude_disabled: bool = False) -> list:
@@ -125,24 +245,18 @@ class ComposeFile:
             list: A list of service names. May be filtered if ``exclude_disabled``
                 is True.
         """
-        services = list(self.yml["services"].keys())
+        # A compose file that is empty, or has no `services:` key, is an OPERATIONAL problem (a
+        # truncated write, a hand-edited file), not a programming error. Left alone, `self.yml`
+        # being None raises TypeError and a missing key raises KeyError, and callers that
+        # legitimately tolerate a broken services stack cannot name those without also swallowing
+        # real bugs. Raising the domain exception lets them be specific.
+        services_map = (self.yml or {}).get("services")
+        if not isinstance(services_map, dict):
+            raise ComposeFileException(f"{self.compose_path} has no usable 'services' section")
+        services = list(services_map.keys())
         if exclude_disabled:
             services = [s for s in services if not self.is_service_profile_disabled(s)]
         return services
-
-    def is_services_name_same_as_template(self):
-        """
-        Checks if the service names in the current Compose file are the same as the template file.
-
-        Returns:
-            bool: True if the service names are the same, False otherwise.
-        """
-        template_yml = self.load_template()
-        template_service_name_list = list(template_yml["services"].keys())
-        template_service_name_list.sort()
-        current_service_name_list = list(self.yml["services"].keys())
-        current_service_name_list.sort()
-        return current_service_name_list == template_service_name_list
 
     def set_user(self, service, uid, gid):
         """
@@ -159,24 +273,13 @@ class ComposeFile:
             output = get_global_output_handler()
             output.error("Issue in docker template. Not able to set user.", e)
 
-    def get_user(self, service):
-        """
-        Get the user associated with the specified service.
-
-        Args:
-            service (str): The name of the service.
-
-        Returns:
-            str or None: The user associated with the service, or None if not found.
-        """
+    def get_user(self, service: str) -> str | None:
+        """The raw ``user:`` value for ``service`` ("uid:gid"), or ``None`` when the service or
+        the key is absent -- Darwin never sets one, and ``remove_container_user`` strips it."""
         try:
-            user = self.yml[service]["user"]
-            uid = user.split(":")[0]
-            uid = user.split(":")[1]
-
+            return self.yml["services"][service].get("user")
         except KeyError:
             return None
-        return user
 
     def set_root_networks_name(self, networks_name, prefix, external: bool = False):
         """
@@ -215,27 +318,6 @@ class ComposeFile:
         else:
             return False
 
-    def get_network_alias(self, service_name, network_name) -> list | None:
-        """
-        Retrieves the network aliases for a given service and network name.
-
-        Args:
-            service_name (str): The name of the service.
-            network_name (str): The name of the network.
-
-        Returns:
-            list | None: A list of network aliases if found, otherwise None.
-        """
-        try:
-            all_networks = self.yml["services"][service_name]["networks"]
-            if network_name not in all_networks:
-                return None
-
-            aliases = self.yml["services"][service_name]["networks"][network_name]["aliases"]
-            return aliases
-        except KeyError as e:
-            return None
-
     def get_version(self):
         """
         Get the version of the compose file.
@@ -261,26 +343,6 @@ class ComposeFile:
         """
         self.yml["x-version"] = version
 
-    def get_all_users(self):
-        """
-        Retrieves a dictionary of all users defined in the Compose file.
-
-        Returns:
-            dict: A dictionary where the keys are service names and the values are dictionaries
-                  containing the user's UID and GID.
-        """
-        users: dict = {}
-
-        if self.exists():
-            services = self.get_services_list()
-            for service in services:
-                if "user" in self.yml["services"][service]:
-                    user_data = self.yml["services"][service]["user"]
-                    uid = user_data.split(":")[0]
-                    gid = user_data.split(":")[1]
-                    users[service] = {"uid": uid, "gid": gid}
-        return users
-
     def set_all_users(self, users: dict):
         for service in users:
             user_data = users[service]
@@ -290,24 +352,6 @@ class ComposeFile:
                 uid = user_data["uid"]
                 gid = user_data["gid"]
             self.set_user(service, uid, gid)
-
-    def get_all_envs(self) -> dict[Any, Any]:
-        """
-        Retrieves all the environment variables for each service in the Compose file.
-
-        Returns:
-            dict: A dictionary containing the service names as keys and their respective environment variables as values.
-        """
-        envs = {}
-
-        for service in self.yml["services"].keys():
-            try:
-                env = self.yml["services"][service]["environment"]
-                envs[service] = env
-            except KeyError:
-                pass
-
-        return envs
 
     def set_all_envs(self, environments: dict, append: bool = True):
         """
@@ -320,22 +364,6 @@ class ComposeFile:
         for container_name in environments:
             self.set_envs(container_name, environments[container_name], append=append)
 
-    def get_all_labels(self):
-        """
-        Retrieves all the labels for each service in the Compose file.
-
-        Returns:
-            dict: A dictionary containing the service names as keys and their respective labels as values.
-        """
-        labels = {}
-        for service in self.yml["services"].keys():
-            try:
-                label = self.yml["services"][service]["labels"]
-                labels[service] = label
-            except KeyError:
-                pass
-        return labels
-
     def set_all_labels(self, labels: dict):
         """
         Sets labels for all containers in the ComposeFile.
@@ -345,33 +373,6 @@ class ComposeFile:
         """
         for container_name in labels:
             self.set_labels(container_name, labels[container_name])
-
-    def get_all_extrahosts(self):
-        """
-        Returns a dictionary of all the extra hosts for each service in the Compose file.
-
-        Returns:
-            dict: A dictionary where the keys are the service names and the values are the extra hosts.
-        """
-        extrahosts = {}
-        for service in self.yml["services"].keys():
-            try:
-                extrahost = self.yml["services"][service]["extra_hosts"]
-                extrahosts[service] = extrahost
-            except KeyError:
-                pass
-        return extrahosts
-
-    def set_all_extrahosts(self, extrahosts: dict, skip_not_found: bool = False):
-        """
-        Sets the extrahosts for all containers in the ComposeFile.
-
-        Args:
-            extrahosts (dict): A dictionary containing container names as keys and their corresponding extrahosts as values.
-            skip_not_found (bool, optional): If True, skips setting extrahosts for containers that are not found. Defaults to False.
-        """
-        for container_name in extrahosts:
-            self.set_extrahosts(container_name, extrahosts[container_name])
 
     def set_envs(self, container: str, env: dict, append=False):
         """
@@ -393,8 +394,10 @@ class ComposeFile:
 
         try:
             self.yml["services"][container]["environment"] = new_env
-        except KeyError as e:
-            pass
+        except KeyError:
+            # The caller proceeds believing the container is configured, and the symptom lands
+            # much later as a variable missing inside a running service.
+            _warn_missing_service(container, "environment")
 
     def get_envs(self, container: str) -> dict:
         """
@@ -424,8 +427,8 @@ class ComposeFile:
         """
         try:
             self.yml["services"][container]["labels"] = labels
-        except KeyError as e:
-            pass
+        except KeyError:
+            _warn_missing_service(container, "labels")
 
     def get_labels(self, container: str) -> dict:
         """
@@ -454,36 +457,29 @@ class ComposeFile:
         """
         try:
             self.yml["services"][container]["extra_hosts"] = extrahosts
-        except KeyError as e:
-            pass
-
-    def get_extrahosts(self, container: str) -> list:
-        """
-        Get the extra hosts for a specific container.
-
-        Args:
-            container (str): The name of the container.
-
-        Returns:
-            list: A list of extra hosts for the container, or None if not found.
-        """
-        try:
-            extra_hosts = self.yml["services"][container]["extra_hosts"]
-            return extra_hosts
         except KeyError:
-            return None
+            _warn_missing_service(container, "extra_hosts")
 
     def write_to_file(self):
+        """Serialise `self.yml` to a string, then write it atomically; raise on failure.
+
+        Serialising first matters the same way it does for `toml_document.save`: it happens
+        before anything on disk is touched, so a `ruamel.yaml` failure cannot leave the file
+        damaged. The old `open(path, "w")` truncated before the dump even started, and the
+        `except Exception: ... output.error(...)` below it printed and returned as if the write
+        had succeeded -- every later caller (the next `docker compose` invocation, the next
+        `commit()`) then read whatever partial content the truncate-then-write left behind as if
+        it were current. Letting the exception propagate is the point: a caller that cannot
+        tolerate a failed write here must stop, not carry on believing the file now says what
+        `self.yml` says.
         """
-        Writes the Docker Compose file to the specified path.
-        """
-        try:
-            # saving the docker compose to the directory
-            with open(self.compose_path, "w") as f:
-                yaml.dump(self.yml, f, transform=represent_null_empty)
-        except Exception as e:
-            output = get_global_output_handler()
-            output.error("Error in writing compose file.", e)
+        buffer = StringIO()
+        yaml.dump(self.yml, buffer, transform=represent_null_empty)
+        write_text_atomic(self.compose_path, buffer.getvalue())
+        # A file on the operator's disk, rewritten from four call paths with nothing said at
+        # any verbosity -- which is why "why does my compose file keep changing?" had no
+        # answer.
+        get_global_output_handler().info(f"Wrote {self.compose_path}")
 
     def get_all_volumes(self):
         """
@@ -497,60 +493,38 @@ class ComposeFile:
 
         return volumes
 
-    def get_all_services_volumes(self) -> dict[str, list[DockerVolumeMount]]:
-        """
-        Get all the volume mounts mapped by service name.
-
-        Returns:
-            dict[str, List[DockerVolumeMount]]: Dictionary mapping service names to their volume mounts
-        """
-        volumes_map: dict[str, list[DockerVolumeMount]] = {}
-
-        services = self.get_services_list()
-        for service in services:
-            volumes = self.get_service_volumes(service)
-            volumes_map[service] = volumes
-
-        return volumes_map
-
-    def set_all_services_volumes(self, volumes_map: dict[str, list[DockerVolumeMount]]) -> None:
-        """
-        Set volume mounts for all services.
-
-        Args:
-            volumes_map (dict[str, List[DockerVolumeMount]]): Dictionary mapping service names to their volume mounts
-        """
-        services = self.get_services_list()
-        for service in services:
-            if service in volumes_map:
-                self.set_service_volumes(service, volumes_map[service])
-
     def get_service_volumes(self, service: str) -> list[DockerVolumeMount]:
-        """
-        Get specific service volume mounts.
-        """
-        volumes_set = set()
+        """Parsed mounts for one service, deduped, in the order the file lists them.
 
+        `dict.fromkeys` rather than a `set`: both dedupe on the same hash equality, but the set
+        also discarded ORDER, and every writer round-trips through this getter (`apply_specs` and
+        `generate_compose` read, filter, append and write back). So each regen rewrote the volume
+        list in a fresh arbitrary order, which changed docker's service config hash and left the
+        container dirty -- the next plain `compose up` recreated it though nothing had been asked
+        for, and the restart was attributed to whichever command ran next.
+
+        Worse than "unstable": there was no fixed point to reach. Each run's set was built from
+        the previous run's output, so with PYTHONHASHSEED pinned the output alternated between two
+        orders forever instead of settling. Repeated identical regens are now byte-identical.
+        """
         try:
-            volumes_list = self.yml["services"][service]["volumes"]
-            for volume in volumes_list:
-                volumes_set.add(volume)
+            raw_volumes = self.yml["services"][service]["volumes"]
         except KeyError as e:
-            raise ComposeServiceNotFound(service_name=service)
+            # `from e` rather than bare: the missing key names WHICH level was absent (the
+            # service, or its volumes), which the service-name-only exception drops.
+            raise ComposeServiceNotFound(service_name=service) from e
 
-        volumes_list = []
-
-        for volume in volumes_set:
-            volumes_list.append(parse_docker_volume(volume, self.get_all_volumes(), self.compose_path))
-
-        return volumes_list
+        all_volumes = self.get_all_volumes()
+        return [
+            parse_docker_volume(volume, all_volumes, self.compose_path)
+            for volume in dict.fromkeys(raw_volumes)
+        ]
 
     def set_service_volumes(self, service: str, volumes: list[DockerVolumeMount]) -> None:
         """
         Set specific service volume mounts.
         """
         try:
-            # Convert DockerVolumeMount objects to strings
             volumes_list = [str(volume) for volume in volumes]
 
             self.yml["services"][service]["volumes"] = volumes_list
@@ -574,14 +548,20 @@ class ComposeFile:
 
         except KeyError as e:
             output = get_global_output_handler()
-            output.warning(f"Error setting volume names: {e!s}")
+            output.warning(
+                f"{self.compose_path}: could not prefix volume names ({e!s}); volumes keep their "
+                "unprefixed names, which can collide with another bench's"
+            )
 
     def set_secret_file_path(self, secret_name, file_path):
         try:
             self.yml["secrets"][secret_name]["file"] = file_path
         except KeyError:
             output = get_global_output_handler()
-            output.warning("Not able to set secrets in compose")
+            output.warning(
+                f"{self.compose_path}: no 'secrets.{secret_name}' entry; the service expecting it "
+                "will not get its password"
+            )
 
     def get_secret_file_path(self, secret_name) -> Path:
         try:
@@ -590,42 +570,39 @@ class ComposeFile:
         except KeyError:
             raise ComposeSecretNotFoundError(secret_name, str(self.compose_path.absolute()))
 
-    def remove_secrets_from_container(self, container):
-        try:
-            del self.yml["services"][container]["secrets"]
-        except KeyError:
-            output = get_global_output_handler()
-            output.warning(f"Not able to remove secrets from {container}")
-
-    def remove_root_secrets_compose(self):
-        try:
-            del self.yml["secrets"]
-        except KeyError:
-            output = get_global_output_handler()
-            output.warning("root level secrets not present")
-
     def remove_container_user(self, container):
         try:
             del self.yml["services"][container]["user"]
         except KeyError:
             output = get_global_output_handler()
-            output.warning("user not present")
+            output.debug(f"{container}: user key already absent from compose")
+
+    def remove_container_name(self, container):
+        """Drop the fixed ``container_name`` so the service can be scaled
+        (docker compose rejects ``--scale`` on services with a container_name)."""
+        self.yml["services"].get(container, {}).pop("container_name", None)
+
+    def set_container_name(self, container, name):
+        """Set a single service's fixed container_name (restores it after a
+        rolling render stripped it for scaling)."""
+        if container in self.yml["services"]:
+            self.yml["services"][container]["container_name"] = name
 
     def get_all_images(self):
         """
         Retrieves all the images for each service in the Compose file.
 
         Returns:
-            dict: A dictionary containing the service names as keys and their respective image names and tags as values.
+            dict: A dictionary containing the service names as keys and their respective image
+            names, tags, digests and full references as values (see ``_image_report``).
         """
         images = {}
         for service in self.yml["services"].keys():
             try:
                 image = self.yml["services"][service]["image"]
-                name, tag = image.split(":") if ":" in image else (image, "latest")
-                images[service] = {"name": name, "tag": tag, "image": image}
             except KeyError:
-                pass
+                continue
+            images[service] = _image_report(image)
         return images
 
     def set_all_images(self, images: dict):
@@ -633,10 +610,21 @@ class ComposeFile:
         Sets the image for all services in the ComposeFile.
 
         Args:
-            images (dict): A dictionary containing the service names as keys and the image names and tags as values.
+            images (dict): Service name -> ``{"name": repo, "tag": tag|None, "digest": digest|None}``
+            (``tag``/``digest`` are optional keys; a caller with only ``name``/``tag``, the shape
+            ``get_all_images`` has always returned, still works unchanged). A reference needs at
+            most one of ``tag``/``digest`` in practice, but both are appended when both are given
+            (docker itself allows ``repo:tag@digest``), so nothing here silently drops a digest a
+            caller explicitly kept.
         """
         for service, image_info in images.items():
-            image = f'{image_info["name"]}:{image_info["tag"]}'
+            image = image_info["name"]
+            tag = image_info.get("tag")
+            digest = image_info.get("digest")
+            if tag:
+                image += f":{tag}"
+            if digest:
+                image += f"@{digest}"
             if service in self.yml["services"]:
                 self.yml["services"][service]["image"] = image
 
@@ -653,24 +641,6 @@ class ComposeFile:
 
         self.yml["services"][service]["command"] = command
 
-    def get_service_command(self, service: str) -> str:
-        """
-        Get the command for a specific service from the compose file.
-
-        Args:
-            service (str): The name of the service
-
-        Returns:
-            str: The command configured for the service, or empty string if not set
-
-        Raises:
-            KeyError: If the service doesn't exist in the compose file
-        """
-        if service not in self.yml["services"]:
-            raise KeyError(f"Service {service} not found in compose file")
-
-        return self.yml["services"][service].get("command", "")
-
     def set_service_restart(self, service: str, restart_policy: str) -> None:
         if service not in self.yml["services"]:
             raise KeyError(f"Service {service} not found in compose file")
@@ -682,13 +652,6 @@ class ComposeFile:
         for service in services:
             self.set_service_restart(service, restart_policy)
 
-    def get_service_restart(self, service: str) -> str | None:
-        if service not in self.yml["services"]:
-            raise KeyError(f"Service {service} not found in compose file")
-
-        return self.yml["services"][service].get("restart", None)
-
-    # ==================== NEW: Transaction Support ====================
 
     def _apply_change(self, change: tuple[str, Any]):
         """
@@ -716,28 +679,25 @@ class ComposeFile:
         elif change_type == "users":
             _, users = change
             self.set_all_users(users)
-        elif change_type == "images":
-            _, images = change
-            self.set_all_images(images)
-        elif change_type == "volumes":
-            _, volumes = change
-            self.set_all_services_volumes(volumes)
-        elif change_type == "extrahosts":
-            _, extrahosts = change
-            self.set_all_extrahosts(extrahosts)
         elif change_type == "restart":
             _, restart_policy = change
             self.set_all_services_restart(restart_policy)
 
     def commit(self) -> "ComposeFile":
-        """
-        Apply all pending changes and save to file.
+        """Apply all pending changes and save to file. Returns self for chaining.
 
-        Returns:
-            Self for chaining
+        Atomic in memory: a change failing mid-application restores ``yml`` to its
+        pre-commit state and re-raises, so nothing half-applied survives. The queue is
+        KEPT on failure -- the caller that fixes the cause retries the same commit;
+        clearing it would silently drop the changes the retry is for.
         """
-        for change in self._pending_changes:
-            self._apply_change(change)
+        before = copy.deepcopy(self.yml)
+        try:
+            for change in self._pending_changes:
+                self._apply_change(change)
+        except Exception:
+            self.yml = before
+            raise
         self._pending_changes.clear()
         self.write_to_file()
         return self
@@ -752,7 +712,6 @@ class ComposeFile:
         self._pending_changes.clear()
         return self
 
-    # ==================== NEW: Builder/Fluent Interface ====================
 
     def with_envs(self, envs: dict, append: bool = True) -> "ComposeFile":
         """
@@ -818,45 +777,6 @@ class ComposeFile:
         self._pending_changes.append(("users", converted_users))
         return self
 
-    def with_images(self, images: dict) -> "ComposeFile":
-        """
-        Fluent setter for service images.
-
-        Args:
-            images: Dictionary of service names to image info
-
-        Returns:
-            Self for chaining
-        """
-        self._pending_changes.append(("images", images))
-        return self
-
-    def with_volumes(self, volumes: dict[str, list[DockerVolumeMount]]) -> "ComposeFile":
-        """
-        Fluent setter for service volumes.
-
-        Args:
-            volumes: Dictionary mapping service names to volume mounts
-
-        Returns:
-            Self for chaining
-        """
-        self._pending_changes.append(("volumes", volumes))
-        return self
-
-    def with_extrahosts(self, extrahosts: dict) -> "ComposeFile":
-        """
-        Fluent setter for extra hosts.
-
-        Args:
-            extrahosts: Dictionary of service names to extra hosts
-
-        Returns:
-            Self for chaining
-        """
-        self._pending_changes.append(("extrahosts", extrahosts))
-        return self
-
     def with_restart(self, restart_policy: str) -> "ComposeFile":
         """
         Fluent setter for restart policy (applies to all services).
@@ -870,7 +790,6 @@ class ComposeFile:
         self._pending_changes.append(("restart", restart_policy))
         return self
 
-    # ==================== NEW: Atomic Configuration Methods ====================
 
     def configure_bench(
         self,
@@ -902,8 +821,6 @@ class ComposeFile:
         if labels:
             self.set_all_labels(labels)
         if users:
-            # Convert tuple format to dict format if needed
-            # Supports both {'service': (uid, gid)} and {'service': {'uid': uid, 'gid': gid}}
             converted_users = {}
             for service, user_data in users.items():
                 if isinstance(user_data, tuple):
@@ -964,220 +881,32 @@ class ComposeFile:
 
         return self
 
-    def migrate_images(
-        self,
-        tag_updates: dict[str, str],
-        new_version: str | None = None,
-        auto_save: bool = True,
-    ) -> "ComposeFile":
-        """
-        Update multiple image tags and optionally version (common in migrations).
-
-        Args:
-            tag_updates: Dict of {service: new_tag}
-            new_version: New compose file version
-            auto_save: Whether to save immediately
-
-        Returns:
-            Self for chaining
-        """
-        images = self.get_all_images()
-
-        for service, new_tag in tag_updates.items():
-            if service in images:
-                images[service]["tag"] = new_tag
-
-        self.set_all_images(images)
-
-        if new_version:
-            self.set_version(new_version)
-
-        if auto_save:
-            self.write_to_file()
-
-        return self
-
-    # ==================== NEW: Context Manager Support ====================
 
     def __enter__(self) -> "ComposeFile":
-        """Enter context: snapshot current state"""
+        """Enter context: snapshot current state (the yml AND the pending-change queue)."""
         self._snapshot = copy.deepcopy(self.yml)
+        self._pending_snapshot = list(self._pending_changes)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        """Exit context: save or rollback"""
+        """Exit context: save on success, roll back on error.
+
+        Rollback restores BOTH the yml and the pending-change queue: a ``with_*`` queued
+        inside the failed block must not survive to be applied by a later ``commit()``
+        as if the transaction had succeeded. The snapshot guard is ``is not None`` on
+        purpose -- an empty-but-snapshotted yml is still the state to restore.
+        """
         if exc_type is None:
-            # Success: save changes
             self.write_to_file()
         else:
-            # Error: rollback changes
-            if self._snapshot:
+            if self._snapshot is not None:
                 self.yml = self._snapshot
-                self._snapshot = None
+            self._pending_changes = list(self._pending_snapshot)
             output = get_global_output_handler()
             output.warning(f"ComposeFile changes rolled back due to error: {exc_val}")
+        self._snapshot = None
+        self._pending_snapshot = []
         return False  # Don't suppress exceptions
-
-    # ==================== NEW: Update Helper Methods ====================
-
-    def update_env(self, service: str, key: str, value: str, auto_save: bool | None = None) -> "ComposeFile":
-        """
-        Update a single environment variable without get-set dance.
-
-        Args:
-            service: Service name
-            key: Environment variable key
-            value: Environment variable value
-            auto_save: Override instance auto_save setting
-
-        Returns:
-            Self for chaining
-        """
-        if service not in self.yml["services"]:
-            raise ComposeServiceNotFound(service)
-
-        if "environment" not in self.yml["services"][service]:
-            self.yml["services"][service]["environment"] = OrderedDict()
-
-        self.yml["services"][service]["environment"][key] = value
-
-        should_save = auto_save if auto_save is not None else self._auto_save
-        if should_save:
-            self.write_to_file()
-
-        return self
-
-    def delete_env(self, service: str, key: str, auto_save: bool = None) -> "ComposeFile":
-        """
-        Delete a single environment variable.
-
-        Args:
-            service: Service name
-            key: Environment variable key to delete
-            auto_save: Override instance auto_save setting
-
-        Returns:
-            Self for chaining
-        """
-        if service not in self.yml["services"]:
-            raise ComposeServiceNotFound(service)
-
-        if "environment" in self.yml["services"][service]:
-            self.yml["services"][service]["environment"].pop(key, None)
-
-        should_save = auto_save if auto_save is not None else self._auto_save
-        if should_save:
-            self.write_to_file()
-
-        return self
-
-    def update_label(self, service: str, key: str, value: str, auto_save: bool = None) -> "ComposeFile":
-        """
-        Update a single label.
-
-        Args:
-            service: Service name
-            key: Label key
-            value: Label value
-            auto_save: Override instance auto_save setting
-
-        Returns:
-            Self for chaining
-        """
-        if service not in self.yml["services"]:
-            raise ComposeServiceNotFound(service)
-
-        if "labels" not in self.yml["services"][service]:
-            self.yml["services"][service]["labels"] = OrderedDict()
-
-        self.yml["services"][service]["labels"][key] = value
-
-        should_save = auto_save if auto_save is not None else self._auto_save
-        if should_save:
-            self.write_to_file()
-
-        return self
-
-    def update_image_tag(self, service: str, new_tag: str, auto_save: bool = None) -> "ComposeFile":
-        """
-        Update a single service image tag.
-
-        Args:
-            service: Service name
-            new_tag: New tag to set
-            auto_save: Override instance auto_save setting
-
-        Returns:
-            Self for chaining
-        """
-        if service not in self.yml["services"]:
-            raise ComposeServiceNotFound(service)
-
-        if "image" not in self.yml["services"][service]:
-            raise KeyError(f"Service {service} has no image defined")
-
-        current_image = self.yml["services"][service]["image"]
-        image_name = current_image.split(":")[0] if ":" in current_image else current_image
-        self.yml["services"][service]["image"] = f"{image_name}:{new_tag}"
-
-        should_save = auto_save if auto_save is not None else self._auto_save
-        if should_save:
-            self.write_to_file()
-
-        return self
-
-    # ==================== NEW: Static Template Access ====================
-
-    @classmethod
-    def load_template_yml(cls, template_name: str = "docker-compose.tmpl", template_dir: str = "templates") -> dict:
-        """
-        Load template YAML without instantiating ComposeFile.
-        Renders Jinja2 template variables for dynamic Docker image tags.
-
-        Args:
-            template_name: Template file name
-            template_dir: Template directory
-
-        Returns:
-            Parsed YAML dictionary
-        """
-        template_path: Path = get_template_path(template_name, template_dir)
-
-        # Render Jinja2 template with dynamic image tags
-        template = Template(template_path.read_text())
-        image_tag = get_docker_image_tag()
-        rendered_template = template.render(frappe_image_tag=image_tag, nginx_image_tag=image_tag)
-
-        # Parse rendered YAML
-        yml = yaml.load(rendered_template)
-        return yml
-
-    @classmethod
-    def get_template_images(
-        cls,
-        template_name: str = "docker-compose.tmpl",
-        template_dir: str = "templates",
-    ) -> dict[str, dict[str, str]]:
-        """
-        Get all images from a template.
-
-        Args:
-            template_name: Template file name
-            template_dir: Template directory
-
-        Returns:
-            Dict of {service: {name, tag, image}}
-        """
-        yml = cls.load_template_yml(template_name, template_dir)
-
-        images = {}
-        for service in yml.get("services", {}).keys():
-            if "image" in yml["services"][service]:
-                image = yml["services"][service]["image"]
-                name, tag = image.split(":") if ":" in image else (image, "latest")
-                images[service] = {"name": name, "tag": tag, "image": image}
-
-        return images
 
     def is_service_profile_disabled(self, service: str) -> bool:
         try:
@@ -1191,21 +920,29 @@ class ComposeFile:
         except (KeyError, TypeError, AttributeError):
             return False
 
-    @classmethod
-    def get_template_services(
-        cls,
-        template_name: str = "docker-compose.tmpl",
-        template_dir: str = "templates",
-    ) -> list[str]:
-        """
-        Get list of services from template.
+    def set_service_disabled(self, service: str, disabled: bool = True) -> None:
+        """Add or remove the ``disabled`` compose profile for a service.
 
-        Args:
-            template_name: Template file name
-            template_dir: Template directory
-
-        Returns:
-            List of service names
+        The profile is how fm suppresses a service it must not start (a bench
+        pointed at an external redis): docker compose never brings up a service
+        whose profile is not activated, and ``get_services_list(exclude_disabled=True)``,
+        the readiness wait and the running-status checks all skip it. Idempotent in
+        both directions, other profiles on the service are preserved, and a service
+        that needs no change is left byte-identical.
         """
-        yml = cls.load_template_yml(template_name, template_dir)
-        return list(yml.get("services", {}).keys())
+        try:
+            service_definition = self.yml["services"][service]
+        except (KeyError, TypeError) as e:
+            raise ComposeServiceNotFound(service) from e
+
+        current = service_definition.get("profiles")
+        profiles = [current] if isinstance(current, str) else list(current or [])
+        desired = [profile for profile in profiles if profile != "disabled"]
+        if disabled:
+            desired.append("disabled")
+        if desired == profiles:
+            return
+        if desired:
+            service_definition["profiles"] = desired
+        else:
+            service_definition.pop("profiles", None)
