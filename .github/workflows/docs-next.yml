@@ -40,6 +40,16 @@ on:
           the `latest` alias or touching `dev/`. Blank defaults to `preview`.
         required: false
         type: string
+      republish_latest:
+        description: >-
+          Rebuild `latest/` from this ref. For a docs-only fix between releases:
+          `latest/` otherwise stays frozen at the last tag, so a correction to a
+          recovery guide never reaches the people following the advertised URL.
+          Only run it when the CLI surface is unchanged since that tag, or the
+          generated reference will describe flags the released CLI does not have.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -166,7 +176,7 @@ jobs:
       # republishing. Gated to real tags so a manual rehearsal slug never
       # steals `latest` off whatever release holds it.
       - name: Build static export (latest)
-        if: steps.ver.outputs.mode == 'release'
+        if: steps.ver.outputs.mode == 'release' || inputs.republish_latest
         working-directory: website
         env:
           NEXT_BASE_PATH: ${{ steps.repo.outputs.root }}/latest
@@ -178,11 +188,11 @@ jobs:
         run: bun run build
 
       - name: Write .nojekyll (latest)
-        if: steps.ver.outputs.mode == 'release'
+        if: steps.ver.outputs.mode == 'release' || inputs.republish_latest
         run: touch website/out/.nojekyll
 
       - name: Publish latest/ to gh-pages
-        if: steps.ver.outputs.mode == 'release'
+        if: steps.ver.outputs.mode == 'release' || inputs.republish_latest
         uses: peaceiris/actions-gh-pages@v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
