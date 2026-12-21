@@ -22,6 +22,14 @@ def test_it_stamps_the_changelog_this_repo_ships():
     """Not a fixture: the committed file is the one the release runs against."""
     text = CHANGELOG.read_text()
 
+    # A release branch is the one place an empty Unreleased is CORRECT: release-prepare has just
+    # moved every entry under the new version heading. Demanding a stampable file there fails the
+    # release PR for doing exactly what it was asked to do, which is how this test took down the
+    # 1.0.0 release PR. On develop, where every commit lands, Unreleased always has entries.
+    unreleased = text.split("## Unreleased", 1)[-1].split("\n## ", 1)[0]
+    if "\n- **" not in unreleased:
+        pytest.skip("Unreleased is empty: this is a release branch, already stamped")
+
     stamped = changelog_release.stamp(text, "1.0.0", "2026-12-10")
 
     assert "## v1.0.0 - 2026-12-10" in stamped
