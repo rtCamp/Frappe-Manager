@@ -29,9 +29,39 @@ fmx list
 
 A bench whose maintenance page is still up was deliberately left that way: fmx does not lower it over a bench it could not confirm. Do not clear it yet. `fmx maintenance disable BENCH` only removes the page, not whatever stopped the bench, and a cleared page over a broken bench serves errors to real visitors.
 
-## 3. Retry [#retry]
+## 3. Look at why it stopped [#look-at-why-it-stopped]
 
-Most failures are environmental: a stopped engine, a full disk, an image that could not be fetched. Fix that, then run the same command again. A migration resumes from its ledger rather than starting over.
+Most failures are environmental rather than a bug in the migration: a stopped engine, a full disk, an image that could not be fetched, a container that will not come up. These are the tools, roughly in the order they are useful:
+
+```bash
+fmx logs <bench>                      # the bench's web server log
+fmx logs <bench> --service frappe     # one container's log
+fmx compose <bench> ps                # what is actually running, raw docker compose
+fmx shell <bench>                     # get inside and look around
+fmx info <bench>                      # what fmx believes about this bench
+```
+
+fmx's own log of the run is at `~/frappe/logs/fm.log`, and it holds more than the terminal showed, including the traceback.
+
+`fmx shell` needs the container running, not the site working, so it still gets you in when the site is down. If the container itself will not start, `fmx compose <bench> ps` and `fmx logs <bench> --service <name>` are what tell you why.
+
+### Rebuilding the environment [#rebuilding-the-environment]
+
+If the bench's containers or supervisor config are the problem rather than its data:
+
+```bash
+fmx restart <bench> --recreate                   # recreate the containers
+fmx update <bench> --reconfigure-supervisor      # rewrite supervisor config
+fmx update <bench> --reconfigure-workers         # rewrite the worker set
+```
+
+These rebuild configuration and containers, and do not touch the database, so they are safe to try before you consider a rollback.
+
+## 4. Retry [#retry]
+
+Fix what section 3 told you, then run the same command again.
+
+A retry re-runs the whole migration for that version, from its first step. It does not pick up where it died. Versions already recorded as done in the bench's `[schema].version` are skipped, so a host part-way up a chain does not redo the versions it finished, but the one that failed starts over. The steps are written to tolerate that.
 
 ```bash
 fmx migrate <bench>
@@ -45,7 +75,7 @@ fmx migrate <bench> --rerun
 
 `--rerun` runs the steps again on a bench the ledger considers done.
 
-## 4. Roll back [#roll-back]
+## 5. Roll back [#roll-back]
 
 **`--on-failure` is decided before a run, not after it.** It says what fmx should do the moment a bench fails during *that* run. It cannot undo a run that has already finished, so there is no "roll back the thing that failed yesterday" flag.
 
@@ -71,7 +101,7 @@ fmx update $BENCH/$BENCH --db-file "$BACKUP"/db-*.sql.gz
 
 The 1.0.0 database rollback restores the previous engine as well, so a rollback cannot leave a host without a database.
 
-## 5. Set it aside and keep the others [#set-it-aside]
+## 6. Set it aside and keep the others [#set-it-aside]
 
 On a host with several benches, one failure should not hold up the rest:
 
@@ -87,7 +117,7 @@ To skip a known-bad bench entirely:
 fmx migrate all --exclude-bench <bench>
 ```
 
-## 6. When the recovery itself fails [#when-the-rollback-fails]
+## 7. When the recovery itself fails [#when-the-rollback-fails]
 
 A rollback can fail too, and fmx tells two cases apart because they need different things from you:
 
@@ -123,7 +153,7 @@ The backups are still on disk. A migration keeps its newest three sessions and p
 | A bench's own backups | `~/frappe/benches/<bench>/backups` |
 | Archived benches | `~/frappe/archived` |
 
-## 7. Lower the maintenance page last [#lower-the-maintenance-page]
+## 8. Lower the maintenance page last [#lower-the-maintenance-page]
 
 Once the bench serves again:
 
