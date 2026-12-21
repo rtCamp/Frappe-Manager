@@ -49,6 +49,20 @@ uv tool install --python 3.14 git+https://github.com/rtCamp/Frappe-Manager
 <tr>
 <td width="50%" valign="top">
 
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/tasks/build-an-image/">Build an image</a></h4>
+Bake your apps into an image, switch a bench onto it, roll back to the last one.
+
+</td>
+<td width="50%" valign="top">
+
+<h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/tasks/deploy-from-ci/">Deploy from CI</a></h4>
+A GitHub Action that builds the image on a runner and deploys it over SSH.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
 <h4><a href="https://opensource.rtcamp.com/Frappe-Manager/latest/start/deploy-to-a-server/">Put it on a server</a></h4>
 One domain, HTTPS, immutable deploys. The tutorial above, written down.
 
