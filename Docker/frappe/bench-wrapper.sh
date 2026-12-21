@@ -18,15 +18,6 @@ show_fm_helper_commands() {
 	echo "  fmx <command> --help"
 }
 
-force_kill_worker_tree() {
-	echo "[bench-wrapper] Received SIGUSR1 - force-killing worker process tree (PID: $WORKER_PID)"
-	if [[ -n "$WORKER_PID" ]]; then
-		pkill -9 -P "$WORKER_PID" 2>/dev/null
-		kill -9 "$WORKER_PID" 2>/dev/null
-	fi
-	exit 0
-}
-
 if [[ "$1" == "restart" ]]; then
 	shift
 	exec fmx restart "$@"
@@ -40,13 +31,12 @@ elif [[ "$1" == "stop" ]]; then
 	exec fmx stop "$@"
 
 elif [[ "$1" == "worker" ]]; then
-	trap force_kill_worker_tree SIGUSR1
-
-	"$REAL_BENCH" "$@" &
-	WORKER_PID=$!
-
-	wait $WORKER_PID
-	exit $?
+	# Exec so supervisor's tracked PID is the real RQ worker process, not this
+	# wrapper. That lets fmx's kill ladder (fmx/supervisor/stop_helpers.py) send
+	# RQ's own warm/cold shutdown signals (SIGINT) straight to the worker: RQ
+	# itself kills its forked work-horse (which runs in its own process group)
+	# on the second signal, so nothing here needs to track or pkill a child tree.
+	exec "$REAL_BENCH" "$@"
 
 elif [[ -z "$1" ]]; then
 	"$REAL_BENCH"

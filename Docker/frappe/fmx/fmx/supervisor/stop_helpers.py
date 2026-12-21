@@ -17,7 +17,13 @@ def make_supervisor_api_name(group_name: Optional[str], process_name: str) -> st
     return process_name
 
 
-def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll_interval: float = 3.0) -> bool:
+def _wait_for_process_stop(
+    supervisor_api,
+    process_name: str,
+    timeout: int,
+    poll_interval: float = 3.0,
+    original_pid: Optional[int] = None,
+) -> bool:
     logger.info(f"Waiting up to {timeout}s for graceful stop of {process_name} (poll every {poll_interval}s)")
     start_time = time.monotonic()
     while time.monotonic() - start_time < timeout:
@@ -25,6 +31,17 @@ def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll
             info = supervisor_api.getProcessInfo(process_name)
             if info['state'] in STOPPED_STATES:
                 logger.info(f"Process {process_name} stopped gracefully")
+                return True
+            if original_pid and info.get('pid') and info['pid'] != original_pid:
+                # autorestart=true already replaced the process we signalled with a fresh,
+                # job-free one under the same name -- the original pid is gone, which is all
+                # "stopped" ever meant here. Signalling again would hit this new process
+                # instead, interrupting a job it was never holding and racing the same check
+                # against its own next respawn.
+                logger.info(
+                    f"Process {process_name} respawned (pid {original_pid} -> {info['pid']}); "
+                    "original process is gone, treating as stopped"
+                )
                 return True
         except Fault as e:
             if "BAD_NAME" in e.faultString:
@@ -34,6 +51,14 @@ def _wait_for_process_stop(supervisor_api, process_name: str, timeout: int, poll
         time.sleep(poll_interval)
     logger.warning(f"Timeout reached ({timeout}s). Process {process_name} did not stop gracefully")
     return False
+
+
+# RQ's Worker treats SIGINT and SIGTERM identically: first signal requests a warm
+# shutdown (finish the current job, then stop); a second signal is a cold shutdown
+# that kills the work-horse and exits immediately. SIGUSR1 is not one of RQ's
+# shutdown signals, and the bench worker process no longer traps it (see
+# bench-wrapper.sh), so it would do nothing.
+WARM_SHUTDOWN_SIGNAL = 'INT'
 
 
 def _kill_process(
@@ -48,15 +73,31 @@ def _kill_process(
         if info['state'] in STOPPED_STATES:
             logger.info(f"Process {process_name} already stopped")
             return True
+        original_pid = info.get('pid')
 
-        supervisor_api.signalProcess(process_name, 'USR1')
-        logger.info(f"Sent SIGUSR1 to {process_name}")
+        supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
+        logger.info(f"Sent SIGINT (RQ's warm shutdown) to {process_name} (pid {original_pid})")
 
-        stopped = _wait_for_process_stop(supervisor_api, process_name, timeout=timeout, poll_interval=poll_interval)
+        stopped = _wait_for_process_stop(
+            supervisor_api, process_name, timeout=timeout, poll_interval=poll_interval, original_pid=original_pid
+        )
         if stopped:
             return True
 
-        logger.warning(f"{process_name} still running {timeout}s after SIGUSR1, sending SIGKILL via stopProcess")
+        logger.warning(f"{process_name} still running {timeout}s after warm shutdown, forcing")
+        logger.warning(f"Sending a second SIGINT (RQ's cold shutdown) to {process_name}")
+        supervisor_api.signalProcess(process_name, WARM_SHUTDOWN_SIGNAL)
+        stopped = _wait_for_process_stop(
+            supervisor_api,
+            process_name,
+            timeout=poll_interval * 2,
+            poll_interval=poll_interval,
+            original_pid=original_pid,
+        )
+        if stopped:
+            return True
+
+        logger.warning(f"{process_name} still running after cold shutdown, escalating to supervisor stopProcess")
         supervisor_api.stopProcess(process_name, True)
         return True
 

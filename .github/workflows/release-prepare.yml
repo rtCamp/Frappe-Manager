@@ -38,28 +38,33 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           if ! git merge --no-edit origin/main; then
-            conflicts=$(git diff --name-only --diff-filter=U)
-            # The version file always conflicts (main has the last release, develop the next .dev0);
-            # "Set release version" overwrites it, so keep develop's copy. Anything else is a real conflict.
-            if [ "$conflicts" != "frappe_manager/__about__.py" ]; then
-              echo "::error::unexpected conflicts merging main: $conflicts"
-              exit 1
-            fi
-            git checkout --ours frappe_manager/__about__.py
-            git add frappe_manager/__about__.py
+            conflicts=$(git diff --name-only --diff-filter=U; git ls-files --deleted --unmerged | awk '{print $NF}' | sort -u)
+            conflicts=$(printf '%s\n' $conflicts | sort -u | tr '\n' ' ' | sed 's/ *$//')
+            # Two conflicts are structural and resolve the same way every release:
+            #   - the version file: main carries the last release, develop the next .dev0, and
+            #     "Set release version" below overwrites it anyway, so keep develop's.
+            #   - docs/changelog.md: develop renamed it to .mdx, main still edits the old path,
+            #     which git reports as modify/delete. Develop's rename wins; the old path goes.
+            # Anything else is a real conflict and must stop the release.
+            for f in $conflicts; do
+              case "$f" in
+                frappe_manager/__about__.py)
+                  git checkout --ours "$f" && git add "$f" ;;
+                docs/changelog.md)
+                  git rm -q --ignore-unmatch "$f" ;;
+                *)
+                  echo "::error::unexpected conflict merging main: $f" >&2
+                  exit 1 ;;
+              esac
+            done
             git commit --no-edit
           fi
-          echo "Sections currently in the changelog:"
-          grep -c '^## v' docs/changelog.md
 
-      - name: Update changelog
-        uses: orhun/git-cliff-action@v4
-        with:
-          config: cliff.toml
-          args: --unreleased --tag v${{ github.event.inputs.version }} --prepend docs/changelog.md
-        env:
-          GITHUB_REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Retitles the hand-written Unreleased section. The prose is already in the file,
+      # written per-commit and enforced by scripts/changelog_check.py.
+      - name: Stamp the changelog
+        run: |
+          python3 scripts/changelog_release.py "${{ github.event.inputs.version }}"
 
       # hatchling reads the package version from this file, and bake-images.yml
       # derives the published image tag from it, so a release branch left at
@@ -89,7 +94,7 @@ jobs:
         run: |
           BRANCH="release/v${VERSION}"
           git checkout -b "$BRANCH"
-          git add docs/changelog.md frappe_manager/__about__.py
+          git add docs/changelog.mdx frappe_manager/__about__.py
           git commit -m "chore(release): prepare for v${VERSION}"
           git push origin "$BRANCH"
           gh pr create \
@@ -102,7 +107,7 @@ jobs:
           Merging this PR creates the \`v${VERSION}\` tag, which triggers the draft
           release and the image build.
 
-          \`docs/changelog.md\` is based on main's copy and \`frappe_manager/__about__.py\`
+          \`docs/changelog.mdx\` is based on main's copy and \`frappe_manager/__about__.py\`
           has been set to \`${VERSION}\` automatically.
 
           - [ ] Changelog entries look correct and complete

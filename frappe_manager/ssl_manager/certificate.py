@@ -1,104 +1,127 @@
 """
-SSL Certificate models with support for multi-certificate management.
+The SSL certificate models, and the keys that no longer belong in one.
 
-Provides base SSLCertificate model and specialized CustomDomainCertificate
-for CNAME delegation scenarios.
+`SSLCertificate` is the shared base and the type every caller annotates against. The concrete
+variants below narrow `ssl_type` to a single value each, which is what lets a certificate be parsed
+by a discriminated union instead of the hand-written value dispatch that used to pick the class: that
+dispatch silently downgraded a certificate whenever it forgot to read a key, and it did so twice,
+losing `hsts` once and `delegation_cname` once.
 """
 
-from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from frappe_manager import SSL_RENEW_BEFORE_DAYS
 from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
-from frappe_manager.utils.helpers import get_certificate_expiry_date
+
+# Keys fm used to write and no longer does. Dropped before validation rather than rejected:
+# `extra="forbid"` used to turn a misspelled key into a load-time error, but `fm list`, `fm bake`
+# and `fm switch` skip the migration gate (migration_constants.py:19-26), so one unmigrated bench
+# took `fm list` down for the whole host -- why `SSLCertificate` below is `extra="allow"` instead,
+# retaining any unrecognised key for the caller to refuse or warn on. A retired key still gets its
+# own drop step rather than becoming just another collected unknown: the migration removes these
+# from disk, but until it runs one still sits there on every read, never changing behaviour, never
+# reported as a typo.
+RETIRED_CERTIFICATE_KEYS = frozenset(
+    {
+        # Credentials were never certificate state. They belong to `[ssl.dns_providers]`, selected by
+        # a certificate's `dns_provider` label, and a copy on the certificate outlived revocation.
+        "api_token",
+        "api_key",
+        "email",
+        # Renamed to challenge_type in 0.19.0.
+        "preferred_challenge",
+        # Issuance state acme.sh owns. Nothing ever assigned these, so `status` reached every file as
+        # the frozen literal "pending" and the expiry properties keyed off an always-None cert_path.
+        "status",
+        "cert_path",
+        "key_path",
+        "issued_date",
+        "last_renewal_attempt",
+        # A serialization detail stored as data; the dumper always hardcoded its own exclude set.
+        "toml_exclude",
+        # Deleted outright, no migration: never shipped (landed d710ec22 2026-09-03, absent from
+        # v0.19.0). Configs are extra="allow" but the drop keeps it out of every read anyway, same
+        # as cert_path/key_path above; dev benches made since then still carry behind_proxy=false.
+        "behind_proxy",
+    }
+)
 
 
 class SSLCertificate(BaseModel):
+    """One domain's TLS configuration, as recorded in `[[ssl.certificates]]`."""
+
+    # extra="allow", not "forbid": an unknown key here used to raise, taking down every command that
+    # skips the migration gate (fm list/bake/switch/maintenance) -- see the incident recorded above.
+    # The key is retained and reported by the collector with its dotted path; the caller decides
+    # refuse vs warn. DevCertificate/DisabledCertificate/CustomCertificate/LetsencryptSSLCertificate
+    # all inherit this model_config.
+    model_config = ConfigDict(extra="allow")
+
+    domain: str = Field(description="Hostname this certificate covers.")
+    ssl_type: SUPPORTED_SSL_TYPES = Field(
+        description="'letsencrypt', 'dev' for a certificate from fmx's local CA, or 'disable' for none."
+    )
+    # Optional on the base because a dev or disabled certificate has no ACME challenge, while
+    # `get_dns_credentials_for_certificate` reads this on whatever it is handed. The Let's Encrypt
+    # variant narrows it to a real value.
+    challenge_type: LETSENCRYPT_PREFERRED_CHALLENGE | None = Field(
+        None, description="ACME validation method: 'http01' or 'dns01'. Let's Encrypt only."
+    )
+    enabled: bool = Field(default=True, description="Whether this certificate participates in issuance.")
+    hsts: str = Field("off", description="Strict-Transport-Security value the proxy sends, or 'off'.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_keys(cls, data):
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if key not in RETIRED_CERTIFICATE_KEYS}
+        return data
+
+
+class DevCertificate(SSLCertificate):
+    """A certificate from fm's local CA (`fm ssl add --dev`)."""
+
+    ssl_type: Literal[SUPPORTED_SSL_TYPES.dev] = SUPPORTED_SSL_TYPES.dev
+
+
+class DisabledCertificate(SSLCertificate):
+    """No certificate for this domain. Accepted on read; fm drops the domain rather than writing one."""
+
+    ssl_type: Literal[SUPPORTED_SSL_TYPES.none] = SUPPORTED_SSL_TYPES.none
+
+
+class CustomCertificate(SSLCertificate):
+    """A bring-your-own certificate, copied in verbatim (`fm ssl add --custom`). fm issues nothing
+    for this variant: no ACME account, no challenge, no local CA -- the operator is the CA.
+
+    `cert_source`/`key_source`/`ca_source` carry the `--cert`/`--key`/`--ca` files ONLY for the
+    lifetime of the `fm ssl add --custom` call that constructs this object: `exclude=True` keeps
+    every one of them out of `model_dump()`, and therefore out of `[[ssl.certificates]]` on disk
+    (see `ssl_certificate_to_toml_doc`, which dumps the model verbatim). A certificate read back
+    from bench_config.toml -- which is every certificate `CustomCertificateService.renew_certificate`
+    or a later `fm ssl add`/`list`/`bake` run ever sees -- therefore always has these as None. That
+    is deliberate, not an oversight: fm does not remember a host path to the operator's original
+    files, the same choice already made for `db_ssl_ca` (see db_tls.py). A recorded path would go
+    stale the moment the bench moves host, gets restored elsewhere, or the operator deletes the
+    original file after import, with no way for fm to notice.
+
+    Named `*_source`, not `cert_path`/`key_path`: those two are already RETIRED_CERTIFICATE_KEYS
+    (acme.sh-issuance leftovers from before this variant existed), so the shared
+    `_drop_retired_keys` before-validator this class inherits would silently strip them from every
+    constructor call -- including `CustomCertificateService.generate_certificate`'s -- and every
+    import would look like it had no source files at all.
     """
-    SSL certificate configuration and state.
 
-    Represents a single SSL certificate for a single domain, with support
-    for system state tracking and computed properties.
-    """
+    ssl_type: Literal[SUPPORTED_SSL_TYPES.custom] = SUPPORTED_SSL_TYPES.custom
 
-    # User configuration
-    domain: str
-    ssl_type: SUPPORTED_SSL_TYPES
-    challenge_type: LETSENCRYPT_PREFERRED_CHALLENGE = LETSENCRYPT_PREFERRED_CHALLENGE.http01
-    enabled: bool = True
-    acme_client: str = "acme.sh"  # ACME client for certificate issuance (acme.sh)
-    hsts: str = "off"
-
-    # System state fields (populated after certificate issuance)
-    cert_path: Path | None = None
-    key_path: Path | None = None
-    issued_date: datetime | None = None
-    last_renewal_attempt: datetime | None = None
-    status: str = "pending"  # pending, active, expiring_soon, expired, error
-
-    # Fields to exclude when serializing to TOML
-    toml_exclude: set | None = {"domain", "toml_exclude"}
-
-    @property
-    def expiry_date(self) -> datetime | None:
-        """
-        Compute expiry date from certificate file at runtime.
-
-        This ensures the expiry date is always accurate and in sync with the
-        actual certificate file, avoiding stale data in config.
-
-        Returns:
-            Certificate expiry datetime, or None if cert doesn't exist
-        """
-        if self.cert_path and self.cert_path.exists():
-            try:
-                return get_certificate_expiry_date(self.cert_path)
-            except Exception:
-                # If we can't read the cert, return None
-                return None
-        return None
-
-    @property
-    def needs_renewal(self) -> bool:
-        """
-        Check if certificate needs renewal based on expiry date.
-
-        A certificate needs renewal if it will expire within
-        SSL_RENEW_BEFORE_DAYS days.
-
-        Returns:
-            True if certificate should be renewed, False otherwise
-        """
-        expiry = self.expiry_date
-        if not expiry:
-            return False
-
-        renewal_threshold = expiry - timedelta(days=SSL_RENEW_BEFORE_DAYS)
-        now = datetime.now()
-
-        # Handle timezone-aware dates
-        if expiry.tzinfo:
-            now = now.replace(tzinfo=expiry.tzinfo)
-
-        return now >= renewal_threshold
-
-    @property
-    def days_until_expiry(self) -> int | None:
-        """
-        Calculate days until certificate expires.
-
-        Returns:
-            Number of days until expiry, or None if cert doesn't exist
-        """
-        expiry = self.expiry_date
-        if not expiry:
-            return None
-
-        now = datetime.now()
-        if expiry.tzinfo:
-            now = now.replace(tzinfo=expiry.tzinfo)
-
-        delta = expiry - now
-        return delta.days
+    cert_source: Path | None = Field(
+        None, exclude=True, description="Source certificate file from --cert. Not persisted."
+    )
+    key_source: Path | None = Field(
+        None, exclude=True, description="Source private key file from --key. Not persisted."
+    )
+    ca_source: Path | None = Field(
+        None, exclude=True, description="Source CA bundle file from --ca, if given. Not persisted."
+    )

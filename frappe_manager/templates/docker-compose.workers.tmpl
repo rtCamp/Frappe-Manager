@@ -1,13 +1,20 @@
 services:
   worker-name:
-    image: ghcr.io/rtcamp/frappe-manager-frappe:{{ frappe_image_tag }}
+    image: "{{ fm_frappe_image }}"
     container_name: REPLACE_ME_WITH_CONTAINER_NAME
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     command: launch_supervisor_service.sh
     networks:
       site-network:
-      global-backend-network:
+      backend-network:
+      frontend-network:
     volumes:
       - fm-sockets:/fm-sockets
+      - fm-flow:/workspace/frappe-bench/flow-server
       - ./workspace:/workspace
     environment:
       USERID: REPLACE_ME_WITH_CURRENT_USER
@@ -18,11 +25,17 @@ volumes:
   fm-sockets:
     name: fm__SITE_NAME_PREFIX__fm-sockets
     external: true
+  fm-flow:
+    name: fm__SITE_NAME_PREFIX__fm-flow
+    external: true
 
 networks:
   site-network:
     name: fm__SITE_NAME_PREFIX__site-network
     external: true
-  global-backend-network:
-    name: fm-global-backend-network
+  backend-network:
+    name: fm-backend-network
+    external: true
+  frontend-network:
+    name: fm-frontend-network
     external: true

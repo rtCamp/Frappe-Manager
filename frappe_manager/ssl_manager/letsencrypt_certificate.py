@@ -1,67 +1,80 @@
-from pydantic import Field, model_validator
+"""The Let's Encrypt certificate variant, the shared builder, and the parse-time union."""
 
-from frappe_manager.ssl_manager.certificate import SSLCertificate
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter
+
+from frappe_manager.ssl_manager import LETSENCRYPT_PREFERRED_CHALLENGE, SUPPORTED_SSL_TYPES
+from frappe_manager.ssl_manager.certificate import (
+    CustomCertificate,
+    DevCertificate,
+    DisabledCertificate,
+    SSLCertificate,
+)
 
 
 class LetsencryptSSLCertificate(SSLCertificate):
-    # Email field removed - Let's Encrypt discontinued email notifications (June 2025)
-    api_token: str | None = Field(None, description="Cloudflare API token.")
-    api_key: str | None = Field(None, description="Cloudflare Global API Key.")
-    toml_exclude: set | None = {"domain", "toml_exclude"}
+    """A Let's Encrypt certificate, issued over HTTP-01 or DNS-01."""
 
-    @model_validator(mode="after")
-    def validate_credentials(self) -> "LetsencryptSSLCertificate":
-        """
-        Validate DNS-01 credentials at certificate creation time.
+    ssl_type: Literal[SUPPORTED_SSL_TYPES.le] = Field(
+        SUPPORTED_SSL_TYPES.le, description="Always 'letsencrypt' for this variant."
+    )
+    # Non-optional, unlike the base: acme.sh code reads `.challenge_type.value` without a guard, and
+    # every Let's Encrypt certificate has a challenge by definition.
+    challenge_type: LETSENCRYPT_PREFERRED_CHALLENGE = Field(
+        LETSENCRYPT_PREFERRED_CHALLENGE.http01,
+        description="ACME validation method: 'http01' serves a file over HTTP, 'dns01' writes a DNS record and needs a credential set.",
+    )
+    acme_client: str = Field("acme.sh", description="ACME client used for issuance.")
+    dns_provider: str | None = Field(
+        None,
+        description="Label of the `[ssl.dns_providers]` credential set that authenticates this domain's DNS-01 challenge. Absent means the set labelled 'cloudflare'.",
+    )
+    delegation_cname: str | None = Field(
+        None,
+        description="Zone that _acme-challenge is delegated to, passed to acme.sh as --challenge-alias. Set by `fmx ssl add --cname`.",
+    )
 
-        Note: Credentials are loaded at runtime from FM config via
-        get_dns_credentials_for_certificate(), so we only validate if
-        credentials are provided on the cert object itself (backward compat).
-        The actual credential availability check happens at certificate
-        generation time in acmesh_certificate_service.py.
-        """
-        # Skip validation - credentials are loaded dynamically from FM config
-        # The acme.sh service will validate credentials when generating the cert
-        return self
+
+# `delegation_cname` used to be a whole subclass, `CustomDomainCertificate`, which is why the class
+# could not be chosen from `ssl_type` alone: both Let's Encrypt shapes shared one ssl_type, so the
+# reader had to dispatch on whether a key was present. As a plain field it discriminates cleanly, and
+# the only production code that cared was one isinstance check guarding a `--challenge-alias` flag
+# that already tested this field's truthiness anyway.
+CERTIFICATE_ADAPTER: TypeAdapter[SSLCertificate] = TypeAdapter(
+    Annotated[
+        DisabledCertificate | DevCertificate | CustomCertificate | LetsencryptSSLCertificate,
+        Field(discriminator="ssl_type"),
+    ]
+)
 
 
-class CustomDomainCertificate(LetsencryptSSLCertificate):
+def build_letsencrypt_certificate(
+    domain: str,
+    challenge: LETSENCRYPT_PREFERRED_CHALLENGE,
+    cname: str | None,
+    acme_client: str | None = None,
+    dns_provider: str | None = None,
+) -> LetsencryptSSLCertificate:
+    """Build the Let's Encrypt certificate for a domain.
+
+    Credentials are deliberately absent: they are resolved from `[ssl.dns_providers]` at issuance and
+    at renewal, so a certificate never carries one.
+
+    Lives here, in ssl_manager, rather than in the command layer: the command modules and
+    ``external_domain_manager`` all build this identical object, and a home under
+    ``frappe_manager.commands`` cannot serve the third one. That is not merely a layering preference,
+    importing the command layer from ``ssl_manager.external_domain_manager`` is a hard circular
+    import (commands.ssl.helpers -> ... -> external_domain_manager, which is still partially
+    initialised), verified by ImportError.
+
+    A None ``acme_client`` coalesces to the field's own default rather than being forwarded, because
+    forwarding None would replace the default with nothing.
     """
-    Certificate for custom domain with CNAME delegation.
-
-    Used for delegated DNS validation pattern where user creates CNAME
-    pointing to a domain we control.
-
-    Example:
-        User domain: a.gg.com
-        CNAME: a.gg.com → a-gg-com.fm.com
-        Challenge validation: _acme-challenge.a-gg-com.fm.com
-
-    This allows issuing certificates for customer domains without requiring
-    direct access to their DNS provider.
-    """
-
-    delegation_cname: str | None = None  # e.g., a-gg-com.fm.com
-
-    @model_validator(mode="after")
-    def validate_credentials(self) -> "CustomDomainCertificate":
-        """
-        Override parent validation - CNAME delegation doesn't require credentials
-        for the custom domain itself. DNS validation happens on the delegated domain.
-        """
-        # Skip validation for CNAME delegation - credentials are for the delegated domain
-        return self
-
-    def get_delegation_subdomain(self) -> str:
-        """
-        Generate delegation subdomain from domain name.
-
-        Converts dots to hyphens for use in delegation CNAME.
-
-        Example:
-            a.gg.com -> a-gg-com
-
-        Returns:
-            Hyphenated domain name suitable for subdomain use
-        """
-        return self.domain.replace(".", "-")
+    return LetsencryptSSLCertificate(
+        domain=domain,
+        challenge_type=challenge,
+        acme_client=acme_client or "acme.sh",
+        dns_provider=dns_provider,
+        delegation_cname=cname,
+    )

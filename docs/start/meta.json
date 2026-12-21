@@ -1,0 +1,8 @@
+{
+  "title": "Getting started",
+  "pages": [
+    "install-fmx",
+    "first-bench",
+    "deploy-to-a-server"
+  ]
+}

@@ -1,0 +1,54 @@
+[
+    {
+        "label": "fm-frappe-debug",
+        "adapter": "Debugpy",
+        "request": "launch",
+        "program": "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py",
+        "args": ["frappe", "serve", "--port", "80", "--noreload", "--nothreading"],
+        "cwd": "/workspace/frappe-bench/sites",
+        "env": {"DEV_SERVER": "1"},
+        "justMyCode": false,
+        "build": {
+            "label": "fm-kill-port",
+            "command": "/bin/bash",
+            "args": ["-c", "fmx stop frappe && sleep 2"],
+            "reveal": "never"
+        }
+    },
+    {
+        "label": "Debug default queue worker",
+        "adapter": "Debugpy",
+        "request": "launch",
+        "program": "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py",
+        "args": ["frappe", "worker", "--queue", "default"],
+        "cwd": "/workspace/frappe-bench/sites",
+        "justMyCode": false
+    },
+    {
+        "label": "Debug short queue worker",
+        "adapter": "Debugpy",
+        "request": "launch",
+        "program": "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py",
+        "args": ["frappe", "worker", "--queue", "short"],
+        "cwd": "/workspace/frappe-bench/sites",
+        "justMyCode": false
+    },
+    {
+        "label": "Debug long queue worker",
+        "adapter": "Debugpy",
+        "request": "launch",
+        "program": "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py",
+        "args": ["frappe", "worker", "--queue", "long"],
+        "cwd": "/workspace/frappe-bench/sites",
+        "justMyCode": false
+    },
+    {
+        "label": "Debug the selected function",
+        "adapter": "Debugpy",
+        "request": "launch",
+        "program": "/workspace/frappe-bench/apps/frappe/frappe/utils/bench_helper.py",
+        "args": ["frappe", "execute", "$ZED_SELECTED_TEXT"],
+        "cwd": "/workspace/frappe-bench/sites",
+        "justMyCode": false
+    }
+]
