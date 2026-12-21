@@ -1,0 +1,138 @@
+---
+title: "Recovering from a failed migration"
+description: "Work out where fmx stopped, then retry, roll back or set the bench aside, in that order."
+---
+
+A migration that fails does not leave you guessing. fmx records how far it got, keeps the backups it took, and holds a maintenance page over any bench it could not confirm is serving. Work through these in order.
+
+## 1. Find out where it stopped [#find-out-where-it-stopped]
+
+```bash
+fmx migrate <bench> --dry-run
+```
+
+This changes nothing and prints what is still pending. A bench that shows no pending steps finished; a bench that lists them stopped partway.
+
+For the services tier, the same:
+
+```bash
+fmx services migrate --dry-run
+```
+
+Read the run's own last words too. fmx names the bench and the step it stopped on, and `~/frappe/logs/fm.log` holds the full run.
+
+## 2. Check what is still serving [#check-what-is-still-serving]
+
+```bash
+fmx list
+```
+
+A bench whose maintenance page is still up was deliberately left that way: fmx does not lower it over a bench it could not confirm. Do not clear it yet. `fmx maintenance disable BENCH` only removes the page, not whatever stopped the bench, and a cleared page over a broken bench serves errors to real visitors.
+
+## 3. Retry [#retry]
+
+Most failures are environmental: a stopped engine, a full disk, an image that could not be fetched. Fix that, then run the same command again. A migration resumes from its ledger rather than starting over.
+
+```bash
+fmx migrate <bench>
+```
+
+If the bench already reads as up to date but you know the run did not finish:
+
+```bash
+fmx migrate <bench> --rerun
+```
+
+`--rerun` runs the steps again on a bench the ledger considers done.
+
+## 4. Roll back [#roll-back]
+
+**`--on-failure` is decided before a run, not after it.** It says what fmx should do the moment a bench fails during *that* run. It cannot undo a run that has already finished, so there is no "roll back the thing that failed yesterday" flag.
+
+| Value | What it does |
+|---|---|
+| `prompt` | Asks you, per bench, at the moment of failure. The default |
+| `rollback` | Restores the bench from the backup taken before the run |
+| `archive` | Sets failed benches aside and keeps the rest migrated |
+
+If you were at the terminal, `prompt` already offered you the rollback and you chose. If you chose to leave it, or the run was unattended with `prompt` and nobody answered, the backup is still on disk and you restore it yourself:
+
+```bash
+BENCH=mybench
+BACKUP=~/frappe/benches/$BENCH/backups/migrations/<timestamp>/1.0.0
+
+fmx stop $BENCH
+cp "$BACKUP/bench_config.toml" ~/frappe/benches/$BENCH/
+fmx start $BENCH
+fmx update $BENCH/$BENCH --db-file "$BACKUP"/db-*.sql.gz
+```
+
+`--db-file` takes a host path, so nothing needs copying into the workspace. Full detail, including which files each backup holds: [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand).
+
+The 1.0.0 database rollback restores the previous engine as well, so a rollback cannot leave a host without a database.
+
+## 5. Set it aside and keep the others [#set-it-aside]
+
+On a host with several benches, one failure should not hold up the rest:
+
+```bash
+fmx migrate all --on-failure=archive
+```
+
+Archived benches move to `~/frappe/archived`. They are out of the way, not deleted.
+
+To skip a known-bad bench entirely:
+
+```bash
+fmx migrate all --exclude-bench <bench>
+```
+
+## 6. When the recovery itself fails [#when-the-rollback-fails]
+
+A rollback can fail too, and fmx tells two cases apart because they need different things from you:
+
+```
+Rollback incomplete: X could not be restored
+Rollback failed: nothing could be restored (X)
+```
+
+`X` names the actual thing, the shared database engine or a bench that never came back up, not a generic error. Anything fmx already restored stays restored, so the first message means a partial recovery you finish by hand rather than a host back at square one.
+
+**If the backup itself is the problem.** A dump that is truncated, unreadable or missing is reported as what it is rather than as a failed restore. The migration verifies what it wrote before relying on it, so this is usually caught at backup time and stops the run before anything is touched. If you hit it during a manual restore, [When migration backups misbehave](/lookup/backups#when-migration-backups-misbehave) covers each case.
+
+**If the shared engine is the problem.** A rollback restores the previous database engine, so the host is never left with no database at all. If the engine is down after a failed services migration:
+
+```bash
+fmx services start
+fmx services info
+```
+
+Start it before touching any bench, because a bench cannot migrate or roll back while the engine it talks to is down. If the datadir is parked mid-rollback, fmx refuses to start the engine over it rather than creating an empty one beside your data, and the message names the path it parked.
+
+**If a bench will not come back up at all**, archive it and deal with it separately, rather than leaving a half-migrated bench in the way of the others:
+
+```bash
+fmx migrate all --on-failure=archive
+```
+
+The backups are still on disk. A migration keeps its newest three sessions and prunes them only after a run succeeds, so a failed run never removes its own safety net:
+
+| What | Where |
+|---|---|
+| Migration backups | `~/frappe/backups` |
+| A bench's own backups | `~/frappe/benches/<bench>/backups` |
+| Archived benches | `~/frappe/archived` |
+
+## 7. Lower the maintenance page last [#lower-the-maintenance-page]
+
+Once the bench serves again:
+
+```bash
+fmx maintenance disable <bench>
+```
+
+Do this after the bench is actually working, not before. That is the whole reason fmx leaves it up.
+
+## If you interrupted it yourself [#if-you-interrupted-it]
+
+Ctrl-C is caught rather than killing the run outright. fmx prints `Interrupted mid-migration (Ctrl+C)`, finishes the step it is on where it safely can, and then applies the same `--on-failure` handling. Everything above applies unchanged.
