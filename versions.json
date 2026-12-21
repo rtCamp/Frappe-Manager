@@ -20,5 +20,10 @@
     "aliases": [
       "latest"
     ]
+  },
+  {
+    "version": "preview",
+    "title": "preview",
+    "aliases": []
   }
 ]
