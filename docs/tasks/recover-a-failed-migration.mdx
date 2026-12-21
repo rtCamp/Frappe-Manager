@@ -67,13 +67,17 @@ A retry re-runs the whole migration for that version, from its first step. It do
 fmx migrate <bench>
 ```
 
-If the bench already reads as up to date but you know the run did not finish:
+### When the ledger is wrong: `--rerun` [#rerun]
+
+An ordinary retry does nothing for a bench whose `[schema].version` already names the target, because fmx sees nothing left to do. `--rerun` applies that version's steps anyway:
 
 ```bash
 fmx migrate <bench> --rerun
 ```
 
-`--rerun` runs the steps again on a bench the ledger considers done.
+Reach for it only when you know the recorded version is ahead of reality: a config restored from an older backup after the migration ran, a bench whose files were replaced by hand, or a step whose effect you have confirmed is missing. `fmx migrate <bench> --dry-run` showing nothing pending on a bench you know is not right is the signal.
+
+It re-runs the whole version, not one step, on a bench fmx otherwise considers done. If the bench is genuinely fine, you do not need this.
 
 ## 5. Roll back [#roll-back]
 
