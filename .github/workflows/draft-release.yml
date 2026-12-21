@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - v*
+  # A tag pushed by GITHUB_TOKEN does NOT trigger a workflow -- GitHub refuses, to prevent loops
+  # -- and tag-on-release-merge.yml creates the tag with exactly that token. So the release chain
+  # breaks at that handoff every time, and the only ways through are re-pushing the identical tag
+  # by hand or this input. Dispatch with the tag in `ref`.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -25,6 +30,13 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.2
 
       - name: Run tests
+        env:
+          # typer forces ANSI color whenever GITHUB_ACTIONS is set (rich_utils.FORCE_TERMINAL),
+          # which lands escape codes inside captured CLI output and breaks message asserts that
+          # pass everywhere else. pytest.yml has carried this since the same three tests failed
+          # there; this job was the one place that ran the suite without it, so the release build
+          # failed on a tag whose own PR was green minutes earlier.
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
         run: uv run --frozen pytest tests/ -v --cov=frappe_manager
 
   build:
