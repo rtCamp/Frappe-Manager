@@ -121,11 +121,31 @@ def git(*args: str) -> str:
     ).stdout
 
 
+def commit_exists(sha: str) -> bool:
+    """Whether the sha names a real commit here, regardless of the gate's current window."""
+    return (
+        subprocess.run(  # noqa: S603 -- fixed argv, no shell
+            ("git", "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"),
+            cwd=ROOT, capture_output=True, check=False,
+        ).returncode
+        == 0
+    )
+
+
 def last_tag() -> str | None:
     try:
         return git("describe", "--tags", "--abbrev=0").strip() or None
     except subprocess.CalledProcessError:
         return None
+
+
+def _is_ancestor(a: str, b: str) -> bool:
+    return (
+        subprocess.run(  # noqa: S603 -- fixed argv, no shell
+            ("git", "merge-base", "--is-ancestor", a, b), cwd=ROOT, capture_output=True, check=False
+        ).returncode
+        == 0
+    )
 
 
 def range_start() -> tuple[str, str]:
@@ -134,10 +154,13 @@ def range_start() -> tuple[str, str]:
     if not tag:
         return BASELINE, f"baseline {BASELINE}"
     # --is-ancestor is the only honest comparison here: tag names do not sort against a sha.
-    ancestor = subprocess.run(  # noqa: S603 -- fixed argv, no shell
-        ("git", "merge-base", "--is-ancestor", tag, BASELINE), cwd=ROOT, capture_output=True, check=False
-    )
-    if ancestor.returncode == 0:
+    if _is_ancestor(tag, BASELINE):
+        return BASELINE, f"baseline {BASELINE}"
+    # Neither contains the other: the tag sits on a lineage this branch merged rather than one it
+    # descends from, so it says nothing about where this branch's own history starts. A release
+    # branch merges main and reaches its tag that way, which widened the window BACKWARDS into the
+    # prehistory BASELINE exists to exclude and reported 223 commits as unaccounted.
+    if not _is_ancestor(BASELINE, tag):
         return BASELINE, f"baseline {BASELINE}"
     return tag, tag
 
@@ -201,15 +224,18 @@ def main() -> int:
     for sha, subject, body, files in records:
         buckets[verdict(sha, subject, body, files)].append((sha[:8], subject))
 
-    # A COVERED sha that matches nothing is a lie the register is still telling: the commit was
-    # rebased away or mistyped, so it exempts nothing and hides that it stopped meaning anything.
-    # Only meaningful over the gate's own range, so an explicit override does not report it.
+    # A COVERED sha that names NO COMMIT IN THE REPOSITORY is a lie the register is still
+    # telling: rebased away or mistyped, exempting nothing while looking as if it does.
+    #
+    # Existence, not membership in this run's window. The window is the newer of BASELINE and the
+    # last tag, and a release branch merges main, which brings a newer tag into reach: the window
+    # jumps forward and every older entry falls outside it while remaining perfectly valid. That
+    # failed the 1.0.0 release PR with ten entries that were neither stale nor wrong.
     if not override:
-        seen = {sha for sha, _, _, _ in records}
-        stale = sorted(c for c in COVERED if not any(s.startswith(c) for s in seen))
+        stale = sorted(c for c in COVERED if not commit_exists(c))
         if stale:
             print(f"\n  stale COVERED entries ({len(stale)}): {', '.join(stale)}")
-            print("       Remove them from scripts/changelog_check.py; they exempt nothing.")
+            print("       Remove them from scripts/changelog_check.py; they name no commit.")
             return 1
 
     missing = buckets["unaccounted"]
