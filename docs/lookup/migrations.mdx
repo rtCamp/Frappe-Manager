@@ -3,7 +3,18 @@ title: "Migrations"
 description: "The two migration tiers, version tracking, the gate that refuses a stale bench, and what every --on-failure value does."
 ---
 
-Two tiers, each version-tracked independently; see [Upgrades and migrations](/understand/upgrades-and-migrations) for why. For the upgrade sequence itself, see [Upgrading fmx with benches already running](/tasks/upgrade-fmx).
+This page is the reference for how migrations work. Depending on what you came for:
+
+| | |
+|---|---|
+| I want to upgrade | [Upgrading fmx with benches already running](/tasks/upgrade-fmx) |
+| A migration failed | [Recovering from a failed migration](/tasks/recover-a-failed-migration) |
+| Why is it built this way | [Upgrades and migrations](/understand/upgrades-and-migrations) |
+| What did each version change | [Migration history](/lookup/migration-history) |
+| What does `fmx migrate` take | [fmx migrate](/lookup/commands/migrate), [fmx services migrate](/lookup/commands/services) |
+| Where are the backups | [Backups](/lookup/backups) |
+
+Two tiers, each version-tracked independently.
 
 ## The two tiers [#the-two-tiers]
 

@@ -170,3 +170,9 @@ Do this after the bench is actually working, not before. That is the whole reaso
 ## If you interrupted it yourself [#if-you-interrupted-it]
 
 Ctrl-C is caught rather than killing the run outright. fmx prints `Interrupted mid-migration (Ctrl+C)`, finishes the step it is on where it safely can, and then applies the same `--on-failure` handling. Everything above applies unchanged.
+
+## See also [#see-also]
+
+- [Migrations](/lookup/migrations), for how the tiers, the ledger and the version gate work
+- [Backups](/lookup/backups), for what each backup holds and how to restore one by hand
+- [Upgrading fmx with benches already running](/tasks/upgrade-fmx), for the upgrade itself
