@@ -5,29 +5,26 @@ description: "Work out where fmx stopped, then retry, roll back or set the bench
 
 A migration that fails does not leave you guessing. fmx records how far it got, keeps the backups it took, and holds a maintenance page over any bench it could not confirm is serving. Work through these in order.
 
-## 1. Find out where it stopped [#find-out-where-it-stopped]
-
-```bash
-fmx migrate <bench> --dry-run
-```
-
-This changes nothing and prints what is still pending. A bench that shows no pending steps finished; a bench that lists them stopped partway.
-
-For the services tier, the same:
-
-```bash
-fmx services migrate --dry-run
-```
-
-Read the run's own last words too. fmx names the bench and the step it stopped on, and `~/frappe/logs/fm.log` holds the full run.
-
-## 2. Check what is still serving [#check-what-is-still-serving]
+## 1. See what you have and what is still serving [#check-what-is-still-serving]
 
 ```bash
 fmx list
 ```
 
+Start here, because every command below takes a bench name and this is what tells you them. It also shows which benches are up, and which are sitting behind a maintenance page.
+
 A bench whose maintenance page is still up was deliberately left that way: fmx does not lower it over a bench it could not confirm. Do not clear it yet. `fmx maintenance disable BENCH` only removes the page, not whatever stopped the bench, and a cleared page over a broken bench serves errors to real visitors.
+
+## 2. Find out where it stopped [#find-out-where-it-stopped]
+
+```bash
+fmx migrate all --dry-run        # or a single bench by name
+fmx services migrate --dry-run   # the services tier
+```
+
+These change nothing and print what is still pending. A bench that shows no pending steps finished; a bench that lists them stopped partway.
+
+Read the run's own last words too. fmx names the bench and the step it stopped on, and `~/frappe/logs/fm.log` holds the full run, including the traceback the terminal dropped.
 
 ## 3. Look at why it stopped [#look-at-why-it-stopped]
 
@@ -42,6 +39,8 @@ fmx info <bench>                      # what fmx believes about this bench
 ```
 
 fmx's own log of the run is at `~/frappe/logs/fm.log`, and it holds more than the terminal showed, including the traceback.
+
+**Turning that output into a decision.** [When something is broken](/troubleshoot) indexes fmx's actual messages: it takes the line you are looking at and gives the cause and the fix. Search it for the exact wording before guessing, including the refusals that stop a migration before it starts.
 
 `fmx shell` needs the container running, not the site working, so it still gets you in when the site is down. If the container itself will not start, `fmx compose <bench> ps` and `fmx logs <bench> --service <name>` are what tell you why.
 
@@ -89,19 +88,31 @@ It re-runs the whole version, not one step, on a bench fmx otherwise considers d
 | `rollback` | Restores the bench from the backup taken before the run |
 | `archive` | Sets failed benches aside and keeps the rest migrated |
 
-If you were at the terminal, `prompt` already offered you the rollback and you chose. If you chose to leave it, or the run was unattended with `prompt` and nobody answered, the backup is still on disk and you restore it yourself:
+If you were at the terminal, `prompt` already offered you the rollback and you chose. If you chose to leave it, or the run was unattended with `prompt` and nobody answered, the backup is still on disk and you restore it yourself.
+
+**Find your backup first.** The directories are named `DD-Mon-YY--HH-MM-SS`, which sorts by day-of-month rather than chronologically, so read the dates rather than taking the last line:
 
 ```bash
 BENCH=mybench
-BACKUP=~/frappe/benches/$BENCH/backups/migrations/<timestamp>/1.0.0
+ls -lt ~/frappe/benches/$BENCH/backups/migrations/
+```
+
+**Pass `--encryption-key`.** Without it Frappe mints a new one and every secret already encrypted for that site, including stored credentials, becomes permanently unreadable. The key is in the site's `site_config.json` in the same backup:
+
+```bash
+BACKUP=~/frappe/benches/$BENCH/backups/migrations/<the-one-you-picked>/1.0.0
 
 fmx stop $BENCH
 cp "$BACKUP/bench_config.toml" ~/frappe/benches/$BENCH/
 fmx start $BENCH
-fmx update $BENCH/$BENCH --db-file "$BACKUP"/db-*.sql.gz
+fmx update $BENCH/<site> --db-file "$BACKUP"/db-<site>.sql.gz --encryption-key <key>
 ```
 
-`--db-file` takes a host path, so nothing needs copying into the workspace. Full detail, including which files each backup holds: [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand).
+Name the site explicitly rather than globbing: a bench serving several sites has a dump per site, and a glob would hand `--db-file` more than one.
+
+**The config you just restored is pre-migration, so fmx now considers this bench behind.** `fmx update` is not exempt from the migration gate, so it will offer to migrate before it restores. Decline that, finish the restore, and decide about migrating afterwards.
+
+Full detail on what each backup holds: [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand).
 
 The 1.0.0 database rollback restores the previous engine as well, so a rollback cannot leave a host without a database.
 
@@ -153,8 +164,8 @@ The backups are still on disk. A migration keeps its newest three sessions and p
 
 | What | Where |
 |---|---|
-| Migration backups | `~/frappe/backups` |
-| A bench's own backups | `~/frappe/benches/<bench>/backups` |
+| Services-tier backups, taken by `fmx services migrate` | `~/frappe/backups` |
+| Bench backups, taken by `fmx migrate`, the ones section 5 restores from | `~/frappe/benches/<bench>/backups/migrations/` |
 | Archived benches | `~/frappe/archived` |
 
 ## 8. Lower the maintenance page last [#lower-the-maintenance-page]
@@ -175,4 +186,5 @@ Ctrl-C is caught rather than killing the run outright. fmx prints `Interrupted m
 
 - [Migrations](/lookup/migrations), for how the tiers, the ledger and the version gate work
 - [Backups](/lookup/backups), for what each backup holds and how to restore one by hand
+- [When something is broken](/troubleshoot), which indexes fmx's messages by what they say
 - [Upgrading fmx with benches already running](/tasks/upgrade-fmx), for the upgrade itself
