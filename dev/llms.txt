@@ -48,6 +48,7 @@
 - [Running fmx on Windows](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/run-fmx-on-windows/): Install and run fmx inside WSL 2, with Docker Desktop's WSL backend.
 - [Taking over a host you didn't build](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/taking-over-a-host/): First fmx commands to run on a host someone else set up: what's running, whose it is, and what's safe to touch.
 - [Upgrading fmx with benches already running](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/upgrade-fmx/): Three commands, run in order, bring the CLI, the shared services and every bench up to the same version.
+- [Recovering from a failed migration](https://opensource.rtcamp.com/Frappe-Manager/dev/tasks/recover-a-failed-migration/): Work out where fmx stopped, then retry, roll back or set the bench aside, in that order.
 
 ## When something is broken
 

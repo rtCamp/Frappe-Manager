@@ -144,6 +144,8 @@ Neither of the last two rows has a fully documented recovery path today: nothing
 
 **Symptom:** `fmx migrate` or `fmx services migrate` exits non-zero, or a kill left a bench stuck mid-migration.
 
+**Walk through it step by step:** [Recovering from a failed migration](/tasks/recover-a-failed-migration). Read this section too rather than instead: the exact lines fmx prints, and what each one means, are here and not there.
+
 **Confirm:** `fmx migrate <bench> --dry-run` shows what is still pending; the backup timestamps under `~/frappe/benches/<bench>/backups/migrations/` show what fmx already saved before touching anything.
 
 **Fix:** the default `--on-failure=prompt` already asks whether to roll the bench back or leave it for a manual fix and retry; `--on-failure=rollback` answers that unattended, and `--on-failure=archive` (with `all`) sets failed benches aside while keeping the rest migrated. Restoring a saved dump by hand, and what to do when the backup itself is what failed, are covered in full at [Restoring a migration backup by hand](/lookup/backups#restoring-a-migration-backup-by-hand) and [When migration backups misbehave](/lookup/backups#when-migration-backups-misbehave). The decision tree behind `--on-failure` is explained at [Migrations](/lookup/migrations#on-failure).

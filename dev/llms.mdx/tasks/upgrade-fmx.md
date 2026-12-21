@@ -8,6 +8,22 @@ fmx migrate all
 
 Run them in this order, every time. After all three, the installed CLI, the shared services and every bench record the same schema version, and every fmx command works again.
 
+## What this does to your site [#what-this-does]
+
+**Your benches go down.** Command two stops every bench to rename the shared services and move the database engine, and they come back as command three finishes. The engine move is **one-way**: the datadir is upgraded in place, and the route back is the pre-upgrade backup.
+
+**It needs disk.** fmx backs up the shared database before touching it. See the figures for your own host before you pick a maintenance window:
+
+```bash
+fmx services migrate --dry-run
+```
+
+That prints the plan: which benches go down and for which steps, how much free space there is, and how much the backup will take. It changes nothing.
+
+**If a step fails, keep [Recovering from a failed migration](/tasks/recover-a-failed-migration) open.** It is the walkthrough, and the first thing it tells you is not to clear the maintenance page.
+
+**Your own scripts may break.** Benches move from `~/frappe/sites` to `~/frappe/benches` with no symlink left behind, `FM_*` environment variables are now `FMX_*`, and `--json` output is wrapped so `jq '.[]'` becomes `jq '.result[]'`.
+
 ## How to tell it worked [#how-to-tell-it-worked]
 
 - `fmx --version` shows the version you just installed.
@@ -56,3 +72,8 @@ Nothing is deleted as a side effect of any of this; trimming old backup sessions
 ## What each command actually touches [#what-each-command-actually-touches]
 
 `fmx self upgrade` only replaces the CLI binary. `fmx services migrate` brings the shared MariaDB and nginx-proxy plus `fm_config.toml` up to the new schema, and also moves every bench from `~/frappe/sites` to `~/frappe/benches`. The old folder is gone afterwards, with no symlink left behind: anything that names `~/frappe/sites` directly (a cron entry, a logrotate file, a backup script) needs editing by hand. fmx itself keeps reading the old folder until you run this, so the move happens only when you choose to upgrade. `fmx migrate all` then brings every bench's own config up to match. See [Migrations](/lookup/migrations) for how versions are selected and applied, and [Migration history](/lookup/migration-history) for what shipped in each one.
+
+## See also [#see-also]
+
+- [Recovering from a failed migration](/tasks/recover-a-failed-migration), if one stops partway
+- [Migrations](/lookup/migrations), for how the two tiers and the version gate work
