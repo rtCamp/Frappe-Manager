@@ -455,15 +455,15 @@ wheels = [
 
 [[package]]
 name = "typer-examples"
-version = "1.1.2"
+version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typer", version = "0.29.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "typer", version = "0.29.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/c8/c9f23882c81ac924d9d998b2e3287bcb6a3c9b8a1a27e1b317f712176ae9/typer_examples-1.1.2.tar.gz", hash = "sha256:bcd4fa505ccc38ad9b56509323886b405944f969999aa61f89f3de0903b1e255", size = 36239, upload-time = "2026-10-08T12:06:28.253Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/18/4e9fb2100a49b69041943d051f543eacd1432a94d1e404dc4b694e0fd134/typer_examples-1.3.0.tar.gz", hash = "sha256:10c10bf5c06d857c6bb164e34ffd1683e3c65ec2e29f318282dcd582baea162c", size = 55971, upload-time = "2026-12-15T18:49:30.474Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/40/d7/6b207bf600e9b4a0a9beca11e872c71bfaa5bf349723ecb89dc93a09c7d6/typer_examples-1.1.2-py3-none-any.whl", hash = "sha256:deac5f48be8a56d4c608bbb309b8d999b4c88801ef298b1a83851caf97cc363f", size = 10053, upload-time = "2026-10-08T12:06:26.847Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/35/6f27d664a4d72cd307f7e0ba7603749ea000875d094f4adcb19e5d814a8a/typer_examples-1.3.0-py3-none-any.whl", hash = "sha256:68f07e11d53f746356be3b1a3d831562b00958dbc579ab0ad1170407b3e83abc", size = 11070, upload-time = "2026-12-15T18:49:29.038Z" },
 ]
 
 [[package]]
