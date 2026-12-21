@@ -1,0 +1,382 @@
+# bench_config.toml, every key fmx reads, generated from the models by
+# `just config-example`. Committed and drift-tested, so it cannot fall behind the schema.
+#
+# This is a REFERENCE, not a starting file: fmx writes bench_config.toml itself when you run
+# `fmx create`. Everything below is commented out. Copy a line, uncomment it, set a value.
+# Comments you add to a real bench_config.toml are preserved when fmx saves it.
+#
+# fmx's own bookkeeping tables are omitted: [schema] and [deployments] are written
+# by fmx and are not settings.
+
+# ---- top-level keys ---------------------------------------------------------------------------
+
+# The bench's primary domain, and the directory name under ~/frappe/benches. [required]
+# name = ...
+# Environment: dev or prod. Written as `environment`. [required]
+# environment = ...
+# Whether developer mode is enabled [required]
+# developer_mode = ...
+# Whether admin tools are enabled [required]
+# admin_tools = ...
+# Run frappe's AI agent daemon (`bench flow-server`) under supervisor, autorestarted, instead of
+# frappe's own unsupervised fork from after_install/after_migrate (dies with the container,
+# nothing restarts it). Off leaves flow_server_manager untouched in common_site_config.json, so
+# frappe's own default ('local') applies. [default: True]
+# flow_server = ...
+# Runtime: 'mount' (live-mounted code) or 'image' (immutable app image). Default 'mount'.
+# [default: 'mount']
+# runtime = ...
+# App image repo (image runtime); fmx manages the :tag. [optional, unset by default]
+# image = ...
+# Mount mode: override the base frappe image (repo:tag) for frappe/socketio/schedule/workers. None
+# = default fmx image. [optional, unset by default]
+# base_image = ...
+# Mount runtime: the baked image this workspace's apps were copied from at create (extracted; no
+# clone/install/build). Provenance record, read once and never run. [optional, unset by default]
+# apps_from = ...
+# Maximum upload size (e.g., '50M', '100M', '500M', '1G') [default: '50M']
+# upload_limit = ...
+# Python version requirement from frappe app (e.g., '>=3.10,<3.14') [optional, unset by default]
+# python_version = ...
+# Node version requirement from frappe app (e.g., '>=18') [optional, unset by default]
+# node_version = ...
+# Database name for this bench (auto-generated random string) [optional, unset by default]
+# db_name = ...
+# Docker Compose restart policy for all services in this bench [optional, unset by default]
+# restart_policy = ...
+
+# ---- [switch] ------------------------------------------------------------------------------
+
+# Switch/migrate pipeline configuration ([switch]).
+# [switch]
+# Run bench migrate during switch. There is no 'detect whether it is needed' mode: a DocType field
+# change ships with no patch and no version bump, so any such probe reports 'clean' while bench
+# migrate would still sync the schema. [default: True]
+# migrate = ...
+# Seconds the one-shot bench migrate may run before it is killed (0 disables the budget).
+# [default: 300]
+# migrate_timeout = ...
+# Custom migrate command override. [optional, unset by default]
+# migrate_command = ...
+# Seconds a newly started frappe container may take to answer before the deploy is considered
+# failed. This is a startup budget, not a per-request timeout: it covers the whole boot. [default:
+# 300]
+# startup_timeout = ...
+# Maintenance window for schema-changing steps (migrate or --restore-db). 'drain': today's order
+# -- page UP, drain, backup, migrate, swap, page DOWN. 'migrate': drain while the site still
+# serves, then page UP before backup, migrate, swap, page DOWN -- for a bench where the drain is
+# the long part. 'never': no page at any point, which is also what makes the deploy eligible for a
+# rolling swap; fmx cannot check the migration is additive and says so. [default: 'drain']
+# maintenance = ...
+# Dump the DB (+ site-config snapshot) before the switch: true, false, or 'auto' (dump only when
+# the deploy will run bench migrate). [default: True]
+# backup_db = ...
+# On a failed health gate: re-pin the previous image IF this deploy never migrated a schema; once
+# a schema has moved, the bench parks instead (code only, never touches the DB). [default: True]
+# rollback_image = ...
+# On failure: restore every touched site's DB dump (requires backup_db); the image rolls back only
+# when every one of them was restored, otherwise the bench parks. [default: False]
+# rollback_db = ...
+# Install new apps to the site during finalize. [default: True]
+# install_apps = ...
+# Releases `fmx prune` keeps (history rows + dumps + local tags); current + previous are always
+# safe. [default: 7]
+# keep_releases = ...
+# Keys to merge into common_site_config.json. [optional, unset by default]
+# common_site_config = ...
+# Keys to merge into site_config.json. [optional, unset by default]
+# site_config = ...
+#
+# Switch hooks: container scripts + a nested ``host`` set.
+# [switch.hooks]
+# Before the container swap. [optional, unset by default]
+# before_restart = ...
+# After the swap (finalize). [optional, unset by default]
+# after_restart = ...
+# Before `bench migrate`. [optional, unset by default]
+# before_migrate = ...
+# After `bench migrate` -- runs on success AND failure (hook env: MIGRATE_STATUS=migrated|failed,
+# full log at MIGRATE_LOG_FILE[_HOST]). [optional, unset by default]
+# after_migrate = ...
+# After the whole switch ends -- ALWAYS, on success and every failure. Branch on DEPLOY_OUTCOME
+# (hook env: DEPLOY_OUTCOME=succeeded|rolled_back|halted|aborted; on a rollback also
+# ROLLBACK_REASON=migrate_failed|health_check_failed, FAILED_IMAGE and ROLLBACK_TO_IMAGE). For
+# notifications, and external-DB restores fmx cannot do itself (restore on rolled_back).
+# [optional, unset by default]
+# after_switch = ...
+#
+# Switch-phase hooks for a single location (container or host).
+# [switch.hooks.host]
+# Before the container swap. [optional, unset by default]
+# before_restart = ...
+# After the swap (finalize). [optional, unset by default]
+# after_restart = ...
+# Before `bench migrate`. [optional, unset by default]
+# before_migrate = ...
+# After `bench migrate` -- runs on success AND failure (hook env: MIGRATE_STATUS=migrated|failed,
+# full log at MIGRATE_LOG_FILE[_HOST]). [optional, unset by default]
+# after_migrate = ...
+# After the whole switch ends -- ALWAYS, on success and every failure. Branch on DEPLOY_OUTCOME
+# (hook env: DEPLOY_OUTCOME=succeeded|rolled_back|halted|aborted; on a rollback also
+# ROLLBACK_REASON=migrate_failed|health_check_failed, FAILED_IMAGE and ROLLBACK_TO_IMAGE). For
+# notifications, and external-DB restores fmx cannot do itself (restore on rolled_back).
+# [optional, unset by default]
+# after_switch = ...
+
+# ---- [prune] -------------------------------------------------------------------------------
+
+# Per-bench disk-hygiene overrides for fmx prune ([prune]).
+# [prune]
+# Backup sessions kept per location; overrides the host-wide [prune] value. [optional, unset by
+# default]
+# keep_backup_sessions = ...
+# Rotated .gz archives kept per log file; overrides the host-wide [prune] value. [optional, unset
+# by default]
+# keep_log_archives = ...
+# Only rotate log files larger than this (e.g. '10M'); overrides the host-wide value. [optional,
+# unset by default]
+# rotate_logs_over = ...
+
+# ---- [workers] -----------------------------------------------------------------------------
+
+# Worker-care configuration for restart and switch ([workers]).
+# [workers]
+# Drain RQ workers (suspend + wait for in-flight jobs) before cycling them. [default: True]
+# drain = ...
+# Seconds to wait for in-flight jobs; restart and switch abort when exceeded. [default: 300]
+# drain_timeout = ...
+# Poll interval in seconds while draining. [default: 5]
+# drain_poll = ...
+# Skip idle workers that stop responding while draining. [default: True]
+# skip_stale = ...
+# Seconds an idle unresponsive worker may block the drain wait. [default: 15]
+# stale_timeout = ...
+# Seconds after SIGINT before escalating to a supervisor stop (no-drain path). [default: 15]
+# kill_timeout = ...
+# Poll interval while waiting for a killed worker to exit. [default: 3.0]
+# kill_poll = ...
+
+# ---- [jobs] --------------------------------------------------------------------------------
+
+# Background job pause record, set by 'fmx jobs pause' ([jobs]).
+# [jobs]
+# ISO timestamp 'fmx jobs pause' set; absent when fmx has not paused this bench. [optional, unset
+# by default]
+# paused_at = ...
+
+# ---- [auth] --------------------------------------------------------------------------------
+
+# HTTP basic auth configuration ([auth]).
+# [auth]
+# Basic auth username for this scope. [default: 'admin']
+# user = ...
+# Basic auth password; generated on first enable when unset. [optional, unset by default]
+# password = ...
+# Prompt on the frappe + socketio surface (every path bar the admin tools). [default: False]
+# web = ...
+# Addresses/CIDRs that skip the prompt wherever auth applies (satisfy any). [optional, empty by
+# default]
+# allow_ips = ...
+# Path prefixes served without a prompt; applies to the web surface. [optional, empty by default]
+# allow_paths = ...
+# Prompt on the admin tools paths (/adminer/, /mailpit/). [default: False]
+# tools = ...
+# Basic auth username for the admin tools; falls back to `user` when unset, which is what an
+# existing bench does until tools credentials are set explicitly. [optional, unset by default]
+# tools_user = ...
+# Basic auth password for the admin tools; falls back to `password` when unset. [optional, unset
+# by default]
+# tools_password = ...
+
+# ---- [build] -------------------------------------------------------------------------------
+
+# Image build configuration for bake ([build]).
+# [build]
+# Base image for the runtime Dockerfile FROM. [optional, unset by default]
+# base_image = ...
+# App source: 'provision' (clone+install fresh, reproducible) or 'workspace' (snapshot the bench's
+# on-disk workspace; bench mode only). [default: 'provision']
+# source = ...
+# Python version (uv) baked into the image. [optional, unset by default]
+# python_version = ...
+# Node version (fnm) baked into the image. [optional, unset by default]
+# node_version = ...
+# Target build platform (e.g. 'linux/amd64'). None = the build daemon's native arch. Cross-arch
+# bakes run under emulation (needs binfmt/Rosetta). [optional, unset by default]
+# platform = ...
+# Push the built image to the registry. Overridden either way by `fmx bake --push/--no-push`. A
+# bake that does not push still loads the image into the local daemon, so a same-host `fmx switch`
+# needs no registry at all. [default: False]
+# push = ...
+# Extra host paths baked into the image: 'src' or 'src:dest' (dest relative to /workspace/frappe-
+# bench). Applied after source; overrides existing files. [optional, empty by default]
+# include = ...
+
+# ---- [sites.<key>] -------------------------------------------------------------------------
+
+# The Frappe sites this bench holds, keyed by site name ([sites."<site>"]). Several are allowed;
+# `fmx create BENCH/SITE` adds one. Replaces the old [database."<site>"] table, whose contents now
+# live at [sites."<site>".database].
+# [sites.<key>]
+#
+# The database one site lives on (`[sites."<site>".database]`), written for EVERY site.
+# [sites.<key>.database]
+# Database engine: 'mariadb' or 'postgres'. This is Frappe's own db_type. [default: 'mariadb']
+# type = ...
+# Database server hostname or IP. Absent means fmx's own container for this engine. [optional,
+# unset by default]
+# host = ...
+# Database server port. Absent takes the engine's default (3306 / 5432). [optional, unset by
+# default]
+# port = ...
+# Schema (database) name for this site. Absent on an fmx-managed server, where fmx derives it.
+# [optional, unset by default]
+# name = ...
+# Login user for the schema; omitted means equal to name; must equal name on v15. [optional, unset
+# by default]
+# user = ...
+# Host path to the CA bundle; required when the server enforces TLS. [optional, unset by default]
+# ca = ...
+# Verify the server certificate names the host dialled. Set false only for a certificate that
+# cannot name it. [default: True]
+# check_hostname = ...
+# Extra hostnames this site is served on, besides its own name. A site's name IS its canonical
+# domain; these are alternates for the same site. [optional, empty by default]
+# alias_domains = ...
+#
+# The basic auth of ONE web scope: a bench's whole web surface, or a single site's.
+# [sites.<key>.auth]
+# Basic auth username for this scope. [default: 'admin']
+# user = ...
+# Basic auth password; generated on first enable when unset. [optional, unset by default]
+# password = ...
+# Prompt on the frappe + socketio surface (every path bar the admin tools). [default: False]
+# web = ...
+# Addresses/CIDRs that skip the prompt wherever auth applies (satisfy any). [optional, empty by
+# default]
+# allow_ips = ...
+# Path prefixes served without a prompt; applies to the web surface. [optional, empty by default]
+# allow_paths = ...
+# Route /adminer/ and /mailpit/ from THIS site's hostnames. Absent means the site follows the
+# bench's top-level `admin_tools`. This is routing only: the containers are one pair per bench and
+# the bench-level key is what starts and stops them. [optional, unset by default]
+# serve_admin_tools = ...
+# Maximum upload size for THIS site's hostnames (e.g. '50M', '1G'), overriding the bench's
+# `upload_limit`. Absent means the site inherits the bench default. [optional, unset by default]
+# upload_limit = ...
+
+# ---- [redis] -------------------------------------------------------------------------------
+
+# External redis for this bench ([redis]). Absent means fmx starts and manages the per-bench redis
+# containers.
+# [redis]
+# Redis URL for the framework cache; absent leaves it on fmx's container. [optional, unset by
+# default]
+# cache = ...
+# Redis URL for the queue and realtime; absent leaves it on fmx's container. [optional, unset by
+# default]
+# queue = ...
+
+# ---- [site_creation] -----------------------------------------------------------------------
+
+# An unfinished site create (`[site_creation]`); present means a kill or a failure around `new-
+# site` left the site half made. Cleared once the site exists, before apps install.
+# [site_creation]
+# The site this create is adding (or the bench's first site). [required]
+# site = ...
+# ISO 8601 UTC timestamp this create began recording. [required]
+# started_at = ...
+
+# ---- [telemetry] ---------------------------------------------------------------------------
+
+# Telemetry backends ([telemetry]).
+# [telemetry]
+#
+# NewRelic APM settings (`[telemetry.newrelic]`).
+# [telemetry.newrelic]
+# Enable NewRelic APM monitoring for the web process. [default: False]
+# enabled = ...
+# NewRelic ingest license key. [optional, unset by default]
+# license_key = ...
+
+# ---- [ssl] -----------------------------------------------------------------------------------
+
+# DNS-01 credential sets, keyed by a free-form label. The set labelled 'cloudflare' is the default
+# a certificate gets when it names no label. The same table exists in ~/frappe/fm_config.toml for
+# credentials shared by every bench.
+# A labelled set of DNS provider credentials for the DNS-01 challenge.
+# [ssl.dns_providers.<label>]
+# DNS provider this credential set is for. [default: 'cloudflare']
+# provider = ...
+# DNS provider account email (if required). [optional, unset by default]
+# email = ...
+# DNS provider API Token. [optional, unset by default]
+# api_token = ...
+# DNS provider API Key. [optional, unset by default]
+# api_key = ...
+#
+# One entry per domain, written by `fmx ssl add`. A certificate never holds a credential; it names
+# one with dns_provider.
+# [[ssl.certificates]]
+# Hostname this certificate covers. [required]
+# domain = ...
+# Always 'letsencrypt' for this variant. [default: 'letsencrypt']
+# ssl_type = ...
+# ACME validation method: 'http01' serves a file over HTTP, 'dns01' writes a DNS record and needs
+# a credential set. [default: 'http01']
+# challenge_type = ...
+# Whether this certificate participates in issuance. [default: True]
+# enabled = ...
+# Strict-Transport-Security value the proxy sends, or 'off'. [default: 'off']
+# hsts = ...
+# ACME client used for issuance. [default: 'acme.sh']
+# acme_client = ...
+# Label of the `[ssl.dns_providers]` credential set that authenticates this domain's DNS-01
+# challenge. Absent means the set labelled 'cloudflare'. [optional, unset by default]
+# dns_provider = ...
+# Zone that _acme-challenge is delegated to, passed to acme.sh as --challenge-alias. Set by `fmx
+# ssl add --cname`. [optional, unset by default]
+# delegation_cname = ...
+
+# ---- [[apps]] ---------------------------------------------------------------------------------
+
+# Apps installed in this bench, in install order. fmx READS this array but never writes it: the
+# list it maintains comes from the container. `fmx create --config` and `fmx bake --config` supply
+# it, and a copy persisted here is preserved across saves rather than pruned.
+# [[apps]]
+# App name (e.g., 'erpnext') [required]
+# name = ...
+# GitHub repo (e.g., 'frappe/erpnext') [required]
+# repo = ...
+# Branch, tag, or commit SHA [optional, unset by default]
+# ref = ...
+# Full repo URL (auto-generated) [optional, unset by default]
+# repo_url = ...
+# Use shallow clone (depth=1) [default: True]
+# shallow_clone = ...
+# Subdirectory path for monorepo apps [optional, unset by default]
+# subdir_path = ...
+# Use symlink for subdirectory apps [default: False]
+# symlink = ...
+#
+# Per-app build hooks: container scripts + a nested ``host`` set.
+# [apps.hooks]
+# Before this app's dependency install (uv pip install -e). [optional, unset by default]
+# before_deps = ...
+# After this app's dependency install. [optional, unset by default]
+# after_deps = ...
+# Before this app's `bench build --app`. [optional, unset by default]
+# before_build = ...
+# After this app's `bench build --app`. [optional, unset by default]
+# after_build = ...
+#
+# Per-app build hooks for a single location (container or host).
+# [apps.hooks.host]
+# Before this app's dependency install (uv pip install -e). [optional, unset by default]
+# before_deps = ...
+# After this app's dependency install. [optional, unset by default]
+# after_deps = ...
+# Before this app's `bench build --app`. [optional, unset by default]
+# before_build = ...
+# After this app's `bench build --app`. [optional, unset by default]
+# after_build = ...
