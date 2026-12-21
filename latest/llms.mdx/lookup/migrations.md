@@ -1,6 +1,19 @@
 # Migrations (/lookup/migrations)
 
-Two tiers, each version-tracked independently; see [Upgrades and migrations](/understand/upgrades-and-migrations) for why. For the upgrade sequence itself, see [Upgrading fmx with benches already running](/tasks/upgrade-fmx).
+This page is the reference for how migrations work. Depending on what you came for:
+
+| What you came for | Where |
+|---|---|
+| I want to upgrade | [Upgrading fmx with benches already running](/tasks/upgrade-fmx) |
+| A migration failed partway | [Recovering from a failed migration](/tasks/recover-a-failed-migration) |
+| A command refuses, or says something is behind | [Migration refuses to run](/troubleshoot#migration-refuses-to-run) |
+| I have an error message and want the fix | [When something is broken](/troubleshoot) |
+| What did each version change | [Migration history](/lookup/migration-history) |
+| What does `fmx migrate` take | [fmx migrate](/lookup/commands/migrate), [fmx services migrate](/lookup/commands/services#fmx-services-migrate) |
+| Where are the backups | [Backups](/lookup/backups) |
+| Why is it built this way | [Upgrades and migrations](/understand/upgrades-and-migrations) |
+
+Two tiers, each version-tracked independently.
 
 ## The two tiers [#the-two-tiers]
 
