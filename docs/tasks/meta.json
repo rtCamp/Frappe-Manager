@@ -36,6 +36,7 @@
     "installing-fmx-with-uv-pipx-or-pip",
     "run-fmx-on-windows",
     "taking-over-a-host",
-    "upgrade-fmx"
+    "upgrade-fmx",
+    "recover-a-failed-migration"
   ]
 }
