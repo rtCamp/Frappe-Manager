@@ -120,6 +120,10 @@ def test_runtime_parsers_disagree_on_the_same_string():
         ("3.9", ">=3.10", False),
         # exact user version implies max = (major, minor + 1), so 3.15 breaks a <3.15 ceiling
         ("3.15", ">=3.14,<3.15", False),
+        # An open-ended user range must still start below Frappe's exclusive ceiling.
+        (">=3.13", ">=3.10,<3.14", True),
+        (">=3.14", ">=3.10,<3.14", False),
+        (">=3.15", ">=3.10,<3.14", False),
         # frappe requirement unparseable or ceiling-only -> no floor -> always compatible
         ("3.11", "abc", True),
         ("3.11", "", True),

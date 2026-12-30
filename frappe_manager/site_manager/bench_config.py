@@ -336,7 +336,7 @@ def validate_python_version_compatibility(user_version: str, frappe_requirement:
         return True, ""
 
     if frappe_max:
-        if user_min < frappe_min or (user_max and user_max > frappe_max):
+        if user_min < frappe_min or user_min >= frappe_max or (user_max and user_max > frappe_max):
             return False, f"Python {user_version} is incompatible with Frappe requirement {frappe_requirement}"
     elif user_min < frappe_min:
         return False, f"Python {user_version} is incompatible with Frappe requirement {frappe_requirement}"
