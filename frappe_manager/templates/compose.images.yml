@@ -17,4 +17,4 @@ services:
   adminer:
     image: adminer:5
   mailpit:
-    image: axllent/mailpit:v1.34
+    image: axllent/mailpit:v1.35
